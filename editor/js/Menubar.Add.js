@@ -1,12 +1,14 @@
 import * as THREE from 'three';
 
-import { UIPanel, UIRow } from './libs/ui.js';
+import { UIHorizontalRule, UIPanel, UIRow } from './libs/ui.js';
 
 import { AddObjectCommand } from './commands/AddObjectCommand.js';
 import { MultiCmdsCommand } from './commands/MultiCmdsCommand.js';
 
 import { FontLoader } from 'three/addons/loaders/FontLoader.js';
 import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
+import { buildCityBlock, buildCorridor, buildRoom, buildStaircase } from 'three/addons/scene/ArchitecturalKit.js';
+import { StudioLightRig } from 'three/addons/cine/StudioLightRig.js';
 
 function MenubarAdd( editor ) {
 
@@ -551,6 +553,68 @@ function MenubarAdd( editor ) {
 
 	} );
 	cameraSubmenu.add( option );
+
+	// Rusty3JS Studio Architectural Kits & Light Rigs
+
+	options.add( new UIHorizontalRule() );
+
+	const studioSubmenuTitle = new UIRow().setTextContent( strings.getKey( 'menubar/add/studio' ) ).addClass( 'option' ).addClass( 'submenu-title' );
+	studioSubmenuTitle.onMouseOver( function () {
+
+		const { top, right } = studioSubmenuTitle.dom.getBoundingClientRect();
+		const { paddingTop } = getComputedStyle( this.dom );
+
+		studioSubmenu.setLeft( right + 'px' );
+		studioSubmenu.setTop( top - parseFloat( paddingTop ) + 'px' );
+		studioSubmenu.setStyle( 'max-height', [ `calc( 100vh - ${top}px )` ] );
+		studioSubmenu.setDisplay( 'block' );
+
+	} );
+	studioSubmenuTitle.onMouseOut( function () {
+
+		studioSubmenu.setDisplay( 'none' );
+
+	} );
+	options.add( studioSubmenuTitle );
+
+	const studioSubmenu = new UIPanel().setPosition( 'fixed' ).addClass( 'options' ).setDisplay( 'none' );
+	studioSubmenuTitle.add( studioSubmenu );
+
+	const studioItems = [
+		{ key: 'menubar/add/studio/room', build: () => buildRoom() },
+		{ key: 'menubar/add/studio/corridor', build: () => buildCorridor() },
+		{ key: 'menubar/add/studio/staircase', build: () => buildStaircase() },
+		{ key: 'menubar/add/studio/cityBlock', build: () => buildCityBlock() },
+		{ key: 'menubar/add/studio/lightRigThreePoint', build: () => {
+
+			const rig = new StudioLightRig( { preset: 'THREE_POINT' } );
+			rig.name = 'StudioLightRig_ThreePoint';
+			return rig;
+
+		} },
+		{ key: 'menubar/add/studio/lightRigRembrandt', build: () => {
+
+			const rig = new StudioLightRig( { preset: 'REMBRANDT' } );
+			rig.name = 'StudioLightRig_Rembrandt';
+			return rig;
+
+		} }
+	];
+
+	for ( let i = 0; i < studioItems.length; i ++ ) {
+
+		const item = studioItems[ i ];
+		option = new UIRow();
+		option.setClass( 'option' );
+		option.setTextContent( strings.getKey( item.key ) );
+		option.onClick( function () {
+
+			editor.execute( new AddObjectCommand( editor, item.build() ) );
+
+		} );
+		studioSubmenu.add( option );
+
+	}
 
 	return container;
 

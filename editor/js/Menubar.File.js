@@ -587,6 +587,85 @@ function MenubarFile( editor ) {
 	} );
 	options.add( option );
 
+	// Export ShotManifest (.json)
+
+	option = new UIRow();
+	option.setClass( 'option' );
+	option.setTextContent( strings.getKey( 'menubar/file/exportShotManifest' ) );
+	option.onClick( function () {
+
+		const cam = editor.camera;
+		const guide = editor.config.getKey( 'viewport/frameGuide' ) || '16:9';
+		let width = 1920;
+		let height = 1080;
+
+		if ( guide === '9:16' ) {
+
+			width = 1080;
+			height = 1920;
+
+		} else if ( guide === '2.39:1' ) {
+
+			width = 1920;
+			height = 804;
+
+		} else if ( guide === '4:5' ) {
+
+			width = 1080;
+			height = 1350;
+
+		} else if ( guide === '1:1' ) {
+
+			width = 1080;
+			height = 1080;
+
+		}
+
+		const focalLength = cam.isPerspectiveCamera && typeof cam.getFocalLength === 'function'
+			? Math.round( cam.getFocalLength() )
+			: 35;
+		const pos = [
+			Number( cam.position.x.toFixed( 3 ) ),
+			Number( cam.position.y.toFixed( 3 ) ),
+			Number( cam.position.z.toFixed( 3 ) )
+		];
+		const filmName = sanitizeFilename( editor.scene.name || 'rusty3js_film', 'rusty3js_film' );
+
+		const manifest = {
+			name: filmName,
+			width,
+			height,
+			fps: 30,
+			renderer: 'webgpu',
+			quality: {
+				temporalSamples: 2,
+				spatialSamples: 4,
+				shutterAngle: 180,
+				bitrate: 25000000
+			},
+			shots: [
+				{
+					id: 'shot_01',
+					durationFrames: 90,
+					look: 'PIXAR_WARM',
+					camera: {
+						preset: 'FULL_FRAME',
+						focalLength,
+						fStop: 2.8,
+						focusDistance: Math.max( 0.5, Number( cam.position.length().toFixed( 2 ) ) ),
+						rail: {
+							points: [ pos, [ pos[ 0 ] + 0.5, pos[ 1 ], pos[ 2 ] ]]
+						}
+					}
+				}
+			]
+		};
+
+		saveString( JSON.stringify( manifest, null, 2 ), `${ filmName }.manifest.json` );
+
+	} );
+	options.add( option );
+
 	//
 
 	function sanitizeFilename( name, fallback ) {

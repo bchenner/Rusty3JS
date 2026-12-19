@@ -30,3 +30,11 @@ export {
 	greyboxToThree,
 	threeToGreybox
 } from './GreyboxSetAdapter.js';
+
+export {
+	ArchitecturalKit,
+	buildRoom,
+	buildCorridor,
+	buildStaircase,
+	buildCityBlock
+} from './ArchitecturalKit.js';

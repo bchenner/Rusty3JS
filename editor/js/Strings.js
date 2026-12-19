@@ -56,6 +56,7 @@ function Strings( config ) {
 			'menubar/file/export': 'اکسپورت',
 			'menubar/file/exportGreyboxSet': 'Export Greybox Set (.json)',
 			'menubar/file/exportSceneLayer': 'Export SceneLayer (.json)',
+			'menubar/file/exportShotManifest': 'Export ShotManifest (.json)',
 
 			'menubar/edit': 'تغییر',
 			'menubar/edit/undo': 'بازگشت',
@@ -516,6 +517,7 @@ function Strings( config ) {
 			'menubar/file/export': 'Export',
 			'menubar/file/exportGreyboxSet': 'Export Greybox Set (.json)',
 			'menubar/file/exportSceneLayer': 'Export SceneLayer (.json)',
+			'menubar/file/exportShotManifest': 'Export ShotManifest (.json)',
 
 			'menubar/edit': 'Edit',
 			'menubar/edit/undo': 'Undo',
@@ -556,6 +558,13 @@ function Strings( config ) {
 			'menubar/add/camera': 'Camera',
 			'menubar/add/camera/perspective': 'Perspective',
 			'menubar/add/camera/orthographic': 'Orthographic',
+			'menubar/add/studio': 'Rusty3JS Studio',
+			'menubar/add/studio/room': 'Studio Room',
+			'menubar/add/studio/corridor': 'Corridor',
+			'menubar/add/studio/staircase': 'Staircase',
+			'menubar/add/studio/cityBlock': 'City Block',
+			'menubar/add/studio/lightRigThreePoint': 'Light Rig (Three-Point)',
+			'menubar/add/studio/lightRigRembrandt': 'Light Rig (Rembrandt)',
 
 			'menubar/status/autosave': 'autosave',
 
@@ -977,6 +986,7 @@ function Strings( config ) {
 			'menubar/file/export': 'Exporter',
 			'menubar/file/exportGreyboxSet': 'Export Greybox Set (.json)',
 			'menubar/file/exportSceneLayer': 'Export SceneLayer (.json)',
+			'menubar/file/exportShotManifest': 'Export ShotManifest (.json)',
 
 			'menubar/edit': 'Edition',
 			'menubar/edit/undo': 'Annuler',
@@ -1438,6 +1448,7 @@ function Strings( config ) {
 			'menubar/file/export': '导出',
 			'menubar/file/exportGreyboxSet': 'Export Greybox Set (.json)',
 			'menubar/file/exportSceneLayer': 'Export SceneLayer (.json)',
+			'menubar/file/exportShotManifest': 'Export ShotManifest (.json)',
 
 			'menubar/edit': '编辑',
 			'menubar/edit/undo': '撤销',
@@ -1899,6 +1910,7 @@ function Strings( config ) {
 			'menubar/file/export': 'エクスポート',
 			'menubar/file/exportGreyboxSet': 'Export Greybox Set (.json)',
 			'menubar/file/exportSceneLayer': 'Export SceneLayer (.json)',
+			'menubar/file/exportShotManifest': 'Export ShotManifest (.json)',
 
 			'menubar/edit': '編集',
 			'menubar/edit/undo': '元に戻す',
@@ -2359,6 +2371,7 @@ function Strings( config ) {
 			'menubar/file/export': '내보내기',
 			'menubar/file/exportGreyboxSet': 'Export Greybox Set (.json)',
 			'menubar/file/exportSceneLayer': 'Export SceneLayer (.json)',
+			'menubar/file/exportShotManifest': 'Export ShotManifest (.json)',
 
 			'menubar/edit': '편집',
 			'menubar/edit/undo': '되돌리기',

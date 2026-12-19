@@ -31,7 +31,9 @@
     "./scene": "./examples/jsm/scene/Scene.js",
     "./scene/*": "./examples/jsm/scene/*",
     "./stylized": "./examples/jsm/tsl/stylized/Stylized.js",
-    "./stylized/*": "./examples/jsm/tsl/stylized/*"
+    "./stylized/*": "./examples/jsm/tsl/stylized/*",
+    "./fx": "./examples/jsm/fx/FX.js",
+    "./fx/*": "./examples/jsm/fx/*"
   },
   "repository": {
     "type": "git",
