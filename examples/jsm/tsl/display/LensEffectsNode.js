@@ -65,6 +65,7 @@ class LensEffectsNode extends Node {
 	 * @param {(number|Node<float>)} [options.distortion=-0.04] - Brown-Conrady radial `k1` distortion (`< 0` barrel, `0` rectilinear, `> 0` pincushion).
 	 * @param {(number|Node<float>)} [options.distortionCubic=0.0] - Brown-Conrady quartic/cubic radial `k2` distortion term.
 	 * @param {(number|Node<float>)} [options.distortionScale=1.0] - Zoom compensation factor (`> 1` crops inward to hide barrel pullback).
+	 * @param {boolean} [options.autoScale] - Automatically zoom inward to keep negative barrel distortion full-bleed with zero black corner borders (defaults to `true` when `distortionScale` is omitted).
 	 * @param {(number|Node<float>)} [options.chromaticAberration=0.004] - Radial R/G/B lateral wavelength shift scaling with `r^2` toward corners.
 	 * @param {(number|Node<float>)} [options.bloomStrength=0.15] - Subtle optical veiling glare intensity from bright highlights.
 	 * @param {(number|Node<float>)} [options.bloomThreshold=1.1] - Soft luminance threshold for optical bloom veil extraction.
@@ -105,6 +106,14 @@ class LensEffectsNode extends Node {
 		this.bloomRadius = _toUniformFloat( opts.bloomRadius, 0.012 );
 		this.edgeMask = _toUniformFloat( opts.edgeMask, 1.0 );
 		this.edgeFeather = _toUniformFloat( opts.edgeFeather, 0.012 );
+
+		/**
+		 * Automatically compensates zoom scale when `distortion < 0` so corners remain full-bleed
+		 * without exposing curved black optical borders unless explicitly disabled or overridden via `distortionScale`.
+		 *
+		 * @type {boolean}
+		 */
+		this.autoScale = opts.autoScale !== undefined ? Boolean( opts.autoScale ) : ( opts.distortionScale === undefined );
 
 		/**
 		 * Optional custom UV node (defaults to `screenUV`).
@@ -223,7 +232,10 @@ class LensEffectsNode extends Node {
 
 			// Normalized sensor coordinate in [-1, 1] scaled by auto-zoom compensation
 			const centered = uvNode.sub( vec2( 0.5, 0.5 ) ).mul( 2.0 );
-			const safeScale = max( distortionScale, float( 0.05 ) );
+			const autoComp = this.autoScale
+				? float( 1.0 ).add( max( distortion.negate(), float( 0.0 ) ).mul( 2.04 ) ).add( max( distortionCubic.negate(), float( 0.0 ) ).mul( 4.1 ) )
+				: float( 1.0 );
+			const safeScale = max( distortionScale.mul( autoComp ), float( 0.05 ) );
 			const p = centered.div( safeScale );
 
 			// Inverse Brown-Conrady distortion (k1 < 0 = barrel, k1 = 0 = rectilinear, k1 > 0 = pincushion)

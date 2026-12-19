@@ -1003,23 +1003,31 @@ class PhysicalSkyNode extends Node {
 
 			// Single-scattering radiance integration
 			const totalExt = max( betaR.add( betaM ).add( betaOzone ), vec3( 1e-5 ) ).toConst();
-			const scatterTerm = betaR.mul( phaseR ).add( betaM.mul( phaseM ).mul( 1.4 ) ).div( totalExt ).toConst();
+			const scatterTerm = betaR.mul( phaseR ).add( betaM.mul( phaseM ).mul( 1.65 ) ).div( totalExt ).toConst();
 			const inScatter = scatterTerm
 				.mul( vec3( 1.0 ).sub( viewTransmittance ) )
 				.mul( sunTransmittance )
 				.mul( this.sunIntensity )
 				.mul( dayEnvelope )
-				.mul( 0.18 )
+				.mul( 0.24 )
+				.toConst();
+
+			// Multi-scattering isotropic atmospheric fill (Hillaire 2020 approximation):
+			// keeps anti-solar golden-hour & dawn skies vibrant cerulean-to-apricot rather than muddy brown
+			const zenithFactor = pow( max( cosZenith, float( 1e-5 ) ), float( 0.55 ) ).toConst();
+			const horizonBand = pow( max( float( 1.0 ).sub( cosZenith ), float( 1e-5 ) ), float( 3.0 ) ).toConst();
+			const highSunDay = smoothstep( float( 0.05 ), float( 0.55 ), sunElevation ).toConst();
+			const zenithSkyTint = mix( vec3( 0.09, 0.20, 0.48 ), vec3( 0.16, 0.36, 0.78 ), highSunDay );
+			const multiScatter = mix( this.horizonTint.mul( 0.42 ), zenithSkyTint, zenithFactor )
+				.mul( dayEnvelope.mul( 0.85 ).add( twilightGlow.mul( 0.38 ) ) )
 				.toConst();
 
 			// Ozone zenith deepening and atmospheric horizon haze band
-			const zenithFactor = pow( max( cosZenith, float( 1e-5 ) ), float( 0.55 ) ).toConst();
-			const horizonBand = pow( max( float( 1.0 ).sub( cosZenith ), float( 1e-5 ) ), float( 3.2 ) ).toConst();
-			const ozoneZenith = mix( vec3( 1.0 ), vec3( 0.72, 0.86, 1.15 ), zenithFactor.mul( 0.45 ) ).toConst();
+			const ozoneZenith = mix( vec3( 1.0 ), vec3( 0.72, 0.86, 1.18 ), zenithFactor.mul( 0.45 ) ).toConst();
 			const hazeContribution = this.horizonTint
 				.mul( horizonBand )
 				.mul( max( this.horizonHaze, float( 0.0 ) ) )
-				.mul( mix( float( 0.12 ), float( 0.65 ), max( dayEnvelope, twilightGlow ) ) )
+				.mul( mix( float( 0.12 ), float( 0.72 ), max( dayEnvelope, twilightGlow ) ) )
 				.toConst();
 
 			// Glowing solar disk + forward-scattering solar corona
@@ -1055,6 +1063,7 @@ class PhysicalSkyNode extends Node {
 			} );
 
 			const skyColor = inScatter.mul( ozoneZenith )
+				.add( multiScatter )
 				.add( hazeContribution )
 				.add( solarDisk )
 				.add( nightDome )

@@ -485,11 +485,11 @@ function buildStylizedCharacter( options = {} ) {
 
 	} else {
 
-		const hairCapGeo = new SphereGeometry( 1, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.62 );
-		hairCapGeo.scale( headRadiusX * 1.07, headRadiusY * 1.05, headRadiusZ * 1.07 );
+		const hairCapGeo = new SphereGeometry( 1, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.50 );
+		hairCapGeo.scale( headRadiusX * 1.07, headRadiusY * 1.04, headRadiusZ * 1.07 );
 		const hairCapMesh = _createMesh( hairCapGeo, matHair, 'HairCapMesh', castShadow, receiveShadow, ownedGeometries );
-		hairCapMesh.position.set( 0, headCenterY + headRadiusY * 0.06, - headRadiusZ * 0.06 );
-		hairCapMesh.rotation.x = - 0.16;
+		hairCapMesh.position.set( 0, headCenterY + headRadiusY * 0.14, - headRadiusZ * 0.12 );
+		hairCapMesh.rotation.x = - 0.42;
 		head.add( hairCapMesh );
 
 		if ( preset.hairStyle === 'spiky' ) {
@@ -500,20 +500,20 @@ function buildStylizedCharacter( options = {} ) {
 				const tuftMesh = _createMesh( tuftGeo, matHair, `HairSpike_${s + 1}`, castShadow, receiveShadow, ownedGeometries );
 				tuftMesh.position.set(
 					s * headRadiusX * 0.34,
-					headCenterY + headRadiusY * 0.96,
-					headRadiusZ * ( 0.36 - Math.abs( s ) * 0.14 )
+					headCenterY + headRadiusY * 0.98,
+					headRadiusZ * ( 0.32 - Math.abs( s ) * 0.14 )
 				);
-				tuftMesh.rotation.set( 0.36, 0, - s * 0.32 );
+				tuftMesh.rotation.set( 0.32, 0, - s * 0.32 );
 				head.add( tuftMesh );
 
 			}
 
 		} else if ( preset.hairStyle === 'bob' ) {
 
-			const fringeGeo = new CapsuleGeometry( headRadiusX * 0.22, headRadiusX * 0.92, 6, 12 );
+			const fringeGeo = new CapsuleGeometry( headRadiusX * 0.20, headRadiusX * 0.88, 6, 12 );
 			fringeGeo.rotateZ( Math.PI / 2 );
 			const fringeMesh = _createMesh( fringeGeo, matHair, 'HairFringeMesh', castShadow, receiveShadow, ownedGeometries );
-			fringeMesh.position.set( 0, headCenterY + headRadiusY * 0.56, headRadiusZ * 0.72 );
+			fringeMesh.position.set( 0, headCenterY + headRadiusY * 0.68, headRadiusZ * 0.62 );
 			head.add( fringeMesh );
 
 		} else {
@@ -521,7 +521,7 @@ function buildStylizedCharacter( options = {} ) {
 			const swooshGeo = new CapsuleGeometry( headRadiusX * 0.18, headRadiusX * 0.72, 6, 12 );
 			swooshGeo.rotateZ( Math.PI / 2 - 0.18 );
 			const swooshMesh = _createMesh( swooshGeo, matHair, 'HairWaveMesh', castShadow, receiveShadow, ownedGeometries );
-			swooshMesh.position.set( headRadiusX * 0.12, headCenterY + headRadiusY * 0.64, headRadiusZ * 0.66 );
+			swooshMesh.position.set( headRadiusX * 0.12, headCenterY + headRadiusY * 0.74, headRadiusZ * 0.56 );
 			head.add( swooshMesh );
 
 		}
