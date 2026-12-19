@@ -83,3 +83,15 @@ export {
 	validateMovieBlueprint,
 	compileMovieBlueprint
 } from './MovieBlueprint.js';
+
+export {
+	STUDIO_IMPORT_PROFILES,
+	normalizeAssetScaleAndGround,
+	sanitizeStudioMaterials,
+	prepareStudioGLTF
+} from './GLTFStudioImporter.js';
+
+export {
+	CITY_STYLES,
+	buildProceduralCity
+} from './ProceduralCityGenerator.js';

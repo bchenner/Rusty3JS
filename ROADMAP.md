@@ -36,7 +36,7 @@ Every Rusty3JS subsystem across all **9 typed subpath exports** evaluates as a p
 
 ---
 
-## Completed Milestones (Acts I–XI)
+## Completed Milestones (Acts I–XII)
 
 ### Act I — Core Offline Engine, Capture, GI, Animation, NPR & Integrations (Phases 0–8)
 - [x] **Phase 0 — Repo Packaging & Toolchain:** Public `bchenner/Rusty3JS` fork on `main` (clean `dev` mirroring `upstream/dev`), MIT attribution preserved, subpath exports, ESLint configured.
@@ -100,7 +100,13 @@ Every Rusty3JS subsystem across all **9 typed subpath exports** evaluates as a p
 - [x] **Phase 42 — Procedural Studio Foley & SFX Synthesizer:** `SoundFXSynth.js` (`SFX_PRESETS`: `WHOOSH_TRANSITION`, `UI_POP`, `SUB_IMPACT`, `FOOTSTEP_HARD`, `SHUTTER_CLICK`, `RISER_TENSION`, `RAIN_BED`, `OCEAN_SURF`; `synthesizeSFX`, `mixStereoEvents`, `renderSoundscapeFromEvents`, `generateFootstepEvents`).
 - [x] **Phase 43 — Audio-Driven Lip-Sync & Vehicle Rig:** `AudioLipSyncAnalyzer.js` (`classifyFormantViseme`, `analyzeVoiceoverToLipSync`, `synthesizeFormantSpeech`) for zero-alignment WAV/PCM voiceover lip-sync, plus deterministic 4-wheel `VehicleRig.js` (arc-length wheel spin, true Ackermann steering, cornering roll, accel/brake pitch, automatic brake-light glow, and terrain slope hugging).
 - [x] **Phase 44 — Weather & Surface Accumulation TSL Shaders:** `RainPuddleRipplesNode.js` (`RAIN_SURFACE_PRESETS`, dual-layer Voronoi raindrop ripples + wet mirror puddles) and `SnowAccumulationNode.js` (`ACCUMULATION_PRESETS`: `SNOW`, `MOSS`, `DUST`, `FROST`, world-up 3D-noise accumulation + micro-crystal sparkles).
-- [x] **Phase 45 — Real-World Upgrade & Weather Showcases:** `examples/rusty3js_greybox_upgrade.html` (live Raw vs. Rusty3JS Cinema A/B upgrade of real `greybox-three` `example_room.json`), `examples/rusty3js_explainer_upgrade.html` (`9:16` audio-driven lip-sync + 3D MoGraph upgrade), `examples/rusty3js_weather_drive.html` (rain puddles + snow/frost + Ackermann `VehicleRig` twilight drive), and updated 8-app `examples/rusty3js_studio_hub.html`. Verified **426 / 426 passing tests across 125 suites** (including strict TypeScript 6.0.3 `--strict` 0 diagnostics).
+- [x] **Phase 45 — Real-World Upgrade & Weather Showcases:** `examples/rusty3js_greybox_upgrade.html` (live Raw vs. Rusty3JS Cinema A/B upgrade of real `greybox-three` `example_room.json`), `examples/rusty3js_explainer_upgrade.html` (`9:16` audio-driven lip-sync + 3D MoGraph upgrade), and `examples/rusty3js_weather_drive.html` (rain puddles + snow/frost + Ackermann `VehicleRig` twilight drive).
+
+### Act XII — Blender/glTF Auto-Studio, Multi-Cam Director, Render Farm & Procedural Cities (Phases 46–49)
+- [x] **Phase 46 — One-Call Blender/Mixamo glTF Studio Prep:** `GLTFStudioImporter.js` (`STUDIO_IMPORT_PROFILES`, `normalizeAssetScaleAndGround`, `sanitizeStudioMaterials`, `prepareStudioGLTF` auto-detecting Mixamo/Rigify/VRM skeletons, bone masks, and ARKit morph-target `FacialRig`).
+- [x] **Phase 47 — Broadcast Multi-Camera Director:** `MultiCamSwitcher.js` (`CUT_TRANSITIONS`, `MultiCamSwitcher`, `autoCutToAudio` beat-synced EDL generator, `toShotManifest`, and `TransitionNode` config export).
+- [x] **Phase 48 — Offline Render Farm Scheduler:** `RenderFarmScheduler.js` (`HARDWARE_PROFILES`, `splitRangeIntoChunks`, LPT-balanced `planManifestShards`, `estimateRenderBudget`, `mergeShardReports` gap/overlap integrity check, `formatRenderPlanTable`).
+- [x] **Phase 49 — Procedural Stylized Cities & Multi-Cam Showcase:** `ProceduralCityGenerator.js` (`CITY_STYLES`: `CYBER_NOIR`, `SUNLIT_SUBURB`, `DOWNTOWN_EXPLAINER`, `SOLARPUNK_PLAZA`, grounded road grids, illuminated windows, rooftop dressing, camera anchors, and `VehicleRig`-ready `drivePath`), `examples/rusty3js_city_multicam.html`, and updated 9-app `examples/rusty3js_studio_hub.html`. Verified **475 / 475 passing tests across 141 suites** (including strict TypeScript 6.0.3 `--strict` 0 diagnostics).
 
 ---
 

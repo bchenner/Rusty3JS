@@ -1349,3 +1349,162 @@ export declare function compileMovieBlueprint(
 	json: Record<string, unknown>,
 	options?: Record<string, unknown>
 ): CompiledMovieBlueprint;
+
+// ---------------------------------------------------------------------------
+// GLTFStudioImporter (`examples/jsm/scene/GLTFStudioImporter.js`)
+// ---------------------------------------------------------------------------
+
+export type StudioImportProfileName =
+	| 'CHARACTER_HERO'
+	| 'PROP_STUDIO'
+	| 'ENVIRONMENT_SET'
+	| 'PRODUCT_PACKSHOT';
+
+export interface StudioImportProfileConfig {
+	readonly name: StudioImportProfileName;
+	readonly targetHeight: number | null;
+	readonly groundToY: number;
+	readonly centerXZ: boolean;
+	readonly minRoughness: number;
+	readonly enableCurvature: boolean;
+	readonly detectRig: boolean;
+	readonly buildFacialRig: boolean;
+	readonly castShadow: boolean;
+	readonly receiveShadow: boolean;
+}
+
+export declare const STUDIO_IMPORT_PROFILES: Readonly<Record<StudioImportProfileName, StudioImportProfileConfig>>;
+
+export interface NormalizeAssetOptions {
+	targetHeight?: number | null;
+	groundToY?: number | null;
+	centerXZ?: boolean;
+}
+
+export interface NormalizeAssetResult {
+	scaleFactor: number;
+	originalBounds: Box3Like;
+	finalBounds: Box3Like;
+	height: number;
+}
+
+export interface SanitizeStudioMaterialsOptions {
+	minRoughness?: number;
+	envMapIntensity?: number;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+	assignRoles?: boolean;
+}
+
+export interface SanitizeStudioMaterialsResult {
+	meshCount: number;
+	materialCount: number;
+	roughnessClampedCount: number;
+	rolesAssigned: Record<string, number>;
+}
+
+export interface PrepareStudioGLTFOptions {
+	profile?: StudioImportProfileName | 'AUTO' | string;
+	targetHeight?: number | null;
+	groundToY?: number | null;
+	centerXZ?: boolean;
+	minRoughness?: number;
+	enableCurvature?: boolean;
+	detectRig?: boolean;
+	buildFacialRig?: boolean;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+	retargetClips?: unknown[];
+	retargetSourceRoot?: Object3DLike | null;
+}
+
+export interface PreparedStudioGLTF {
+	root: Object3DLike;
+	profile: StudioImportProfileName;
+	rigMap: Record<string, unknown> | null;
+	masks: Record<string, unknown> | null;
+	facialRig: Record<string, unknown> | null;
+	animations: unknown[];
+	bounds: NormalizeAssetResult;
+	materialReport: SanitizeStudioMaterialsResult;
+	auditBefore: InspectAssetReport;
+	auditAfter: InspectAssetReport;
+	dispose(): void;
+}
+
+export declare function normalizeAssetScaleAndGround(
+	root: Object3DLike,
+	options?: NormalizeAssetOptions
+): NormalizeAssetResult;
+
+export declare function sanitizeStudioMaterials(
+	root: Object3DLike,
+	options?: SanitizeStudioMaterialsOptions
+): SanitizeStudioMaterialsResult;
+
+export declare function prepareStudioGLTF(
+	gltfOrObject: Object3DLike | { scene: Object3DLike; animations?: unknown[]; [ key: string ]: unknown },
+	options?: PrepareStudioGLTFOptions
+): PreparedStudioGLTF;
+
+// ---------------------------------------------------------------------------
+// ProceduralCityGenerator (`examples/jsm/scene/ProceduralCityGenerator.js`)
+// ---------------------------------------------------------------------------
+
+export type CityStyleName =
+	| 'CYBER_NOIR'
+	| 'SUNLIT_SUBURB'
+	| 'DOWNTOWN_EXPLAINER'
+	| 'SOLARPUNK_PLAZA';
+
+export interface CityStyleConfig {
+	readonly id: CityStyleName;
+	readonly label: string;
+	readonly minHeight: number;
+	readonly maxHeight: number;
+	readonly [ key: string ]: unknown;
+}
+
+export declare const CITY_STYLES: Readonly<Record<CityStyleName, CityStyleConfig>>;
+
+export interface BuildProceduralCityOptions {
+	style?: CityStyleName | string;
+	blocksX?: number;
+	blocksZ?: number;
+	blockSize?: number;
+	roadWidth?: number;
+	sidewalkWidth?: number;
+	seed?: number;
+	minHeight?: number;
+	maxHeight?: number;
+	propDensity?: number;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+	materials?: Record<string, MaterialLike>;
+}
+
+export interface ProceduralCityResult {
+	group: GroupLike;
+	style: CityStyleName;
+	seed: number;
+	bounds: Box3Like;
+	blocks: Array<Record<string, unknown>>;
+	buildings: Array<Record<string, unknown>>;
+	roads: GroupLike;
+	drivePath: {
+		getPoint( t: number, optionalTarget?: Vector3Like ): Vector3Like;
+		getPointAt( u: number, optionalTarget?: Vector3Like ): Vector3Like;
+		getLength(): number;
+		closed: boolean;
+		[ key: string ]: unknown;
+	};
+	cameraAnchors: Record<string, { position: Vector3Like; target: Vector3Like; focalLength?: number }>;
+	stats: {
+		buildingCount: number;
+		propCount: number;
+		totalTriangles: number;
+	};
+	dispose(): void;
+}
+
+export declare function buildProceduralCity( options?: BuildProceduralCityOptions ): ProceduralCityResult;

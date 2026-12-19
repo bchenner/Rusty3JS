@@ -75,3 +75,8 @@ export {
 	collectSceneStats,
 	formatSceneStatsText
 } from './DebugOverlay.js';
+export {
+	CUT_TRANSITIONS,
+	MultiCamSwitcher,
+	autoCutToAudio
+} from './MultiCamSwitcher.js';

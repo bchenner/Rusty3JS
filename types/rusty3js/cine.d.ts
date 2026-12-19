@@ -2029,3 +2029,105 @@ export declare class StudioDebugInspector implements GroupLike {
 	getStats( renderer?: Record<string, unknown> | null ): SceneStatsSnapshot;
 	dispose(): void;
 }
+
+// ---------------------------------------------------------------------------
+// MultiCamSwitcher (`examples/jsm/cine/MultiCamSwitcher.js`)
+// ---------------------------------------------------------------------------
+
+export type CutTransitionType = 'CUT' | 'CROSSFADE' | 'DIP_BLACK' | 'WIPE_LEFT' | 'WHIP_PAN';
+
+export declare const CUT_TRANSITIONS: Readonly<{
+	readonly CUT: 'CUT';
+	readonly CROSSFADE: 'CROSSFADE';
+	readonly DIP_BLACK: 'DIP_BLACK';
+	readonly WIPE_LEFT: 'WIPE_LEFT';
+	readonly WHIP_PAN: 'WHIP_PAN';
+}>;
+
+export interface MultiCamCutDescriptor {
+	time: number;
+	cameraId: string;
+	transition?: CutTransitionType | string;
+	transitionDuration?: number;
+	label?: string;
+	triggerEnergy?: number;
+	meta?: Record<string, unknown>;
+}
+
+export interface MultiCamEvaluation {
+	time: number;
+	activeCameraId: string | null;
+	activeCamera: CameraLike | null;
+	nextCameraId: string | null;
+	nextCamera: CameraLike | null;
+	inTransition: boolean;
+	transitionType: CutTransitionType;
+	transitionProgress: number;
+	cutIndex: number;
+	cutChanged: boolean;
+	shotLocalTime: number;
+	shotDuration: number;
+	label: string;
+}
+
+export interface MultiCamSwitcherOptions {
+	fps?: number;
+	defaultTransition?: CutTransitionType | string;
+	defaultTransitionDuration?: number;
+}
+
+export interface AutoCutToAudioOptions {
+	startTime?: number;
+	endTime?: number;
+	stepSeconds?: number;
+	onsetThreshold?: number;
+	minHoldSeconds?: number;
+	maxHoldSeconds?: number;
+	selectionMode?: 'ROUND_ROBIN' | 'ENERGY_WEIGHTED' | 'SEEDED_NO_REPEAT';
+	transition?: CutTransitionType | string;
+	transitionDuration?: number;
+	seed?: number;
+}
+
+export declare class MultiCamSwitcher {
+	readonly isMultiCamSwitcher: true;
+	fps: number;
+	defaultTransition: CutTransitionType;
+	defaultTransitionDuration: number;
+
+	constructor( options?: MultiCamSwitcherOptions );
+
+	static fromJSON(
+		data: Record<string, unknown>,
+		cameraRegistry?: Record<string, CameraLike> | Map<string, CameraLike> | null
+	): MultiCamSwitcher;
+
+	static getTransitionNodeConfig(
+		transitionType: CutTransitionType | string,
+		progress?: number
+	): Record<string, unknown>;
+
+	addCamera( id: string, camera: CameraLike, meta?: Record<string, unknown> ): this;
+	removeCamera( id: string ): boolean;
+	getCamera( id: string ): CameraLike | null;
+	getCameraMeta( id: string ): Record<string, unknown> | null;
+	listCameras(): string[];
+	addCut(
+		timeSeconds: number,
+		cameraId: string,
+		options?: Omit<MultiCamCutDescriptor, 'time' | 'cameraId'>
+	): this;
+	setCuts( cutsArray: readonly MultiCamCutDescriptor[] ): this;
+	getCuts(): MultiCamCutDescriptor[];
+	clearCuts(): this;
+	evaluate( timeSeconds: number, target?: Partial<MultiCamEvaluation> | null ): MultiCamEvaluation;
+	didCutBetween( prevTimeSeconds: number, nextTimeSeconds: number ): boolean;
+	toShotManifest( totalDurationSeconds: number, options?: Record<string, unknown> ): Record<string, unknown>;
+	toJSON(): Record<string, unknown>;
+}
+
+export declare function autoCutToAudio(
+	audioDriver: { duration?: number; evaluate( t: number ): { onset?: number; bass?: number; rms?: number } },
+	cameraIds: readonly string[],
+	options?: AutoCutToAudioOptions
+): MultiCamCutDescriptor[];

@@ -1,0 +1,1665 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rusty3JS — Procedural City &amp; Multi-Cam Director (WebGPU)</title>
+<style>
+	* { box-sizing: border-box; }
+	:root {
+		--bg: #05070d;
+		--surface: rgba(9, 13, 22, 0.84);
+		--border: rgba(148, 210, 255, 0.16);
+		--text: #edf3fb;
+		--muted: #93a7c4;
+		--accent: #22d3ee;
+		--amber: #f59e0b;
+		--pink: #ec4899;
+		--blue: #0284c7;
+		--blue-border: #38bdf8;
+	}
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		background: var(--bg);
+		color: var(--text);
+		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+		overflow: hidden;
+	}
+	#stage {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		background: var(--bg);
+	}
+	canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	#badge {
+		position: fixed;
+		top: 14px;
+		left: 16px;
+		max-width: calc(100vw - 32px);
+		padding: 9px 13px;
+		border-radius: 10px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		backdrop-filter: blur(12px);
+		font-size: 13px;
+		font-weight: 600;
+		letter-spacing: 0.02em;
+		z-index: 20;
+	}
+	#badge .sub {
+		display: block;
+		margin-top: 3px;
+		font-size: 11px;
+		font-weight: 400;
+		color: var(--muted);
+		letter-spacing: 0.01em;
+	}
+	#telemetry {
+		position: fixed;
+		top: 14px;
+		right: 16px;
+		padding: 8px 12px;
+		border-radius: 10px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		backdrop-filter: blur(12px);
+		font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+		font-size: 11px;
+		line-height: 1.5;
+		color: #cde8ff;
+		white-space: pre;
+		z-index: 20;
+		pointer-events: none;
+	}
+	#telemetry.cut-flash {
+		border-color: rgba(34, 211, 238, 0.85);
+		box-shadow: 0 0 18px rgba(34, 211, 238, 0.28);
+	}
+	#hud {
+		position: fixed;
+		left: 16px;
+		right: 16px;
+		bottom: 16px;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 10px 14px;
+		border-radius: 12px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		backdrop-filter: blur(12px);
+		font-size: 12px;
+		z-index: 20;
+	}
+	#hud .row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		flex-wrap: wrap;
+	}
+	#hud .group {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		flex-wrap: wrap;
+	}
+	#hud button {
+		appearance: none;
+		border: 1px solid rgba(255, 255, 255, 0.16);
+		background: rgba(255, 255, 255, 0.06);
+		color: #dce6f5;
+		padding: 5px 10px;
+		border-radius: 6px;
+		cursor: pointer;
+		font-size: 12px;
+	}
+	#hud button:hover {
+		background: rgba(255, 255, 255, 0.14);
+	}
+	#hud button.active {
+		background: var(--blue);
+		border-color: var(--blue-border);
+		color: #fff;
+	}
+	#hud button.style-active {
+		background: rgba(236, 72, 153, 0.28);
+		border-color: rgba(244, 114, 182, 0.78);
+		color: #fff;
+	}
+	#scrubber {
+		flex: 1 1 220px;
+		accent-color: var(--accent);
+		cursor: pointer;
+		height: 6px;
+	}
+	#frameLabel {
+		font-variant-numeric: tabular-nums;
+		color: #b7c8e0;
+	}
+	#statusBanner {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 24px;
+		text-align: center;
+		font-size: 14px;
+		color: var(--muted);
+		background: var(--bg);
+		z-index: 30;
+	}
+	#statusBanner.error {
+		color: #ff7b89;
+	}
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../src/Three.WebGPU.js",
+    "three/webgpu": "../src/Three.WebGPU.js",
+    "three/tsl": "../src/Three.TSL.js",
+    "three/addons/": "./jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="statusBanner">Initializing Rusty3JS WebGPU Procedural City &amp; Multi-Cam Director&hellip;</div>
+<div id="stage"></div>
+<div id="badge">
+	<span id="badgeTitle">Procedural City &amp; Multi-Cam Director &mdash; Rusty3JS Act XII</span>
+	<span class="sub" id="badgeMeta">1280&times;720 &middot; ProceduralCityGenerator &middot; VehicleRig &middot; MultiCamSwitcher &middot; WebGPU CinemaPipeline</span>
+</div>
+<div id="telemetry"></div>
+<div id="hud">
+	<div class="row">
+		<div class="group">
+			<button id="btnPrev" title="Previous frame (Left Arrow)">&lsaquo;</button>
+			<button id="btnPlay" title="Play / Pause (Space)">Pause</button>
+			<button id="btnNext" title="Next frame (Right Arrow)">&rsaquo;</button>
+		</div>
+		<input id="scrubber" type="range" min="0" max="119" value="0" step="1" aria-label="Timeline frame scrubber" />
+		<span id="frameLabel">Frame 000 / 120 &middot; 00:00.00</span>
+	</div>
+	<div class="row">
+		<div class="group" id="styleButtons"></div>
+		<div class="group" id="camButtons"></div>
+	</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import { CITY_STYLES, buildProceduralCity } from 'three/addons/scene/ProceduralCityGenerator.js';
+import { buildStylizedCar } from 'three/addons/scene/StudioPropKit.js';
+import { VehicleRig } from 'three/addons/animation/VehicleRig.js';
+import { CUT_TRANSITIONS, MultiCamSwitcher } from 'three/addons/cine/MultiCamSwitcher.js';
+import { CineCamera } from 'three/addons/cine/CineCamera.js';
+import { createCinemaPipeline } from 'three/addons/cine/CinemaPipeline.js';
+import { createStudioMaterial } from 'three/addons/cine/MaterialLibrary.js';
+import { createStudioEnvironmentTexture } from 'three/addons/environments/StudioHDRIEnvironment.js';
+import { physicalSky } from 'three/addons/tsl/display/PhysicalSkyNode.js';
+import { volumetricClouds } from 'three/addons/tsl/display/VolumetricCloudsNode.js';
+
+// ---------------------------------------------------------------------------
+// Query Parameters & Headless Capture Detection
+// ---------------------------------------------------------------------------
+const params = new URLSearchParams( location.search );
+const hideHud = (
+	params.get( 'headless' ) === '1' ||
+	params.get( 'hud' ) === '0' ||
+	Boolean( params.get( 'chunk' ) ) ||
+	navigator.webdriver === true
+);
+
+const width = Math.max( 160, Math.floor( Number( params.get( 'w' ) || 1280 ) ) );
+const height = Math.max( 90, Math.floor( Number( params.get( 'h' ) || 720 ) ) );
+const fps = 30;
+const TOTAL_FRAMES = 120;
+const DURATION_SEC = TOTAL_FRAMES / fps;
+const VEHICLE_DURATION_SEC = 12;
+// Aligns coupe phase so Shot 1 (skyline) sees it on the front avenue, Shot 2 (street)
+// catches it carving the SW corner straight into the boulevard canyon, Shot 3 (rooftop)
+// sweeps over its core transit, and Shot 4 (chase) follows it right into the NW corner turn.
+const VEHICLE_TIME_OFFSET = 7.80;
+
+const STYLE_ORDER = [
+	'CYBER_NOIR',
+	'SOLARPUNK_PLAZA',
+	'DOWNTOWN_EXPLAINER',
+	'SUNLIT_SUBURB'
+];
+
+const STYLE_PROFILES = {
+	CYBER_NOIR: {
+		key: 'CYBER_NOIR',
+		shortLabel: 'Cyber Noir',
+		isNoir: true,
+		skyPreset: 'TWILIGHT',
+		sunElevationDeg: - 2.5,
+		sunAzimuthDeg: 345,
+		skyExposure: 1.32,
+		starIntensity: 0.55,
+		cloudPreset: 'SUNSET_WISPS',
+		cloudCoverage: 0.44,
+		cloudDensity: 0.64,
+		cloudWindSpeed: 0.09,
+		cloudExposure: 1.28,
+		hdriPreset: 'NIGHT_NEON',
+		hdriExposure: 1.05,
+		hdriRotationY: 0.45,
+		envIntensity: 1.15,
+		look: 'BLADE_RUNNER_NOIR',
+		lut: 'TEAL_ORANGE',
+		lutIntensity: 0.54,
+		exposure: 1.06,
+		carColor: 0xd92642,
+		groundColor: 0x0c1018,
+		groundRoughness: 0.44,
+		groundMetalness: 0.14,
+		hemiSky: 0x5274b8,
+		hemiGround: 0x1a1529,
+		hemiIntensity: 0.64,
+		keyColor: 0x9ec0ff,
+		keyIntensity: 1.28,
+		keyPosition: [ 36, 44, - 28 ],
+		headlightSpotIntensity: 42.0,
+		taillightPointIntensity: 5.5,
+		headlightEmissive: 9.2,
+		baseTaillightEmissive: 5.2,
+		brakeTaillightEmissive: 10.5,
+		neonAccentIntensity: 26.0,
+		cinePost: {
+			vignetteIntensity: 0.26,
+			grainIntensity: 0.012,
+			halationStrength: 0.26,
+			splitStrength: 0.36
+		}
+	},
+	SOLARPUNK_PLAZA: {
+		key: 'SOLARPUNK_PLAZA',
+		shortLabel: 'Solarpunk Plaza',
+		isNoir: false,
+		skyPreset: 'GOLDEN_HOUR',
+		sunElevationDeg: 18,
+		sunAzimuthDeg: 35,
+		skyExposure: 1.12,
+		starIntensity: 0.0,
+		cloudPreset: 'CUMULUS_FAIR',
+		cloudCoverage: 0.46,
+		cloudDensity: 0.90,
+		cloudWindSpeed: 0.07,
+		cloudExposure: 1.08,
+		hdriPreset: 'GOLDEN_HOUR',
+		hdriExposure: 1.02,
+		hdriRotationY: 0.35,
+		envIntensity: 1.05,
+		look: 'PIXAR_WARM',
+		lut: 'KODAK_2383',
+		lutIntensity: 0.48,
+		exposure: 1.02,
+		carColor: 0x146c7a,
+		groundColor: 0x3f6344,
+		groundRoughness: 0.88,
+		groundMetalness: 0.0,
+		hemiSky: 0xa4d4ff,
+		hemiGround: 0x665842,
+		hemiIntensity: 0.72,
+		keyIntensityScale: 1.32,
+		headlightSpotIntensity: 5.0,
+		taillightPointIntensity: 1.0,
+		headlightEmissive: 4.5,
+		baseTaillightEmissive: 3.2,
+		brakeTaillightEmissive: 6.5,
+		neonAccentIntensity: 0.0,
+		cinePost: {
+			vignetteIntensity: 0.16,
+			grainIntensity: 0.008,
+			halationStrength: 0.14,
+			splitStrength: 0.20
+		}
+	},
+	DOWNTOWN_EXPLAINER: {
+		key: 'DOWNTOWN_EXPLAINER',
+		shortLabel: 'Downtown Explainer',
+		isNoir: false,
+		skyPreset: 'GOLDEN_HOUR',
+		sunElevationDeg: 20,
+		sunAzimuthDeg: 35,
+		skyExposure: 1.10,
+		starIntensity: 0.0,
+		cloudPreset: 'CUMULUS_FAIR',
+		cloudCoverage: 0.44,
+		cloudDensity: 0.88,
+		cloudWindSpeed: 0.07,
+		cloudExposure: 1.06,
+		hdriPreset: 'GOLDEN_HOUR',
+		hdriExposure: 1.00,
+		hdriRotationY: 0.35,
+		envIntensity: 1.04,
+		look: 'PIXAR_WARM',
+		lut: 'KODAK_2383',
+		lutIntensity: 0.46,
+		exposure: 1.02,
+		carColor: 0xe04f26,
+		groundColor: 0x464e57,
+		groundRoughness: 0.84,
+		groundMetalness: 0.02,
+		hemiSky: 0x9ecaff,
+		hemiGround: 0x625a50,
+		hemiIntensity: 0.72,
+		keyIntensityScale: 1.30,
+		headlightSpotIntensity: 5.0,
+		taillightPointIntensity: 1.0,
+		headlightEmissive: 4.5,
+		baseTaillightEmissive: 3.2,
+		brakeTaillightEmissive: 6.5,
+		neonAccentIntensity: 0.0,
+		cinePost: {
+			vignetteIntensity: 0.16,
+			grainIntensity: 0.008,
+			halationStrength: 0.13,
+			splitStrength: 0.18
+		}
+	},
+	SUNLIT_SUBURB: {
+		key: 'SUNLIT_SUBURB',
+		shortLabel: 'Sunlit Suburb',
+		isNoir: false,
+		skyPreset: 'GOLDEN_HOUR',
+		sunElevationDeg: 17,
+		sunAzimuthDeg: 35,
+		skyExposure: 1.12,
+		starIntensity: 0.0,
+		cloudPreset: 'CUMULUS_FAIR',
+		cloudCoverage: 0.48,
+		cloudDensity: 0.92,
+		cloudWindSpeed: 0.07,
+		cloudExposure: 1.08,
+		hdriPreset: 'GOLDEN_HOUR',
+		hdriExposure: 1.02,
+		hdriRotationY: 0.35,
+		envIntensity: 1.05,
+		look: 'PIXAR_WARM',
+		lut: 'KODAK_2383',
+		lutIntensity: 0.48,
+		exposure: 1.00,
+		carColor: 0x1d589c,
+		groundColor: 0x567a44,
+		groundRoughness: 0.90,
+		groundMetalness: 0.0,
+		hemiSky: 0xa6d2ff,
+		hemiGround: 0x705840,
+		hemiIntensity: 0.74,
+		keyIntensityScale: 1.30,
+		headlightSpotIntensity: 4.5,
+		taillightPointIntensity: 0.8,
+		headlightEmissive: 4.2,
+		baseTaillightEmissive: 3.0,
+		brakeTaillightEmissive: 6.2,
+		neonAccentIntensity: 0.0,
+		cinePost: {
+			vignetteIntensity: 0.16,
+			grainIntensity: 0.008,
+			halationStrength: 0.14,
+			splitStrength: 0.20
+		}
+	}
+};
+
+const CAMERA_MODES = [
+	{ id: 'auto', label: 'Auto EDL (4-Cam)' },
+	{ id: 'skyline', label: '1: Skyline' },
+	{ id: 'street', label: '2: Street' },
+	{ id: 'rooftop', label: '3: Rooftop' },
+	{ id: 'chase', label: '4: Chase' }
+];
+
+function resolveStyleParam( raw ) {
+
+	const key = ( raw || 'CYBER_NOIR' ).trim().toUpperCase();
+	return Object.prototype.hasOwnProperty.call( CITY_STYLES, key ) ? key : 'CYBER_NOIR';
+
+}
+
+const initialStyleKey = resolveStyleParam( params.get( 'style' ) );
+const camParam = ( params.get( 'cam' ) || 'auto' ).trim().toLowerCase();
+
+const statusEl = document.getElementById( 'statusBanner' );
+const badgeEl = document.getElementById( 'badge' );
+const badgeMetaEl = document.getElementById( 'badgeMeta' );
+const telemetryEl = document.getElementById( 'telemetry' );
+const hudEl = document.getElementById( 'hud' );
+
+if ( hideHud ) {
+
+	badgeEl.style.display = 'none';
+	telemetryEl.style.display = 'none';
+	hudEl.style.display = 'none';
+
+}
+
+function computeSampleSplit( budget ) {
+
+	const n = Math.max( 1, Math.round( budget ) );
+	if ( n <= 1 ) return { temporalSamples: 1, spatialSamples: 1 };
+	if ( n === 2 ) return { temporalSamples: 2, spatialSamples: 1 };
+	if ( n === 4 ) return { temporalSamples: 2, spatialSamples: 2 };
+
+	const temporalSamples = Math.min( 4, Math.max( 1, Math.round( Math.sqrt( n ) ) ) );
+	const spatialSamples = Math.max( 1, Math.round( n / temporalSamples ) );
+	return { temporalSamples, spatialSamples };
+
+}
+
+function formatTimecode( frameIndex, fpsVal ) {
+
+	const totalSec = frameIndex / Math.max( 1, fpsVal );
+	const mins = Math.floor( totalSec / 60 );
+	const secs = Math.floor( totalSec % 60 );
+	const centis = Math.floor( ( totalSec - Math.floor( totalSec ) ) * 100 );
+	return `${ String( mins ).padStart( 2, '0' ) }:${ String( secs ).padStart( 2, '0' ) }.${ String( centis ).padStart( 2, '0' ) }`;
+
+}
+
+function smoothstep01( x ) {
+
+	const t = THREE.MathUtils.clamp( x, 0, 1 );
+	return t * t * ( 3 - 2 * t );
+
+}
+
+function showFatalError( err ) {
+
+	const message = err && err.message ? err.message : String( err );
+	statusEl.style.display = 'flex';
+	statusEl.classList.add( 'error' );
+	statusEl.textContent = `City Multi-Cam Error: ${ message }`;
+	console.error( '[Rusty3JS City Multi-Cam]', err );
+
+}
+
+// ---------------------------------------------------------------------------
+// Main Async Bootstrap
+// ---------------------------------------------------------------------------
+async function boot() {
+
+	const hasExplicitSamples = params.has( 'samples' );
+	const sampleBudget = hasExplicitSamples
+		? Math.max( 1, Number( params.get( 'samples' ) ) || 1 )
+		: ( hideHud ? 4 : 1 );
+	const { temporalSamples, spatialSamples } = computeSampleSplit( sampleBudget );
+
+	// 1. Initialize WebGPU Renderer
+	const renderer = new THREE.WebGPURenderer( { antialias: false } );
+	await renderer.init();
+	renderer.setPixelRatio( 1 );
+	renderer.setSize( width, height, false );
+	renderer.shadowMap.enabled = true;
+	renderer.toneMapping = THREE.AgXToneMapping;
+	renderer.toneMappingExposure = 1.06;
+	renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+	document.getElementById( 'stage' ).appendChild( renderer.domElement );
+
+	// 2. Scene, Master Pipeline Camera, & 4 Named Multi-Cam CineCameras
+	const scene = new THREE.Scene();
+	const aspect = width / height;
+
+	const masterCamera = new CineCamera( {
+		sensorPreset: 'FULL_FRAME',
+		focalLength: 35,
+		fStop: 2.8,
+		focusDistance: 24,
+		aspect,
+		near: 0.2,
+		far: 360
+	} );
+
+	const camSkyline = new CineCamera( {
+		sensorPreset: 'FULL_FRAME',
+		focalLength: 35,
+		fStop: 4.0,
+		focusDistance: 48,
+		aspect,
+		near: 0.2,
+		far: 360
+	} );
+
+	const camStreet = new CineCamera( {
+		sensorPreset: 'FULL_FRAME',
+		focalLength: 34,
+		fStop: 2.8,
+		focusDistance: 14,
+		aspect,
+		near: 0.2,
+		far: 320
+	} );
+
+	const camRooftop = new CineCamera( {
+		sensorPreset: 'FULL_FRAME',
+		focalLength: 40,
+		fStop: 4.0,
+		focusDistance: 32,
+		aspect,
+		near: 0.2,
+		far: 360
+	} );
+
+	const camChase = new CineCamera( {
+		sensorPreset: 'FULL_FRAME',
+		focalLength: 28,
+		fStop: 2.2,
+		focusDistance: 6.5,
+		aspect,
+		near: 0.15,
+		far: 320
+	} );
+
+	// 3. MultiCamSwitcher EDL (120 frames = 4.0s @ 30fps, 1.0s clean cut per camera)
+	const switcher = new MultiCamSwitcher( {
+		fps,
+		defaultTransition: CUT_TRANSITIONS.CUT
+	} );
+	switcher
+		.addCamera( 'skyline', camSkyline, { label: 'Skyline Hero Push-In' } )
+		.addCamera( 'street', camStreet, { label: 'Street Canyon Tracking' } )
+		.addCamera( 'rooftop', camRooftop, { label: 'Rooftop Skyline Sweep' } )
+		.addCamera( 'chase', camChase, { label: 'Low Boulevard Chase' } );
+
+	switcher.setCuts( [
+		{ time: 0.0, cameraId: 'skyline', transition: CUT_TRANSITIONS.CUT, label: 'Shot 1 — Skyline Hero' },
+		{ time: 1.0, cameraId: 'street', transition: CUT_TRANSITIONS.CUT, label: 'Shot 2 — Street Tracking' },
+		{ time: 2.0, cameraId: 'rooftop', transition: CUT_TRANSITIONS.CUT, label: 'Shot 3 — Rooftop Sweep' },
+		{ time: 3.0, cameraId: 'chase', transition: CUT_TRANSITIONS.CUT, label: 'Shot 4 — Low Chase' }
+	] );
+
+	// 4. Physical Sky + Volumetric Clouds Backdrop (live-updated on city style switch)
+	const initProfile = STYLE_PROFILES[ initialStyleKey ];
+	const sky = physicalSky( {
+		preset: initProfile.skyPreset,
+		sunElevationDeg: initProfile.sunElevationDeg,
+		sunAzimuthDeg: initProfile.sunAzimuthDeg,
+		exposure: initProfile.skyExposure,
+		starIntensity: initProfile.starIntensity
+	} );
+	const clouds = volumetricClouds( sky, {
+		preset: initProfile.cloudPreset,
+		steps: 14,
+		lightSteps: 3,
+		coverage: initProfile.cloudCoverage,
+		density: initProfile.cloudDensity,
+		windSpeed: initProfile.cloudWindSpeed,
+		exposure: initProfile.cloudExposure
+	} );
+	clouds.syncToSky( sky );
+	scene.backgroundNode = clouds;
+
+	// 5. Continuous Horizon Ground Apron strictly beneath y = -0.02 city road slab
+	const groundApronMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: initProfile.groundColor,
+		roughness: initProfile.groundRoughness,
+		metalness: initProfile.groundMetalness
+	} );
+	const groundApron = new THREE.Mesh( new THREE.PlaneGeometry( 640, 640 ), groundApronMat );
+	groundApron.rotation.x = - Math.PI * 0.5;
+	groundApron.position.y = - 0.03;
+	groundApron.receiveShadow = true;
+	groundApron.name = 'City_HorizonGroundApron';
+	scene.add( groundApron );
+
+	// 6. Scene Lighting Rig (Directional Key + Hemisphere Fill + Subtle Noir Boulevard Accents)
+	const hemiLight = new THREE.HemisphereLight(
+		initProfile.hemiSky,
+		initProfile.hemiGround,
+		initProfile.hemiIntensity
+	);
+	scene.add( hemiLight );
+
+	const keyLight = new THREE.DirectionalLight( 0xffe4c4, 2.2 );
+	keyLight.castShadow = true;
+	keyLight.shadow.mapSize.set( 2048, 2048 );
+	keyLight.shadow.camera.near = 5;
+	keyLight.shadow.camera.far = 190;
+	keyLight.shadow.camera.left = - 46;
+	keyLight.shadow.camera.right = 46;
+	keyLight.shadow.camera.top = 46;
+	keyLight.shadow.camera.bottom = - 46;
+	keyLight.shadow.bias = - 0.0005;
+	keyLight.shadow.normalBias = 0.04;
+	scene.add( keyLight );
+	scene.add( keyLight.target );
+
+	// Four subtle non-shadow-casting neon boulevard accent lights at inner intersections (CYBER_NOIR only)
+	const neonAccentSpecs = [
+		{ x: - 10.5, z: 10.5, color: 0x22d3ee },
+		{ x: 10.5, z: 10.5, color: 0xff2a9d },
+		{ x: - 10.5, z: - 10.5, color: 0xff2a9d },
+		{ x: 10.5, z: - 10.5, color: 0x22d3ee }
+	];
+	const neonAccentLights = [];
+
+	for ( let i = 0; i < neonAccentSpecs.length; i ++ ) {
+
+		const spec = neonAccentSpecs[ i ];
+		const pt = new THREE.PointLight( spec.color, 0, 28, 1.55 );
+		pt.position.set( spec.x, 5.2, spec.z );
+		scene.add( pt );
+		neonAccentLights.push( pt );
+
+	}
+
+	// 7. Hero Stylized Coupe + Custom Alloy Spokes + Headlight Rig (StudioPropKit + VehicleRig)
+	const car = buildStylizedCar( {
+		name: 'Hero_CityCoupe',
+		scale: 1.0
+	} );
+
+	const carBodyMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: initProfile.carColor,
+		roughness: 0.18,
+		metalness: 0.72,
+		clearcoat: 0.96,
+		clearcoatRoughness: 0.06,
+		ior: 1.52
+	} );
+
+	const carChromeMat = createStudioMaterial( 'BRUSHED_STEEL', {
+		color: 0xe6eef8,
+		roughness: 0.14,
+		metalness: 0.96
+	} );
+
+	const carGlassMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0x162638,
+		roughness: 0.06,
+		metalness: 0.14,
+		clearcoat: 1.0,
+		clearcoatRoughness: 0.04,
+		transparent: true,
+		opacity: 0.78
+	} );
+
+	const carHeadlightMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0xfff8e8,
+		emissive: 0xffecc2,
+		emissiveIntensity: initProfile.headlightEmissive,
+		roughness: 0.10,
+		metalness: 0.0
+	} );
+
+	const carTaillightMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0xff2230,
+		emissive: 0xff1426,
+		emissiveIntensity: initProfile.baseTaillightEmissive,
+		roughness: 0.12,
+		metalness: 0.0
+	} );
+
+	const carTireMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0x161920,
+		roughness: 0.44,
+		metalness: 0.04,
+		clearcoat: 0.25,
+		clearcoatRoughness: 0.30
+	} );
+
+	const carTrimMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0x1a1e28,
+		roughness: 0.46,
+		metalness: 0.16,
+		clearcoat: 0.35,
+		clearcoatRoughness: 0.24
+	} );
+
+	car.traverse( ( child ) => {
+
+		if ( ! child.isMesh ) return;
+		const n = child.name || '';
+
+		if (
+			n === 'Car_LowerBody' ||
+			n === 'Car_RoofPanel' ||
+			n.startsWith( 'Car_APillar_' ) ||
+			n.startsWith( 'Car_CPillar_' ) ||
+			n.startsWith( 'Car_Mirror_' )
+		) {
+
+			child.material = carBodyMat;
+
+		} else if (
+			n.startsWith( 'Car_Rim_' ) ||
+			n.startsWith( 'Car_HubCap_' ) ||
+			n === 'Car_GrilleTrim' ||
+			n.startsWith( 'Car_Exhaust_' )
+		) {
+
+			child.material = carChromeMat;
+
+		} else if ( n === 'Car_CabinGlass' ) {
+
+			child.material = carGlassMat;
+
+		} else if ( n.startsWith( 'Car_Headlight_' ) ) {
+
+			child.material = carHeadlightMat;
+
+		} else if ( n.startsWith( 'Car_Taillight_' ) ) {
+
+			child.material = carTaillightMat;
+
+		} else if ( n.startsWith( 'Car_Tire_' ) ) {
+
+			child.material = carTireMat;
+
+		} else if (
+			n.startsWith( 'Car_WheelArch_' ) ||
+			n === 'Car_FrontBumper' ||
+			n === 'Car_RearBumper' ||
+			n === 'Car_FrontGrille'
+		) {
+
+			child.material = carTrimMat;
+
+		}
+
+	} );
+
+	// 8. Dynamic City State, VehicleRig, Environment IBL, & CinemaPipeline Lifecycle
+	let activeStyleKey = initialStyleKey;
+	let city = null;
+	let styleOwnedMaterial = null;
+	let envHandle = null;
+	let pipeline = null;
+	let pipelineModeIsNoir = null;
+	let drivePathLength = 1;
+	let cameraLockMode = CAMERA_MODES.some( ( m ) => m.id === camParam ) ? camParam : 'auto';
+	let prevEvaluatedTime = null;
+	let cameraCutCount = 0;
+	let lastFrameTriggeredCut = false;
+	let lastRenderedFrame = 0;
+
+	// Build initial procedural city first so VehicleRig binds directly to city.drivePath
+	function buildCityForStyle( styleKey ) {
+
+		if ( city !== null ) {
+
+			scene.remove( city.group );
+			city.dispose();
+			city = null;
+
+		}
+
+		if ( styleOwnedMaterial !== null ) {
+
+			styleOwnedMaterial.dispose();
+			styleOwnedMaterial = null;
+
+		}
+
+		let materialOverrides;
+
+		if ( styleKey === 'CYBER_NOIR' ) {
+
+			// Rain-slicked dark clearcoat asphalt for dramatic neon skyscraper & taillight reflections
+			styleOwnedMaterial = new THREE.MeshPhysicalNodeMaterial( {
+				color: 0x11151d,
+				roughness: 0.20,
+				metalness: 0.16,
+				clearcoat: 0.85,
+				clearcoatRoughness: 0.12
+			} );
+			materialOverrides = { asphalt: styleOwnedMaterial };
+
+		}
+
+		city = buildProceduralCity( {
+			style: styleKey,
+			blocksX: 3,
+			blocksZ: 3,
+			seed: 42,
+			materials: materialOverrides
+		} );
+		scene.add( city.group );
+		drivePathLength = Math.max( 1e-4, city.drivePath.getLength() );
+
+	}
+
+	buildCityForStyle( initialStyleKey );
+
+	const vehicleRig = new VehicleRig( car, {
+		curve: city.drivePath,
+		loop: true,
+		duration: VEHICLE_DURATION_SEC,
+		wheelRadius: 0.34,
+		wheelbase: 2.46,
+		trackWidth: 1.68,
+		maxSteerAngle: 0.56,
+		rollStiffness: 0.0075,
+		pitchStiffness: 0.010,
+		baseTaillightIntensity: initProfile.baseTaillightEmissive,
+		brakeTaillightIntensity: initProfile.brakeTaillightEmissive
+	} );
+
+	// Add 5-spoke machined alloy stars inside each spin pivot so wheel rotation & Ackermann steer pop visually
+	const spokeGeo = new THREE.BoxGeometry( 0.022, 0.39, 0.036 );
+	const rotorGeo = new THREE.CylinderGeometry( 0.195, 0.195, 0.018, 18 );
+	const spokeDarkMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0x161b24,
+		roughness: 0.45,
+		metalness: 0.65
+	} );
+	const wheelSpokeTargets = [
+		{ pivot: vehicleRig.spinPivotFL, outDir: - 1 },
+		{ pivot: vehicleRig.spinPivotFR, outDir: 1 },
+		{ pivot: vehicleRig.spinPivotRL, outDir: - 1 },
+		{ pivot: vehicleRig.spinPivotRR, outDir: 1 }
+	];
+
+	for ( let w = 0; w < wheelSpokeTargets.length; w ++ ) {
+
+		const entry = wheelSpokeTargets[ w ];
+		if ( ! entry.pivot ) continue;
+
+		const rotor = new THREE.Mesh( rotorGeo, spokeDarkMat );
+		rotor.rotation.z = Math.PI * 0.5;
+		rotor.position.x = entry.outDir * 0.112;
+		entry.pivot.add( rotor );
+
+		for ( let k = 0; k < 5; k ++ ) {
+
+			const spoke = new THREE.Mesh( spokeGeo, carChromeMat );
+			spoke.position.x = entry.outDir * 0.122;
+			spoke.rotation.x = ( k / 5 ) * Math.PI;
+			entry.pivot.add( spoke );
+
+		}
+
+	}
+
+	// Real xenon headlight beams & crimson rear taillight glow mounted to chassisPivot
+	const headlightTargetL = new THREE.Object3D();
+	headlightTargetL.position.set( - 0.68, - 0.34, 15.0 );
+	const headlightTargetR = new THREE.Object3D();
+	headlightTargetR.position.set( 0.68, - 0.34, 15.0 );
+	vehicleRig.chassisPivot.add( headlightTargetL, headlightTargetR );
+
+	const headSpotL = new THREE.SpotLight( 0xfff0cc, initProfile.headlightSpotIntensity, 38.0, 0.54, 0.72, 1.45 );
+	headSpotL.position.set( - 0.58, 0.25, 2.06 );
+	headSpotL.target = headlightTargetL;
+
+	const headSpotR = new THREE.SpotLight( 0xfff0cc, initProfile.headlightSpotIntensity, 38.0, 0.54, 0.72, 1.45 );
+	headSpotR.position.set( 0.58, 0.25, 2.06 );
+	headSpotR.target = headlightTargetR;
+
+	const rearTailLight = new THREE.PointLight( 0xff1c2d, initProfile.taillightPointIntensity, 12.0, 1.65 );
+	rearTailLight.position.set( 0, 0.36, - 2.38 );
+
+	vehicleRig.chassisPivot.add( headSpotL, headSpotR, rearTailLight );
+	scene.add( car );
+
+	function buildPipelineOptions( profile ) {
+
+		const baseOpts = {
+			gi: {
+				preset: 'studio',
+				enableVXGI: false,
+				denoiseTemporal: false,
+				ssrMaxDistance: profile.isNoir ? 16 : 14,
+				ssrMaxLuminance: 10.0
+			},
+			look: profile.look,
+			lut: profile.lut,
+			lutIntensity: profile.lutIntensity,
+			accumulator: {
+				fps,
+				temporalSamples,
+				spatialSamples
+			}
+		};
+
+		if ( profile.isNoir ) {
+
+			baseOpts.anamorphicFlare = {
+				threshold: 1.05,
+				intensity: 0.38,
+				stretch: 0.22,
+				streakTint: [ 0.44, 0.80, 1.0 ],
+				ghostIntensity: 0.06
+			};
+			baseOpts.lensEffects = {
+				distortion: - 0.014,
+				chromaticAberration: 0.0016,
+				bloomStrength: 0.14,
+				bloomThreshold: 1.12
+			};
+
+		} else {
+
+			baseOpts.sunShafts = {
+				exposure: 0.25,
+				weight: 0.36,
+				density: 0.90,
+				decay: 0.94,
+				shaftTint: [ 1.0, 0.86, 0.62 ]
+			};
+			baseOpts.sunDirection = sky.sunDirection.value;
+			baseOpts.lensEffects = {
+				distortion: - 0.008,
+				chromaticAberration: 0.0010,
+				bloomStrength: 0.10,
+				bloomThreshold: 1.30
+			};
+
+		}
+
+		return baseOpts;
+
+	}
+
+	function applyAtmosphereAndPipeline( styleKey, rebuildCity ) {
+
+		const profile = STYLE_PROFILES[ styleKey ];
+		activeStyleKey = styleKey;
+
+		if ( rebuildCity ) {
+
+			buildCityForStyle( styleKey );
+			vehicleRig.curve = city.drivePath;
+			vehicleRig.pathLength = drivePathLength;
+
+		}
+
+		// Update PhysicalSkyNode & VolumetricCloudsNode live
+		sky.applyPreset( profile.skyPreset );
+		sky.setSunAngles( profile.sunElevationDeg, profile.sunAzimuthDeg );
+		sky.exposure.value = profile.skyExposure;
+		sky.starIntensity.value = profile.starIntensity;
+
+		clouds.applyPreset( profile.cloudPreset );
+		clouds.syncToSky( sky );
+		clouds.coverage.value = profile.cloudCoverage;
+		clouds.density.value = profile.cloudDensity;
+		clouds.windSpeed.value = profile.cloudWindSpeed;
+		clouds.exposure.value = profile.cloudExposure;
+
+		// Swap StudioHDRIEnvironment PMREM IBL cleanly
+		if ( envHandle !== null ) {
+
+			envHandle.dispose();
+			envHandle = null;
+
+		}
+
+		envHandle = createStudioEnvironmentTexture( renderer, profile.hdriPreset, {
+			exposure: profile.hdriExposure,
+			rotationY: profile.hdriRotationY
+		} );
+		scene.environment = envHandle.texture;
+
+		// Update ground apron, vehicle clearcoat finish, and lights
+		groundApronMat.color.setHex( profile.groundColor );
+		groundApronMat.roughness = profile.groundRoughness;
+		groundApronMat.metalness = profile.groundMetalness;
+
+		carBodyMat.color.setHex( profile.carColor );
+		carHeadlightMat.emissiveIntensity = profile.headlightEmissive;
+		vehicleRig.baseTaillightIntensity = profile.baseTaillightEmissive;
+		vehicleRig.brakeTaillightIntensity = profile.brakeTaillightEmissive;
+		headSpotL.intensity = profile.headlightSpotIntensity;
+		headSpotR.intensity = profile.headlightSpotIntensity;
+		rearTailLight.intensity = profile.taillightPointIntensity;
+
+		hemiLight.color.setHex( profile.hemiSky );
+		hemiLight.groundColor.setHex( profile.hemiGround );
+		hemiLight.intensity = profile.hemiIntensity;
+
+		if ( profile.isNoir ) {
+
+			keyLight.color.setHex( profile.keyColor );
+			keyLight.intensity = profile.keyIntensity;
+			keyLight.position.set( profile.keyPosition[ 0 ], profile.keyPosition[ 1 ], profile.keyPosition[ 2 ] );
+
+		} else {
+
+			sky.syncSunLight( keyLight, 88 );
+			keyLight.intensity *= profile.keyIntensityScale;
+
+		}
+
+		keyLight.target.position.set( 0, 0, 0 );
+		keyLight.target.updateMatrixWorld();
+
+		for ( let i = 0; i < neonAccentLights.length; i ++ ) {
+
+			neonAccentLights[ i ].intensity = profile.neonAccentIntensity;
+
+		}
+
+		// Create or recreate CinemaPipeline only when switching between Noir (anamorphicFlare) and Daylight (sunShafts)
+		if ( pipeline === null || pipelineModeIsNoir !== profile.isNoir ) {
+
+			if ( pipeline !== null ) {
+
+				pipeline.dispose();
+				pipeline = null;
+
+			}
+
+			pipeline = createCinemaPipeline( renderer, scene, masterCamera, buildPipelineOptions( profile ) );
+			pipelineModeIsNoir = profile.isNoir;
+
+		} else {
+
+			pipeline.notifyCameraCut();
+
+		}
+
+		// Restore Full-Frame sensor gate, PhysicalSky+Clouds backdrop, exposure & studio CinePost polish
+		masterCamera.setSensorPreset( 'FULL_FRAME' );
+		scene.backgroundNode = clouds;
+		scene.environmentIntensity = profile.envIntensity;
+		renderer.toneMapping = THREE.AgXToneMapping;
+		renderer.toneMappingExposure = profile.exposure;
+
+		if ( pipeline.nodes.cinePost ) {
+
+			pipeline.nodes.cinePost.vignetteIntensity.value = profile.cinePost.vignetteIntensity;
+			pipeline.nodes.cinePost.grainIntensity.value = profile.cinePost.grainIntensity;
+			pipeline.nodes.cinePost.halationStrength.value = profile.cinePost.halationStrength;
+			pipeline.nodes.cinePost.splitStrength.value = profile.cinePost.splitStrength;
+
+		}
+
+		prevEvaluatedTime = null;
+		pipeline.notifyCameraCut();
+
+		if ( ! hideHud ) {
+
+			const fxTag = profile.isNoir ? 'AnamorphicFlare' : 'SunShafts';
+			badgeMetaEl.textContent =
+				`${ width }×${ height } · ${ profile.key } (${ city.stats.buildingCount } bldgs, ${ city.stats.propCount } props) · ` +
+				`${ profile.look } · ${ profile.lut } · ${ fxTag } · 4-Cam MultiCamSwitcher`;
+
+		}
+
+	}
+
+	applyAtmosphereAndPipeline( initialStyleKey, false );
+
+	// ---------------------------------------------------------------------------
+	// Zero-Allocation Per-Frame Multi-Cam Evaluator & Master Camera Sync
+	// ---------------------------------------------------------------------------
+	const _worldUp = new THREE.Vector3( 0, 1, 0 );
+	const _skyDir = new THREE.Vector3();
+	const _skyRight = new THREE.Vector3();
+	const _streetLookTarget = new THREE.Vector3();
+	const _roofBaseDir = new THREE.Vector3();
+	const _roofRight = new THREE.Vector3();
+	const _roofLookTarget = new THREE.Vector3();
+	const _chasePos = new THREE.Vector3();
+	const _chaseTan = new THREE.Vector3();
+	const _chaseSide = new THREE.Vector3();
+	const _chaseLookTarget = new THREE.Vector3();
+	const _carForward = new THREE.Vector3();
+
+	const vehicleState = {
+		position: new THREE.Vector3(),
+		heading: 0,
+		speed: 0,
+		acceleration: 0,
+		curvature: 0,
+		wheelSpinAngle: 0,
+		steerAngleL: 0,
+		steerAngleR: 0,
+		bodyRoll: 0,
+		bodyPitch: 0,
+		braking: false
+	};
+
+	const switchState = {
+		time: 0,
+		activeCameraId: 'skyline',
+		activeCamera: camSkyline,
+		nextCameraId: null,
+		nextCamera: null,
+		inTransition: false,
+		transitionType: CUT_TRANSITIONS.CUT,
+		transitionProgress: 0,
+		cutIndex: 0,
+		cutChanged: false,
+		shotLocalTime: 0,
+		shotDuration: 1,
+		label: ''
+	};
+
+	function updateNamedCameras( timeSeconds, shotLocalU ) {
+
+		const anchors = city.cameraAnchors;
+
+		// Camera 1: 'skyline' — positioned at city.cameraAnchors.skylineHero with subtle slow push-in
+		const skyAnchor = anchors.skylineHero;
+		_skyDir.subVectors( skyAnchor.target, skyAnchor.position );
+		if ( _skyDir.lengthSq() > 1e-6 ) _skyDir.normalize(); else _skyDir.set( - 0.707, 0, - 0.707 );
+		_skyRight.crossVectors( _skyDir, _worldUp );
+		if ( _skyRight.lengthSq() > 1e-6 ) _skyRight.normalize(); else _skyRight.set( 1, 0, 0 );
+
+		const pushDist = smoothstep01( shotLocalU ) * 6.5;
+		const skyDrift = ( smoothstep01( shotLocalU ) - 0.5 ) * 2.2;
+		camSkyline.position.copy( skyAnchor.position )
+			.addScaledVector( _skyDir, pushDist )
+			.addScaledVector( _skyRight, skyDrift );
+		camSkyline.lookAt( skyAnchor.target );
+		camSkyline.focalLength = skyAnchor.focalLength || 35;
+		camSkyline.fStop = 4.0;
+		camSkyline.focusDistance = Math.max( 4.0, camSkyline.position.distanceTo( skyAnchor.target ) );
+		camSkyline.updateLens();
+		camSkyline.updateMatrixWorld( true );
+
+		// Camera 2: 'street' — positioned at city.cameraAnchors.streetLevel, dynamically tracking the moving coupe
+		const streetAnchor = anchors.streetLevel;
+		camStreet.position.set(
+			streetAnchor.position.x + 0.55 * ( 1.0 - shotLocalU ),
+			streetAnchor.position.y - 0.25,
+			streetAnchor.position.z - shotLocalU * 1.4
+		);
+		_streetLookTarget.set(
+			vehicleState.position.x,
+			vehicleState.position.y + 1.15 + shotLocalU * 0.45,
+			vehicleState.position.z
+		);
+		camStreet.lookAt( _streetLookTarget );
+		camStreet.focalLength = 34;
+		camStreet.fStop = 2.8;
+		camStreet.focusDistance = Math.max( 2.0, camStreet.position.distanceTo( _streetLookTarget ) );
+		camStreet.updateLens();
+		camStreet.updateMatrixWorld( true );
+
+		// Camera 3: 'rooftop' — positioned at city.cameraAnchors.rooftopOverlook, sweeping cleanly across the skyline
+		const roofAnchor = anchors.rooftopOverlook;
+		_roofBaseDir.subVectors( roofAnchor.target, roofAnchor.position );
+		_roofBaseDir.y = 0;
+		if ( _roofBaseDir.lengthSq() > 1e-6 ) _roofBaseDir.normalize(); else _roofBaseDir.set( 0, 0, 1 );
+		_roofRight.crossVectors( _roofBaseDir, _worldUp ).normalize();
+
+		const sweep = ( smoothstep01( shotLocalU ) - 0.5 ) * 2.0;
+		camRooftop.position.copy( roofAnchor.position )
+			.addScaledVector( _worldUp, 1.8 )
+			.addScaledVector( _roofBaseDir, 2.2 )
+			.addScaledVector( _roofRight, sweep * 1.8 );
+		_roofLookTarget.copy( roofAnchor.target )
+			.addScaledVector( _roofRight, sweep * 7.5 );
+		_roofLookTarget.y = Math.max( 2.5, roofAnchor.target.y - 1.2 );
+		camRooftop.lookAt( _roofLookTarget );
+		camRooftop.focalLength = roofAnchor.focalLength || 40;
+		camRooftop.fStop = 4.0;
+		camRooftop.focusDistance = Math.max( 5.0, camRooftop.position.distanceTo( _roofLookTarget ) );
+		camRooftop.updateLens();
+		camRooftop.updateMatrixWorld( true );
+
+		// Camera 4: 'chase' — low dynamic tracking chase camera following just behind-and-beside the coupe on city.drivePath
+		const carTime = timeSeconds + VEHICLE_TIME_OFFSET;
+		const carU = ( ( ( carTime / VEHICLE_DURATION_SEC ) % 1 ) + 1 ) % 1;
+		const followDist = 5.4 - 0.5 * smoothstep01( shotLocalU );
+		const camU = ( ( ( carU - followDist / drivePathLength ) % 1 ) + 1 ) % 1;
+
+		city.drivePath.getPointAt( camU, _chasePos );
+		city.drivePath.getTangentAt( camU, _chaseTan );
+		_chaseTan.y = 0;
+		if ( _chaseTan.lengthSq() > 1e-6 ) _chaseTan.normalize(); else _chaseTan.set( 0, 0, - 1 );
+		_chaseSide.set( - _chaseTan.z, 0, _chaseTan.x ).normalize();
+
+		const latOffset = THREE.MathUtils.lerp( 1.55, 1.35, shotLocalU );
+		const chaseHeight = THREE.MathUtils.lerp( 1.35, 1.08, smoothstep01( shotLocalU ) );
+		camChase.position.set(
+			_chasePos.x + _chaseSide.x * latOffset,
+			chaseHeight,
+			_chasePos.z + _chaseSide.z * latOffset
+		);
+
+		_carForward.set( Math.sin( vehicleState.heading ), 0, Math.cos( vehicleState.heading ) );
+		_chaseLookTarget.set(
+			vehicleState.position.x + _carForward.x * 1.4,
+			vehicleState.position.y + 0.78,
+			vehicleState.position.z + _carForward.z * 1.4
+		);
+		camChase.lookAt( _chaseLookTarget );
+		camChase.focalLength = 28;
+		camChase.fStop = 2.2;
+		camChase.focusDistance = Math.max( 2.0, camChase.position.distanceTo( vehicleState.position ) );
+		camChase.updateLens();
+		camChase.updateMatrixWorld( true );
+
+	}
+
+	function syncMasterCameraFrom( activeCam ) {
+
+		masterCamera.position.copy( activeCam.position );
+		masterCamera.quaternion.copy( activeCam.quaternion );
+		masterCamera.scale.copy( activeCam.scale );
+		masterCamera.sensorPreset = activeCam.sensorPreset;
+		masterCamera.sensorWidth = activeCam.sensorWidth;
+		masterCamera.sensorHeight = activeCam.sensorHeight;
+		masterCamera.anamorphicSqueeze = activeCam.anamorphicSqueeze;
+		masterCamera.focalLength = activeCam.focalLength;
+		masterCamera.fStop = activeCam.fStop;
+		masterCamera.focusDistance = activeCam.focusDistance;
+		masterCamera.fov = activeCam.fov;
+		masterCamera.near = activeCam.near;
+		masterCamera.far = activeCam.far;
+		masterCamera.updateLens();
+		masterCamera.updateProjectionMatrix();
+		masterCamera.updateMatrixWorld( true );
+
+	}
+
+	function evaluateSceneAtTime( sampleTime, activeCamId, shotStartTime, shotSpanSec ) {
+
+		// 1. Advance drifting volumetric clouds
+		clouds.setTime( sampleTime );
+
+		// 2. Evaluate deterministic 4-wheel Ackermann VehicleRig along city.drivePath
+		vehicleRig.apply( sampleTime + VEHICLE_TIME_OFFSET, vehicleState );
+
+		// 3. Update all 4 named CineCameras and sync the switched camera into masterCamera
+		const shotLocalU = THREE.MathUtils.clamp(
+			( sampleTime - shotStartTime ) / Math.max( 1e-4, shotSpanSec ),
+			0,
+			1
+		);
+		updateNamedCameras( sampleTime, shotLocalU );
+
+		const activeCam = switcher.getCamera( activeCamId ) || camSkyline;
+		syncMasterCameraFrom( activeCam );
+
+		// 4. Sync ScreenSpaceSunShaftsNode projection through masterCamera when active (daylight styles)
+		if ( pipeline && pipeline.nodes.sunShafts ) {
+
+			pipeline.nodes.sunShafts.syncSunFromWorld( sky.sunDirection.value, masterCamera, true );
+
+		}
+
+	}
+
+	function renderFrameSync( frameIndex, target = null ) {
+
+		const safeFrame = ( ( Math.floor( frameIndex ) % TOTAL_FRAMES ) + TOTAL_FRAMES ) % TOTAL_FRAMES;
+		lastRenderedFrame = safeFrame;
+		const frameTime = safeFrame / fps;
+
+		// Evaluate MultiCamSwitcher EDL at the canonical frame timestamp and detect camera cuts
+		switcher.evaluate( frameTime, switchState );
+		const isAuto = cameraLockMode === 'auto';
+
+		lastFrameTriggeredCut = false;
+
+		if ( isAuto && prevEvaluatedTime !== null && switcher.didCutBetween( prevEvaluatedTime, frameTime ) ) {
+
+			pipeline.notifyCameraCut();
+			cameraCutCount ++;
+			lastFrameTriggeredCut = true;
+
+		}
+
+		prevEvaluatedTime = frameTime;
+
+		const activeCamId = isAuto ? ( switchState.activeCameraId || 'skyline' ) : cameraLockMode;
+		const shotStartTime = isAuto ? Math.max( 0, frameTime - switchState.shotLocalTime ) : 0;
+		const shotSpanSec = isAuto
+			? ( Number.isFinite( switchState.shotDuration ) ? switchState.shotDuration : 1.0 )
+			: DURATION_SEC;
+		const shotEndTime = Math.min( DURATION_SEC - 0.0005, shotStartTime + shotSpanSec - 0.0005 );
+
+		pipeline.renderFrame(
+			safeFrame,
+			( sampleTime ) => {
+
+				// Clamp temporal sub-samples strictly inside the active shot so hard cuts never ghost across cameras
+				const clamped = THREE.MathUtils.clamp( sampleTime, shotStartTime, shotEndTime );
+				evaluateSceneAtTime( clamped, activeCamId, shotStartTime, shotSpanSec );
+
+			},
+			target
+		);
+
+		if ( ! hideHud ) {
+
+			updateHudState( safeFrame, activeCamId );
+
+		}
+
+	}
+
+	// ---------------------------------------------------------------------------
+	// HUD Controls & Live Style / Multi-Cam Switching (hidden in headless mode)
+	// ---------------------------------------------------------------------------
+	const scrubberEl = document.getElementById( 'scrubber' );
+	const frameLabelEl = document.getElementById( 'frameLabel' );
+	const styleButtonsEl = document.getElementById( 'styleButtons' );
+	const camButtonsEl = document.getElementById( 'camButtons' );
+	const styleButtonRefs = [];
+	const camButtonRefs = [];
+
+	function updateHudState( safeFrame, activeCamId ) {
+
+		scrubberEl.value = String( safeFrame );
+		const shotNum = Math.min( 4, Math.max( 1, switchState.cutIndex + 1 ) );
+		frameLabelEl.textContent =
+			`Frame ${ String( safeFrame ).padStart( 3, '0' ) } / ${ TOTAL_FRAMES } · ${ formatTimecode( safeFrame, fps ) } · Shot ${ shotNum }/4`;
+
+		const kmh = ( vehicleState.speed * 3.6 ).toFixed( 1 );
+		const steerL = THREE.MathUtils.radToDeg( vehicleState.steerAngleL ).toFixed( 1 );
+		const steerR = THREE.MathUtils.radToDeg( vehicleState.steerAngleR ).toFixed( 1 );
+		const rollDeg = THREE.MathUtils.radToDeg( vehicleState.bodyRoll ).toFixed( 1 );
+		const modeTag = cameraLockMode === 'auto' ? 'EDL' : 'LOCK';
+
+		telemetryEl.classList.toggle( 'cut-flash', lastFrameTriggeredCut || switchState.cutChanged );
+		telemetryEl.textContent =
+			`CAM     ${ activeCamId.toUpperCase().padEnd( 8 ) } (${ masterCamera.focalLength.toFixed( 0 ) }mm f/${ masterCamera.fStop.toFixed( 1 ) }) [${ modeTag }]\n` +
+			`STYLE   ${ activeStyleKey } (${ city.stats.buildingCount } bldgs · ${ city.stats.propCount } props)\n` +
+			`VEHICLE ${ kmh } km/h · Steer L ${ steerL }° R ${ steerR }°\n` +
+			`CHASSIS Roll ${ rollDeg }° · Cuts ${ cameraCutCount }`;
+
+		for ( let i = 0; i < styleButtonRefs.length; i ++ ) {
+
+			const entry = styleButtonRefs[ i ];
+			entry.el.classList.toggle( 'style-active', entry.key === activeStyleKey );
+
+		}
+
+		for ( let i = 0; i < camButtonRefs.length; i ++ ) {
+
+			const entry = camButtonRefs[ i ];
+			entry.el.classList.toggle( 'active', entry.id === cameraLockMode );
+
+		}
+
+	}
+
+	function setCityStyle( nextStyle ) {
+
+		const resolved = resolveStyleParam( nextStyle );
+		if ( resolved === activeStyleKey ) return activeStyleKey;
+
+		applyAtmosphereAndPipeline( resolved, true );
+		return activeStyleKey;
+
+	}
+
+	function setCameraLock( nextId ) {
+
+		if ( ! CAMERA_MODES.some( ( m ) => m.id === nextId ) ) return;
+		cameraLockMode = nextId;
+		pipeline.notifyCameraCut();
+
+	}
+
+	// Hide loading banner & warm up WebGPU shaders before exposing readiness hooks
+	statusEl.style.display = 'none';
+
+	const initialFrame = params.has( 'frame' )
+		? Math.max( 0, Math.min( TOTAL_FRAMES - 1, Math.floor( Number( params.get( 'frame' ) ) || 0 ) ) )
+		: 0;
+
+	renderFrameSync( initialFrame, null );
+	await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	// Expose Deterministic Offline Capture & Automation API
+	window.renderFrame = async ( frameIndex ) => {
+
+		renderFrameSync( frameIndex, null );
+		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	};
+
+	window.__rusty3js = {
+		width,
+		height,
+		fps,
+		durationInFrames: TOTAL_FRAMES,
+		canvas: renderer.domElement,
+		get pipeline() {
+
+			return pipeline;
+
+		},
+		get city() {
+
+			return city;
+
+		},
+		get style() {
+
+			return activeStyleKey;
+
+		},
+		styles: Object.keys( CITY_STYLES ),
+		switcher,
+		masterCamera,
+		cameras: {
+			skyline: camSkyline,
+			street: camStreet,
+			rooftop: camRooftop,
+			chase: camChase
+		},
+		vehicleRig,
+		sky,
+		clouds,
+		getCutCount: () => cameraCutCount,
+		getSwitchState: () => ( { ...switchState } ),
+		getVehicleState: () => ( { ...vehicleState, position: vehicleState.position.clone() } ),
+		setCityStyle: async ( nextStyle, frameIndex ) => {
+
+			const applied = setCityStyle( nextStyle );
+			const targetFrame = frameIndex !== undefined ? frameIndex : lastRenderedFrame;
+			renderFrameSync( targetFrame, null );
+			await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+			return applied;
+
+		},
+		setCameraLock,
+		renderFrameSync: ( frame ) => renderFrameSync( frame, null ),
+		capturePng: async ( frame ) => {
+
+			const rt = new THREE.RenderTarget( width, height );
+			renderFrameSync( frame, rt );
+			const px = await renderer.readRenderTargetPixelsAsync( rt, 0, 0, width, height );
+			const stride = px.length / height;
+			const c2 = Object.assign( document.createElement( 'canvas' ), { width, height } );
+			const ctx = c2.getContext( '2d' );
+			const img = ctx.createImageData( width, height );
+
+			for ( let y = 0; y < height; y ++ ) {
+
+				img.data.set( px.subarray( y * stride, y * stride + width * 4 ), y * width * 4 );
+
+			}
+
+			ctx.putImageData( img, 0, 0 );
+			rt.dispose();
+			return c2.toDataURL( 'image/png' );
+
+		}
+	};
+
+	window.RUSTY3JS_READY = true;
+
+	// Interactive Playback, Style Switcher, & Multi-Cam Controls (disabled in headless mode)
+	if ( ! hideHud ) {
+
+		let currentFrame = initialFrame;
+		let playing = true;
+
+		const btnPlay = document.getElementById( 'btnPlay' );
+
+		function setPlaying( next ) {
+
+			playing = Boolean( next );
+			btnPlay.textContent = playing ? 'Pause' : 'Play';
+
+		}
+
+		for ( let i = 0; i < STYLE_ORDER.length; i ++ ) {
+
+			const key = STYLE_ORDER[ i ];
+			const profile = STYLE_PROFILES[ key ];
+			const btn = document.createElement( 'button' );
+			btn.textContent = profile.shortLabel;
+			btn.title = `Switch city style to ${ key } (${ i + 1 })`;
+			btn.onclick = () => {
+
+				setCityStyle( key );
+				renderFrameSync( currentFrame, null );
+
+			};
+
+			styleButtonsEl.appendChild( btn );
+			styleButtonRefs.push( { key, el: btn } );
+
+		}
+
+		for ( let i = 0; i < CAMERA_MODES.length; i ++ ) {
+
+			const mode = CAMERA_MODES[ i ];
+			const btn = document.createElement( 'button' );
+			btn.textContent = mode.label;
+			btn.onclick = () => {
+
+				setCameraLock( mode.id );
+				renderFrameSync( currentFrame, null );
+
+			};
+
+			camButtonsEl.appendChild( btn );
+			camButtonRefs.push( { id: mode.id, el: btn } );
+
+		}
+
+		btnPlay.onclick = () => setPlaying( ! playing );
+
+		document.getElementById( 'btnPrev' ).onclick = () => {
+
+			setPlaying( false );
+			currentFrame = ( currentFrame - 1 + TOTAL_FRAMES ) % TOTAL_FRAMES;
+			renderFrameSync( currentFrame, null );
+
+		};
+
+		document.getElementById( 'btnNext' ).onclick = () => {
+
+			setPlaying( false );
+			currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+			renderFrameSync( currentFrame, null );
+
+		};
+
+		scrubberEl.addEventListener( 'input', () => {
+
+			setPlaying( false );
+			currentFrame = Number( scrubberEl.value ) || 0;
+			renderFrameSync( currentFrame, null );
+
+		} );
+
+		window.addEventListener( 'keydown', ( event ) => {
+
+			if ( event.code === 'Space' ) {
+
+				event.preventDefault();
+				setPlaying( ! playing );
+
+			} else if ( event.code === 'ArrowLeft' ) {
+
+				event.preventDefault();
+				setPlaying( false );
+				currentFrame = ( currentFrame - 1 + TOTAL_FRAMES ) % TOTAL_FRAMES;
+				renderFrameSync( currentFrame, null );
+
+			} else if ( event.code === 'ArrowRight' ) {
+
+				event.preventDefault();
+				setPlaying( false );
+				currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+				renderFrameSync( currentFrame, null );
+
+			} else if ( event.code === 'Digit1' ) {
+
+				setCityStyle( STYLE_ORDER[ 0 ] );
+				renderFrameSync( currentFrame, null );
+
+			} else if ( event.code === 'Digit2' ) {
+
+				setCityStyle( STYLE_ORDER[ 1 ] );
+				renderFrameSync( currentFrame, null );
+
+			} else if ( event.code === 'Digit3' ) {
+
+				setCityStyle( STYLE_ORDER[ 2 ] );
+				renderFrameSync( currentFrame, null );
+
+			} else if ( event.code === 'Digit4' ) {
+
+				setCityStyle( STYLE_ORDER[ 3 ] );
+				renderFrameSync( currentFrame, null );
+
+			} else if ( event.code === 'KeyC' ) {
+
+				event.preventDefault();
+				const curIdx = CAMERA_MODES.findIndex( ( m ) => m.id === cameraLockMode );
+				const nextMode = CAMERA_MODES[ ( curIdx + 1 ) % CAMERA_MODES.length ];
+				setCameraLock( nextMode.id );
+				renderFrameSync( currentFrame, null );
+
+			}
+
+		} );
+
+		updateHudState( initialFrame, cameraLockMode === 'auto' ? ( switchState.activeCameraId || 'skyline' ) : cameraLockMode );
+
+		let lastTick = performance.now();
+
+		function animate( now ) {
+
+			requestAnimationFrame( animate );
+
+			if ( playing && now - lastTick >= 1000 / fps ) {
+
+				lastTick = now;
+				currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+				renderFrameSync( currentFrame, null );
+
+			}
+
+		}
+
+		requestAnimationFrame( animate );
+
+	}
+
+}
+
+boot().catch( ( err ) => {
+
+	showFatalError( err );
+
+	if ( hideHud ) {
+
+		throw err;
+
+	}
+
+} );
+</script>
+</body>
+</html>

@@ -1404,3 +1404,143 @@ export declare function generateFootstepEvents(
 	cadenceHz?: number,
 	options?: FootstepEventsOptions
 ): TimedSFXEvent[];
+
+// ---------------------------------------------------------------------------
+// RenderFarmScheduler (`examples/jsm/offline/RenderFarmScheduler.js`)
+// ---------------------------------------------------------------------------
+
+export type HardwareProfileName = 'INTEL_UHD_LAPTOP' | 'DESKTOP_MID_GPU' | 'WORKSTATION_RTX';
+
+export interface HardwareProfileConfig {
+	readonly id: HardwareProfileName;
+	readonly label: string;
+	readonly base720pFps: number;
+	readonly giStudioMultiplier: number;
+	readonly mrqSampleSlopeMs: number;
+	readonly webcodecsOverheadMs: number;
+}
+
+export declare const HARDWARE_PROFILES: Readonly<Record<HardwareProfileName, HardwareProfileConfig>>;
+
+export interface FrameRangeChunk {
+	chunkIndex: number;
+	from: number;
+	to: number;
+	frameCount: number;
+	warmUpFrames: number;
+	warmUpStartFrame: number;
+}
+
+export interface SplitRangeOptions {
+	maxChunkFrames?: number;
+	workerCount?: number;
+	strategy?: 'FIXED_SIZE' | 'EVEN_WORKERS';
+	warmUpFrames?: number;
+}
+
+export interface RenderShardDescriptor {
+	shardId: string;
+	shardIndex: number;
+	shotId: string;
+	shotIndex: number;
+	workerIndex: number;
+	from: number;
+	to: number;
+	frameCount: number;
+	samplesPerFrame: number;
+	weightedSamples: number;
+	warmUpFrames: number;
+	warmUpStartFrame: number;
+}
+
+export interface ManifestShardPlan {
+	manifestName: string;
+	totalFrames: number;
+	totalWeightedSamples: number;
+	workerCount: number;
+	shardCount: number;
+	shards: RenderShardDescriptor[];
+	workerBuckets: Array<{
+		workerIndex: number;
+		shards: RenderShardDescriptor[];
+		totalFrames: number;
+		totalWeightedSamples: number;
+	}>;
+	estimatedMakespanBalance: number;
+}
+
+export interface PlanManifestShardsOptions {
+	maxChunkFrames?: number;
+	maxSamplesPerShard?: number;
+	workerCount?: number;
+	preserveShotBoundaries?: boolean;
+	warmUpFrames?: number;
+}
+
+export interface RenderBudgetEstimate {
+	hardwareProfile: HardwareProfileName;
+	resolutionScale: number;
+	estimatedMsPerFrame: number;
+	estimatedFps: number;
+	singleWorkerSeconds: number;
+	parallelWallSeconds: number;
+	estimatedVideoMB: number;
+	estimatedExrSequenceMB: number;
+	warnings: string[];
+}
+
+export interface ShardReportInput {
+	shardId: string;
+	shotId?: string;
+	from: number;
+	to: number;
+	frames?: number;
+	wallMs?: number;
+	encodedBytes?: number;
+	outputPath?: string;
+	status?: 'completed' | 'failed' | string;
+	retries?: number;
+}
+
+export interface MergedShardReport {
+	totalShards: number;
+	completedShards: number;
+	failedShards: ShardReportInput[];
+	totalFrames: number;
+	totalWallMs: number;
+	effectiveFps: number;
+	totalBytes: number;
+	totalMB: number;
+	totalRetries: number;
+	gaps: Array<{ from: number; to: number; count: number }>;
+	overlaps: Array<{ from: number; to: number; count: number }>;
+	isContiguous: boolean;
+	concatList: string[];
+	ffmpegConcatContent: string;
+}
+
+export declare function splitRangeIntoChunks(
+	startFrame: number,
+	endFrame: number,
+	options?: SplitRangeOptions
+): FrameRangeChunk[];
+
+export declare function planManifestShards(
+	manifest: ShotManifest | NormalizedShotManifest,
+	options?: PlanManifestShardsOptions
+): ManifestShardPlan;
+
+export declare function estimateRenderBudget(
+	manifestOrSpec: ShotManifest | NormalizedShotManifest | ManifestShardPlan | Record<string, unknown>,
+	options?: Record<string, unknown>
+): RenderBudgetEstimate;
+
+export declare function mergeShardReports(
+	shardResults: readonly ShardReportInput[],
+	options?: Record<string, unknown>
+): MergedShardReport;
+
+export declare function formatRenderPlanTable(
+	plan: ManifestShardPlan,
+	budget?: RenderBudgetEstimate | null
+): string;

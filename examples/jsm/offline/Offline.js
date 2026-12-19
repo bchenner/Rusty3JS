@@ -36,3 +36,12 @@ export {
 	RenderProfiler,
 	computePercentiles
 } from './RenderProfiler.js';
+
+export {
+	HARDWARE_PROFILES,
+	splitRangeIntoChunks,
+	planManifestShards,
+	estimateRenderBudget,
+	mergeShardReports,
+	formatRenderPlanTable
+} from './RenderFarmScheduler.js';
