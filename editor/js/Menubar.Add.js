@@ -8,7 +8,10 @@ import { MultiCmdsCommand } from './commands/MultiCmdsCommand.js';
 import { FontLoader } from 'three/addons/loaders/FontLoader.js';
 import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
 import { buildCityBlock, buildCorridor, buildRoom, buildStaircase } from 'three/addons/scene/ArchitecturalKit.js';
+import { CineCamera } from 'three/addons/cine/CineCamera.js';
 import { StudioLightRig } from 'three/addons/cine/StudioLightRig.js';
+import { buildStylizedCharacter } from 'three/addons/animation/StylizedCharacterBuilder.js';
+import { Cloner, StepEffector } from 'three/addons/mograph/Cloner.js';
 
 function MenubarAdd( editor ) {
 
@@ -598,12 +601,78 @@ function MenubarAdd( editor ) {
 			rig.name = 'StudioLightRig_Rembrandt';
 			return rig;
 
+		} },
+		{ separator: true },
+		{ key: 'menubar/add/studio/characterExplainerHost', build: () => {
+
+			return buildStylizedCharacter( { archetype: 'EXPLAINER_HOST', name: 'ExplainerHost' } ).root;
+
+		} },
+		{ key: 'menubar/add/studio/characterHero', build: () => {
+
+			return buildStylizedCharacter( { archetype: 'HERO_STYLIZED', name: 'HeroCharacter' } ).root;
+
+		} },
+		{ key: 'menubar/add/studio/characterChibi', build: () => {
+
+			return buildStylizedCharacter( { archetype: 'CHIBI_MASCOT', name: 'ChibiMascot' } ).root;
+
+		} },
+		{ separator: true },
+		{ key: 'menubar/add/studio/clonerRadial', build: () => {
+
+			const geometry = new THREE.BoxGeometry( 0.35, 0.9, 0.35 );
+			const material = new THREE.MeshStandardMaterial( { color: 0xffffff, roughness: 0.35, metalness: 0.2 } );
+			const cloner = new Cloner( geometry, material, {
+				mode: 'RADIAL',
+				count: 12,
+				radius: 2.5,
+				baseColor: 0x4cc9f0
+			} );
+			cloner.name = 'MoGraphCloner_Radial';
+			cloner.instancedMesh.name = 'ClonerInstances';
+			cloner.addEffector( new StepEffector( {
+				position: [ 0, 0.65, 0 ],
+				rotation: [ 0, Math.PI * 0.25, 0 ],
+				scale: [ 0.15, 0.5, 0.15 ],
+				duration: 0.6,
+				stagger: 0.09,
+				easing: 'cubicOut',
+				colorStart: 0x4cc9f0,
+				colorEnd: 0xf72585
+			} ) );
+			cloner.evaluate( 1.0 );
+			cloner.instancedMesh.computeBoundingBox();
+			cloner.instancedMesh.computeBoundingSphere();
+			return cloner;
+
+		} },
+		{ key: 'menubar/add/studio/cineCamera35mm', build: () => {
+
+			const camera = new CineCamera( {
+				focalLength: 35,
+				sensorPreset: 'FULL_FRAME',
+				fStop: 2.8
+			} );
+			camera.name = 'CineCamera_35mm';
+			camera.position.set( 0, 1.6, 5 );
+			camera.lookAt( 0, 1.2, 0 );
+			return camera;
+
 		} }
 	];
 
 	for ( let i = 0; i < studioItems.length; i ++ ) {
 
 		const item = studioItems[ i ];
+
+		if ( item.separator === true ) {
+
+			studioSubmenu.add( new UIHorizontalRule() );
+			continue;
+
+		}
+
 		option = new UIRow();
 		option.setClass( 'option' );
 		option.setTextContent( strings.getKey( item.key ) );

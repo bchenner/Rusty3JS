@@ -187,6 +187,14 @@ function SidebarProjectRenderer( editor ) {
 
 	signals.rendererUpdated.add( function () {
 
+		if ( currentRenderer !== null ) {
+
+			toneMappingSelect.setValue( currentRenderer.toneMapping );
+			toneMappingExposure.setValue( currentRenderer.toneMappingExposure );
+			toneMappingExposure.setDisplay( currentRenderer.toneMapping === 0 ? 'none' : '' );
+
+		}
+
 		config.setKey(
 			'project/renderer/type', rendererTypeSelect.getValue(),
 			'project/renderer/antialias', antialiasBoolean.getValue(),

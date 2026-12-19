@@ -141,6 +141,14 @@ function Editor() {
 	this.viewportFrameGuide = this.config.getKey( 'viewport/frameGuide' ) || 'off';
 	this.viewportColor = new THREE.Color();
 
+	this.renderer = null;
+
+	this.signals.rendererCreated.add( ( renderer ) => {
+
+		this.renderer = renderer;
+
+	} );
+
 	this.addCamera( this.camera );
 
 }

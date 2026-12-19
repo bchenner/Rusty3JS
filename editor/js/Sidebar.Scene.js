@@ -276,6 +276,7 @@ function SidebarScene( editor ) {
 	const environmentType = new UISelect().setOptions( {
 
 		'Default': 'Default',
+		'StudioHDRI': 'Studio HDRI',
 		'Equirectangular': 'Equirect',
 		'None': 'None'
 

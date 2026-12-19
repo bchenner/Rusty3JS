@@ -33,3 +33,16 @@ export {
 	Storyboarder,
 	formatTimecode
 } from './Storyboarder.js';
+export {
+	FILM_LUT_PRESETS,
+	parseCubeLUT,
+	serializeCubeLUT,
+	createLUTTexture3D,
+	createFilmLUT,
+	sampleLUT3D
+} from './CubeLUTLoader.js';
+export {
+	CAMERA_SHAKE_PRESETS,
+	CameraShakeController,
+	evaluateShakeOffset
+} from './CameraShakePresets.js';

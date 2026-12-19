@@ -45,3 +45,25 @@ export {
 	prepareAssetForStudio,
 	formatInspectReport
 } from './AssetInspector.js';
+
+export {
+	TERRAIN_PRESETS,
+	buildTerrain,
+	sampleTerrainHeight,
+	sampleTerrainNormal
+} from './TerrainGenerator.js';
+
+export {
+	PROP_CATALOG,
+	StudioPropKit,
+	buildDesk,
+	buildChair,
+	buildBookshelf,
+	buildLamp,
+	buildMonitor,
+	buildStylizedTree,
+	buildStreetLamp,
+	buildStylizedCar,
+	buildCrate,
+	buildPlantPot
+} from './StudioPropKit.js';

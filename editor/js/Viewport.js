@@ -21,6 +21,7 @@ import { MultiCmdsCommand } from './commands/MultiCmdsCommand.js';
 
 import { ColorEnvironment } from 'three/addons/environments/ColorEnvironment.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { STUDIO_HDRI_PRESETS, StudioHDRIEnvironment } from 'three/addons/environments/StudioHDRIEnvironment.js';
 import { ViewportPathtracer } from './Viewport.Pathtracer.js';
 
 function Viewport( editor ) {
@@ -41,6 +42,7 @@ function Viewport( editor ) {
 	let renderer = null;
 	let pmremGenerator = null;
 	let pathtracer = null;
+	let studioHDRIRenderTarget = null;
 
 	let camera = editor.camera;
 	const scene = editor.scene;
@@ -353,6 +355,13 @@ function Viewport( editor ) {
 
 			renderer.setAnimationLoop( null );
 
+			if ( studioHDRIRenderTarget !== null ) {
+
+				studioHDRIRenderTarget.dispose();
+				studioHDRIRenderTarget = null;
+
+			}
+
 			try {
 
 				pmremGenerator.dispose();
@@ -625,6 +634,13 @@ function Viewport( editor ) {
 
 		scene.environment = null;
 
+		if ( studioHDRIRenderTarget !== null ) {
+
+			studioHDRIRenderTarget.dispose();
+			studioHDRIRenderTarget = null;
+
+		}
+
 		useBackgroundAsEnvironment = false;
 
 		switch ( environmentType ) {
@@ -635,6 +651,28 @@ function Viewport( editor ) {
 
 					scene.environment = environmentEquirectangularTexture;
 					scene.environment.mapping = THREE.EquirectangularReflectionMapping;
+
+				}
+
+				break;
+
+			case 'StudioHDRI':
+
+				if ( pmremGenerator !== null ) {
+
+					const presetName = typeof environmentEquirectangularTexture === 'string' && STUDIO_HDRI_PRESETS[ environmentEquirectangularTexture ]
+						? environmentEquirectangularTexture
+						: ( scene.userData && typeof scene.userData.studioHDRIPreset === 'string' && STUDIO_HDRI_PRESETS[ scene.userData.studioHDRIPreset ]
+							? scene.userData.studioHDRIPreset
+							: 'SOFTBOX_GALLERY' );
+
+					scene.userData.studioHDRIPreset = presetName;
+
+					const envScene = new StudioHDRIEnvironment( presetName );
+					studioHDRIRenderTarget = pmremGenerator.fromScene( envScene, 0.04 );
+					envScene.dispose();
+
+					scene.environment = studioHDRIRenderTarget.texture;
 
 				}
 

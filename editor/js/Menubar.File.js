@@ -1,8 +1,11 @@
 import { UIPanel, UIRow, UIHorizontalRule } from './libs/ui.js';
-import { FileLoader, PropertyBinding } from 'three';
+import { FileLoader, PropertyBinding, Vector2, Vector3 } from 'three';
 
 import { fromGreyboxJSON, toGreyboxJSON } from 'three/addons/scene/GreyboxSetAdapter.js';
 import { SceneLayer } from 'three/addons/scene/SceneLayer.js';
+import { LOOK_PRESETS } from 'three/addons/cine/LookPresets.js';
+import { SENSOR_PRESETS } from 'three/addons/cine/CineCamera.js';
+import { Storyboarder } from 'three/addons/cine/Storyboarder.js';
 
 import { AddObjectCommand } from './commands/AddObjectCommand.js';
 
@@ -666,7 +669,247 @@ function MenubarFile( editor ) {
 	} );
 	options.add( option );
 
+	// Export Storyboard (.html)
+
+	option = new UIRow();
+	option.setClass( 'option' );
+	option.setTextContent( strings.getKey( 'menubar/file/exportStoryboard' ) );
+	option.onClick( function () {
+
+		const guide = editor.config.getKey( 'viewport/frameGuide' ) || '16:9';
+		const { width, height } = getFrameGuideDimensions( guide );
+		const filmName = sanitizeFilename( editor.scene.name || 'rusty3js_film', 'rusty3js_film' );
+		const sceneTitle = editor.scene.name && editor.scene.name !== 'Scene' ? editor.scene.name : filmName;
+
+		const sceneCameras = [];
+
+		editor.scene.traverse( function ( object ) {
+
+			if ( object.isPerspectiveCamera || object.isCineCamera ) {
+
+				sceneCameras.push( object );
+
+			}
+
+		} );
+
+		const fallbackCamera = editor.viewportCamera && editor.viewportCamera.isPerspectiveCamera
+			? editor.viewportCamera
+			: editor.camera;
+		const shotCameras = sceneCameras.length > 0 ? sceneCameras : [ fallbackCamera ];
+		const activeShotIndex = Math.max( 0, shotCameras.indexOf( editor.viewportCamera ) );
+
+		const sceneLook = editor.scene.userData && typeof editor.scene.userData.lookPreset === 'string' && LOOK_PRESETS[ editor.scene.userData.lookPreset ]
+			? editor.scene.userData.lookPreset
+			: 'PIXAR_WARM';
+
+		const usedShotIds = new Set();
+		const shots = [];
+		const worldPos = new Vector3();
+
+		for ( let i = 0; i < shotCameras.length; i ++ ) {
+
+			const cam = shotCameras[ i ];
+			const defaultId = `shot_${ String( i + 1 ).padStart( 2, '0' ) }`;
+			const baseId = ( cam === editor.camera || ! cam.name || cam.name === 'Camera' )
+				? defaultId
+				: sanitizeFilename( cam.name, defaultId );
+
+			let shotId = baseId;
+			let suffix = 2;
+
+			while ( usedShotIds.has( shotId ) ) {
+
+				shotId = `${ baseId }_${ suffix ++ }`;
+
+			}
+
+			usedShotIds.add( shotId );
+
+			cam.updateMatrixWorld( true );
+			cam.getWorldPosition( worldPos );
+			const pos = [
+				Number( worldPos.x.toFixed( 3 ) ),
+				Number( worldPos.y.toFixed( 3 ) ),
+				Number( worldPos.z.toFixed( 3 ) )
+			];
+
+			const focalLength = cam.isCineCamera && typeof cam.focalLength === 'number' && cam.focalLength > 0
+				? Math.round( cam.focalLength )
+				: ( cam.isPerspectiveCamera && typeof cam.getFocalLength === 'function'
+					? Math.max( 1, Math.round( cam.getFocalLength() ) )
+					: 35 );
+			const fStop = cam.isCineCamera && typeof cam.fStop === 'number' && cam.fStop > 0
+				? cam.fStop
+				: 2.8;
+			const sensorPreset = cam.isCineCamera && typeof cam.sensorPreset === 'string' && SENSOR_PRESETS[ cam.sensorPreset ]
+				? cam.sensorPreset
+				: 'FULL_FRAME';
+			const focusDistance = cam.isCineCamera && typeof cam.focusDistance === 'number' && cam.focusDistance > 0
+				? Number( cam.focusDistance.toFixed( 2 ) )
+				: Math.max( 0.5, Number( worldPos.length().toFixed( 2 ) ) );
+
+			shots.push( {
+				id: shotId,
+				durationFrames: 90,
+				look: sceneLook,
+				notes: cam.name ? `Camera: ${ cam.name } (${ focalLength }mm, f/${ fStop })` : `Viewport Camera (${ focalLength }mm)`,
+				camera: {
+					preset: sensorPreset,
+					focalLength,
+					fStop,
+					focusDistance,
+					rail: {
+						points: [ pos, [ Number( ( pos[ 0 ] + 0.5 ).toFixed( 3 ) ), pos[ 1 ], pos[ 2 ] ]]
+					}
+				}
+			} );
+
+		}
+
+		const manifest = {
+			name: filmName,
+			width,
+			height,
+			fps: 30,
+			renderer: 'webgpu',
+			quality: {
+				temporalSamples: 2,
+				spatialSamples: 4,
+				shutterAngle: 180,
+				bitrate: 25000000
+			},
+			shots
+		};
+
+		const storyboarder = new Storyboarder( manifest, {
+			title: `${ sceneTitle } — Production Storyboard`,
+			project: filmName,
+			director: 'Rusty3JS Set Editor',
+			framesPerShot: 3,
+			columns: 3
+		} );
+
+		const attachedFrames = {};
+		const renderer = editor.renderer;
+
+		if ( renderer && renderer.domElement && renderer.isWebGLRenderer ) {
+
+			const size = new Vector2();
+			renderer.getSize( size );
+			const viewportAspect = size.x > 0 && size.y > 0 ? size.x / size.y : width / height;
+
+			for ( let i = 0; i < shotCameras.length; i ++ ) {
+
+				const dataUrl = captureCameraDataURL( renderer, editor.scene, shotCameras[ i ], size, viewportAspect );
+
+				if ( dataUrl !== null ) {
+
+					attachedFrames[ `${ i }:0` ] = dataUrl;
+
+				}
+
+			}
+
+			editor.signals.cameraChanged.dispatch( editor.viewportCamera );
+
+		}
+
+		if ( ! attachedFrames[ `${ activeShotIndex }:0` ] ) {
+
+			const canvas = ( renderer && renderer.domElement ) || document.querySelector( '#viewport canvas' );
+
+			if ( canvas && typeof canvas.toDataURL === 'function' ) {
+
+				try {
+
+					const dataUrl = canvas.toDataURL( 'image/png' );
+
+					if ( typeof dataUrl === 'string' && dataUrl.startsWith( 'data:image/' ) ) {
+
+						attachedFrames[ `${ activeShotIndex }:0` ] = dataUrl;
+
+					}
+
+				} catch ( e ) {
+
+					console.warn( 'Storyboarder viewport capture failed:', e );
+
+				}
+
+			}
+
+		}
+
+		storyboarder.attachFrames( attachedFrames );
+
+		const html = storyboarder.generateHTML();
+		editor.utils.save( new Blob( [ html ], { type: 'text/html;charset=utf-8' } ), `${ filmName }_storyboard.html` );
+
+	} );
+	options.add( option );
+
 	//
+
+	function getFrameGuideDimensions( guide ) {
+
+		if ( guide === '9:16' ) return { width: 1080, height: 1920 };
+		if ( guide === '2.39:1' ) return { width: 1920, height: 804 };
+		if ( guide === '4:5' ) return { width: 1080, height: 1350 };
+		if ( guide === '1:1' ) return { width: 1080, height: 1080 };
+
+		return { width: 1920, height: 1080 };
+
+	}
+
+	function captureCameraDataURL( renderer, scene, cam, size, viewportAspect ) {
+
+		try {
+
+			const prevAspect = cam.aspect;
+
+			if ( cam.isPerspectiveCamera && viewportAspect > 0 ) {
+
+				cam.aspect = viewportAspect;
+				cam.updateProjectionMatrix();
+
+			}
+
+			cam.updateMatrixWorld( true );
+
+			if ( size.x > 0 && size.y > 0 ) {
+
+				renderer.setViewport( 0, 0, size.x, size.y );
+				renderer.setScissorTest( false );
+
+			}
+
+			renderer.render( scene, cam );
+
+			const dataUrl = renderer.domElement.toDataURL( 'image/png' );
+
+			if ( cam.isPerspectiveCamera && prevAspect !== undefined ) {
+
+				cam.aspect = prevAspect;
+				cam.updateProjectionMatrix();
+
+			}
+
+			if ( typeof dataUrl === 'string' && dataUrl.startsWith( 'data:image/' ) ) {
+
+				return dataUrl;
+
+			}
+
+		} catch ( e ) {
+
+			console.warn( 'Storyboarder camera capture failed:', e );
+
+		}
+
+		return null;
+
+	}
 
 	function sanitizeFilename( name, fallback ) {
 

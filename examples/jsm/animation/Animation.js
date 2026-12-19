@@ -31,3 +31,8 @@ export {
 	retargetClip,
 	createHumanoidBoneMasks
 } from './RigRetargeter.js';
+export {
+	FACIAL_EMOTIONS,
+	ARKIT_BLENDSHAPES,
+	FacialRig
+} from './FacialRig.js';

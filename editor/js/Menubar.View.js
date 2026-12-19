@@ -1,4 +1,9 @@
+import * as THREE from 'three';
+
 import { UIHorizontalRule, UIPanel, UIRow } from './libs/ui.js';
+
+import { LOOK_PRESETS, applyLookPreset } from 'three/addons/cine/LookPresets.js';
+import { STUDIO_HDRI_PRESETS } from 'three/addons/environments/StudioHDRIEnvironment.js';
 
 function MenubarView( editor ) {
 
@@ -127,6 +132,242 @@ function MenubarView( editor ) {
 	} ).toggleClass( 'toggle-on', showSafeGuides );
 
 	options.add( option );
+
+	// Rusty3JS Look Presets & Studio HDRI
+
+	options.add( new UIHorizontalRule() );
+
+	function findStudioLightRig( scene ) {
+
+		let found = null;
+
+		scene.traverse( function ( object ) {
+
+			if ( found === null && object.isStudioLightRig === true ) {
+
+				found = object;
+
+			}
+
+		} );
+
+		return found;
+
+	}
+
+	function applyEditorLookPreset( presetName, hdriPreset ) {
+
+		if ( ! LOOK_PRESETS[ presetName ] ) return;
+
+		const scene = editor.scene;
+		const lightRig = findStudioLightRig( scene );
+		const preset = applyLookPreset( presetName, {
+			renderer: editor.renderer,
+			scene,
+			lightRig
+		} );
+
+		scene.userData.lookPreset = presetName;
+
+		if ( lightRig !== null ) {
+
+			lightRig.traverse( function ( child ) {
+
+				const helper = editor.helpers[ child.id ];
+				if ( helper !== undefined && typeof helper.update === 'function' ) helper.update();
+
+			} );
+
+		}
+
+		if ( STUDIO_HDRI_PRESETS[ hdriPreset ] ) {
+
+			signals.sceneEnvironmentChanged.dispatch( 'StudioHDRI', hdriPreset );
+
+		}
+
+		if ( preset.scene ) {
+
+			if ( preset.scene.background !== undefined ) {
+
+				signals.sceneBackgroundChanged.dispatch( 'Color', preset.scene.background );
+
+			}
+
+			if ( preset.scene.fogColor !== undefined && preset.scene.fogDensity !== undefined ) {
+
+				signals.sceneFogChanged.dispatch( 'FogExp2', preset.scene.fogColor, 0.1, 50, preset.scene.fogDensity );
+
+			}
+
+		}
+
+		if ( editor.renderer !== null ) {
+
+			signals.rendererUpdated.dispatch();
+
+		} else if ( preset.renderer ) {
+
+			editor.config.setKey(
+				'project/renderer/toneMapping', preset.renderer.toneMapping,
+				'project/renderer/toneMappingExposure', preset.renderer.toneMappingExposure
+			);
+
+		}
+
+		signals.sceneGraphChanged.dispatch();
+
+	}
+
+	function resetEditorLook() {
+
+		const scene = editor.scene;
+		delete scene.userData.lookPreset;
+		delete scene.userData.studioHDRIPreset;
+		scene.environmentIntensity = 1;
+
+		if ( editor.renderer !== null ) {
+
+			editor.renderer.toneMapping = THREE.NeutralToneMapping;
+			editor.renderer.toneMappingExposure = 1;
+			signals.rendererUpdated.dispatch();
+
+		} else {
+
+			editor.config.setKey(
+				'project/renderer/toneMapping', THREE.NeutralToneMapping,
+				'project/renderer/toneMappingExposure', 1
+			);
+
+		}
+
+		signals.sceneBackgroundChanged.dispatch( 'Default' );
+		signals.sceneEnvironmentChanged.dispatch( 'Default' );
+		signals.sceneFogChanged.dispatch( 'None' );
+		signals.sceneGraphChanged.dispatch();
+
+	}
+
+	// Look Preset Submenu
+
+	const lookPresetSubmenuTitle = new UIRow().setTextContent( strings.getKey( 'menubar/view/lookPreset' ) ).addClass( 'option' ).addClass( 'submenu-title' );
+	lookPresetSubmenuTitle.onMouseOver( function () {
+
+		const { top, right } = lookPresetSubmenuTitle.dom.getBoundingClientRect();
+		const { paddingTop } = getComputedStyle( this.dom );
+
+		lookPresetSubmenu.setLeft( right + 'px' );
+		lookPresetSubmenu.setTop( top - parseFloat( paddingTop ) + 'px' );
+		lookPresetSubmenu.setStyle( 'max-height', [ `calc( 100vh - ${top}px )` ] );
+		lookPresetSubmenu.setDisplay( 'block' );
+
+	} );
+	lookPresetSubmenuTitle.onMouseOut( function () {
+
+		lookPresetSubmenu.setDisplay( 'none' );
+
+	} );
+	options.add( lookPresetSubmenuTitle );
+
+	const lookPresetSubmenu = new UIPanel().setPosition( 'fixed' ).addClass( 'options' ).setDisplay( 'none' );
+	lookPresetSubmenuTitle.add( lookPresetSubmenu );
+
+	const lookPresetItems = [
+		{ key: 'menubar/view/lookPreset/pixarWarm', preset: 'PIXAR_WARM', hdri: 'WARM_STUDIO' },
+		{ key: 'menubar/view/lookPreset/bladeRunnerNoir', preset: 'BLADE_RUNNER_NOIR', hdri: 'NIGHT_NEON' },
+		{ key: 'menubar/view/lookPreset/spiderverseComic', preset: 'SPIDERVERSE_COMIC', hdri: 'NIGHT_NEON' },
+		{ key: 'menubar/view/lookPreset/animeGoldenHour', preset: 'ANIME_GOLDEN_HOUR', hdri: 'GOLDEN_HOUR' },
+		{ key: 'menubar/view/lookPreset/studioProduct', preset: 'STUDIO_PRODUCT', hdri: 'COOL_PRODUCT' },
+		{ key: 'menubar/view/lookPreset/horrorDesat', preset: 'HORROR_DESAT', hdri: 'OVERCAST_DAY' }
+	];
+
+	for ( let i = 0; i < lookPresetItems.length; i ++ ) {
+
+		const item = lookPresetItems[ i ];
+		option = new UIRow();
+		option.setClass( 'option' );
+		option.setTextContent( strings.getKey( item.key ) );
+		option.onClick( function () {
+
+			applyEditorLookPreset( item.preset, item.hdri );
+
+		} );
+		lookPresetSubmenu.add( option );
+
+	}
+
+	lookPresetSubmenu.add( new UIHorizontalRule() );
+
+	option = new UIRow();
+	option.setClass( 'option' );
+	option.setTextContent( strings.getKey( 'menubar/view/lookPreset/reset' ) );
+	option.onClick( resetEditorLook );
+	lookPresetSubmenu.add( option );
+
+	// Studio HDRI Submenu
+
+	const studioHdriSubmenuTitle = new UIRow().setTextContent( strings.getKey( 'menubar/view/studioHdri' ) ).addClass( 'option' ).addClass( 'submenu-title' );
+	studioHdriSubmenuTitle.onMouseOver( function () {
+
+		const { top, right } = studioHdriSubmenuTitle.dom.getBoundingClientRect();
+		const { paddingTop } = getComputedStyle( this.dom );
+
+		studioHdriSubmenu.setLeft( right + 'px' );
+		studioHdriSubmenu.setTop( top - parseFloat( paddingTop ) + 'px' );
+		studioHdriSubmenu.setStyle( 'max-height', [ `calc( 100vh - ${top}px )` ] );
+		studioHdriSubmenu.setDisplay( 'block' );
+
+	} );
+	studioHdriSubmenuTitle.onMouseOut( function () {
+
+		studioHdriSubmenu.setDisplay( 'none' );
+
+	} );
+	options.add( studioHdriSubmenuTitle );
+
+	const studioHdriSubmenu = new UIPanel().setPosition( 'fixed' ).addClass( 'options' ).setDisplay( 'none' );
+	studioHdriSubmenuTitle.add( studioHdriSubmenu );
+
+	const studioHdriItems = [
+		{ key: 'menubar/view/studioHdri/softboxGallery', preset: 'SOFTBOX_GALLERY' },
+		{ key: 'menubar/view/studioHdri/warmStudio', preset: 'WARM_STUDIO' },
+		{ key: 'menubar/view/studioHdri/coolProduct', preset: 'COOL_PRODUCT' },
+		{ key: 'menubar/view/studioHdri/goldenHour', preset: 'GOLDEN_HOUR' },
+		{ key: 'menubar/view/studioHdri/nightNeon', preset: 'NIGHT_NEON' },
+		{ key: 'menubar/view/studioHdri/overcastDay', preset: 'OVERCAST_DAY' }
+	];
+
+	for ( let i = 0; i < studioHdriItems.length; i ++ ) {
+
+		const item = studioHdriItems[ i ];
+		option = new UIRow();
+		option.setClass( 'option' );
+		option.setTextContent( strings.getKey( item.key ) );
+		option.onClick( function () {
+
+			if ( ! STUDIO_HDRI_PRESETS[ item.preset ] ) return;
+
+			signals.sceneEnvironmentChanged.dispatch( 'StudioHDRI', item.preset );
+			signals.sceneGraphChanged.dispatch();
+
+		} );
+		studioHdriSubmenu.add( option );
+
+	}
+
+	studioHdriSubmenu.add( new UIHorizontalRule() );
+
+	option = new UIRow();
+	option.setClass( 'option' );
+	option.setTextContent( strings.getKey( 'menubar/view/studioHdri/default' ) );
+	option.onClick( function () {
+
+		delete editor.scene.userData.studioHDRIPreset;
+		signals.sceneEnvironmentChanged.dispatch( 'Default' );
+		signals.sceneGraphChanged.dispatch();
+
+	} );
+	studioHdriSubmenu.add( option );
 
 	//
 

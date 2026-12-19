@@ -57,6 +57,7 @@ function Strings( config ) {
 			'menubar/file/exportGreyboxSet': 'Export Greybox Set (.json)',
 			'menubar/file/exportSceneLayer': 'Export SceneLayer (.json)',
 			'menubar/file/exportShotManifest': 'Export ShotManifest (.json)',
+			'menubar/file/exportStoryboard': 'Export Storyboard (.html)',
 
 			'menubar/edit': 'تغییر',
 			'menubar/edit/undo': 'بازگشت',
@@ -518,6 +519,7 @@ function Strings( config ) {
 			'menubar/file/exportGreyboxSet': 'Export Greybox Set (.json)',
 			'menubar/file/exportSceneLayer': 'Export SceneLayer (.json)',
 			'menubar/file/exportShotManifest': 'Export ShotManifest (.json)',
+			'menubar/file/exportStoryboard': 'Export Storyboard (.html)',
 
 			'menubar/edit': 'Edit',
 			'menubar/edit/undo': 'Undo',
@@ -565,6 +567,11 @@ function Strings( config ) {
 			'menubar/add/studio/cityBlock': 'City Block',
 			'menubar/add/studio/lightRigThreePoint': 'Light Rig (Three-Point)',
 			'menubar/add/studio/lightRigRembrandt': 'Light Rig (Rembrandt)',
+			'menubar/add/studio/characterExplainerHost': 'Stylized Character (Explainer Host)',
+			'menubar/add/studio/characterHero': 'Stylized Character (Hero)',
+			'menubar/add/studio/characterChibi': 'Stylized Character (Chibi Mascot)',
+			'menubar/add/studio/clonerRadial': 'MoGraph Cloner (Radial)',
+			'menubar/add/studio/cineCamera35mm': 'Cinema Camera (CineCamera 35mm)',
 
 			'menubar/status/autosave': 'autosave',
 
@@ -576,6 +583,22 @@ function Strings( config ) {
 			'menubar/view/skeletonHelpers': 'Skeleton Helpers',
 			'menubar/view/frameGuideThirds': 'Rule of Thirds',
 			'menubar/view/frameGuideSafeGuides': 'Safe Guides',
+			'menubar/view/lookPreset': 'Look Preset',
+			'menubar/view/lookPreset/pixarWarm': 'Pixar Warm Feature',
+			'menubar/view/lookPreset/bladeRunnerNoir': 'Blade Runner Noir',
+			'menubar/view/lookPreset/spiderverseComic': 'Spider-Verse Comic',
+			'menubar/view/lookPreset/animeGoldenHour': 'Anime Golden Hour',
+			'menubar/view/lookPreset/studioProduct': 'Studio Product Commercial',
+			'menubar/view/lookPreset/horrorDesat': 'Horror Bleach Bypass',
+			'menubar/view/lookPreset/reset': 'Reset Look',
+			'menubar/view/studioHdri': 'Studio HDRI',
+			'menubar/view/studioHdri/softboxGallery': 'Softbox Gallery',
+			'menubar/view/studioHdri/warmStudio': 'Warm Studio',
+			'menubar/view/studioHdri/coolProduct': 'Cool Product',
+			'menubar/view/studioHdri/goldenHour': 'Golden Hour',
+			'menubar/view/studioHdri/nightNeon': 'Night Neon',
+			'menubar/view/studioHdri/overcastDay': 'Overcast Day',
+			'menubar/view/studioHdri/default': 'Default Environment',
 
 			'menubar/render': 'Render',
 			'menubar/render/image': 'Image',
@@ -987,6 +1010,7 @@ function Strings( config ) {
 			'menubar/file/exportGreyboxSet': 'Export Greybox Set (.json)',
 			'menubar/file/exportSceneLayer': 'Export SceneLayer (.json)',
 			'menubar/file/exportShotManifest': 'Export ShotManifest (.json)',
+			'menubar/file/exportStoryboard': 'Export Storyboard (.html)',
 
 			'menubar/edit': 'Edition',
 			'menubar/edit/undo': 'Annuler',
@@ -1449,6 +1473,7 @@ function Strings( config ) {
 			'menubar/file/exportGreyboxSet': 'Export Greybox Set (.json)',
 			'menubar/file/exportSceneLayer': 'Export SceneLayer (.json)',
 			'menubar/file/exportShotManifest': 'Export ShotManifest (.json)',
+			'menubar/file/exportStoryboard': 'Export Storyboard (.html)',
 
 			'menubar/edit': '编辑',
 			'menubar/edit/undo': '撤销',
@@ -1911,6 +1936,7 @@ function Strings( config ) {
 			'menubar/file/exportGreyboxSet': 'Export Greybox Set (.json)',
 			'menubar/file/exportSceneLayer': 'Export SceneLayer (.json)',
 			'menubar/file/exportShotManifest': 'Export ShotManifest (.json)',
+			'menubar/file/exportStoryboard': 'Export Storyboard (.html)',
 
 			'menubar/edit': '編集',
 			'menubar/edit/undo': '元に戻す',
@@ -2372,6 +2398,7 @@ function Strings( config ) {
 			'menubar/file/exportGreyboxSet': 'Export Greybox Set (.json)',
 			'menubar/file/exportSceneLayer': 'Export SceneLayer (.json)',
 			'menubar/file/exportShotManifest': 'Export ShotManifest (.json)',
+			'menubar/file/exportStoryboard': 'Export Storyboard (.html)',
 
 			'menubar/edit': '편집',
 			'menubar/edit/undo': '되돌리기',
