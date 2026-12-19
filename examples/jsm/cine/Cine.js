@@ -1,6 +1,17 @@
 export { CineCamera, SENSOR_PRESETS } from './CineCamera.js';
 export { CameraRig } from './CameraRig.js';
+export {
+	SHOT_SIZES,
+	CAMERA_MOVE_TYPES,
+	frameSubject,
+	createCameraMove
+} from './DirectorPresets.js';
 export { StudioLightRig, STUDIO_LIGHT_PRESETS } from './StudioLightRig.js';
+export {
+	StudioHDRIEnvironment,
+	STUDIO_HDRI_PRESETS,
+	createStudioEnvironmentTexture
+} from '../environments/StudioHDRIEnvironment.js';
 export { LOOK_PRESETS, getLookPreset, applyLookPreset } from './LookPresets.js';
 export { AreaLightShadowRig } from '../lights/AreaLightShadowRig.js';
 export { LightBlocker } from '../lights/LightBlocker.js';

@@ -12,3 +12,15 @@ export {
 } from './LipSync.js';
 export { SquashStretchModifier } from './SquashStretch.js';
 export { CrowdInstancer } from './CrowdInstancer.js';
+export {
+	CHARACTER_ARCHETYPES,
+	buildStylizedCharacter
+} from './StylizedCharacterBuilder.js';
+export {
+	GAIT_PRESETS,
+	WalkCycleGenerator
+} from './WalkCycleGenerator.js';
+export {
+	STANDARD_POSES,
+	PoseLibrary
+} from './PoseLibrary.js';

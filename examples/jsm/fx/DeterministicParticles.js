@@ -15,17 +15,72 @@ import {
 	AdditiveBlending,
 	Box3,
 	Color,
+	DataTexture,
 	DoubleSide,
 	Euler,
 	InstancedMesh,
+	LinearFilter,
 	Matrix4,
 	MeshBasicMaterial,
 	NormalBlending,
 	PlaneGeometry,
 	Quaternion,
+	RGBAFormat,
 	Sphere,
+	UnsignedByteType,
 	Vector3
 } from 'three';
+
+let _softParticleMap = null;
+
+/**
+ * Lazily constructs a shared 32x32 procedural radial Gaussian soft-glow sprite texture
+ * (100% DOM-free, identical on Node, WebGL, and WebGPU) so particles render as optical
+ * bokeh discs and tapered streaks rather than hard squares.
+ *
+ * @private
+ * @return {DataTexture} Cached RGBA soft-glow sprite texture.
+ */
+function _getSoftParticleMap() {
+
+	if ( _softParticleMap !== null ) return _softParticleMap;
+
+	const size = 32;
+	const data = new Uint8Array( size * size * 4 );
+
+	for ( let y = 0; y < size; y ++ ) {
+
+		const dy = ( ( y + 0.5 ) / size ) * 2 - 1;
+
+		for ( let x = 0; x < size; x ++ ) {
+
+			const dx = ( ( x + 0.5 ) / size ) * 2 - 1;
+			const r = Math.hypot( dx, dy );
+			const edge = r >= 1 ? 0 : ( r <= 0.45 ? 1 : 1 - ( r - 0.45 ) / 0.55 );
+			const smooth = edge * edge * ( 3 - 2 * edge );
+			const core = Math.exp( - 3.6 * r * r );
+			const alpha = Math.max( 0, Math.min( 255, Math.round( core * smooth * 255 ) ) );
+
+			const idx = ( y * size + x ) * 4;
+			data[ idx ] = 255;
+			data[ idx + 1 ] = 255;
+			data[ idx + 2 ] = 255;
+			data[ idx + 3 ] = alpha;
+
+		}
+
+	}
+
+	const tex = new DataTexture( data, size, size, RGBAFormat, UnsignedByteType );
+	tex.minFilter = LinearFilter;
+	tex.magFilter = LinearFilter;
+	tex.generateMipmaps = false;
+	tex.needsUpdate = true;
+	_softParticleMap = tex;
+
+	return tex;
+
+}
 
 const TWO_PI = Math.PI * 2;
 
@@ -656,6 +711,7 @@ class DeterministicParticles {
 		const geometry = options.geometry || new PlaneGeometry( 1, 1 );
 		const material = options.material || new MeshBasicMaterial( {
 			color: 0xffffff,
+			map: _getSoftParticleMap(),
 			transparent: true,
 			opacity: this.opacity,
 			blending: this.blending,
