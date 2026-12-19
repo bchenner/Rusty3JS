@@ -1,12 +1,13 @@
 {
   "name": "rusty3js",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Offline cinematic 3D animation and video rendering engine built on Three.js (WebGPU / WebGL)",
   "type": "module",
   "main": "./build/three.cjs",
   "module": "./build/three.module.js",
   "bin": {
-    "rusty3js-render": "./bin/rusty3js-render.mjs"
+    "rusty3js-render": "./bin/rusty3js-render.mjs",
+    "rusty3js-init": "./bin/rusty3js-init.mjs"
   },
   "exports": {
     ".": {

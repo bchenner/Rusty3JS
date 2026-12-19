@@ -46,3 +46,16 @@ export {
 	CameraShakeController,
 	evaluateShakeOffset
 } from './CameraShakePresets.js';
+export {
+	BLOCKING_SHOT_TYPES,
+	CameraBlockingRig,
+	compileDialogueManifest
+} from './CameraBlocking.js';
+export {
+	computeHistogram,
+	computeWaveform,
+	computeRGBParade,
+	computeVectorscope,
+	analyzeColorScopes,
+	generateScopesSVG
+} from './ColorGradingScopes.js';

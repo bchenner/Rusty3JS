@@ -8,3 +8,5 @@ export {
 	parseWavBuffer,
 	analyzePCMToEnvelope
 } from './AudioReactiveDriver.js';
+
+export { MotionRibbon } from './MotionRibbon.js';

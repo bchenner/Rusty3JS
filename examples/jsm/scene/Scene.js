@@ -67,3 +67,8 @@ export {
 	buildCrate,
 	buildPlantPot
 } from './StudioPropKit.js';
+
+export {
+	STUDIO_SET_PRESETS,
+	buildFurnishedStudio
+} from './InteriorDecorator.js';

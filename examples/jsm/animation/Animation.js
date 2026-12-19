@@ -37,3 +37,4 @@ export {
 	FacialRig
 } from './FacialRig.js';
 export { TimeRemapper } from './TimeRemapper.js';
+export { DialogueChoreographer } from './DialogueChoreographer.js';

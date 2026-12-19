@@ -36,6 +36,8 @@ export {
 export { cinePost, CinePostNode } from '../tsl/display/CinePostNode.js';
 export { anamorphicFlare, AnamorphicFlareNode } from '../tsl/display/AnamorphicFlareNode.js';
 export { lensEffects, LensEffectsNode } from '../tsl/display/LensEffectsNode.js';
+export { lutGrade, LUTPostNode } from '../tsl/display/LUTPostNode.js';
+export { bokehDoF, BokehDoFNode } from '../tsl/display/BokehDoFNode.js';
 export { shotTransition, TransitionNode, TRANSITION_TYPES } from '../tsl/display/TransitionNode.js';
 export { volumetricFog, VolumetricFogNode } from '../tsl/display/VolumetricFogNode.js';
 export { physicalSky, PhysicalSkyNode, SKY_TIME_PRESETS } from '../tsl/display/PhysicalSkyNode.js';
