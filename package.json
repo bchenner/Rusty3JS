@@ -24,6 +24,7 @@
     "./offline/webgpu": "./examples/jsm/offline/OfflineWebGPU.js",
     "./offline/*": "./examples/jsm/offline/*",
     "./cine": "./examples/jsm/cine/Cine.js",
+    "./cine/webgpu": "./examples/jsm/cine/CineWebGPU.js",
     "./cine/*": "./examples/jsm/cine/*",
     "./animation": "./examples/jsm/animation/Animation.js",
     "./animation/*": "./examples/jsm/animation/*",

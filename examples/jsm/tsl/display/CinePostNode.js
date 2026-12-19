@@ -199,10 +199,16 @@ class CinePostNode extends Node {
 
 			const inputColor = this.inputNode;
 
-			// 1. ASC CDL v1.2 primary color grading
+			// 1. ASC CDL v1.2 primary color grading (zero-safe pow to prevent WGSL pow(0, y) NaN)
 			const sop = max( inputColor.rgb.mul( this.slope ).add( this.offset ), vec3( 0.0 ) );
 			const safePower = max( this.power, vec3( 1e-4 ) );
-			const cdlBase = pow( sop, safePower );
+			const safeSop = max( sop, vec3( 1e-6 ) );
+			const cdlRaw = pow( safeSop, safePower );
+			const cdlBase = vec3(
+				sop.r.greaterThan( 1e-6 ).select( cdlRaw.r, float( 0.0 ) ),
+				sop.g.greaterThan( 1e-6 ).select( cdlRaw.g, float( 0.0 ) ),
+				sop.b.greaterThan( 1e-6 ).select( cdlRaw.b, float( 0.0 ) )
+			);
 			const cdlLuma = dot( cdlBase, rec709 );
 			let color = max( mix( vec3( cdlLuma ), cdlBase, this.saturation ), vec3( 0.0 ) );
 

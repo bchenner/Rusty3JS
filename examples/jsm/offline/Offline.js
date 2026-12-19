@@ -18,3 +18,11 @@ export {
 } from './OfflineAccumulator.js';
 
 export { WebCodecsRecorder } from './WebCodecsRecorder.js';
+
+export {
+	VALID_RENDERERS,
+	DEFAULT_MANIFEST_QUALITY,
+	validateShotManifest,
+	resolveShotAtFrame,
+	createShotManifestPlan
+} from './ShotManifest.js';

@@ -1,17 +1,26 @@
 import { HalfFloatType, RedFormat, RGFormat, UnsignedByteType } from 'three/webgpu';
 import {
 	diffuseColor,
+	dot,
 	float,
+	getViewPosition,
+	isBackgroundDepth,
+	luminance,
+	max,
 	metalness,
 	min,
+	mix,
 	mrt,
 	normalView,
+	normalize,
 	output,
 	packNormalToRGB,
 	pass,
 	pow,
 	roughness,
 	sample,
+	screenUV,
+	smoothstep,
 	uniform,
 	unpackRGBToNormal,
 	vec3,
@@ -55,6 +64,8 @@ export const GI_PRESETS = /*@__PURE__*/ Object.freeze( {
 		ssrBinaryRefine: false,
 		ssrQuality: 0.5,
 		ssrMaxDistance: 4,
+		ssrMaxRoughness: 0.5,
+		ssrMaxLuminance: 6.0,
 		enableDenoise: false,
 		denoiseQuality: 'fast',
 		denoiseTemporal: false,
@@ -82,6 +93,9 @@ export const GI_PRESETS = /*@__PURE__*/ Object.freeze( {
 		ssrBinaryRefine: false,
 		ssrQuality: 0.75,
 		ssrMaxDistance: 8,
+		ssrMaxRoughness: 0.65,
+		ssrMaxLuminance: 8.0,
+		ssrMirrorBias: 0.2,
 		enableDenoise: true,
 		denoiseQuality: 'quality',
 		denoiseTemporal: true,
@@ -109,6 +123,9 @@ export const GI_PRESETS = /*@__PURE__*/ Object.freeze( {
 		ssrBinaryRefine: true,
 		ssrQuality: 1.0,
 		ssrMaxDistance: 12,
+		ssrMaxRoughness: 0.7,
+		ssrMaxLuminance: 10.0,
+		ssrMirrorBias: 0.15,
 		enableDenoise: true,
 		denoiseQuality: 'quality',
 		denoiseTemporal: true,
@@ -196,6 +213,8 @@ class CinematicGI {
 	 * @param {boolean} [options.ssrBinaryRefine] - Whether SSR runs binary-search hit refinement.
 	 * @param {number} [options.ssrQuality] - Ray-march quality in `[0, 1]` for SSR.
 	 * @param {number} [options.ssrMaxDistance] - Maximum reflection distance for SSR.
+	 * @param {number} [options.ssrMaxRoughness] - Roughness cutoff above which SSR smoothly fades to zero (matte surfaces rely on diffuse GI).
+	 * @param {number} [options.ssrMaxLuminance] - Specular firefly luminance clamp for SSR hits.
 	 * @param {('fast'|'quality')} [options.denoiseQuality] - SVGF filter quality preset.
 	 * @param {boolean} [options.denoiseTemporal] - Whether `DenoiseNode` uses temporal accumulation.
 	 * @param {number} [options.vxgiResolution] - Voxel grid resolution along the longest axis (e.g. `128`).
@@ -271,6 +290,9 @@ class CinematicGI {
 		this.ssrBinaryRefine = options.ssrBinaryRefine !== undefined ? options.ssrBinaryRefine : preset.ssrBinaryRefine;
 		this.ssrQuality = options.ssrQuality !== undefined ? options.ssrQuality : preset.ssrQuality;
 		this.ssrMaxDistance = options.ssrMaxDistance !== undefined ? options.ssrMaxDistance : preset.ssrMaxDistance;
+		this._ssrMaxRoughness = options.ssrMaxRoughness !== undefined ? options.ssrMaxRoughness : ( preset.ssrMaxRoughness !== undefined ? preset.ssrMaxRoughness : 0.65 );
+		this._ssrMaxLuminance = options.ssrMaxLuminance !== undefined ? options.ssrMaxLuminance : ( preset.ssrMaxLuminance !== undefined ? preset.ssrMaxLuminance : 8.0 );
+		this.ssrMirrorBias = options.ssrMirrorBias !== undefined ? options.ssrMirrorBias : ( preset.ssrMirrorBias !== undefined ? preset.ssrMirrorBias : 0.0 );
 
 		this.denoiseQuality = options.denoiseQuality !== undefined ? options.denoiseQuality : preset.denoiseQuality;
 		this.denoiseTemporal = options.denoiseTemporal !== undefined ? options.denoiseTemporal : preset.denoiseTemporal;
@@ -291,6 +313,8 @@ class CinematicGI {
 		this._giIntensityUniform = uniform( this._giIntensity );
 		this._ssrIntensityUniform = uniform( this._ssrIntensity );
 		this._aoIntensityUniform = uniform( this._aoIntensity );
+		this._ssrMaxRoughnessUniform = uniform( this._ssrMaxRoughness );
+		this._ssrMaxLuminanceUniform = uniform( this._ssrMaxLuminance );
 		this._subSampleSeedUniform = uniform( 0 );
 
 		/**
@@ -357,6 +381,48 @@ class CinematicGI {
 		if ( this.ssrNode !== null ) {
 
 			this.ssrNode.intensity.value = value;
+
+		}
+
+	}
+
+	/**
+	 * Roughness cutoff above which SSR smoothly fades out so matte surfaces rely on diffuse GI.
+	 *
+	 * @type {number}
+	 */
+	get ssrMaxRoughness() {
+
+		return this._ssrMaxRoughness;
+
+	}
+
+	set ssrMaxRoughness( value ) {
+
+		this._ssrMaxRoughness = value;
+		this._ssrMaxRoughnessUniform.value = value;
+
+	}
+
+	/**
+	 * Maximum reflection luminance clamp used to suppress stochastic SSR fireflies.
+	 *
+	 * @type {number}
+	 */
+	get ssrMaxLuminance() {
+
+		return this._ssrMaxLuminance;
+
+	}
+
+	set ssrMaxLuminance( value ) {
+
+		this._ssrMaxLuminance = value;
+		this._ssrMaxLuminanceUniform.value = value;
+
+		if ( this.ssrNode !== null ) {
+
+			this.ssrNode.maxLuminance.value = value;
 
 		}
 
@@ -550,6 +616,8 @@ class CinematicGI {
 			ssrNode.quality.value = this.ssrQuality;
 			ssrNode.maxDistance.value = this.ssrMaxDistance;
 			ssrNode.intensity.value = this._ssrIntensity;
+			ssrNode.maxLuminance.value = this._ssrMaxLuminance;
+			if ( ssrNode.mirrorBias !== undefined ) ssrNode.mirrorBias.value = this.ssrMirrorBias;
 
 		}
 
@@ -637,10 +705,13 @@ class CinematicGI {
 
 			if ( ssrNode !== null ) {
 
+				// SSRNode outputs premultiplied reflected radiance (0 on misses).
+				// Filter premultiplied RGB directly (`coverage: false`) to avoid divide-by-zero
+				// NaN halos around zero-coverage miss boundaries in single-frame / offline passes.
 				const ssrDenoiseOptions = {
 					...baseDenoiseOptions,
 					roughness: roughnessNode,
-					coverage: true
+					coverage: false
 				};
 
 				const hitDistanceNode = ssrNode.getHitDistanceNode();
@@ -664,13 +735,17 @@ class CinematicGI {
 
 		}
 
-		// 8. Final linear-HDR composition: beauty * AO + diffuse GI * albedo * (1 - metalness) + SSR
+		// 8. Final linear-HDR composition:
+		//    beauty * AO + diffuse GI * albedo * (1 - metalness) + BRDF-weighted Fresnel SSR
+		//    Background pixels (depth == 1) bypass GI/AO/SSR so skies/backdrops stay un-occluded.
 
 		let composedRGB = beautyNode.rgb;
 
 		if ( finalAO !== null ) {
 
-			const shapedAO = pow( finalAO.clamp(), this._aoIntensityUniform ).clamp();
+			// Guard lower bound before pow() so deep crevices (AO == 0) never trigger WGSL pow(0, y) NaN on Intel/D3D12.
+			const safeAO = max( finalAO.clamp(), float( 0.001 ) );
+			const shapedAO = pow( safeAO, max( this._aoIntensityUniform, float( 0.001 ) ) ).clamp();
 			composedRGB = composedRGB.mul( shapedAO );
 
 		}
@@ -678,18 +753,46 @@ class CinematicGI {
 		if ( finalGI !== null ) {
 
 			const diffuseWeight = albedoNode.rgb.mul( metalnessNode.r.oneMinus() );
-			composedRGB = composedRGB.add( finalGI.mul( diffuseWeight ).mul( this._giIntensityUniform ) );
+			const safeGI = max( finalGI, vec3( 0.0 ) );
+			composedRGB = composedRGB.add( safeGI.mul( diffuseWeight ).mul( this._giIntensityUniform ) );
 
 		}
 
 		if ( finalSSR !== null ) {
 
-			// SSR outputs reflected radiance premultiplied by coverage; scale by coverage-aware intensity.
-			composedRGB = composedRGB.add( vec3( finalSSR.rgb ) );
+			// SSRNode emits raw reflected radiance premultiplied by coverage (no material BRDF).
+			// Apply Lagarde roughness-aware Schlick Fresnel + smooth roughness cutoff so glossy
+			// floors and metals reflect cleanly while rough matte walls remain firefly-free.
+
+			const projInv = uniform( this.camera.projectionMatrixInverse );
+			const viewPos = getViewPosition( screenUV, depthNode.r, projInv );
+			const viewDir = normalize( viewPos.negate() );
+			const viewNormal = normalize( unpackRGBToNormal( packedNormalNode.rgb ) );
+			const ndotv = max( dot( viewNormal, viewDir ), 0.001 );
+
+			const metal = metalnessNode.r.clamp();
+			const rough = roughnessNode.r.clamp();
+			const f0 = mix( vec3( 0.04 ), albedoNode.rgb, metal );
+			const om = ndotv.oneMinus().clamp();
+			const om2 = om.mul( om );
+			const fresnelTerm = om2.mul( om2 ).mul( om );
+			const fresnelMax = max( vec3( rough.oneMinus() ), f0 );
+			const fresnel = f0.add( fresnelMax.sub( f0 ).mul( fresnelTerm ) );
+
+			const maxRough = this._ssrMaxRoughnessUniform;
+			const roughFade = smoothstep( maxRough, maxRough.mul( 0.45 ), rough );
+
+			const ssrRad = max( vec3( finalSSR.rgb ), vec3( 0.0 ) );
+			const ssrLuma = max( luminance( ssrRad ), 0.0001 );
+			const ssrScale = min( float( 1.0 ), this._ssrMaxLuminanceUniform.div( ssrLuma ) );
+			const ssrSpecular = ssrRad.mul( ssrScale ).mul( fresnel ).mul( roughFade );
+
+			composedRGB = composedRGB.add( ssrSpecular );
 
 		}
 
-		const outputNode = vec4( composedRGB, beautyNode.a );
+		const finalRGB = isBackgroundDepth( depthNode.r ).select( beautyNode.rgb, composedRGB );
+		const outputNode = vec4( finalRGB, beautyNode.a );
 
 		this.scenePass = scenePass;
 		this.aoNode = aoNode;

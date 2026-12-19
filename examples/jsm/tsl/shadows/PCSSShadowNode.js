@@ -75,6 +75,7 @@ function _getShadowUniforms( shadow ) {
  * @param {?Node<float>} [options.seedNode=null] - Optional TSL float node/uniform rotating IGN per offline sub-sample.
  * @param {number} [options.minFilterRadius=0.0005] - Minimum UV filter radius for crisp contact hardening.
  * @param {number} [options.maxFilterRadius=0.08] - Maximum UV filter radius cap to prevent undersampling.
+ * @param {number} [options.blockerBias=0.0015] - Minimum depth separation required for a blocker sample so sloped receivers do not self-block and collapse penumbra.
  * @return {Function} Drop-in TSL shadow filter `Fn`.
  */
 export function createPCSSFilter( options = {} ) {
@@ -83,6 +84,7 @@ export function createPCSSFilter( options = {} ) {
 	const pcfSamples = Math.max( 1, Math.floor( options.pcfSamples !== undefined ? options.pcfSamples : 16 ) );
 	const minFilterRadius = options.minFilterRadius !== undefined ? options.minFilterRadius : 0.0005;
 	const maxFilterRadius = options.maxFilterRadius !== undefined ? options.maxFilterRadius : 0.08;
+	const blockerBias = options.blockerBias !== undefined ? options.blockerBias : 0.0015;
 
 	const rawLightSize = options.lightSize !== undefined ? options.lightSize : 0.04;
 	const lightSizeNode = ( rawLightSize && rawLightSize.isNode === true ) ? rawLightSize : float( rawLightSize );
@@ -148,8 +150,8 @@ export function createPCSSFilter( options = {} ) {
 			const sampleDepth = loadShadowDepth( shadowCoord.xy.add( diskOffset ) ).toConst();
 
 			const isBlocker = reversedDepth
-				? sampleDepth.greaterThan( receiverDepth )
-				: sampleDepth.lessThan( receiverDepth );
+				? sampleDepth.greaterThan( receiverDepth.add( blockerBias ) )
+				: sampleDepth.lessThan( receiverDepth.sub( blockerBias ) );
 
 			If( isBlocker, () => {
 
@@ -172,19 +174,19 @@ export function createPCSSFilter( options = {} ) {
 
 		if ( reversedDepth ) {
 
-			const blockerDist = max( float( 1.0 ).sub( avgBlockerDepth ), float( 1e-4 ) );
+			const blockerDist = max( float( 1.0 ).sub( avgBlockerDepth ), float( 0.05 ) );
 			penumbra = effectiveLightSize.mul( max( avgBlockerDepth.sub( receiverDepth ), float( 0.0 ) ) ).div( blockerDist );
 
 		} else {
 
-			const blockerDist = max( avgBlockerDepth, float( 1e-4 ) );
+			const blockerDist = max( avgBlockerDepth, float( 0.05 ) );
 			penumbra = effectiveLightSize.mul( max( receiverDepth.sub( avgBlockerDepth ), float( 0.0 ) ) ).div( blockerDist );
 
 		}
 
 		const filterRadius = hasBlocker.select(
 			clamp( penumbra, float( minFilterRadius ), float( maxFilterRadius ) ),
-			float( 0.0 )
+			float( minFilterRadius )
 		).toConst();
 
 		// Stage 3: Contact-hardening PCF filter in uniform control flow (WGSL textureSampleCompare requirement)
@@ -198,9 +200,7 @@ export function createPCSSFilter( options = {} ) {
 
 		} );
 
-		const pcfVisibility = shadowSum.div( float( pcfSamples ) );
-
-		return hasBlocker.select( pcfVisibility, float( 1.0 ) );
+		return shadowSum.div( float( pcfSamples ) );
 
 	} );
 
@@ -281,6 +281,14 @@ class PCSSShadowNode {
 		this.maxFilterRadius = options.maxFilterRadius !== undefined ? options.maxFilterRadius : 0.08;
 
 		/**
+		 * Minimum depth separation for blocker detection to prevent sloped-receiver self-blocking.
+		 *
+		 * @type {number}
+		 * @default 0.0015
+		 */
+		this.blockerBias = options.blockerBias !== undefined ? options.blockerBias : 0.0015;
+
+		/**
 		 * Live uniform controlling physical light size in shadow-UV space.
 		 *
 		 * @type {Node<float>}
@@ -309,7 +317,8 @@ class PCSSShadowNode {
 			pcfSamples: this.pcfSamples,
 			seedNode: this.seedNode,
 			minFilterRadius: this.minFilterRadius,
-			maxFilterRadius: this.maxFilterRadius
+			maxFilterRadius: this.maxFilterRadius,
+			blockerBias: this.blockerBias
 		} );
 
 	}
