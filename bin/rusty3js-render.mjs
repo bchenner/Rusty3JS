@@ -7,7 +7,7 @@
  *   rusty3js-render stills     <pagePath> <outDir>           --frames 0,30,60 [--root .] [--webgl]
  *   rusty3js-render manifest   <film.json> <out.mp4>         --page <pagePath> [--root .] [--max-chunk-frames 300] [--keep-chunks] [--verbose]
  *   rusty3js-render storyboard <film.json> <out.html|out.svg> --page <pagePath> [--frames-per-shot 3] [--root .] [--webgl]
- *   rusty3js-render blueprint  <movie.json> <out.mp4>        [--root .] [--page /examples/rusty3js_blueprint_player.html] [--samples 4] [--with-audio] [--audio-style CINEMA_PULSE|EXPLAINER_BEAT|AMBIENT_PAD] [--with-captions] [--caption-style STUDIO_CLEAN|VIRAL_POP|CINEMA_SUBTITLE|DOC_LOWER_THIRD] [--karaoke] [--bitrate 24000000] [--webgl] [--verbose]
+ *   rusty3js-render blueprint  <movie.json> <out.mp4>        [--root .] [--page /examples/rusty3js_blueprint_player.html] [--samples 4] [--with-audio] [--with-sfx] [--with-voiceover] [--audio-style CINEMA_PULSE|EXPLAINER_BEAT|AMBIENT_PAD] [--with-captions] [--caption-style STUDIO_CLEAN|VIRAL_POP|CINEMA_SUBTITLE|DOC_LOWER_THIRD] [--karaoke] [--bitrate 24000000] [--webgl] [--verbose]
  */
 
 import fs from 'node:fs/promises';
@@ -17,6 +17,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { renderManifest, renderStills, renderVideo } from '../examples/jsm/offline/HeadlessRunner.js';
 import { generateSynthTrack, muxAudioVideo } from '../examples/jsm/offline/AudioTrackMuxer.js';
+import { scoreMovieBlueprint } from '../examples/jsm/offline/BlueprintAudioScorer.js';
 import { CAPTION_STYLES, burnCaptions } from '../examples/jsm/offline/CaptionBurner.js';
 
 const REPO_ROOT = path.resolve( path.dirname( fileURLToPath( import.meta.url ) ), '..' );
@@ -127,7 +128,7 @@ const USAGE = [
 	'  rusty3js-render stills <pagePath> <outDir> --frames 0,30,60 [--root .] [--webgl]',
 	'  rusty3js-render manifest <film.json> <out.mp4> --page <pagePath> [--root .] [--max-chunk-frames 300] [--keep-chunks] [--verbose]',
 	'  rusty3js-render storyboard <film.json> <out.html|out.svg> --page <pagePath> [--frames-per-shot 3] [--root .] [--webgl]',
-	'  rusty3js-render blueprint <movie.json> <out.mp4> [--root .] [--page /examples/rusty3js_blueprint_player.html] [--samples 4] [--with-audio] [--audio-style CINEMA_PULSE|EXPLAINER_BEAT|AMBIENT_PAD] [--with-captions] [--caption-style STUDIO_CLEAN|VIRAL_POP|CINEMA_SUBTITLE|DOC_LOWER_THIRD] [--karaoke] [--bitrate 24000000] [--webgl] [--verbose]'
+	'  rusty3js-render blueprint <movie.json> <out.mp4> [--root .] [--page /examples/rusty3js_blueprint_player.html] [--samples 4] [--with-audio] [--with-sfx] [--with-voiceover] [--audio-style CINEMA_PULSE|EXPLAINER_BEAT|AMBIENT_PAD] [--with-captions] [--caption-style STUDIO_CLEAN|VIRAL_POP|CINEMA_SUBTITLE|DOC_LOWER_THIRD] [--karaoke] [--bitrate 24000000] [--webgl] [--verbose]'
 ].join( '\n' );
 
 /**
@@ -438,6 +439,13 @@ function hasFlag( argv, flag ) {
  */
 async function runCli( argv ) {
 
+	if ( argv.includes( '--help' ) || argv.includes( '-h' ) ) {
+
+		console.log( USAGE );
+		process.exit( 0 );
+
+	}
+
 	const mode = argv[ 0 ];
 
 	if ( ! [ 'video', 'stills', 'manifest', 'storyboard', 'blueprint' ].includes( mode ) || ! argv[ 1 ] || ! argv[ 2 ] || argv[ 1 ].startsWith( '--' ) || argv[ 2 ].startsWith( '--' ) ) {
@@ -587,7 +595,10 @@ async function runCli( argv ) {
 			}
 
 			const withAudio = hasFlag( argv, '--with-audio' );
-			const audioStyle = getOpt( argv, '--audio-style', 'CINEMA_PULSE' ).trim().toUpperCase();
+			const withSfx = hasFlag( argv, '--with-sfx' );
+			const withVoiceover = hasFlag( argv, '--with-voiceover' );
+			const explicitAudioStyle = getOpt( argv, '--audio-style', undefined );
+			const audioStyle = ( explicitAudioStyle !== undefined ? explicitAudioStyle : 'CINEMA_PULSE' ).trim().toUpperCase();
 
 			if ( ! VALID_AUDIO_STYLES.includes( audioStyle ) ) {
 
@@ -661,7 +672,9 @@ async function runCli( argv ) {
 				}
 
 				const targetPagePath = buildBlueprintPagePath( pagePath, blueprintUrl, samples );
-				const needsPostProcess = withAudio || willBurnCaptions;
+				const useBlueprintScorer = withSfx || withVoiceover;
+				const needsAudioMux = withAudio || useBlueprintScorer;
+				const needsPostProcess = needsAudioMux || willBurnCaptions;
 
 				if ( needsPostProcess ) {
 
@@ -697,25 +710,57 @@ async function runCli( argv ) {
 
 				let currentVideoPath = renderOutputPath;
 
-				if ( withAudio ) {
+				if ( needsAudioMux ) {
 
 					const synthSeed = normalized.set && typeof normalized.set.seed === 'number' && Number.isFinite( normalized.set.seed )
 						? normalized.set.seed
 						: 42;
+					const wavPath = path.join( tmpWorkDir, 'soundtrack.wav' );
 
-					if ( verbose ) {
+					if ( useBlueprintScorer ) {
 
-						console.log( `[blueprint] synthesizing ${ audioStyle } soundtrack (${ timing.duration.toFixed( 2 ) }s, seed=${ synthSeed }) and muxing audio...` );
+						const scoreOptions = {
+							seed: synthSeed,
+							includeVoiceoverSynth: withVoiceover,
+							outputPath: wavPath
+						};
+
+						if ( explicitAudioStyle !== undefined ) {
+
+							scoreOptions.musicStyle = audioStyle;
+
+						}
+
+						if ( willBurnCaptions ) {
+
+							scoreOptions.includeCaptionPops = true;
+
+						}
+
+						const scored = scoreMovieBlueprint( normalized, scoreOptions );
+
+						if ( verbose ) {
+
+							console.log( `[blueprint] scored SFX soundtrack (mood=${ scored.mood.id }, events=${ scored.eventCount }, voiceover=${ scored.voiceoverLineCount }, ${ scored.duration.toFixed( 2 ) }s, peak=${ scored.peak.toFixed( 3 ) }) and muxing audio...` );
+
+						}
+
+					} else {
+
+						if ( verbose ) {
+
+							console.log( `[blueprint] synthesizing ${ audioStyle } soundtrack (${ timing.duration.toFixed( 2 ) }s, seed=${ synthSeed }) and muxing audio...` );
+
+						}
+
+						const synth = generateSynthTrack( {
+							duration: timing.duration,
+							style: audioStyle,
+							seed: synthSeed
+						} );
+						await fs.writeFile( wavPath, synth.wavBuffer );
 
 					}
-
-					const synth = generateSynthTrack( {
-						duration: timing.duration,
-						style: audioStyle,
-						seed: synthSeed
-					} );
-					const wavPath = path.join( tmpWorkDir, 'soundtrack.wav' );
-					await fs.writeFile( wavPath, synth.wavBuffer );
 
 					const muxOutputPath = willBurnCaptions
 						? path.join( tmpWorkDir, 'muxed.mp4' )
@@ -759,7 +804,18 @@ async function runCli( argv ) {
 				}
 
 				const tags = [];
-				if ( withAudio ) tags.push( '[audio]' );
+
+				if ( useBlueprintScorer ) {
+
+					tags.push( '[sfx]' );
+					if ( withVoiceover ) tags.push( '[voiceover]' );
+
+				} else if ( withAudio ) {
+
+					tags.push( '[audio]' );
+
+				}
+
 				if ( willBurnCaptions ) tags.push( '[captions]' );
 				const tagStr = tags.length > 0 ? ` ${ tags.join( ' ' ) }` : '';
 				const elapsedSec = ( ( performance.now() - tStart ) / 1000 ).toFixed( 2 );

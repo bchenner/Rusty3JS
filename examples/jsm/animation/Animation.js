@@ -57,3 +57,9 @@ export {
 	synthesizeFormantSpeech
 } from './AudioLipSyncAnalyzer.js';
 export { VehicleRig } from './VehicleRig.js';
+export {
+	SECONDARY_MOTION_PRESETS,
+	evaluateWindField,
+	createSecondaryMotionRig,
+	attachSecondaryMotion
+} from './SecondaryMotionPresets.js';

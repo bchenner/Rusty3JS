@@ -2131,3 +2131,97 @@ export declare function autoCutToAudio(
 	cameraIds: readonly string[],
 	options?: AutoCutToAudioOptions
 ): MultiCamCutDescriptor[];
+
+// ---------------------------------------------------------------------------
+// TimelineWidget (`examples/jsm/cine/TimelineWidget.js`)
+// ---------------------------------------------------------------------------
+
+export interface TimelineShotSegment {
+	id: string;
+	startFrame: number;
+	endFrame: number;
+	label?: string;
+	color?: string;
+}
+
+export interface TimelineActiveShot {
+	shot: TimelineShotSegment;
+	shotIndex: number;
+	localFrame: number;
+	shotProgress: number;
+}
+
+export interface TimelineStateSnapshot {
+	currentFrame: number;
+	totalFrames: number;
+	fps: number;
+	timeSeconds: number;
+	timecode: string;
+	playing: boolean;
+	playbackRate: number;
+	loop: boolean;
+	activeShot: TimelineActiveShot | null;
+}
+
+export interface TimelineControllerOptions {
+	totalFrames?: number;
+	fps?: number;
+	loop?: boolean;
+	shots?: readonly TimelineShotSegment[];
+	initialFrame?: number;
+	onSeek?: ( frame: number, timeSeconds: number, activeShot: TimelineActiveShot | null ) => void;
+	onPlayStateChange?: ( playing: boolean, playbackRate: number ) => void;
+}
+
+export interface StudioTimelineOptions extends TimelineControllerOptions {
+	container?: unknown;
+	autoHideHeadless?: boolean;
+	attachKeyboard?: boolean;
+	title?: string;
+}
+
+export interface StudioTimelineHandle {
+	controller: TimelineController;
+	element: unknown;
+	mounted: boolean;
+	setVisible( visible: boolean ): void;
+	updateShots( shots: readonly TimelineShotSegment[] ): void;
+	destroy(): void;
+}
+
+export declare function formatSMPTE( frameIndex: number, fps?: number ): string;
+
+export declare class TimelineController {
+	readonly isTimelineController: true;
+	currentFrame: number;
+	totalFrames: number;
+	fps: number;
+	loop: boolean;
+	playing: boolean;
+	playbackRate: number;
+
+	constructor( options?: TimelineControllerOptions );
+
+	seek( frameIndex: number ): number;
+	seekTime( timeSeconds: number ): number;
+	step( deltaFrames: number ): number;
+	nextShot(): number;
+	prevShot(): number;
+	jumpToShot( shotIdOrIndex: string | number ): number;
+	play( rate?: number ): this;
+	pause(): this;
+	togglePlay(): boolean;
+	shuttleReverse(): number;
+	shuttleStop(): this;
+	shuttleForward(): number;
+	advance( deltaSeconds: number ): number;
+	setLoop( loop: boolean ): this;
+	setShots( shots: readonly TimelineShotSegment[] ): this;
+	setTotalFrames( totalFrames: number ): this;
+	subscribe( listener: ( state: TimelineStateSnapshot ) => void ): () => void;
+	getActiveShot( frameIndex?: number ): TimelineActiveShot | null;
+	getState(): TimelineStateSnapshot;
+	handleKey( key: string, options?: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean } ): boolean;
+}
+
+export declare function createStudioTimeline( options?: StudioTimelineOptions ): StudioTimelineHandle;

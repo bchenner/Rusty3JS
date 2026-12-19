@@ -1893,3 +1893,96 @@ export declare class VehicleRig {
 	apply( timeSeconds: number, target?: Partial<VehicleRigState> ): VehicleRigState;
 	dispose(): void;
 }
+
+// ---------------------------------------------------------------------------
+// SecondaryMotionPresets (`examples/jsm/animation/SecondaryMotionPresets.js`)
+// ---------------------------------------------------------------------------
+
+export type SecondaryMotionPresetName =
+	| 'SILK_CAPE'
+	| 'PONYTAIL_HAIR'
+	| 'COAT_TAILS'
+	| 'BOUNCY_ANTENNA'
+	| 'CAR_ANTENNA'
+	| 'PROP_SQUASH_POP';
+
+export interface SecondaryMotionPresetConfig {
+	readonly id: SecondaryMotionPresetName;
+	readonly mode: 'chain' | 'follow' | 'squash';
+	readonly stiffness: number;
+	readonly damping: number;
+	readonly gravity: number;
+	readonly drag: number;
+	readonly windScale: number;
+	readonly [ key: string ]: unknown;
+}
+
+export declare const SECONDARY_MOTION_PRESETS: Readonly<Record<SecondaryMotionPresetName, SecondaryMotionPresetConfig>>;
+
+export interface WindFieldOptions {
+	direction?: Vector3Like | readonly [ number, number, number ];
+	strength?: number;
+	gustiness?: number;
+	frequency?: number;
+	turbulence?: number;
+	seed?: number;
+	position?: Vector3Like | null;
+	target?: Vector3Like;
+}
+
+export interface SecondaryMotionOptions {
+	wind?: WindFieldOptions;
+	stiffness?: number;
+	damping?: number;
+	gravity?: number;
+	drag?: number;
+	windScale?: number;
+	preRollSeconds?: number;
+	subSteps?: number;
+	chainCount?: number;
+	segmentLength?: number;
+	attachBone?: 'head' | 'chest' | string;
+	squashAmount?: number;
+	stretchScale?: number;
+	[ key: string ]: unknown;
+}
+
+export interface SecondaryMotionEvalResult {
+	preset: SecondaryMotionPresetName;
+	time: number;
+	wind: Vector3Like;
+	squashFactor: number;
+	activeMode: 'chain' | 'follow' | 'squash';
+}
+
+export interface SecondaryMotionHandle {
+	readonly isSecondaryMotionRig: true;
+	readonly target: Object3DLike | StylizedCharacterHandle | Object3DLike[];
+	readonly springChain: SpringChain | null;
+	readonly squashStretch: SquashStretchModifier | null;
+	presetName: SecondaryMotionPresetName;
+	evaluate(
+		timeSeconds: number,
+		poseCallback?: ( ( t: number ) => void ) | null,
+		evalOptions?: Record<string, unknown>
+	): SecondaryMotionEvalResult;
+	setPreset( presetName: SecondaryMotionPresetName | string, overrides?: SecondaryMotionOptions ): SecondaryMotionHandle;
+	setWind( windOptions: WindFieldOptions ): SecondaryMotionHandle;
+	getWindConfig(): Record<string, unknown>;
+	reset(): SecondaryMotionHandle;
+	dispose(): void;
+}
+
+export declare function evaluateWindField( timeSeconds: number, options?: WindFieldOptions ): Vector3Like;
+
+export declare function createSecondaryMotionRig(
+	targetOrBones: Object3DLike | StylizedCharacterHandle | readonly Object3DLike[],
+	presetName?: SecondaryMotionPresetName | string,
+	options?: SecondaryMotionOptions
+): SecondaryMotionHandle;
+
+export declare function attachSecondaryMotion(
+	rigOrObject: Object3DLike | StylizedCharacterHandle | readonly Object3DLike[],
+	presetName?: SecondaryMotionPresetName | string,
+	options?: SecondaryMotionOptions
+): SecondaryMotionHandle;

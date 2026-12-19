@@ -80,3 +80,8 @@ export {
 	MultiCamSwitcher,
 	autoCutToAudio
 } from './MultiCamSwitcher.js';
+export {
+	formatSMPTE,
+	TimelineController,
+	createStudioTimeline
+} from './TimelineWidget.js';

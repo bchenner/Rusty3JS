@@ -1544,3 +1544,74 @@ export declare function formatRenderPlanTable(
 	plan: ManifestShardPlan,
 	budget?: RenderBudgetEstimate | null
 ): string;
+
+// ---------------------------------------------------------------------------
+// BlueprintAudioScorer (`examples/jsm/offline/BlueprintAudioScorer.js`)
+// ---------------------------------------------------------------------------
+
+export interface BlueprintAudioMoodConfig {
+	readonly musicStyle: SynthTrackStyle | null;
+	readonly bpm: number;
+	readonly musicGain: number;
+	readonly ambientPreset: SFXPresetName | null;
+	readonly ambientGain: number;
+	readonly transitionSfx: SFXPresetName;
+	readonly accentSfx?: SFXPresetName | null;
+}
+
+export declare const BLUEPRINT_AUDIO_MOODS: Readonly<Record<string, BlueprintAudioMoodConfig>>;
+
+export interface BlueprintVoiceoverLine {
+	speaker: string;
+	text: string;
+	start: number;
+	duration: number;
+	pan: number;
+	emotion?: string;
+}
+
+export interface ExtractedBlueprintAudioCues {
+	duration: number;
+	mood: BlueprintAudioMoodConfig;
+	events: TimedSFXEvent[];
+	voiceoverLines: BlueprintVoiceoverLine[];
+}
+
+export interface ScoreMovieBlueprintOptions {
+	sampleRate?: number;
+	musicStyle?: SynthTrackStyle | null;
+	musicGain?: number;
+	bpm?: number;
+	ambientPreset?: SFXPresetName | null;
+	ambientGain?: number;
+	sfxGain?: number;
+	includeVoiceoverSynth?: boolean;
+	voiceoverGain?: number;
+	includeSlateClick?: boolean;
+	includeFootsteps?: boolean;
+	seed?: number;
+	outputPath?: string | null;
+}
+
+export interface ScoreMovieBlueprintResult {
+	wav: Uint8Array;
+	left: Float32Array;
+	right: Float32Array;
+	sampleRate: number;
+	duration: number;
+	mood: BlueprintAudioMoodConfig;
+	eventCount: number;
+	voiceoverLineCount: number;
+	peak: number;
+	outputPath: string | null;
+}
+
+export declare function extractAudioCuesFromBlueprint(
+	blueprint: Record<string, unknown>,
+	options?: { includeSlateClick?: boolean; includeFootsteps?: boolean; sfxGain?: number; seed?: number }
+): ExtractedBlueprintAudioCues;
+
+export declare function scoreMovieBlueprint(
+	blueprint: Record<string, unknown>,
+	options?: ScoreMovieBlueprintOptions
+): ScoreMovieBlueprintResult;
