@@ -15,3 +15,14 @@ export {
 	Callout3D,
 	BarChart3D
 } from './MotionGraphicPrimitives.js';
+
+export {
+	TITLE_CARD_STYLES,
+	TitleCard3D
+} from './TitleCard3D.js';
+
+export {
+	KINETIC_LAYOUTS,
+	KINETIC_ANIMATIONS,
+	KineticText3D
+} from './KineticText3D.js';

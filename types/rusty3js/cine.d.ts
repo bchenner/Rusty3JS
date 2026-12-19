@@ -1,0 +1,1938 @@
+/**
+ * TypeScript declarations for `rusty3js/cine` (`examples/jsm/cine/Cine.js`).
+ */
+
+// ---------------------------------------------------------------------------
+// Lightweight Structural Three.js / Platform Interfaces
+// ---------------------------------------------------------------------------
+
+export interface Vector2Like {
+	x: number;
+	y: number;
+}
+
+export interface Vector3Like {
+	x: number;
+	y: number;
+	z: number;
+	set?( x: number, y: number, z: number ): this;
+	copy?( v: Vector3Like ): this;
+	clone?(): Vector3Like;
+}
+
+export interface EulerLike {
+	x: number;
+	y: number;
+	z: number;
+	order?: string;
+}
+
+export interface QuaternionLike {
+	x: number;
+	y: number;
+	z: number;
+	w: number;
+}
+
+export interface Matrix4Like {
+	elements: number[];
+}
+
+export interface ColorLike {
+	r: number;
+	g: number;
+	b: number;
+}
+
+export type ColorRepresentation = number | string | ColorLike;
+
+export interface Box3Like {
+	min: Vector3Like;
+	max: Vector3Like;
+}
+
+export interface Object3DLike {
+	name?: string;
+	type?: string;
+	position: Vector3Like;
+	rotation?: EulerLike;
+	quaternion?: QuaternionLike;
+	scale?: Vector3Like;
+	visible?: boolean;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+	parent?: Object3DLike | null;
+	children?: Object3DLike[];
+	userData?: Record<string, unknown>;
+	add?( ...objects: Object3DLike[] ): this;
+	remove?( ...objects: Object3DLike[] ): this;
+	lookAt?( vector: Vector3Like | number, y?: number, z?: number ): void;
+	traverse?( callback: ( object: Object3DLike ) => void ): void;
+	updateMatrixWorld?( force?: boolean ): void;
+}
+
+export interface GroupLike extends Object3DLike {
+	isGroup?: boolean;
+}
+
+export interface MaterialLike {
+	isMaterial?: boolean;
+	name?: string;
+	dispose?(): void;
+}
+
+export interface MeshLike extends Object3DLike {
+	isMesh?: boolean;
+	geometry?: unknown;
+	material?: MaterialLike | MaterialLike[];
+}
+
+export interface SceneLike extends Object3DLike {
+	isScene?: boolean;
+	background?: unknown;
+	environment?: unknown;
+	environmentIntensity?: number;
+	fog?: unknown;
+}
+
+export interface CameraLike extends Object3DLike {
+	isCamera?: boolean;
+	near?: number;
+	far?: number;
+	zoom?: number;
+}
+
+export interface PerspectiveCameraLike extends CameraLike {
+	isPerspectiveCamera?: boolean;
+	fov: number;
+	aspect: number;
+	near: number;
+	far: number;
+	focus: number;
+	filmGauge?: number;
+	filmOffset?: number;
+	updateProjectionMatrix(): void;
+}
+
+export interface LightLike extends Object3DLike {
+	isLight?: boolean;
+	color: ColorLike;
+	intensity: number;
+	dispose?(): void;
+}
+
+export interface DirectionalLightLike extends LightLike {
+	isDirectionalLight?: boolean;
+	target: Object3DLike;
+	shadow?: unknown;
+}
+
+export interface SpotLightLike extends LightLike {
+	isSpotLight?: boolean;
+	target: Object3DLike;
+	distance: number;
+	angle: number;
+	penumbra: number;
+	decay: number;
+	shadow?: unknown;
+}
+
+export interface RectAreaLightLike extends LightLike {
+	isRectAreaLight?: boolean;
+	width: number;
+	height: number;
+}
+
+export interface TextureLike {
+	isTexture?: boolean;
+	dispose(): void;
+}
+
+export interface Data3DTextureLike extends TextureLike {
+	isData3DTexture?: boolean;
+	image: {
+		data: Uint8Array | Float32Array;
+		width: number;
+		height: number;
+		depth: number;
+	};
+}
+
+export interface RenderTargetLike {
+	width?: number;
+	height?: number;
+	texture: TextureLike;
+	dispose(): void;
+}
+
+export type RGBTuple = [ number, number, number ];
+export type ReadonlyRGBTuple = readonly [ number, number, number ];
+export type ScalarUniformLike = number | { value: number };
+export type Vec3UniformLike = Vector3Like | ColorLike | RGBTuple | { value: Vector3Like | ColorLike | RGBTuple };
+export type RGBAPixelBuffer = Uint8Array | Uint8ClampedArray | Float32Array | ArrayLike<number>;
+
+export interface RendererExposureTarget {
+	toneMapping?: number;
+	toneMappingExposure: number;
+}
+
+export interface PMREMGeneratorLike {
+	fromScene( scene: SceneLike, sigma?: number ): RenderTargetLike;
+	dispose(): void;
+}
+
+export type PMREMGeneratorCtor = new ( renderer: unknown ) => PMREMGeneratorLike;
+
+export interface ElementLike {
+	appendChild?( child: unknown ): unknown;
+	clientWidth?: number;
+	clientHeight?: number;
+	[ key: string ]: unknown;
+}
+
+export interface CanvasElementLike extends ElementLike {
+	width: number;
+	height: number;
+	remove?(): void;
+}
+
+// ---------------------------------------------------------------------------
+// CineCamera (`examples/jsm/cine/CineCamera.js`)
+// ---------------------------------------------------------------------------
+
+export type SensorPresetName =
+	| 'FULL_FRAME'
+	| 'SUPER_35'
+	| 'ARRI_ALEXA_65'
+	| 'RED_MONSTRO_8K'
+	| 'SIXTEEN_MM'
+	| 'ANAMORPHIC_2X';
+
+export interface SensorPreset {
+	readonly width: number;
+	readonly height: number;
+	readonly anamorphicSqueeze: number;
+}
+
+export declare const SENSOR_PRESETS: Readonly<Record<SensorPresetName, SensorPreset>>;
+
+export interface CineCameraOptions {
+	sensorPreset?: SensorPresetName;
+	sensorWidth?: number;
+	sensorHeight?: number;
+	aspect?: number;
+	near?: number;
+	far?: number;
+	focalLength?: number;
+	focusDistance?: number;
+	fStop?: number;
+	iso?: number;
+	shutterAngle?: number;
+	fps?: number;
+	anamorphicSqueeze?: number;
+	focusBreathing?: number;
+	apertureBlades?: number;
+	apertureRotation?: number;
+}
+
+export declare class CineCamera implements PerspectiveCameraLike {
+	readonly isObject3D: true;
+	readonly isCamera: true;
+	readonly isPerspectiveCamera: true;
+	readonly isCineCamera: true;
+	name: string;
+	type: string;
+	position: Vector3Like;
+	rotation: EulerLike;
+	quaternion: QuaternionLike;
+	scale: Vector3Like;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	fov: number;
+	aspect: number;
+	near: number;
+	far: number;
+	zoom: number;
+	focus: number;
+	filmGauge: number;
+	filmOffset: number;
+	sensorPreset: SensorPresetName;
+	sensorWidth: number;
+	sensorHeight: number;
+	focalLength: number;
+	focusDistance: number;
+	fStop: number;
+	iso: number;
+	shutterAngle: number;
+	fps: number;
+	anamorphicSqueeze: number;
+	focusBreathing: number;
+	apertureBlades: number;
+	apertureRotation: number;
+
+	constructor( options?: CineCameraOptions );
+
+	setSensorPreset( name: SensorPresetName ): this;
+	getEffectiveFocalLength(): number;
+	getHorizontalFOV(): number;
+	updateLens(): this;
+	updateProjectionMatrix(): void;
+	getShutterSpeed(): number;
+	getEV100(): number;
+	getExposure(): number;
+	getApertureRadius(): number;
+	getCircleOfConfusion( subjectDistance: number ): number;
+	applyExposure( renderer: RendererExposureTarget ): number;
+	lookAt( vector: Vector3Like | number, y?: number, z?: number ): void;
+	updateMatrixWorld( force?: boolean ): void;
+	copy( source: CineCamera, recursive?: boolean ): this;
+}
+
+// ---------------------------------------------------------------------------
+// CameraRig (`examples/jsm/cine/CameraRig.js`)
+// ---------------------------------------------------------------------------
+
+export type CameraRigMode = 'spline' | 'crane';
+export type CameraRigAngleFn = ( u: number, t: number ) => number;
+export type CameraRigFocusFn = ( t: number, u: number ) => number;
+export type CameraRigAmplitude = number | { x?: number; y?: number; z?: number };
+
+export interface CameraRigCurveLike {
+	getPoint( t: number, optionalTarget?: Vector3Like ): Vector3Like;
+	getPointAt?( u: number, optionalTarget?: Vector3Like ): Vector3Like;
+	getTangent?( t: number, optionalTarget?: Vector3Like ): Vector3Like;
+	getTangentAt?( u: number, optionalTarget?: Vector3Like ): Vector3Like;
+}
+
+export interface CameraRigRackFocusOptions {
+	enabled?: boolean;
+	target?: Object3DLike | Vector3Like | null;
+	offset?: number;
+}
+
+export interface CameraRigRackFocusState {
+	enabled: boolean;
+	target: Object3DLike | Vector3Like | null;
+	offset: number;
+}
+
+export interface CameraRigHandheldOptions {
+	enabled?: boolean;
+	seed?: number;
+	amplitudePos?: CameraRigAmplitude;
+	amplitudeRot?: CameraRigAmplitude;
+	frequency?: number;
+}
+
+export interface CameraRigHandheldState {
+	enabled: boolean;
+	seed: number;
+	amplitudePos: CameraRigAmplitude;
+	amplitudeRot: CameraRigAmplitude;
+	frequency: number;
+}
+
+export interface FrameGuideOverlayOptions {
+	aspect?: number;
+	ruleOfThirds?: boolean;
+	centerCrosshair?: boolean;
+	actionSafe?: boolean;
+	titleSafe?: boolean;
+	letterbox?: boolean;
+	letterboxOpacity?: number;
+	guideColor?: string;
+}
+
+export interface FrameGuideOverlay {
+	element: CanvasElementLike;
+	update: ( width?: number, height?: number ) => void;
+	dispose: () => void;
+}
+
+export interface CameraRigOptions {
+	mode?: CameraRigMode;
+	duration?: number;
+	loop?: boolean;
+	easing?: ( ( u: number ) => number ) | null;
+	up?: Vector3Like;
+	basePosition?: Vector3Like;
+	position?: Vector3Like;
+	baseQuaternion?: QuaternionLike;
+	positionCurve?: CameraRigCurveLike | null;
+	targetCurve?: CameraRigCurveLike | null;
+	targetObject?: Object3DLike | null;
+	targetPosition?: Vector3Like | null;
+	roll?: number;
+	rollFn?: CameraRigAngleFn | null;
+	pivot?: Vector3Like;
+	armLength?: number;
+	boomAngle?: number;
+	boomAngleFn?: CameraRigAngleFn | null;
+	swingAngle?: number;
+	swingAngleFn?: CameraRigAngleFn | null;
+	headPitch?: number;
+	headPitchFn?: CameraRigAngleFn | null;
+	headYaw?: number;
+	headYawFn?: CameraRigAngleFn | null;
+	headRoll?: number;
+	headRollFn?: CameraRigAngleFn | null;
+	rackFocus?: CameraRigRackFocusOptions;
+	focusFn?: CameraRigFocusFn | null;
+	handheld?: CameraRigHandheldOptions;
+}
+
+export declare class CameraRig<TCamera extends CameraLike = CameraLike> {
+	camera: TCamera;
+	mode: CameraRigMode;
+	duration: number;
+	loop: boolean;
+	easing: ( ( u: number ) => number ) | null;
+	up: Vector3Like;
+	basePosition: Vector3Like;
+	baseQuaternion: QuaternionLike;
+	positionCurve: CameraRigCurveLike | null;
+	targetCurve: CameraRigCurveLike | null;
+	targetObject: Object3DLike | null;
+	targetPosition: Vector3Like | null;
+	roll: number;
+	rollFn: CameraRigAngleFn | null;
+	pivot: Vector3Like;
+	armLength: number;
+	boomAngle: number;
+	boomAngleFn: CameraRigAngleFn | null;
+	swingAngle: number;
+	swingAngleFn: CameraRigAngleFn | null;
+	headPitch: number;
+	headPitchFn: CameraRigAngleFn | null;
+	headYaw: number;
+	headYawFn: CameraRigAngleFn | null;
+	headRoll: number;
+	headRollFn: CameraRigAngleFn | null;
+	rackFocus: CameraRigRackFocusState;
+	focusFn: CameraRigFocusFn | null;
+	handheld: CameraRigHandheldState;
+
+	constructor( camera: TCamera, options?: CameraRigOptions );
+
+	static createFrameGuideOverlay(
+		container: ElementLike | null | undefined,
+		options?: FrameGuideOverlayOptions
+	): FrameGuideOverlay | null;
+
+	evaluate( t: number ): TCamera;
+	createFrameGuideOverlay(
+		container: ElementLike | null | undefined,
+		options?: FrameGuideOverlayOptions
+	): FrameGuideOverlay | null;
+}
+
+// ---------------------------------------------------------------------------
+// DirectorPresets (`examples/jsm/cine/DirectorPresets.js`)
+// ---------------------------------------------------------------------------
+
+export type ShotSizeName =
+	| 'EXTREME_CLOSE_UP'
+	| 'CLOSE_UP'
+	| 'MEDIUM_CLOSE_UP'
+	| 'MEDIUM'
+	| 'MEDIUM_WIDE'
+	| 'WIDE'
+	| 'ESTABLISHING'
+	| 'LOW_ANGLE_HERO'
+	| 'HIGH_ANGLE'
+	| 'OVER_THE_SHOULDER'
+	| 'TWO_SHOT'
+	| 'DUTCH_TILT';
+
+export type ShotSizeCode = 'ECU' | 'CU' | 'MCU' | 'MS' | 'MWS' | 'WS' | 'ELS' | 'LOW' | 'HIGH' | 'OTS' | '2S' | 'DUTCH';
+
+export interface ShotSizePreset {
+	readonly name: ShotSizeName;
+	readonly code: ShotSizeCode;
+	readonly frameFraction: number;
+	readonly focalLength: number;
+	readonly verticalAnchor: number;
+	readonly headroom: number;
+	readonly elevationDeg: number;
+	readonly azimuthDeg: number;
+	readonly dutchRollDeg: number;
+	readonly ruleOfThirdsX: number;
+}
+
+export declare const SHOT_SIZES: Readonly<Record<ShotSizeName, ShotSizePreset>>;
+
+export type CameraMoveType =
+	| 'dollyIn'
+	| 'dollyOut'
+	| 'orbitArc'
+	| 'craneReveal'
+	| 'pushInTrack'
+	| 'whipPan'
+	| 'dollyZoom';
+
+export declare const CAMERA_MOVE_TYPES: readonly [
+	'dollyIn',
+	'dollyOut',
+	'orbitArc',
+	'craneReveal',
+	'pushInTrack',
+	'whipPan',
+	'dollyZoom'
+];
+
+export type FramingSubjectInput =
+	| Object3DLike
+	| Box3Like
+	| Vector3Like
+	| ReadonlyArray<Object3DLike | Box3Like | Vector3Like>;
+
+export type ShotSizeInput =
+	| ShotSizeName
+	| ShotSizeCode
+	| number
+	| ( Partial<ShotSizePreset> & { frameFraction: number } );
+
+export interface FrameSubjectOptions {
+	shotSize?: ShotSizeInput;
+	headroom?: number;
+	ruleOfThirdsX?: number;
+	azimuthDeg?: number;
+	elevationDeg?: number;
+	dutchRollDeg?: number;
+	focalLength?: number;
+	applyPresetLens?: boolean;
+	fitWidth?: boolean;
+}
+
+export interface FrameSubjectResult {
+	position: Vector3Like;
+	target: Vector3Like;
+	distance: number;
+	focusDistance: number;
+	subjectBox: Box3Like;
+}
+
+export interface CameraMoveOptions extends FrameSubjectOptions {
+	duration?: number;
+	easing?: ( ( u: number ) => number ) | null;
+	loop?: boolean;
+	handheld?: CameraRigHandheldOptions;
+	focusOffset?: number;
+	startShotSize?: ShotSizeInput;
+	endShotSize?: ShotSizeInput;
+	endAzimuthDeg?: number;
+	endElevationDeg?: number;
+	endDutchRollDeg?: number;
+	arcDeg?: number;
+	startAzimuthDeg?: number;
+	startElevationDeg?: number;
+	elevationRiseDeg?: number;
+	samples?: number;
+	pivot?: Vector3Like;
+	armLength?: number;
+	startArmLength?: number;
+	endArmLength?: number;
+	startBoomDeg?: number;
+	endBoomDeg?: number;
+	startSwingDeg?: number;
+	endSwingDeg?: number;
+	trackDistance?: number;
+	pushInRatio?: number;
+	position?: Vector3Like;
+	fromTarget?: Vector3Like | Object3DLike | Box3Like | RGBTuple;
+	toTarget?: Vector3Like | Object3DLike | Box3Like | RGBTuple;
+	panAngleDeg?: number;
+	startFocalLength?: number;
+	endFocalLength?: number;
+}
+
+export interface CameraMoveController<TCamera extends PerspectiveCameraLike = PerspectiveCameraLike> {
+	rig: CameraRig<TCamera>;
+	evaluate: ( t: number ) => TCamera;
+	duration: number;
+	moveType: CameraMoveType;
+}
+
+export declare function frameSubject(
+	camera: PerspectiveCameraLike,
+	subjectOrBox: FramingSubjectInput,
+	options?: FrameSubjectOptions
+): FrameSubjectResult;
+
+export declare function createCameraMove<TCamera extends PerspectiveCameraLike = PerspectiveCameraLike>(
+	camera: TCamera,
+	subjectOrBox: FramingSubjectInput,
+	moveType: CameraMoveType,
+	options?: CameraMoveOptions
+): CameraMoveController<TCamera>;
+
+// ---------------------------------------------------------------------------
+// StudioLightRig (`examples/jsm/cine/StudioLightRig.js`)
+// ---------------------------------------------------------------------------
+
+export type StudioLightPresetName =
+	| 'THREE_POINT'
+	| 'REMBRANDT'
+	| 'DRAMATIC_RIM'
+	| 'SOFT_COMMERCIAL'
+	| 'HIGH_KEY';
+
+export interface StudioLightChannelConfig {
+	readonly azimuth: number;
+	readonly elevation: number;
+	readonly intensity: number;
+	readonly color: number;
+}
+
+export interface StudioLightPreset {
+	readonly key: StudioLightChannelConfig;
+	readonly fill: StudioLightChannelConfig;
+	readonly rim: StudioLightChannelConfig;
+	readonly eyeCatch: StudioLightChannelConfig;
+}
+
+export declare const STUDIO_LIGHT_PRESETS: Readonly<Record<StudioLightPresetName, StudioLightPreset>>;
+
+export interface StudioLightRigOptions {
+	preset?: StudioLightPresetName;
+	target?: Vector3Like;
+	subjectRadius?: number;
+	distanceFactor?: number;
+	shadowMapSize?: number;
+	eyeCatchLight?: boolean;
+}
+
+export declare class StudioLightRig implements GroupLike {
+	static PRESETS: typeof STUDIO_LIGHT_PRESETS;
+
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isStudioLightRig: true;
+	name: string;
+	type: string;
+	position: Vector3Like;
+	rotation: EulerLike;
+	quaternion: QuaternionLike;
+	scale: Vector3Like;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	preset: StudioLightPresetName;
+	target: Vector3Like;
+	subjectRadius: number;
+	distanceFactor: number;
+	keyLight: DirectionalLightLike;
+	fillLight: DirectionalLightLike;
+	rimLight: SpotLightLike;
+	eyeCatchLight: RectAreaLightLike | null;
+	keyAzimuth: number;
+	keyElevation: number;
+	fillAzimuth: number;
+	fillElevation: number;
+	rimAzimuth: number;
+	rimElevation: number;
+	eyeCatchAzimuth: number;
+	eyeCatchElevation: number;
+
+	constructor( options?: StudioLightRigOptions );
+
+	setPreset( name: StudioLightPresetName ): this;
+	aimAt( target?: Vector3Like | null, subjectRadius?: number ): this;
+	setKeyAzimuthElevation( azDeg: number, elDeg: number ): this;
+	setContrastRatio( ratio: number ): this;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// StudioHDRIEnvironment (`examples/jsm/environments/StudioHDRIEnvironment.js`)
+// ---------------------------------------------------------------------------
+
+export type StudioHDRIPresetName =
+	| 'SOFTBOX_GALLERY'
+	| 'WARM_STUDIO'
+	| 'COOL_PRODUCT'
+	| 'GOLDEN_HOUR'
+	| 'NIGHT_NEON'
+	| 'OVERCAST_DAY';
+
+export interface StudioHDRIDomeConfig {
+	readonly zenith: ReadonlyRGBTuple;
+	readonly horizon: ReadonlyRGBTuple;
+	readonly ground: ReadonlyRGBTuple;
+	readonly intensity: number;
+	readonly horizonExponent: number;
+}
+
+export interface StudioHDRIPanelConfig {
+	readonly name: string;
+	readonly shape: 'rect' | 'circle';
+	readonly position: ReadonlyRGBTuple;
+	readonly size: readonly [ number, number ];
+	readonly color: ReadonlyRGBTuple;
+	readonly intensity: number;
+	readonly roll?: number;
+}
+
+export interface StudioHDRIPreset {
+	readonly name: StudioHDRIPresetName;
+	readonly description: string;
+	readonly dome: StudioHDRIDomeConfig;
+	readonly panels: ReadonlyArray<StudioHDRIPanelConfig>;
+}
+
+export declare const STUDIO_HDRI_PRESETS: Readonly<Record<StudioHDRIPresetName, StudioHDRIPreset>>;
+
+export interface StudioHDRIEnvironmentOptions {
+	exposure?: number;
+	rotationY?: number;
+	saturation?: number;
+}
+
+export declare class StudioHDRIEnvironment implements SceneLike {
+	readonly isObject3D: true;
+	readonly isScene: true;
+	readonly isStudioHDRIEnvironment: true;
+	name: string;
+	position: Vector3Like;
+	rotation: EulerLike;
+	quaternion: QuaternionLike;
+	scale: Vector3Like;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	presetName: StudioHDRIPresetName;
+	exposure: number;
+	rotationY: number;
+	saturation: number;
+
+	constructor( presetName?: StudioHDRIPresetName | ( string & {} ), options?: StudioHDRIEnvironmentOptions );
+
+	setPreset( presetName: StudioHDRIPresetName | ( string & {} ), options?: StudioHDRIEnvironmentOptions ): this;
+	generatePMREM(
+		renderer: { PMREMGenerator?: PMREMGeneratorCtor } | Record<string, unknown>,
+		sigma?: number,
+		options?: { PMREMGenerator?: PMREMGeneratorCtor }
+	): RenderTargetLike;
+	dispose(): void;
+}
+
+export interface StudioEnvironmentTextureResult {
+	renderTarget: RenderTargetLike;
+	texture: TextureLike;
+	environmentScene: StudioHDRIEnvironment;
+	dispose: () => void;
+}
+
+export declare function createStudioEnvironmentTexture(
+	renderer: { PMREMGenerator?: PMREMGeneratorCtor } | Record<string, unknown>,
+	presetName?: StudioHDRIPresetName | ( string & {} ),
+	options?: StudioHDRIEnvironmentOptions & { sigma?: number; PMREMGenerator?: PMREMGeneratorCtor }
+): StudioEnvironmentTextureResult;
+
+// ---------------------------------------------------------------------------
+// LookPresets (`examples/jsm/cine/LookPresets.js`)
+// ---------------------------------------------------------------------------
+
+export type LookPresetName =
+	| 'PIXAR_WARM'
+	| 'BLADE_RUNNER_NOIR'
+	| 'SPIDERVERSE_COMIC'
+	| 'ANIME_GOLDEN_HOUR'
+	| 'STUDIO_PRODUCT'
+	| 'HORROR_DESAT';
+
+export interface LookPreset {
+	name: LookPresetName | string;
+	label: string;
+	description: string;
+	renderer: { toneMapping: number; toneMappingExposure: number };
+	scene: {
+		background: ColorRepresentation | RGBTuple;
+		environmentIntensity: number;
+		fogColor: ColorRepresentation | RGBTuple;
+		fogDensity: number;
+	};
+	camera: {
+		sensorPreset: SensorPresetName;
+		focalLength: number;
+		fStop: number;
+		iso: number;
+		shutterAngle: number;
+		anamorphicSqueeze: number;
+		focusBreathing: number;
+		apertureBlades: number;
+	};
+	lighting: {
+		rigPreset: StudioLightPresetName;
+		key: StudioLightChannelConfig;
+		fill: StudioLightChannelConfig;
+		rim: StudioLightChannelConfig;
+		eyeCatch: StudioLightChannelConfig;
+	};
+	cinePost: {
+		slope: RGBTuple;
+		offset: RGBTuple;
+		power: RGBTuple;
+		saturation: number;
+		shadowTint: RGBTuple;
+		highlightTint: RGBTuple;
+		splitBalance: number;
+		splitStrength: number;
+		halationStrength: number;
+		halationThreshold: number;
+		halationTint: RGBTuple;
+		grainIntensity: number;
+		vignetteIntensity: number;
+		vignetteRoundness: number;
+		vignetteSmoothness: number;
+	};
+	volumetricFog: {
+		baseDensity: number;
+		heightBase: number;
+		heightFalloff: number;
+		maxDistance: number;
+		anisotropy: number;
+		sunDirection: RGBTuple;
+		sunColor: RGBTuple;
+		sunIntensity: number;
+		ambientColor: RGBTuple;
+		ambientIntensity: number;
+		noiseScale: number;
+		noiseStrength: number;
+	};
+	bloom: { strength: number; radius: number; threshold: number };
+	stylized: {
+		steppedFps: number | null;
+		onTwos: boolean;
+		halftone: {
+			enabled: boolean;
+			dotScale: number;
+			angleDeg: number;
+			strength: number;
+			shadowThreshold: number;
+		} | null;
+		inkOutline: {
+			enabled: boolean;
+			thickness: number;
+			color: number;
+			depthThreshold?: number;
+			normalThreshold?: number;
+		} | null;
+		chromaticPrint?: { enabled: boolean; offsetPx: number };
+	};
+}
+
+export interface PartialLookPreset {
+	name?: string;
+	label?: string;
+	description?: string;
+	renderer?: Partial<LookPreset['renderer']>;
+	scene?: Partial<LookPreset['scene']>;
+	camera?: Partial<LookPreset['camera']>;
+	lighting?: Partial<LookPreset['lighting']>;
+	cinePost?: Partial<LookPreset['cinePost']>;
+	volumetricFog?: Partial<LookPreset['volumetricFog']>;
+	bloom?: Partial<LookPreset['bloom']>;
+	stylized?: Partial<LookPreset['stylized']>;
+}
+
+export interface LookPresetTargets {
+	renderer?: { toneMapping?: number; toneMappingExposure?: number } | null;
+	scene?: SceneLike | null;
+	camera?: CineCamera | PerspectiveCameraLike | null;
+	lightRig?: StudioLightRig | null;
+	cinePost?: Partial<
+		Record<'slope' | 'offset' | 'power' | 'shadowTint' | 'highlightTint' | 'halationTint', Vec3UniformLike> &
+		Record<
+			| 'saturation'
+			| 'splitBalance'
+			| 'splitStrength'
+			| 'halationStrength'
+			| 'halationThreshold'
+			| 'grainIntensity'
+			| 'vignetteIntensity'
+			| 'vignetteRoundness'
+			| 'vignetteSmoothness',
+			ScalarUniformLike
+		>
+	> | null;
+	volumetricFog?: Partial<
+		Record<'sunDirection' | 'sunColor' | 'ambientColor', Vec3UniformLike> &
+		Record<
+			| 'baseDensity'
+			| 'heightBase'
+			| 'heightFalloff'
+			| 'maxDistance'
+			| 'anisotropy'
+			| 'sunIntensity'
+			| 'ambientIntensity'
+			| 'noiseScale'
+			| 'noiseStrength',
+			ScalarUniformLike
+		>
+	> | null;
+}
+
+export declare const LOOK_PRESETS: Readonly<Record<LookPresetName, Readonly<LookPreset>>>;
+export declare function getLookPreset( name: LookPresetName | ( string & {} ) ): LookPreset;
+export declare function applyLookPreset(
+	name: LookPresetName | ( string & {} ) | PartialLookPreset,
+	targets?: LookPresetTargets
+): LookPreset;
+
+// ---------------------------------------------------------------------------
+// AreaLightShadowRig (`examples/jsm/lights/AreaLightShadowRig.js`)
+// ---------------------------------------------------------------------------
+
+export interface AreaLightShadowRigOptions {
+	color?: ColorRepresentation;
+	intensity?: number;
+	width?: number;
+	height?: number;
+	targetDistance?: number;
+	shadowIntensityScale?: number;
+	shadowDistance?: number;
+	shadowAngle?: number;
+	shadowPenumbra?: number;
+	shadowDecay?: number;
+	shadowMapSize?: number;
+	shadowBias?: number;
+	shadowNormalBias?: number;
+}
+
+export declare class AreaLightShadowRig implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isAreaLightShadowRig: true;
+	name: string;
+	type: string;
+	position: Vector3Like;
+	rotation: EulerLike;
+	quaternion: QuaternionLike;
+	scale: Vector3Like;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	targetDistance: number;
+	shadowIntensityScale: number;
+	areaLight: RectAreaLightLike;
+	shadowLight: SpotLightLike;
+
+	constructor( options?: AreaLightShadowRigOptions );
+
+	width: number;
+	height: number;
+
+	lookAt( vector: Vector3Like ): void;
+	lookAt( x: number, y: number, z: number ): void;
+	sync(): this;
+	applySubSample( u: number, v: number ): Vector3Like;
+	resetSubSample(): this;
+	createJitterCallback(): ( u: number, v: number ) => void;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// LightBlocker (`examples/jsm/lights/LightBlocker.js`)
+// ---------------------------------------------------------------------------
+
+export type LightBlockerMode = 'flag' | 'bounce';
+
+export interface LightBlockerOptions {
+	mode?: LightBlockerMode;
+	width?: number;
+	height?: number;
+	color?: ColorRepresentation;
+	emissiveIntensity?: number;
+	roughness?: number;
+}
+
+export declare class LightBlocker implements MeshLike {
+	readonly isObject3D: true;
+	readonly isMesh: true;
+	readonly isLightBlocker: true;
+	name: string;
+	type: string;
+	position: Vector3Like;
+	rotation: EulerLike;
+	quaternion: QuaternionLike;
+	scale: Vector3Like;
+	visible: boolean;
+	castShadow: boolean;
+	receiveShadow: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	geometry: unknown;
+	material: MaterialLike;
+	width: number;
+	height: number;
+	bounceColor: ColorLike;
+	emissiveIntensity: number;
+	bounceRoughness: number;
+	mode: LightBlockerMode;
+
+	constructor( options?: LightBlockerOptions );
+
+	setMode( mode: LightBlockerMode ): this;
+	setSize( width: number, height: number ): this;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// LightLinking (`examples/jsm/lights/LightLinking.js`)
+// ---------------------------------------------------------------------------
+
+export declare const ALL_CHANNELS: 0xffffffff;
+export type ChannelMaskInput = number | Iterable<number> | 'all' | 'none' | null | undefined;
+
+export declare function channelsToMask( maskOrChannels?: ChannelMaskInput ): number;
+export declare function setLightChannels<T extends Object3DLike>(
+	target: T,
+	maskOrChannels: ChannelMaskInput,
+	recursive?: boolean
+): T;
+export declare function setShadowChannels<T extends Object3DLike>(
+	target: T,
+	maskOrChannels: ChannelMaskInput,
+	recursive?: boolean
+): T;
+export declare function matchesLightChannel( object: Object3DLike, light: LightLike ): boolean;
+export declare function matchesShadowChannel( object: Object3DLike, light: LightLike ): boolean;
+
+export interface LightLinkingApplyResult {
+	linkedMeshes: number;
+	clonedMaterials: number;
+	lightsNodes: number;
+}
+
+export declare class LightLinkingManager {
+	readonly isLightLinkingManager: true;
+
+	constructor();
+
+	applyWebGPU( scene: SceneLike ): LightLinkingApplyResult;
+	restore( scene?: SceneLike | null ): this;
+	applyShadowPass( light: LightLike, scene: SceneLike ): number;
+	restoreShadowPass(): this;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// AutoExposureController (`examples/jsm/cine/AutoExposureController.js`)
+// ---------------------------------------------------------------------------
+
+export type MeteringMode = 'AVERAGE' | 'CENTER_WEIGHTED' | 'SPOT' | 'HIGHLIGHT_PROTECT';
+
+export declare const METERING_MODES: Readonly<{
+	AVERAGE: 'AVERAGE';
+	CENTER_WEIGHTED: 'CENTER_WEIGHTED';
+	SPOT: 'SPOT';
+	HIGHLIGHT_PROTECT: 'HIGHLIGHT_PROTECT';
+}>;
+
+export interface FrameLuminanceOptions {
+	mode?: MeteringMode;
+	stride?: number;
+	spotRadius?: number;
+	spotCenter?: readonly [ number, number ];
+	highlightThreshold?: number;
+	isLinear?: boolean;
+}
+
+export interface FrameLuminanceStats {
+	logAverageLuminance: number;
+	meanLuminance: number;
+	maxLuminance: number;
+	highlightClipFraction: number;
+	keyValue: number;
+	ev100: number;
+}
+
+export declare function computeFrameLuminance(
+	rgbaBuffer: RGBAPixelBuffer,
+	width: number,
+	height: number,
+	options?: FrameLuminanceOptions
+): FrameLuminanceStats;
+
+export interface AutoExposureControllerOptions {
+	targetKey?: number;
+	minEV?: number;
+	maxEV?: number;
+	speedUp?: number;
+	speedDown?: number;
+	highlightProtectWeight?: number;
+	maxHighlightClip?: number;
+	initialEV?: number;
+}
+
+export interface AutoExposureState {
+	ev: number;
+	exposureMultiplier: number;
+	targetEV: number;
+}
+
+export declare class AutoExposureController {
+	readonly isAutoExposureController: true;
+	targetKey: number;
+	minEV: number;
+	maxEV: number;
+	speedUp: number;
+	speedDown: number;
+	highlightProtectWeight: number;
+	maxHighlightClip: number;
+	initialEV: number;
+	currentEV: number;
+	targetEV: number;
+	exposureMultiplier: number;
+
+	constructor( options?: AutoExposureControllerOptions );
+
+	reset( ev?: number ): this;
+	resetOnCut(
+		lumaOrEV?: number | Partial<FrameLuminanceStats> | { ev: number } | null,
+		isEV?: boolean
+	): AutoExposureState;
+	computeTargetEV( lumaOrStats: number | Partial<FrameLuminanceStats> ): number;
+	step( lumaOrStats: number | Partial<FrameLuminanceStats>, dt: number ): AutoExposureState;
+	applyToRenderer( renderer: RendererExposureTarget | null | undefined ): number;
+	applyToPostNode( cinePostNode: { exposure?: ScalarUniformLike } | null | undefined ): number;
+	evaluateTimeline(
+		lumaSamples: ArrayLike<number | Partial<FrameLuminanceStats>>,
+		fps?: number,
+		cutFrameIndices?: Iterable<number> | null,
+		options?: { bidirectional?: boolean }
+	): Float32Array;
+}
+
+// ---------------------------------------------------------------------------
+// Storyboarder (`examples/jsm/cine/Storyboarder.js`)
+// ---------------------------------------------------------------------------
+
+export declare function formatTimecode( frameIndex: number, fps?: number ): string;
+
+export interface StoryboardCameraSpec {
+	focalLength?: number;
+	fStop?: number;
+	preset?: string;
+	sensorPreset?: string;
+	focusDistance?: number;
+	rail?: unknown;
+	crane?: unknown;
+	handheld?: unknown;
+	[ key: string ]: unknown;
+}
+
+export interface StoryboardShotInput {
+	id?: string;
+	durationFrames?: number;
+	frames?: number;
+	startFrame?: number;
+	endFrame?: number;
+	camera?: StoryboardCameraSpec | null;
+	cameraSpec?: StoryboardCameraSpec | null;
+	look?: LookPresetName | LookPreset | Record<string, unknown> | null;
+	lookPreset?: LookPresetName | LookPreset | Record<string, unknown> | null;
+	notes?: string;
+	description?: string;
+	label?: string;
+	set?: string | null;
+	stepFps?: number | null;
+	layers?: unknown[];
+	variants?: Record<string, unknown>;
+	meta?: Record<string, unknown> | null;
+}
+
+export interface StoryboardManifestInput {
+	name?: string;
+	title?: string;
+	project?: string;
+	director?: string;
+	width?: number;
+	height?: number;
+	fps?: number;
+	aspectRatio?: number;
+	framesPerShot?: number;
+	columns?: number;
+	durationInFrames?: number;
+	shots: ReadonlyArray<StoryboardShotInput>;
+	frames?: Record<string, string>;
+}
+
+export type StoryboardInput =
+	| StoryboardManifestInput
+	| { valid: true; normalized: StoryboardManifestInput }
+	| ReadonlyArray<StoryboardShotInput>;
+
+export interface StoryboardShot {
+	id: string;
+	shotIndex: number;
+	startFrame: number;
+	endFrame: number;
+	frames: number;
+	durationFrames: number;
+	startTime: number;
+	endTime: number;
+	durationSeconds: number;
+	cameraSpec: StoryboardCameraSpec | null;
+	lookPreset: string | Record<string, unknown> | null;
+	notes: string;
+	label: string;
+	set: string | null;
+	stepFps: number | null;
+	layers: unknown[];
+	variants: Record<string, unknown>;
+	meta: Record<string, unknown> | null;
+}
+
+export interface StoryboardPanel {
+	shotId: string;
+	shotIndex: number;
+	panelIndex: number;
+	frame: number;
+	timeSeconds: number;
+	timecode: string;
+	label: string;
+	cameraSpec: StoryboardCameraSpec | null;
+	lookPreset: string | Record<string, unknown> | null;
+	notes: string;
+}
+
+export interface StoryboardJSON {
+	title: string;
+	project: string;
+	director: string;
+	fps: number;
+	width: number;
+	height: number;
+	aspectRatio: number;
+	framesPerShot: number;
+	columns: number;
+	totalShots: number;
+	totalFrames: number;
+	durationSeconds: number;
+	durationTimecode: string;
+	shots: StoryboardShot[];
+	panels: Array<StoryboardPanel & { image: string | null }>;
+	frames: Record<string, string>;
+}
+
+export interface StoryboarderOptions {
+	title?: string;
+	project?: string;
+	director?: string;
+	framesPerShot?: number;
+	columns?: number;
+	aspectRatio?: number;
+	fps?: number;
+}
+
+export declare class Storyboarder {
+	readonly isStoryboarder: true;
+	title: string;
+	project: string;
+	director: string;
+	fps: number;
+	width: number;
+	height: number;
+	aspectRatio: number;
+	framesPerShot: number;
+	columns: number;
+	shots: StoryboardShot[];
+	totalFrames: number;
+	durationSeconds: number;
+
+	constructor( manifestOrShots: StoryboardInput, options?: StoryboarderOptions );
+
+	planKeyframes(): StoryboardPanel[];
+	attachFrames( frameMap: Record<string, string> | Map<string, string> | null | undefined ): this;
+	getAttachedFrame(
+		panel: Pick<StoryboardPanel, 'shotId' | 'shotIndex' | 'panelIndex' | 'frame'> | null | undefined
+	): string | null;
+	toJSON(): StoryboardJSON;
+	generateHTML( options?: { columns?: number; title?: string; showNotes?: boolean } ): string;
+	generateSVGContactSheet( options?: {
+		columns?: number;
+		panelWidth?: number;
+		padding?: number;
+		gap?: number;
+		title?: string;
+		background?: string;
+	} ): string;
+}
+
+// ---------------------------------------------------------------------------
+// CubeLUTLoader (`examples/jsm/cine/CubeLUTLoader.js`)
+// ---------------------------------------------------------------------------
+
+export type FilmLUTPresetName =
+	| 'KODAK_2383'
+	| 'FUJI_3513'
+	| 'ARRI_LOGC_REC709'
+	| 'BLEACH_BYPASS'
+	| 'TEAL_ORANGE'
+	| 'NOIR_SILVER';
+
+export interface FilmLUTPreset {
+	readonly name: FilmLUTPresetName;
+	readonly title: string;
+	readonly description: string;
+	readonly contrast: number;
+	readonly pivot: number;
+	readonly shoulder: number;
+	readonly toeLift: number;
+	readonly saturation: number;
+	readonly highlightDesat: number;
+	readonly monochrome: boolean;
+	readonly lumaWeights: ReadonlyRGBTuple;
+	readonly matrix: readonly [ ReadonlyRGBTuple, ReadonlyRGBTuple, ReadonlyRGBTuple ];
+	readonly shadowTint: ReadonlyRGBTuple;
+	readonly midtoneTint: ReadonlyRGBTuple;
+	readonly highlightTint: ReadonlyRGBTuple;
+}
+
+export declare const FILM_LUT_PRESETS: Readonly<Record<FilmLUTPresetName, FilmLUTPreset>>;
+
+export interface CubeLUT {
+	title: string;
+	size: number;
+	domainMin: RGBTuple;
+	domainMax: RGBTuple;
+	data: Float32Array;
+}
+
+export interface CubeLUTInput {
+	title?: string;
+	size: number;
+	domainMin?: ReadonlyRGBTuple | null;
+	domainMax?: ReadonlyRGBTuple | null;
+	data: Float32Array | ArrayLike<number>;
+}
+
+export interface LUTTexture3DOptions {
+	type?: number;
+}
+
+export declare function parseCubeLUT( text: string ): CubeLUT;
+export declare function serializeCubeLUT( lut: CubeLUTInput, options?: { precision?: number } ): string;
+export declare function createLUTTexture3D( lut: CubeLUTInput, options?: LUTTexture3DOptions ): Data3DTextureLike;
+export declare function createFilmLUT(
+	presetName: FilmLUTPresetName | ( string & {} ),
+	size?: number,
+	options?: LUTTexture3DOptions
+): { lut: CubeLUT; texture: Data3DTextureLike };
+export declare function sampleLUT3D<T extends number[] = RGBTuple>(
+	lut: CubeLUTInput,
+	r: number,
+	g: number,
+	b: number,
+	target?: T
+): T;
+
+// ---------------------------------------------------------------------------
+// CameraShakePresets (`examples/jsm/cine/CameraShakePresets.js`)
+// ---------------------------------------------------------------------------
+
+export type CameraShakePresetName =
+	| 'HANDHELD_DOC'
+	| 'BREATHING_SUBTLE'
+	| 'TELEPHOTO_DRIFT'
+	| 'ACTION_IMPACT'
+	| 'EXPLOSION_SHOCKWAVE'
+	| 'VEHICLE_VIBRATION'
+	| 'EARTHQUAKE';
+
+export interface CameraShakePreset {
+	readonly name: CameraShakePresetName;
+	readonly description: string;
+	readonly frequency: number;
+	readonly octaves: number;
+	readonly lacunarity: number;
+	readonly persistence: number;
+	readonly harmonicWeight: number;
+	readonly harmonicFreq: number;
+	readonly positionAmplitude: Readonly<{ x: number; y: number; z: number }>;
+	readonly rotationAmplitude: Readonly<{ x: number; y: number; z: number }>;
+}
+
+export declare const CAMERA_SHAKE_PRESETS: Readonly<Record<CameraShakePresetName, CameraShakePreset>>;
+
+export type CameraShakePresetInput =
+	| CameraShakePresetName
+	| ( Partial<Omit<CameraShakePreset, 'name' | 'positionAmplitude' | 'rotationAmplitude'>> & {
+		name?: string;
+		positionAmplitude?: { x?: number; y?: number; z?: number };
+		rotationAmplitude?: { x?: number; y?: number; z?: number };
+	} );
+
+export interface ShakeOffset {
+	position: Vector3Like;
+	rotation: EulerLike;
+}
+
+export interface ShakeEvaluation extends ShakeOffset {
+	trauma: number;
+}
+
+export interface CameraShakeTraumaEvent {
+	triggerTime: number;
+	amount: number;
+	decaySeconds: number;
+	preset: CameraShakePreset | Exclude<CameraShakePresetInput, string>;
+	presetName: string;
+	seedOffset: number;
+}
+
+export interface CameraShakeControllerOptions {
+	preset?: CameraShakePresetInput;
+	intensity?: number;
+	seed?: number | string;
+	positionScale?: number;
+	rotationScale?: number;
+}
+
+export declare function evaluateShakeOffset(
+	presetOrName: CameraShakePresetInput,
+	time: number,
+	intensity?: number,
+	seed?: number | string,
+	target?: ShakeOffset | null
+): ShakeOffset;
+
+export declare class CameraShakeController {
+	presetName: string;
+	intensity: number;
+	seed: number | string;
+	positionScale: number;
+	rotationScale: number;
+	traumaEvents: CameraShakeTraumaEvent[];
+
+	constructor( options?: CameraShakeControllerOptions );
+
+	setPreset( presetName: CameraShakePresetInput ): this;
+	addTraumaEvent(
+		triggerTime: number,
+		amount?: number,
+		decaySeconds?: number,
+		preset?: CameraShakePresetInput
+	): this;
+	clearTraumaEvents(): this;
+	evaluate( time: number, target?: ShakeEvaluation | null ): ShakeEvaluation;
+	applyToCamera(
+		camera: Object3DLike | null | undefined,
+		time: number,
+		basePosition?: Vector3Like | null,
+		baseQuaternion?: QuaternionLike | null,
+		target?: ShakeEvaluation | null
+	): ShakeEvaluation;
+}
+
+// ---------------------------------------------------------------------------
+// CameraBlocking (`examples/jsm/cine/CameraBlocking.js`)
+// ---------------------------------------------------------------------------
+
+export type BlockingShotType =
+	| 'MASTER_WIDE'
+	| 'TWO_SHOT'
+	| 'OTS_A_TO_B'
+	| 'OTS_B_TO_A'
+	| 'CU_A'
+	| 'CU_B'
+	| 'MCU_A'
+	| 'MCU_B'
+	| 'LOW_HERO_A'
+	| 'HIGH_ESTABLISHING';
+
+export type BlockingSubject = 'A' | 'B' | 'BOTH';
+
+export interface BlockingShotTypeSpec {
+	readonly name: BlockingShotType;
+	readonly label: string;
+	readonly subject: BlockingSubject;
+	readonly foreground?: 'A' | 'B';
+	readonly focalLength: number;
+	readonly fStop: number;
+	readonly description: string;
+}
+
+export declare const BLOCKING_SHOT_TYPES: Readonly<Record<BlockingShotType, BlockingShotTypeSpec>>;
+
+export type BlockingActor =
+	| Object3DLike
+	| { root: Object3DLike; height?: number }
+	| { position: Vector3Like | RGBTuple | { x?: number; y?: number; z?: number }; height?: number };
+
+export interface ComputeBlockingShotOptions {
+	focalLength?: number;
+	fStop?: number;
+	distanceScale?: number;
+	heightOffset?: number;
+	sideMargin?: number;
+}
+
+export interface ApplyBlockingShotOptions extends ComputeBlockingShotOptions {
+	applySensor?: boolean;
+}
+
+export interface BlockingShotResult {
+	shotType: BlockingShotType;
+	subject: BlockingSubject;
+	position: Vector3Like;
+	target: Vector3Like;
+	focalLength: number;
+	fStop: number;
+	focusDistance: number;
+	sideDot: number;
+	sensorPreset: SensorPresetName;
+	lineSide: 1 | - 1;
+}
+
+export interface LineOfActionInfo {
+	origin: Vector3Like;
+	axis: Vector3Like;
+	cameraSideNormal: Vector3Like;
+	separation: number;
+	lineSide: 1 | - 1;
+}
+
+export interface CameraBlockingRigOptions {
+	lineSide?: number;
+	eyeHeightRatio?: number;
+	defaultSensor?: SensorPresetName | ( string & {} );
+}
+
+export declare class CameraBlockingRig {
+	readonly isCameraBlockingRig: true;
+	actorA: BlockingActor;
+	actorB: BlockingActor;
+	lineSide: 1 | - 1;
+	eyeHeightRatio: number;
+	defaultSensor: SensorPresetName;
+
+	constructor( actorA: BlockingActor, actorB: BlockingActor, options?: CameraBlockingRigOptions );
+
+	getLineOfAction(): LineOfActionInfo;
+	computeShot( shotType: BlockingShotType | ( string & {} ), options?: ComputeBlockingShotOptions ): BlockingShotResult;
+	applyShotToCamera(
+		camera: PerspectiveCameraLike | CineCamera,
+		shotType: BlockingShotType | ( string & {} ) | BlockingShotResult,
+		options?: ApplyBlockingShotOptions
+	): BlockingShotResult;
+	getCoverageSet( options?: ComputeBlockingShotOptions ): Record<BlockingShotType, BlockingShotResult>;
+}
+
+export interface DialogueManifestQuality {
+	temporalSamples: number;
+	spatialSamples: number;
+	shutterAngle: number;
+	bitrate: number;
+}
+
+export interface DialogueScriptBeat {
+	id?: string;
+	speaker?: BlockingSubject | ( string & {} );
+	shot?: BlockingShotType | ( string & {} ) | null;
+	duration?: number;
+	durationFrames?: number;
+	line?: string | null;
+	look?: LookPresetName | LookPreset | Record<string, unknown> | null;
+	set?: string | null;
+	stepFps?: number | null;
+	quality?: Partial<DialogueManifestQuality> | null;
+	cameraOptions?: ComputeBlockingShotOptions;
+}
+
+export interface CompileDialogueManifestOptions {
+	name?: string;
+	width?: number;
+	height?: number;
+	fps?: number;
+	renderer?: 'webgpu' | 'webgl';
+	quality?: Partial<DialogueManifestQuality>;
+	sets?: Array<string | Record<string, unknown>>;
+	set?: string;
+	defaultLook?: LookPresetName | LookPreset | Record<string, unknown> | null;
+	sensorPreset?: SensorPresetName | ( string & {} );
+}
+
+export interface NormalizedDialogueShot {
+	id: string;
+	durationFrames: number;
+	startFrame: number;
+	endFrame: number;
+	startTime: number;
+	endTime: number;
+	durationSeconds: number;
+	look: string | Record<string, unknown> | null;
+	camera: {
+		preset: SensorPresetName;
+		focalLength: number;
+		fStop: number;
+		focusDistance: number;
+		position: RGBTuple;
+		target: RGBTuple;
+		blockingShot: BlockingShotType;
+		sideDot: number;
+		lineSide: 1 | - 1;
+	};
+	layers: unknown[];
+	variants: Record<string, unknown>;
+	stepFps: number | null;
+	set: string | null;
+	quality: DialogueManifestQuality;
+	meta: {
+		beatIndex: number;
+		speaker: BlockingSubject;
+		line: string;
+		blockingShot: BlockingShotType;
+		lineSide: 1 | - 1;
+		sideDot: number;
+		cameraPosition: RGBTuple;
+		cameraTarget: RGBTuple;
+	};
+}
+
+export interface NormalizedDialogueManifest {
+	name: string;
+	width: number;
+	height: number;
+	fps: number;
+	renderer: 'webgpu' | 'webgl';
+	quality: DialogueManifestQuality;
+	sets: Array<string | Record<string, unknown>>;
+	shots: NormalizedDialogueShot[];
+	durationInFrames: number;
+	durationSeconds: number;
+}
+
+export declare function compileDialogueManifest(
+	scriptBeats: ReadonlyArray<DialogueScriptBeat>,
+	blockingRig: CameraBlockingRig,
+	options?: CompileDialogueManifestOptions
+): NormalizedDialogueManifest;
+
+// ---------------------------------------------------------------------------
+// ColorGradingScopes (`examples/jsm/cine/ColorGradingScopes.js`)
+// ---------------------------------------------------------------------------
+
+export interface HistogramResult {
+	bins: number;
+	sampleCount: number;
+	r: Float32Array;
+	g: Float32Array;
+	b: Float32Array;
+	luma: Float32Array;
+	clippedHighFraction: number;
+	crushedLowFraction: number;
+	contrastRatio: number;
+	dynamicRangeStops: number;
+}
+
+export interface WaveformColumnStat {
+	min: number;
+	median: number;
+	max: number;
+}
+
+export interface WaveformResult {
+	columns: number;
+	rows: number;
+	grid: Float32Array;
+	columnStats: WaveformColumnStat[];
+}
+
+export interface RGBParadeResult {
+	columns: number;
+	rows: number;
+	r: WaveformResult;
+	g: WaveformResult;
+	b: WaveformResult;
+}
+
+export interface VectorscopeResult {
+	size: number;
+	grid: Float32Array;
+	meanSaturation: number;
+	maxSaturation: number;
+	skinToneLineAlignment: number;
+	warmChromaCount: number;
+	sampleCount: number;
+	iLineAngleDeg: number;
+}
+
+export interface ColorScopesSummary {
+	clippedHighFraction: number;
+	crushedLowFraction: number;
+	contrastRatio: number;
+	dynamicRangeStops: number;
+	meanSaturation: number;
+	maxSaturation: number;
+	skinToneLineAlignment: number;
+}
+
+export interface ColorScopesReport {
+	width: number;
+	height: number;
+	isLinear: boolean;
+	histogram: HistogramResult;
+	waveform: WaveformResult;
+	rgbParade: RGBParadeResult;
+	vectorscope: VectorscopeResult;
+	summary: ColorScopesSummary;
+}
+
+export declare function computeHistogram(
+	rgba: RGBAPixelBuffer,
+	width: number,
+	height: number,
+	options?: { bins?: number; stride?: number; isLinear?: boolean }
+): HistogramResult;
+
+export declare function computeWaveform(
+	rgba: RGBAPixelBuffer,
+	width: number,
+	height: number,
+	options?: { columns?: number; rows?: number; stride?: number; isLinear?: boolean }
+): WaveformResult;
+
+export declare function computeRGBParade(
+	rgba: RGBAPixelBuffer,
+	width: number,
+	height: number,
+	options?: { columns?: number; rows?: number; stride?: number; isLinear?: boolean }
+): RGBParadeResult;
+
+export declare function computeVectorscope(
+	rgba: RGBAPixelBuffer,
+	width: number,
+	height: number,
+	options?: { size?: number; stride?: number; isLinear?: boolean }
+): VectorscopeResult;
+
+export declare function analyzeColorScopes(
+	rgba: RGBAPixelBuffer,
+	width: number,
+	height: number,
+	options?: {
+		bins?: number;
+		waveformColumns?: number;
+		waveformRows?: number;
+		columns?: number;
+		rows?: number;
+		paradeColumns?: number;
+		paradeRows?: number;
+		vectorscopeSize?: number;
+		size?: number;
+		stride?: number;
+		isLinear?: boolean;
+	}
+): ColorScopesReport;
+
+export declare function generateScopesSVG(
+	scopes: Partial<ColorScopesReport>,
+	options?: { width?: number; height?: number; title?: string }
+): string;
+
+// ---------------------------------------------------------------------------
+// LensPresetLibrary (`examples/jsm/cine/LensPresetLibrary.js`)
+// ---------------------------------------------------------------------------
+
+export type CinemaLensProfileName =
+	| 'ZEISS_MASTER_PRIME_35'
+	| 'ZEISS_MASTER_PRIME_50'
+	| 'COOKE_S4_50'
+	| 'PANAVISION_C_SERIES_40'
+	| 'LEICA_SUMMILUX_85'
+	| 'ARRI_SIGNATURE_24'
+	| 'VINTAGE_HELIOS_58'
+	| 'MACRO_100';
+
+export type CinemaLensCategory =
+	| 'modern_spherical'
+	| 'classic_spherical'
+	| 'anamorphic'
+	| 'portrait_spherical'
+	| 'large_format_wide'
+	| 'vintage_character'
+	| 'macro';
+
+export interface CinemaLensEffectsConfig {
+	distortion: number;
+	distortionCubic: number;
+	chromaticAberration: number;
+	bloomStrength: number;
+	bloomThreshold: number;
+	bloomRadius: number;
+}
+
+export interface CinemaAnamorphicFlareConfig {
+	intensity: number;
+	stretch: number;
+	streakTint: RGBTuple;
+	threshold: number;
+	ghostIntensity: number;
+}
+
+export interface CinemaBokehConfig {
+	bokehGain: number;
+	bokehThreshold: number;
+	maxBlurRadius: number;
+	swirl: number;
+}
+
+export interface CinemaLensCoatingConfig {
+	label: string;
+	warmth: number;
+	gain: RGBTuple;
+	saturation: number;
+}
+
+export interface CinemaLensProfile {
+	name: CinemaLensProfileName | string;
+	label: string;
+	manufacturer: string;
+	category: CinemaLensCategory | string;
+	description: string;
+	sensorPreset: SensorPresetName;
+	focalLength: number;
+	tStop: number;
+	fStop: number;
+	anamorphicSqueeze: number;
+	focusBreathing: number;
+	apertureBlades: number;
+	apertureRotation: number;
+	lensEffects: CinemaLensEffectsConfig;
+	anamorphicFlare: CinemaAnamorphicFlareConfig;
+	bokeh: CinemaBokehConfig;
+	coating: CinemaLensCoatingConfig;
+}
+
+export interface PartialCinemaLensProfile {
+	name?: string;
+	label?: string;
+	manufacturer?: string;
+	category?: CinemaLensCategory | string;
+	description?: string;
+	sensorPreset?: SensorPresetName;
+	focalLength?: number;
+	tStop?: number;
+	fStop?: number;
+	anamorphicSqueeze?: number;
+	focusBreathing?: number;
+	apertureBlades?: number;
+	apertureRotation?: number;
+	lensEffects?: Partial<CinemaLensEffectsConfig>;
+	anamorphicFlare?: Partial<CinemaAnamorphicFlareConfig>;
+	bokeh?: Partial<CinemaBokehConfig>;
+	coating?: Partial<CinemaLensCoatingConfig>;
+}
+
+export interface ApplyCinemaLensTargets {
+	camera?: CineCamera | PerspectiveCameraLike | null;
+	lensEffects?: Partial<
+		Record<
+			'distortion' | 'distortionCubic' | 'chromaticAberration' | 'bloomStrength' | 'bloomThreshold' | 'bloomRadius',
+			ScalarUniformLike
+		>
+	> | null;
+	anamorphicFlare?: Partial<
+		Record<'intensity' | 'stretch' | 'threshold' | 'ghostIntensity', ScalarUniformLike> & {
+			streakTint: Vec3UniformLike;
+		}
+	> | null;
+	bokehDoF?: ( Partial<
+		Record<'focalLength' | 'fStop' | 'bokehGain' | 'bokehThreshold' | 'maxBlurRadius', ScalarUniformLike>
+	> & { syncCamera?: ( camera: PerspectiveCameraLike ) => void } ) | null;
+	cinePost?: Partial<{ gain: Vec3UniformLike; slope: Vec3UniformLike; saturation: ScalarUniformLike }> | null;
+	accumulator?: { apertureBlades?: number; anamorphicSqueeze?: number; apertureRotation?: number } | null;
+}
+
+export interface ApplyCinemaLensOverrides extends PartialCinemaLensProfile {
+	bokehDoF?: Partial<CinemaBokehConfig>;
+	cinePost?: Partial<CinemaLensCoatingConfig>;
+	applyCoating?: boolean;
+	blendCoating?: boolean;
+	coatingMode?: 'replace' | 'multiply';
+}
+
+export declare const CINEMA_LENS_PROFILES: Readonly<Record<CinemaLensProfileName, Readonly<CinemaLensProfile>>>;
+export declare function listCinemaLenses(): CinemaLensProfileName[];
+export declare function getCinemaLensProfile( profileName: CinemaLensProfileName | ( string & {} ) ): CinemaLensProfile;
+export declare function applyCinemaLens(
+	profileName: CinemaLensProfileName | ( string & {} ) | PartialCinemaLensProfile,
+	targets?: ApplyCinemaLensTargets,
+	overrides?: ApplyCinemaLensOverrides
+): CinemaLensProfile;
+
+// ---------------------------------------------------------------------------
+// CinemaSlateGenerator (`examples/jsm/cine/CinemaSlateGenerator.js`)
+// ---------------------------------------------------------------------------
+
+export interface SlateLensInputObject {
+	lens?: string;
+	label?: string;
+	focalLength?: number;
+	tStop?: number;
+	fStop?: number;
+}
+
+export interface SlateLookInputObject {
+	name?: string;
+	label?: string;
+}
+
+export interface SlateMetadataOptions {
+	manifest?: StoryboardManifestInput | { valid: true; normalized: StoryboardManifestInput } | null;
+	shotIndex?: number;
+	project?: string;
+	scene?: string;
+	shot?: string;
+	take?: number | string;
+	director?: string;
+	camera?: string;
+	lens?: string | SlateLensInputObject;
+	sensor?: string;
+	fps?: number;
+	width?: number;
+	height?: number;
+	colorSpace?: string;
+	lookPreset?: string | SlateLookInputObject;
+	timecode?: string;
+	date?: string | Date;
+	notes?: string;
+	startFrame?: number | null;
+	durationFrames?: number | null;
+}
+
+export interface SlateMetadata {
+	project: string;
+	scene: string;
+	shot: string;
+	take: number | string;
+	director: string;
+	camera: string;
+	lens: string;
+	sensor: string;
+	fps: number;
+	width: number;
+	height: number;
+	resolution: string;
+	colorSpace: string;
+	lookPreset: string;
+	timecode: string;
+	date: string;
+	notes: string;
+	shotIndex: number | null;
+	startFrame: number | null;
+	durationFrames: number | null;
+}
+
+export declare function formatSlateMetadata( options?: SlateMetadataOptions | SlateMetadata ): SlateMetadata;
+export declare function generateSlateSVG( options?: SlateMetadataOptions | SlateMetadata ): string;
+export declare function generateSlateHTML( options?: SlateMetadataOptions | SlateMetadata ): string;

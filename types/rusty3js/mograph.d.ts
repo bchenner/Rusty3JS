@@ -1,0 +1,749 @@
+/**
+ * TypeScript declarations for `rusty3js/mograph` (`examples/jsm/mograph/MoGraph.js`).
+ */
+
+import type { AudioBandName, AudioBandSample } from './fx.js';
+
+// ---------------------------------------------------------------------------
+// Lightweight Structural Three.js Interfaces
+// ---------------------------------------------------------------------------
+
+export interface Vector3Like {
+	x: number;
+	y: number;
+	z: number;
+}
+
+export interface EulerLike {
+	x: number;
+	y: number;
+	z: number;
+	order?: string;
+}
+
+export interface QuaternionLike {
+	x: number;
+	y: number;
+	z: number;
+	w: number;
+}
+
+export interface Matrix4Like {
+	elements: number[];
+}
+
+export interface ColorLike {
+	r: number;
+	g: number;
+	b: number;
+}
+
+export type ColorRepresentation = number | string | ColorLike;
+
+export interface Object3DLike {
+	name?: string;
+	type?: string;
+	position: Vector3Like;
+	rotation?: EulerLike;
+	quaternion?: QuaternionLike;
+	scale?: Vector3Like;
+	visible?: boolean;
+	parent?: Object3DLike | null;
+	children?: Object3DLike[];
+	userData?: Record<string, unknown>;
+}
+
+export interface GroupLike extends Object3DLike {
+	isGroup?: boolean;
+}
+
+export interface BufferGeometryLike {
+	isBufferGeometry?: boolean;
+	dispose?(): void;
+}
+
+export interface MaterialLike {
+	isMaterial?: boolean;
+	dispose?(): void;
+}
+
+export interface MeshLike extends Object3DLike {
+	isMesh?: boolean;
+	geometry: BufferGeometryLike;
+	material: MaterialLike | MaterialLike[];
+}
+
+export interface InstancedMeshLike extends MeshLike {
+	isInstancedMesh?: boolean;
+	count: number;
+}
+
+export interface TextureLike {
+	isTexture?: boolean;
+	dispose(): void;
+}
+
+export interface CurveLike<T = Vector3Like> {
+	closed?: boolean;
+	getPoint( t: number, optionalTarget?: T ): T;
+	getPointAt?( u: number, optionalTarget?: T ): T;
+	getTangent?( t: number, optionalTarget?: T ): T;
+	getTangentAt?( u: number, optionalTarget?: T ): T;
+}
+
+// ---------------------------------------------------------------------------
+// Cloner & Effectors (`examples/jsm/mograph/Cloner.js`)
+// ---------------------------------------------------------------------------
+
+export declare const CLONER_MODES: Readonly<{
+	LINEAR: 'LINEAR';
+	RADIAL: 'RADIAL';
+	GRID: 'GRID';
+	SPLINE: 'SPLINE';
+	HONEYCOMB: 'HONEYCOMB';
+}>;
+export type ClonerMode = ( typeof CLONER_MODES )[ keyof typeof CLONER_MODES ];
+
+export declare const FALLOFF_SHAPES: Readonly<{
+	INFINITE: 'INFINITE';
+	SPHERE: 'SPHERE';
+	BOX: 'BOX';
+	LINEAR: 'LINEAR';
+}>;
+export type FalloffShape = ( typeof FALLOFF_SHAPES )[ keyof typeof FALLOFF_SHAPES ];
+
+export type MoGraphVec3Input =
+	| Vector3Like
+	| [ number, number, number ]
+	| { x?: number; y?: number; z?: number }
+	| number;
+
+export type MoGraphEasingName =
+	| 'linear'
+	| 'quadIn'
+	| 'quadOut'
+	| 'quadInOut'
+	| 'cubicIn'
+	| 'cubicOut'
+	| 'cubicInOut'
+	| 'quartOut'
+	| 'quintOut'
+	| 'sineIn'
+	| 'sineOut'
+	| 'sineInOut'
+	| 'expoOut'
+	| 'backOut'
+	| 'smoothstep';
+
+export type MoGraphEasing = MoGraphEasingName | ( ( t: number ) => number );
+
+export interface CloneEvaluationState {
+	position: Vector3Like;
+	rotation: EulerLike;
+	quaternion: QuaternionLike;
+	scale: Vector3Like;
+	color: ColorLike;
+}
+
+export interface MoGraphEffector {
+	isEffector?: boolean;
+	enabled?: boolean;
+	apply( state: CloneEvaluationState, index: number, total: number, time: number ): void;
+}
+
+export interface FalloffFieldOptions {
+	shape?: FalloffShape;
+	position?: MoGraphVec3Input;
+	size?: MoGraphVec3Input;
+	feather?: number;
+	invert?: boolean;
+	direction?: MoGraphVec3Input;
+}
+
+export declare class FalloffField {
+	readonly isFalloffField: true;
+	shape: FalloffShape;
+	position: Vector3Like;
+	size: Vector3Like;
+	feather: number;
+	invert: boolean;
+	direction: Vector3Like;
+
+	constructor( options?: FalloffFieldOptions );
+
+	sample( worldPos: Vector3Like ): number;
+}
+
+export interface BaseEffectorOptions {
+	enabled?: boolean;
+	strength?: number;
+	falloff?: FalloffField | null;
+}
+
+export interface PlainEffectorOptions extends BaseEffectorOptions {
+	position?: MoGraphVec3Input;
+	rotation?: MoGraphVec3Input;
+	scale?: MoGraphVec3Input;
+	color?: ColorRepresentation | null;
+	colorBlend?: number;
+}
+
+export declare class PlainEffector implements MoGraphEffector {
+	readonly isEffector: true;
+	enabled: boolean;
+	strength: number;
+	falloff: FalloffField | null;
+	position: Vector3Like;
+	rotation: Vector3Like;
+	scale: Vector3Like;
+	color: ColorLike | null;
+	colorBlend: number;
+
+	constructor( options?: PlainEffectorOptions );
+
+	apply( state: CloneEvaluationState, index?: number, total?: number, time?: number ): void;
+}
+
+export interface StepEffectorOptions extends BaseEffectorOptions {
+	position?: MoGraphVec3Input;
+	rotation?: MoGraphVec3Input;
+	scale?: MoGraphVec3Input;
+	timeOffset?: number;
+	duration?: number;
+	stagger?: number;
+	easing?: MoGraphEasing;
+	colorStart?: ColorRepresentation | null;
+	colorEnd?: ColorRepresentation | null;
+}
+
+export declare class StepEffector implements MoGraphEffector {
+	readonly isEffector: true;
+	enabled: boolean;
+	strength: number;
+	falloff: FalloffField | null;
+	position: Vector3Like;
+	rotation: Vector3Like;
+	scale: Vector3Like;
+	timeOffset: number;
+	duration: number;
+	stagger: number;
+	easing: MoGraphEasing;
+	colorStart: ColorLike | null;
+	colorEnd: ColorLike | null;
+
+	constructor( options?: StepEffectorOptions );
+
+	apply( state: CloneEvaluationState, index: number, total: number, time: number ): void;
+}
+
+export interface NoiseEffectorOptions extends BaseEffectorOptions {
+	positionAmp?: MoGraphVec3Input;
+	rotationAmp?: MoGraphVec3Input;
+	scaleAmp?: MoGraphVec3Input;
+	frequency?: number;
+	speed?: number;
+	seed?: number;
+}
+
+export declare class NoiseEffector implements MoGraphEffector {
+	readonly isEffector: true;
+	enabled: boolean;
+	strength: number;
+	falloff: FalloffField | null;
+	positionAmp: Vector3Like;
+	rotationAmp: Vector3Like;
+	scaleAmp: Vector3Like;
+	frequency: number;
+	speed: number;
+	seed: number;
+
+	constructor( options?: NoiseEffectorOptions );
+
+	apply( state: CloneEvaluationState, index: number, total: number, time: number ): void;
+}
+
+export interface AudioEffectorDriverLike {
+	evaluate(
+		time: number,
+		target?: AudioBandSample | null
+	): Partial<Record<AudioBandName, number>> & Record<string, number>;
+}
+
+export interface AudioEffectorOptions extends BaseEffectorOptions {
+	driver?: AudioEffectorDriverLike | null;
+	band?: AudioBandName | ( string & {} );
+	positionAmp?: MoGraphVec3Input;
+	rotationAmp?: MoGraphVec3Input;
+	scaleAmp?: MoGraphVec3Input;
+	colorTarget?: ColorRepresentation | null;
+	colorBlend?: number;
+	threshold?: number;
+	sensitivity?: number;
+}
+
+export declare class AudioEffector implements MoGraphEffector {
+	readonly isEffector: true;
+	enabled: boolean;
+	strength: number;
+	falloff: FalloffField | null;
+	driver: AudioEffectorDriverLike | null;
+	band: AudioBandName | string;
+	positionAmp: Vector3Like;
+	rotationAmp: Vector3Like;
+	scaleAmp: Vector3Like;
+	colorTarget: ColorLike | null;
+	colorBlend: number;
+	threshold: number;
+	sensitivity: number;
+
+	constructor( options?: AudioEffectorOptions );
+
+	apply( state: CloneEvaluationState, index: number, total: number, time: number ): void;
+}
+
+export interface ClonerOptions {
+	mode?: ClonerMode;
+	count?: number;
+	gridCount?: [ number, number, number ];
+	spacing?: MoGraphVec3Input;
+	radius?: number;
+	startAngle?: number;
+	endAngle?: number;
+	alignToCircle?: boolean;
+	curve?: CurveLike<Vector3Like> | null;
+	splineOffset?: number;
+	alignToSpline?: boolean;
+	baseColor?: ColorRepresentation;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+}
+
+export declare class Cloner implements Object3DLike {
+	readonly isObject3D: true;
+	readonly isCloner: true;
+	name: string;
+	type: 'Cloner' | string;
+	position: Vector3Like;
+	rotation: EulerLike;
+	quaternion: QuaternionLike;
+	scale: Vector3Like;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	mode: ClonerMode;
+	gridCount: [ number, number, number ];
+	count: number;
+	spacing: Vector3Like;
+	radius: number;
+	startAngle: number;
+	endAngle: number;
+	alignToCircle: boolean;
+	curve: CurveLike<Vector3Like> | null;
+	splineOffset: number;
+	alignToSpline: boolean;
+	baseColor: ColorLike;
+	castShadow: boolean;
+	receiveShadow: boolean;
+	effectors: MoGraphEffector[];
+	instancedMesh: InstancedMeshLike | null;
+
+	constructor( geometry: BufferGeometryLike, material: MaterialLike | MaterialLike[], options?: ClonerOptions );
+
+	addEffector( effector: MoGraphEffector ): this;
+	removeEffector( effector: MoGraphEffector ): this;
+	clearEffectors(): this;
+	evaluate( time?: number ): this;
+	getInstanceMatrix( index: number, target?: Matrix4Like ): Matrix4Like;
+	getBasePosition( index: number, target?: Vector3Like ): Vector3Like;
+	getInstanceColor( index: number, target?: ColorLike ): ColorLike;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// MotionGraphicPrimitives (`examples/jsm/mograph/MotionGraphicPrimitives.js`)
+// ---------------------------------------------------------------------------
+
+export type PrimitiveVec3Input = Vector3Like | [ number, number, number ] | { x?: number; y?: number; z?: number };
+export type PrimitiveEasingName = 'linear' | 'quadOut' | 'cubicOut' | 'cubicInOut' | 'backOut';
+export type PrimitiveEasing = PrimitiveEasingName | ( ( t: number ) => number );
+
+export interface AnimatedSplineTubeOptions {
+	curve?: CurveLike<Vector3Like>;
+	points?: Vector3Like[];
+	tubularSegments?: number;
+	radius?: number;
+	radialSegments?: number;
+	closed?: boolean;
+	color?: ColorRepresentation;
+	emissive?: ColorRepresentation;
+	emissiveIntensity?: number;
+	roughness?: number;
+	metalness?: number;
+	material?: MaterialLike | null;
+	arrowhead?: boolean;
+	arrowRadius?: number;
+	arrowLength?: number;
+	arrowRadialSegments?: number;
+	progress?: number;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+}
+
+export declare class AnimatedSplineTube implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isAnimatedSplineTube: true;
+	name: string;
+	type: 'AnimatedSplineTube' | string;
+	position: Vector3Like;
+	rotation: EulerLike;
+	quaternion: QuaternionLike;
+	scale: Vector3Like;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	curve: CurveLike<Vector3Like>;
+	tubularSegments: number;
+	radius: number;
+	radialSegments: number;
+	closed: boolean;
+	tubeGeometry: BufferGeometryLike | null;
+	material: MaterialLike | null;
+	tubeMesh: MeshLike;
+	arrowheadGeometry: BufferGeometryLike | null;
+	arrowheadMesh: MeshLike | null;
+	progress: number;
+
+	constructor(
+		curveOrOptions?: CurveLike<Vector3Like> | Vector3Like[] | AnimatedSplineTubeOptions,
+		options?: AnimatedSplineTubeOptions
+	);
+
+	setProgress( p: number ): this;
+	dispose(): void;
+}
+
+export interface ProgressArc3DOptions {
+	startAngle?: number;
+	maxAngle?: number;
+	innerRadius?: number;
+	outerRadius?: number;
+	depth?: number;
+	bevelSize?: number;
+	segments?: number;
+	showTrack?: boolean;
+	track?: boolean;
+	color?: ColorRepresentation;
+	emissive?: ColorRepresentation;
+	emissiveIntensity?: number;
+	trackColor?: ColorRepresentation;
+	trackOpacity?: number;
+	roughness?: number;
+	metalness?: number;
+	progress?: number;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+}
+
+export declare class ProgressArc3D implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isProgressArc3D: true;
+	name: string;
+	type: 'ProgressArc3D' | string;
+	position: Vector3Like;
+	rotation: EulerLike;
+	quaternion: QuaternionLike;
+	scale: Vector3Like;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	startAngle: number;
+	maxAngle: number;
+	innerRadius: number;
+	outerRadius: number;
+	depth: number;
+	bevelSize: number;
+	segments: number;
+	arcMaterial: MaterialLike | null;
+	arcGeometry: BufferGeometryLike | null;
+	arcMesh: MeshLike;
+	startCapMesh: MeshLike;
+	endCapMesh: MeshLike;
+	trackGeometry: BufferGeometryLike | null;
+	trackMaterial: MaterialLike | null;
+	trackMesh: MeshLike | null;
+	progress: number;
+
+	constructor( options?: ProgressArc3DOptions );
+
+	setProgress( p: number ): this;
+	dispose(): void;
+}
+
+export interface Callout3DOptions {
+	anchorPoint?: PrimitiveVec3Input;
+	elbowPoint?: PrimitiveVec3Input;
+	cardPoint?: PrimitiveVec3Input;
+	title?: string;
+	label?: string;
+	subtitle?: string;
+	cardWidth?: number;
+	cardHeight?: number;
+	cardDepth?: number;
+	cardCornerRadius?: number;
+	pinRadius?: number;
+	lineRadius?: number;
+	accentColor?: ColorRepresentation;
+	cardColor?: ColorRepresentation;
+	textColor?: string;
+	cardOpacity?: number;
+	reveal?: number;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+}
+
+export declare class Callout3D implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isCallout3D: true;
+	name: string;
+	type: 'Callout3D' | string;
+	position: Vector3Like;
+	rotation: EulerLike;
+	quaternion: QuaternionLike;
+	scale: Vector3Like;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	anchorPoint: Vector3Like;
+	elbowPoint: Vector3Like;
+	cardPoint: Vector3Like;
+	title: string;
+	subtitle: string;
+	cardWidth: number;
+	cardHeight: number;
+	cardDepth: number;
+	cardCornerRadius: number;
+	pinRadius: number;
+	lineRadius: number;
+	cardOpacity: number;
+	accentMaterial: MaterialLike | null;
+	pinMesh: MeshLike;
+	leaderSeg1: MeshLike;
+	elbowJointMesh: MeshLike;
+	leaderSeg2: MeshLike;
+	cardGroup: GroupLike;
+	cardMaterial: MaterialLike | null;
+	cardMesh: MeshLike;
+	cardTexture: TextureLike | null;
+	cardFaceMaterial: MaterialLike | null;
+	cardFaceMesh: MeshLike;
+	reveal: number;
+
+	constructor( options?: Callout3DOptions );
+
+	setReveal( p: number ): this;
+	dispose(): void;
+}
+
+export interface BarChart3DOptions {
+	values?: number[];
+	labels?: string[];
+	colors?: ColorRepresentation[] | null;
+	width?: number;
+	depth?: number;
+	maxHeight?: number;
+	maxValue?: number | null;
+	barGap?: number;
+	basePlate?: boolean;
+	basePlateHeight?: number;
+	basePlateColor?: ColorRepresentation;
+	stagger?: number;
+	easing?: PrimitiveEasing;
+	roughness?: number;
+	metalness?: number;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+}
+
+export declare class BarChart3D implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isBarChart3D: true;
+	name: string;
+	type: 'BarChart3D' | string;
+	position: Vector3Like;
+	rotation: EulerLike;
+	quaternion: QuaternionLike;
+	scale: Vector3Like;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	values: number[];
+	labels: string[];
+	width: number;
+	depth: number;
+	maxHeight: number;
+	barGap: number;
+	stagger: number;
+	easing: PrimitiveEasing;
+	maxValue: number;
+	bars: MeshLike[];
+	barHeights: Float32Array;
+	basePlateMesh: MeshLike | null;
+
+	constructor( options?: BarChart3DOptions );
+
+	evaluate( time: number, duration?: number ): this;
+	getBarHeight( index: number ): number;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// TitleCard3D (`examples/jsm/mograph/TitleCard3D.js`)
+// ---------------------------------------------------------------------------
+
+export type TitleCardStyle =
+	| 'CHAPTER_CARD'
+	| 'LOWER_THIRD'
+	| 'STAT_CALLOUT'
+	| 'SPLIT_BANNER'
+	| 'END_SCREEN';
+
+export type TitleCardPhase = 'before' | 'in' | 'hold' | 'out' | 'after';
+
+export declare const TITLE_CARD_STYLES: Readonly<{
+	CHAPTER_CARD: 'CHAPTER_CARD';
+	LOWER_THIRD: 'LOWER_THIRD';
+	STAT_CALLOUT: 'STAT_CALLOUT';
+	SPLIT_BANNER: 'SPLIT_BANNER';
+	END_SCREEN: 'END_SCREEN';
+}>;
+
+export interface TitleCard3DOptions {
+	style?: TitleCardStyle;
+	title?: string;
+	subtitle?: string;
+	eyebrow?: string;
+	metric?: string;
+	width?: number;
+	height?: number;
+	depth?: number;
+	accentColor?: ColorRepresentation;
+	backgroundColor?: ColorRepresentation;
+	textColor?: ColorRepresentation;
+	inDuration?: number;
+	holdDuration?: number;
+	outDuration?: number;
+	startTime?: number;
+	stiffness?: number;
+	damping?: number;
+}
+
+export interface TitleCardEvaluation {
+	phase: TitleCardPhase;
+	visibility: number;
+	reveal: number;
+}
+
+export declare class TitleCard3D implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isTitleCard3D: true;
+	name: string;
+	type: 'TitleCard3D' | string;
+	position: Vector3Like;
+	rotation: EulerLike;
+	quaternion: QuaternionLike;
+	scale: Vector3Like;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	style: TitleCardStyle;
+	title: string;
+	subtitle: string;
+	eyebrow: string;
+	metric: string;
+
+	constructor( options?: TitleCard3DOptions );
+
+	setContent( content: { title?: string; subtitle?: string; eyebrow?: string; metric?: string } ): this;
+	evaluate( time: number, target?: TitleCardEvaluation ): TitleCardEvaluation;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// KineticText3D (`examples/jsm/mograph/KineticText3D.js`)
+// ---------------------------------------------------------------------------
+
+export type KineticLayout = 'HORIZONTAL' | 'STACKED' | 'ARC';
+export type KineticAnimation = 'SPRING_POP' | 'WAVE' | 'TYPEWRITER' | 'FLIP_IN' | 'AUDIO_BOUNCE';
+
+export declare const KINETIC_LAYOUTS: Readonly<{
+	HORIZONTAL: 'HORIZONTAL';
+	STACKED: 'STACKED';
+	ARC: 'ARC';
+}>;
+
+export declare const KINETIC_ANIMATIONS: Readonly<{
+	SPRING_POP: 'SPRING_POP';
+	WAVE: 'WAVE';
+	TYPEWRITER: 'TYPEWRITER';
+	FLIP_IN: 'FLIP_IN';
+	AUDIO_BOUNCE: 'AUDIO_BOUNCE';
+}>;
+
+export interface KineticText3DOptions {
+	tokens?: string[];
+	layout?: KineticLayout;
+	animation?: KineticAnimation;
+	startTime?: number;
+	stagger?: number;
+	tileHeight?: number;
+	tileDepth?: number;
+	gap?: number;
+	arcRadius?: number;
+	accentColor?: ColorRepresentation;
+	highlightWords?: Array<string | number>;
+	audioDriver?: AudioEffectorDriverLike | null;
+	audioBand?: AudioBandName | string;
+	stiffness?: number;
+	damping?: number;
+}
+
+export interface KineticTextEvaluation {
+	activeCount: number;
+	totalCount: number;
+	progress: number;
+}
+
+export declare class KineticText3D implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isKineticText3D: true;
+	name: string;
+	type: 'KineticText3D' | string;
+	position: Vector3Like;
+	rotation: EulerLike;
+	quaternion: QuaternionLike;
+	scale: Vector3Like;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	layout: KineticLayout;
+	animation: KineticAnimation;
+
+	constructor( text: string, options?: KineticText3DOptions );
+
+	evaluate( time: number, target?: KineticTextEvaluation ): KineticTextEvaluation;
+	getWordMeshes(): MeshLike[];
+	dispose(): void;
+}

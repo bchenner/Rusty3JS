@@ -1,0 +1,2224 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rusty3JS — Studio Hub &amp; WebGPU Lookdev Playground</title>
+<style>
+	* { box-sizing: border-box; }
+	:root {
+		--bg: #07090d;
+		--panel: #0d1118;
+		--panel-elev: #121822;
+		--card: rgba(255, 255, 255, 0.035);
+		--card-hover: rgba(255, 255, 255, 0.07);
+		--border: rgba(255, 255, 255, 0.09);
+		--border-strong: rgba(255, 255, 255, 0.16);
+		--text: #e8edf5;
+		--muted: #8b98ae;
+		--accent: #f0a838;
+		--accent-soft: rgba(240, 168, 56, 0.15);
+		--cyan: #4bc8ff;
+	}
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		background: var(--bg);
+		color: var(--text);
+		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+		overflow: hidden;
+		-webkit-font-smoothing: antialiased;
+	}
+	#app {
+		display: flex;
+		width: 100%;
+		height: 100%;
+	}
+	#sidebar {
+		width: 324px;
+		flex: 0 0 324px;
+		height: 100%;
+		background: linear-gradient(180deg, #0e131c 0%, #090c12 100%);
+		border-right: 1px solid var(--border);
+		display: flex;
+		flex-direction: column;
+		overflow-y: auto;
+		scrollbar-width: thin;
+		scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+		z-index: 10;
+	}
+	#sidebar::-webkit-scrollbar { width: 6px; }
+	#sidebar::-webkit-scrollbar-thumb {
+		background: rgba(255, 255, 255, 0.15);
+		border-radius: 3px;
+	}
+	.brand {
+		padding: 16px 18px 14px;
+		border-bottom: 1px solid var(--border);
+		background: radial-gradient(circle at 0% 0%, rgba(240, 168, 56, 0.12), transparent 65%);
+	}
+	.brand-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+	.brand-title {
+		font-size: 16px;
+		font-weight: 700;
+		letter-spacing: 0.06em;
+		color: #fff;
+	}
+	.brand-pill {
+		font-size: 10px;
+		font-weight: 600;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		color: var(--accent);
+		background: var(--accent-soft);
+		border: 1px solid rgba(240, 168, 56, 0.35);
+		padding: 2px 7px;
+		border-radius: 999px;
+	}
+	.brand-sub {
+		margin-top: 4px;
+		font-size: 11px;
+		color: var(--muted);
+		letter-spacing: 0.02em;
+	}
+	.section {
+		padding: 12px 16px;
+		border-bottom: 1px solid var(--border);
+	}
+	.section-label {
+		font-size: 10px;
+		font-weight: 600;
+		letter-spacing: 0.10em;
+		text-transform: uppercase;
+		color: var(--muted);
+		margin-bottom: 9px;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+	}
+	.section-label .count {
+		color: var(--accent);
+		font-variant-numeric: tabular-nums;
+	}
+	.launchers {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 7px;
+	}
+	.launcher-card {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+		padding: 9px 10px;
+		border-radius: 8px;
+		text-decoration: none;
+		color: var(--text);
+		background: var(--card);
+		border: 1px solid var(--border);
+		transition: background 140ms ease, border-color 140ms ease, transform 140ms ease;
+	}
+	.launcher-card:hover {
+		background: var(--card-hover);
+		border-color: rgba(240, 168, 56, 0.45);
+		transform: translateY(-1px);
+	}
+	.launcher-top {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 4px;
+	}
+	.launcher-name {
+		font-size: 12px;
+		font-weight: 600;
+		color: #f4f7fc;
+		line-height: 1.2;
+	}
+	.launcher-tag {
+		font-size: 9px;
+		letter-spacing: 0.04em;
+		text-transform: uppercase;
+		color: var(--cyan);
+		background: rgba(75, 200, 255, 0.12);
+		border: 1px solid rgba(75, 200, 255, 0.25);
+		border-radius: 4px;
+		padding: 1px 4px;
+		white-space: nowrap;
+	}
+	.launcher-desc {
+		font-size: 10px;
+		color: var(--muted);
+		line-height: 1.25;
+	}
+	.control-group {
+		margin-bottom: 10px;
+	}
+	.control-group:last-child {
+		margin-bottom: 0;
+	}
+	.control-head {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		margin-bottom: 4px;
+	}
+	.control-head label {
+		font-size: 11px;
+		font-weight: 500;
+		color: #c7d2e4;
+	}
+	.control-meta {
+		font-size: 10px;
+		color: var(--muted);
+		font-variant-numeric: tabular-nums;
+	}
+	select {
+		width: 100%;
+		appearance: none;
+		background-color: var(--panel-elev);
+		background-image: linear-gradient(45deg, transparent 50%, #9aa8bf 50%),
+			linear-gradient(135deg, #9aa8bf 50%, transparent 50%);
+		background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%;
+		background-size: 5px 5px, 5px 5px;
+		background-repeat: no-repeat;
+		color: var(--text);
+		border: 1px solid var(--border-strong);
+		border-radius: 7px;
+		padding: 7px 28px 7px 10px;
+		font-size: 12px;
+		cursor: pointer;
+		outline: none;
+		transition: border-color 120ms ease, background-color 120ms ease;
+	}
+	select:hover, select:focus {
+		border-color: var(--accent);
+		background-color: #161d29;
+	}
+	.sub-pills {
+		display: flex;
+		gap: 5px;
+		margin-top: 6px;
+	}
+	.sub-pills.hidden {
+		display: none;
+	}
+	.pill-btn {
+		flex: 1;
+		appearance: none;
+		border: 1px solid var(--border-strong);
+		background: var(--card);
+		color: #c9d4e6;
+		border-radius: 6px;
+		padding: 5px 6px;
+		font-size: 11px;
+		font-weight: 500;
+		cursor: pointer;
+		transition: all 120ms ease;
+	}
+	.pill-btn:hover {
+		background: var(--card-hover);
+		color: #fff;
+	}
+	.pill-btn.active {
+		background: var(--accent-soft);
+		border-color: rgba(240, 168, 56, 0.55);
+		color: #ffd38a;
+	}
+	.lens-spec {
+		margin-top: 5px;
+		padding: 6px 8px;
+		border-radius: 6px;
+		background: rgba(0, 0, 0, 0.28);
+		border: 1px solid rgba(255, 255, 255, 0.06);
+		font-size: 10px;
+		color: #9db0cb;
+		font-variant-numeric: tabular-nums;
+		line-height: 1.4;
+	}
+	.action-row {
+		display: flex;
+		gap: 6px;
+	}
+	.action-btn {
+		flex: 1;
+		appearance: none;
+		border: 1px solid var(--border-strong);
+		background: var(--card);
+		color: var(--text);
+		padding: 7px 8px;
+		border-radius: 7px;
+		font-size: 11px;
+		font-weight: 500;
+		cursor: pointer;
+		transition: all 120ms ease;
+	}
+	.action-btn:hover {
+		background: var(--card-hover);
+		border-color: rgba(255, 255, 255, 0.28);
+	}
+	.action-btn.active {
+		background: var(--accent-soft);
+		border-color: rgba(240, 168, 56, 0.55);
+		color: #ffd38a;
+	}
+	#viewport {
+		position: relative;
+		flex: 1;
+		min-width: 0;
+		height: 100%;
+		background: #05070b;
+		overflow: hidden;
+	}
+	#viewport canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	.viewport-hud {
+		position: absolute;
+		pointer-events: none;
+		z-index: 15;
+	}
+	#slateHud {
+		top: 14px;
+		left: 16px;
+		padding: 8px 12px;
+		border-radius: 8px;
+		background: rgba(8, 11, 17, 0.76);
+		border: 1px solid rgba(255, 255, 255, 0.12);
+		backdrop-filter: blur(10px);
+	}
+	#slateTitle {
+		font-size: 12px;
+		font-weight: 600;
+		color: #f3f7fd;
+		letter-spacing: 0.02em;
+	}
+	#slateMeta {
+		margin-top: 2px;
+		font-size: 11px;
+		color: #96a7c2;
+		font-variant-numeric: tabular-nums;
+	}
+	#hintHud {
+		right: 16px;
+		bottom: 14px;
+		padding: 5px 10px;
+		border-radius: 6px;
+		background: rgba(8, 11, 17, 0.72);
+		border: 1px solid rgba(255, 255, 255, 0.10);
+		backdrop-filter: blur(8px);
+		font-size: 11px;
+		color: #8f9fb8;
+	}
+	body.headless #sidebar,
+	body.headless .viewport-hud {
+		display: none;
+	}
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../src/Three.WebGPU.js",
+    "three/webgpu": "../src/Three.WebGPU.js",
+    "three/tsl": "../src/Three.TSL.js",
+    "three/addons/": "./jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app">
+	<aside id="sidebar">
+		<div class="brand">
+			<div class="brand-row">
+				<span class="brand-title">RUSTY3JS</span>
+				<span class="brand-pill">Studio Hub</span>
+			</div>
+			<div class="brand-sub">Interactive WebGPU TSL Lookdev Playground</div>
+		</div>
+
+		<div class="section">
+			<div class="section-label">
+				<span>Showcase Launchers</span>
+				<span class="count">4 Apps</span>
+			</div>
+			<div class="launchers">
+				<a class="launcher-card" href="rusty3js_directors_cut.html">
+					<div class="launcher-top">
+						<span class="launcher-name">Director's Cut</span>
+						<span class="launcher-tag">16:9</span>
+					</div>
+					<span class="launcher-desc">6-shot flagship cinema reel</span>
+				</a>
+				<a class="launcher-card" href="rusty3js_vertical_explainer.html">
+					<div class="launcher-top">
+						<span class="launcher-name">Vertical Short</span>
+						<span class="launcher-tag">9:16</span>
+					</div>
+					<span class="launcher-desc">Explainer + captions + DoF</span>
+				</a>
+				<a class="launcher-card" href="rusty3js_showcase.html">
+					<div class="launcher-top">
+						<span class="launcher-name">GI Showcase</span>
+						<span class="launcher-tag">WebGPU</span>
+					</div>
+					<span class="launcher-desc">Hybrid GI, SSS &amp; AOV passes</span>
+				</a>
+				<a class="launcher-card" href="../editor/index.html">
+					<div class="launcher-top">
+						<span class="launcher-name">Studio Editor</span>
+						<span class="launcher-tag">IDE</span>
+					</div>
+					<span class="launcher-desc">Interactive 3D scene editor</span>
+				</a>
+			</div>
+		</div>
+
+		<div class="section">
+			<div class="section-label">
+				<span>Turntable Subject &amp; Surface</span>
+				<span class="count">7 Heroes</span>
+			</div>
+
+			<div class="control-group">
+				<div class="control-head">
+					<label for="ctrlSubject">Hero Subject</label>
+					<span class="control-meta" id="subjectMeta">Lookdev Shader Ball</span>
+				</div>
+				<select id="ctrlSubject">
+					<option value="material_sphere">Material Sphere &amp; Torus</option>
+					<option value="dichroic_glass">Dichroic Crystal Glass</option>
+					<option value="scifi_hologram">Sci-Fi Hologram</option>
+					<option value="stylized_character">Stylized Character (Host/Hero/Chibi)</option>
+					<option value="gold_coupe">Studio Prop (Gold Coupe)</option>
+					<option value="ocean_patch">Gerstner Ocean Patch</option>
+					<option value="mograph_cloner">MoGraph Radial Cloner</option>
+				</select>
+				<div class="sub-pills hidden" id="archetypeBar">
+					<button type="button" class="pill-btn active" data-archetype="EXPLAINER_HOST">Host</button>
+					<button type="button" class="pill-btn" data-archetype="HERO_STYLIZED">Hero</button>
+					<button type="button" class="pill-btn" data-archetype="CHIBI_MASCOT">Chibi</button>
+				</div>
+			</div>
+
+			<div class="control-group">
+				<div class="control-head">
+					<label for="ctrlMaterial">Studio Material Preset</label>
+					<span class="control-meta">14 TSL PBR</span>
+				</div>
+				<select id="ctrlMaterial"></select>
+			</div>
+		</div>
+
+		<div class="section">
+			<div class="section-label">
+				<span>Atmosphere &amp; Optics</span>
+				<span class="count">Live GPU</span>
+			</div>
+
+			<div class="control-group">
+				<div class="control-head">
+					<label for="ctrlSky">Sky &amp; Volumetric Clouds</label>
+					<span class="control-meta">Rayleigh + fBm</span>
+				</div>
+				<select id="ctrlSky">
+					<option value="GOLDEN_HOUR">GOLDEN_HOUR + GOLDEN_STRATUS</option>
+					<option value="NOON">NOON + CUMULUS_FAIR</option>
+					<option value="TWILIGHT">TWILIGHT + SUNSET_WISPS</option>
+					<option value="NIGHT">NIGHT + MOONLIT_NIGHT</option>
+					<option value="STUDIO_DARK">STUDIO_DARK</option>
+				</select>
+			</div>
+
+			<div class="control-group">
+				<div class="control-head">
+					<label for="ctrlLens">Hollywood Lens Profile</label>
+					<span class="control-meta">8 Cinema Lenses</span>
+				</div>
+				<select id="ctrlLens"></select>
+				<div class="lens-spec" id="lensSpec">50mm T1.3 · Super 35 · 1.0x Spherical</div>
+			</div>
+
+			<div class="control-group">
+				<div class="control-head">
+					<label for="ctrlLut">Film Print 3D LUT</label>
+					<span class="control-meta">17³ Trilinear</span>
+				</div>
+				<select id="ctrlLut">
+					<option value="NONE">NONE (AgX Direct)</option>
+					<option value="KODAK_2383">KODAK_2383 — Kodak 2383 Print</option>
+					<option value="FUJI_3513">FUJI_3513 — Fuji 3513 Print</option>
+					<option value="ARRI_LOGC_REC709">ARRI_LOGC_REC709 — ARRI LogC Rec.709</option>
+					<option value="BLEACH_BYPASS">BLEACH_BYPASS — Bleach Bypass ENR</option>
+					<option value="TEAL_ORANGE">TEAL_ORANGE — Blockbuster Teal &amp; Orange</option>
+					<option value="NOIR_SILVER">NOIR_SILVER — Noir Silver Selenium</option>
+				</select>
+			</div>
+
+			<div class="control-group">
+				<div class="control-head">
+					<label for="ctrlLook">Cinema Look Preset</label>
+					<span class="control-meta">6 Looks</span>
+				</div>
+				<select id="ctrlLook"></select>
+			</div>
+		</div>
+
+		<div class="section">
+			<div class="section-label">
+				<span>Viewport Controls</span>
+				<span class="count" id="fpsReadout">30 fps</span>
+			</div>
+			<div class="action-row">
+				<button type="button" class="action-btn active" id="btnSpin">Spin: ON</button>
+				<button type="button" class="action-btn" id="btnResetCam">Reset View</button>
+				<button type="button" class="action-btn" id="btnSnap">PNG</button>
+			</div>
+		</div>
+	</aside>
+
+	<main id="viewport">
+		<div class="viewport-hud" id="slateHud">
+			<div id="slateTitle">Material Sphere &amp; Torus</div>
+			<div id="slateMeta">BRUSHED_GOLD · GOLDEN_HOUR · ZEISS_MASTER_PRIME_35 · LUT: NONE</div>
+		</div>
+		<div class="viewport-hud" id="hintHud">Drag to orbit · Scroll to zoom · WebGPU TSL Pipeline</div>
+	</main>
+</div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import {
+	float,
+	mix,
+	normalize,
+	pass,
+	positionWorldDirection,
+	renderOutput,
+	smoothstep,
+	uniform,
+	vec3,
+	vec4
+} from 'three/tsl';
+
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import {
+	CINEMA_LENS_PROFILES,
+	CineCamera,
+	FILM_LUT_PRESETS,
+	LOOK_PRESETS,
+	STUDIO_MATERIAL_PRESETS,
+	StudioLightRig,
+	anamorphicFlare,
+	applyCinemaLens,
+	applyLookPreset,
+	bokehDoF,
+	causticsPatternNode,
+	cinePost,
+	createCrystalGlassMaterial,
+	createFilmLUT,
+	createHologramMaterial,
+	createStudioEnvironmentTexture,
+	createStudioMaterial,
+	createWaterMaterial,
+	initWebGPURectAreaLights,
+	lensEffects,
+	lutGrade,
+	physicalSky,
+	volumetricClouds
+} from 'three/addons/cine/CineWebGPU.js';
+import {
+	AutoBlink,
+	IdleBreathing,
+	PoseLibrary,
+	buildStylizedCharacter
+} from 'three/addons/animation/Animation.js';
+import { buildStylizedCar } from 'three/addons/scene/Scene.js';
+import {
+	Cloner,
+	NoiseEffector,
+	StepEffector
+} from 'three/addons/mograph/MoGraph.js';
+
+// ---------------------------------------------------------------------------
+// Query Parameter Parsing & Canonical Resolvers
+// ---------------------------------------------------------------------------
+const params = new URLSearchParams( location.search );
+const isHeadless = params.get( 'headless' ) === '1' || params.get( 'hud' ) === '0';
+
+if ( isHeadless ) {
+
+	document.body.classList.add( 'headless' );
+
+}
+
+const SUBJECT_DEFS = {
+	material_sphere: {
+		label: 'Material Sphere & Torus',
+		meta: 'Lookdev Shader Ball',
+		focusY: 0.96,
+		baseDistance: 4.35,
+		camElevation: 0.24,
+		camAzimuth: 0.42
+	},
+	dichroic_glass: {
+		label: 'Dichroic Crystal Glass',
+		meta: 'Schlick Fresnel + Dispersion',
+		focusY: 1.02,
+		baseDistance: 4.45,
+		camElevation: 0.22,
+		camAzimuth: 0.48
+	},
+	scifi_hologram: {
+		label: 'Sci-Fi Hologram',
+		meta: 'CRT Scanlines + Hex Glitch',
+		focusY: 1.15,
+		baseDistance: 4.55,
+		camElevation: 0.20,
+		camAzimuth: 0.35
+	},
+	stylized_character: {
+		label: 'Stylized Character (Host/Hero/Chibi)',
+		meta: 'Articulated Rig + PoseLibrary',
+		focusY: 1.02,
+		baseDistance: 4.15,
+		camElevation: 0.16,
+		camAzimuth: 0.28
+	},
+	gold_coupe: {
+		label: 'Studio Prop (Gold Coupe)',
+		meta: 'StudioPropKit Automotive',
+		focusY: 0.62,
+		baseDistance: 5.20,
+		camElevation: 0.24,
+		camAzimuth: 0.56
+	},
+	ocean_patch: {
+		label: 'Gerstner Ocean Patch',
+		meta: '4-Wave Gerstner + Caustics',
+		focusY: 0.52,
+		baseDistance: 5.55,
+		camElevation: 0.44,
+		camAzimuth: 0.52
+	},
+	mograph_cloner: {
+		label: 'MoGraph Radial Cloner',
+		meta: 'Instanced Radial + Effectors',
+		focusY: 0.92,
+		baseDistance: 5.05,
+		camElevation: 0.32,
+		camAzimuth: 0.46
+	}
+};
+
+const SKY_DEFS = {
+	GOLDEN_HOUR: {
+		label: 'GOLDEN_HOUR + GOLDEN_STRATUS',
+		skyPreset: 'GOLDEN_HOUR',
+		cloudPreset: 'GOLDEN_STRATUS',
+		hdriPreset: 'GOLDEN_HOUR',
+		sunAngles: [ 11, 336 ],
+		envIntensity: 0.95,
+		sunScale: 1.0,
+		isStudioDark: false
+	},
+	NOON: {
+		label: 'NOON + CUMULUS_FAIR',
+		skyPreset: 'NOON',
+		cloudPreset: 'CUMULUS_FAIR',
+		hdriPreset: 'OVERCAST_DAY',
+		sunAngles: null,
+		envIntensity: 1.05,
+		sunScale: 0.9,
+		isStudioDark: false
+	},
+	TWILIGHT: {
+		label: 'TWILIGHT + SUNSET_WISPS',
+		skyPreset: 'TWILIGHT',
+		cloudPreset: 'SUNSET_WISPS',
+		hdriPreset: 'WARM_STUDIO',
+		sunAngles: [ - 2, 338 ],
+		envIntensity: 0.85,
+		sunScale: 0.8,
+		isStudioDark: false
+	},
+	NIGHT: {
+		label: 'NIGHT + MOONLIT_NIGHT',
+		skyPreset: 'NIGHT',
+		cloudPreset: 'MOONLIT_NIGHT',
+		hdriPreset: 'NIGHT_NEON',
+		sunAngles: null,
+		envIntensity: 0.78,
+		sunScale: 0.85,
+		isStudioDark: false
+	},
+	STUDIO_DARK: {
+		label: 'STUDIO_DARK',
+		skyPreset: null,
+		cloudPreset: null,
+		hdriPreset: 'COOL_PRODUCT',
+		sunAngles: null,
+		envIntensity: 1.15,
+		sunScale: 0.0,
+		isStudioDark: true
+	}
+};
+
+function resolveSubjectParam( raw ) {
+
+	if ( ! raw ) return { subject: 'material_sphere', archetype: null };
+	const k = raw.trim().toLowerCase().replace( /[\s-]+/g, '_' );
+
+	if ( SUBJECT_DEFS[ k ] ) return { subject: k, archetype: null };
+	if ( k.includes( 'sphere' ) || k.includes( 'torus' ) || k === 'material' ) return { subject: 'material_sphere', archetype: null };
+	if ( k.includes( 'glass' ) || k.includes( 'crystal' ) || k.includes( 'dichroic' ) ) return { subject: 'dichroic_glass', archetype: null };
+	if ( k.includes( 'holo' ) || k.includes( 'scifi' ) ) return { subject: 'scifi_hologram', archetype: null };
+	if ( k.includes( 'chibi' ) ) return { subject: 'stylized_character', archetype: 'CHIBI_MASCOT' };
+	if ( k.includes( 'hero' ) ) return { subject: 'stylized_character', archetype: 'HERO_STYLIZED' };
+	if ( k.includes( 'host' ) || k.includes( 'char' ) ) return { subject: 'stylized_character', archetype: 'EXPLAINER_HOST' };
+	if ( k.includes( 'coupe' ) || k.includes( 'car' ) || k.includes( 'prop' ) ) return { subject: 'gold_coupe', archetype: null };
+	if ( k.includes( 'ocean' ) || k.includes( 'water' ) || k.includes( 'gerstner' ) ) return { subject: 'ocean_patch', archetype: null };
+	if ( k.includes( 'mograph' ) || k.includes( 'cloner' ) || k.includes( 'radial' ) ) return { subject: 'mograph_cloner', archetype: null };
+
+	return { subject: 'material_sphere', archetype: null };
+
+}
+
+function resolveKeyFromMap( raw, mapObj, fallback ) {
+
+	if ( ! raw ) return fallback;
+	const norm = raw.trim().toUpperCase().replace( /[\s-]+/g, '_' );
+	if ( mapObj[ norm ] ) return norm;
+
+	for ( const key of Object.keys( mapObj ) ) {
+
+		if ( key.includes( norm ) || norm.includes( key ) ) return key;
+
+	}
+
+	return fallback;
+
+}
+
+function resolveSkyParam( raw ) {
+
+	if ( ! raw ) return 'GOLDEN_HOUR';
+	const norm = raw.trim().toUpperCase().replace( /[\s+-]+/g, '_' );
+	if ( SKY_DEFS[ norm ] ) return norm;
+	if ( norm.includes( 'STUDIO' ) || norm.includes( 'DARK' ) ) return 'STUDIO_DARK';
+	if ( norm.includes( 'NOON' ) || norm.includes( 'CUMULUS' ) || norm.includes( 'DAY' ) ) return 'NOON';
+	if ( norm.includes( 'TWILIGHT' ) || norm.includes( 'SUNSET' ) || norm.includes( 'WISP' ) ) return 'TWILIGHT';
+	if ( norm.includes( 'NIGHT' ) || norm.includes( 'MOON' ) ) return 'NIGHT';
+	return 'GOLDEN_HOUR';
+
+}
+
+function resolveLutParam( raw ) {
+
+	if ( ! raw ) return 'NONE';
+	const norm = raw.trim().toUpperCase().replace( /[\s-]+/g, '_' );
+	if ( norm === 'NONE' || norm === 'OFF' ) return 'NONE';
+	if ( FILM_LUT_PRESETS[ norm ] ) return norm;
+	return resolveKeyFromMap( norm, FILM_LUT_PRESETS, 'NONE' );
+
+}
+
+const parsedSubject = resolveSubjectParam( params.get( 'subject' ) );
+const initialArchetypeParam = params.get( 'archetype' );
+const VALID_ARCHETYPES = [ 'EXPLAINER_HOST', 'HERO_STYLIZED', 'CHIBI_MASCOT' ];
+
+function resolveArchetype( raw, fallback ) {
+
+	if ( ! raw ) return fallback;
+	const u = raw.trim().toUpperCase().replace( /[\s-]+/g, '_' );
+	if ( VALID_ARCHETYPES.indexOf( u ) !== - 1 ) return u;
+	if ( u.includes( 'HERO' ) ) return 'HERO_STYLIZED';
+	if ( u.includes( 'CHIBI' ) ) return 'CHIBI_MASCOT';
+	return 'EXPLAINER_HOST';
+
+}
+
+const state = {
+	subject: parsedSubject.subject,
+	archetype: resolveArchetype( initialArchetypeParam, parsedSubject.archetype || 'EXPLAINER_HOST' ),
+	material: resolveKeyFromMap( params.get( 'material' ), STUDIO_MATERIAL_PRESETS, 'BRUSHED_GOLD' ),
+	sky: resolveSkyParam( params.get( 'sky' ) ),
+	lens: resolveKeyFromMap( params.get( 'lens' ), CINEMA_LENS_PROFILES, 'ZEISS_MASTER_PRIME_35' ),
+	lut: resolveLutParam( params.get( 'lut' ) ),
+	look: resolveKeyFromMap( params.get( 'look' ), LOOK_PRESETS, 'PIXAR_WARM' ),
+	spin: ! isHeadless,
+	explicitMaterialOverride: Boolean( params.get( 'material' ) )
+};
+
+// ---------------------------------------------------------------------------
+// Initialize WebGPU Renderer & LTC Area Light Tables
+// ---------------------------------------------------------------------------
+initWebGPURectAreaLights();
+
+const viewportEl = document.getElementById( 'viewport' );
+const fps = 30;
+
+function computeViewportSize() {
+
+	if ( isHeadless ) {
+
+		return {
+			w: Math.max( 160, Number( params.get( 'w' ) || 1280 ) ),
+			h: Math.max( 90, Number( params.get( 'h' ) || 720 ) )
+		};
+
+	}
+
+	const rect = viewportEl.getBoundingClientRect();
+	return {
+		w: Math.max( 320, Math.round( rect.width || window.innerWidth - 324 ) ),
+		h: Math.max( 240, Math.round( rect.height || window.innerHeight ) )
+	};
+
+}
+
+let { w: renderWidth, h: renderHeight } = computeViewportSize();
+
+const renderer = new THREE.WebGPURenderer( { antialias: false } );
+await renderer.init();
+renderer.setPixelRatio( isHeadless ? 1 : Math.min( window.devicePixelRatio || 1, 2 ) );
+renderer.setSize( renderWidth, renderHeight, false );
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+viewportEl.appendChild( renderer.domElement );
+
+// ---------------------------------------------------------------------------
+// Scene, Camera, OrbitControls, Sky/Clouds & Studio Lighting Rig
+// ---------------------------------------------------------------------------
+const scene = new THREE.Scene();
+
+const camera = new CineCamera( {
+	sensorPreset: 'SUPER_35',
+	focalLength: 35,
+	fStop: 1.3,
+	focusDistance: 4.5,
+	aspect: renderWidth / renderHeight,
+	near: 0.12,
+	far: 240
+} );
+
+const controls = new OrbitControls( camera, renderer.domElement );
+controls.enableDamping = ! isHeadless;
+controls.dampingFactor = 0.07;
+controls.minDistance = 1.8;
+controls.maxDistance = 18.0;
+controls.maxPolarAngle = Math.PI * 0.54;
+controls.minPolarAngle = 0.08;
+controls.target.set( 0, 0.96, 0 );
+
+// Physical Sky + Raymarched Volumetric Clouds blended with Dark-Cinema Studio Backdrop
+const skyNode = physicalSky( {
+	preset: 'GOLDEN_HOUR',
+	directionNode: positionWorldDirection
+} );
+const cloudsNode = volumetricClouds( skyNode, {
+	preset: 'GOLDEN_STRATUS',
+	steps: 16,
+	lightSteps: 4,
+	directionNode: positionWorldDirection
+} );
+cloudsNode.syncToSky( skyNode );
+
+const skyMixUniform = uniform( 1.0 );
+const bgDir = normalize( positionWorldDirection );
+const studioGradT = smoothstep( float( - 0.35 ), float( 0.72 ), bgDir.y );
+const studioBackdrop = vec4(
+	mix( vec3( 0.015, 0.019, 0.028 ), vec3( 0.048, 0.060, 0.084 ), studioGradT ),
+	float( 1.0 )
+);
+scene.backgroundNode = mix( studioBackdrop, cloudsNode, skyMixUniform );
+
+// Cached Studio HDRI PMREM Environment Textures (lazy-baked per sky mode)
+const hdriCache = new Map();
+
+function getStudioEnvTexture( presetName ) {
+
+	if ( ! hdriCache.has( presetName ) ) {
+
+		const handle = createStudioEnvironmentTexture( renderer, presetName, { exposure: 0.95 } );
+		hdriCache.set( presetName, handle );
+
+	}
+
+	return hdriCache.get( presetName ).texture;
+
+}
+
+// Primary Studio Light Rig (Key + Fill + Rim + LTC RectAreaLight Eye-Catch)
+const lightRig = new StudioLightRig( {
+	preset: 'THREE_POINT',
+	target: new THREE.Vector3( 0, 0.9, 0 ),
+	subjectRadius: 2.2,
+	distanceFactor: 3.6,
+	shadowMapSize: 2048,
+	eyeCatchLight: true
+} );
+scene.add( lightRig );
+
+// Secondary Atmospheric Sun/Moon Rim Light synced to PhysicalSkyNode
+const skySunLight = new THREE.DirectionalLight( 0xffc688, 1.4 );
+skySunLight.castShadow = false;
+scene.add( skySunLight );
+
+const hemiLight = new THREE.HemisphereLight( 0x9ec0ff, 0x161a24, 0.35 );
+scene.add( hemiLight );
+
+// ---------------------------------------------------------------------------
+// Shared Architectural Turntable Plinth & Subtle Bokeh Calibration Background Pins
+// ---------------------------------------------------------------------------
+const turntableStage = new THREE.Group();
+turntableStage.name = 'LookdevTurntableStage';
+scene.add( turntableStage );
+
+const plinthDeckMat = createStudioMaterial( 'CONCRETE_STUDIO', {
+	color: 0x262b35,
+	roughness: 0.32,
+	scale: 1.8
+} );
+const plinthTrimMat = createStudioMaterial( 'BRUSHED_STEEL', {
+	color: 0x9fa8b6,
+	roughness: 0.24,
+	metalness: 0.90
+} );
+const plinthGlowMat = createStudioMaterial( 'NEON_LIGHT_BAR', {
+	color: 0xffe4b8,
+	emissive: 0xf5a638,
+	emissiveIntensity: 2.8
+} );
+
+const plinthUpper = new THREE.Mesh( new THREE.CylinderGeometry( 2.15, 2.24, 0.14, 72 ), plinthDeckMat );
+plinthUpper.position.y = - 0.07;
+plinthUpper.receiveShadow = true;
+plinthUpper.castShadow = true;
+turntableStage.add( plinthUpper );
+
+const plinthLower = new THREE.Mesh( new THREE.CylinderGeometry( 2.34, 2.46, 0.16, 72 ), plinthTrimMat );
+plinthLower.position.y = - 0.22;
+plinthLower.receiveShadow = true;
+turntableStage.add( plinthLower );
+
+const plinthRing = new THREE.Mesh( new THREE.TorusGeometry( 2.19, 0.016, 14, 96 ), plinthGlowMat );
+plinthRing.rotation.x = Math.PI * 0.5;
+plinthRing.position.y = - 0.01;
+turntableStage.add( plinthRing );
+
+// Wide subtle dark reflection floor below the plinth for Studio Dark / Night depth
+const studioFloor = new THREE.Mesh(
+	new THREE.CircleGeometry( 26, 64 ),
+	new THREE.MeshStandardMaterial( { color: 0x0d1016, roughness: 0.42, metalness: 0.18 } )
+);
+studioFloor.rotation.x = - Math.PI * 0.5;
+studioFloor.position.y = - 0.305;
+studioFloor.receiveShadow = true;
+scene.add( studioFloor );
+
+// Tasteful distant studio practical light beacons (accentuate BokehDoF & Panavision streaks!)
+const bokehBeaconsGroup = new THREE.Group();
+bokehBeaconsGroup.name = 'BokehCalibrationBeacons';
+const beaconSpecs = [
+	{ x: - 5.2, y: 2.3, z: - 7.5, color: 0xffb35c, intensity: 4.5 },
+	{ x: 5.4, y: 2.6, z: - 7.8, color: 0x5cc8ff, intensity: 4.8 },
+	{ x: - 3.6, y: 1.1, z: - 9.2, color: 0xffd79e, intensity: 3.4 },
+	{ x: 4.0, y: 1.2, z: - 9.6, color: 0x7aaeff, intensity: 3.6 }
+];
+const beaconGeo = new THREE.SphereGeometry( 0.12, 16, 12 );
+const beaconStemGeo = new THREE.CylinderGeometry( 0.014, 0.02, 2.6, 8 );
+const beaconStemMat = new THREE.MeshStandardMaterial( { color: 0x1a1f2a, roughness: 0.5, metalness: 0.7 } );
+
+for ( let i = 0; i < beaconSpecs.length; i ++ ) {
+
+	const spec = beaconSpecs[ i ];
+	const bulbMat = new THREE.MeshStandardMaterial( {
+		color: spec.color,
+		emissive: spec.color,
+		emissiveIntensity: spec.intensity,
+		roughness: 0.15,
+		metalness: 0.0
+	} );
+	const bulb = new THREE.Mesh( beaconGeo, bulbMat );
+	bulb.position.set( spec.x, spec.y, spec.z );
+	bokehBeaconsGroup.add( bulb );
+
+	const stem = new THREE.Mesh( beaconStemGeo, beaconStemMat );
+	stem.position.set( spec.x, spec.y * 0.5 - 0.15, spec.z );
+	stem.scale.y = ( spec.y + 0.3 ) / 2.6;
+	bokehBeaconsGroup.add( stem );
+
+}
+
+scene.add( bokehBeaconsGroup );
+
+// Turntable root holding the active hero subject
+const heroTurntable = new THREE.Group();
+heroTurntable.name = 'HeroTurntable';
+scene.add( heroTurntable );
+
+// ---------------------------------------------------------------------------
+// Cached Procedural Studio Materials (All 14 Presets)
+// ---------------------------------------------------------------------------
+const studioMaterialCache = new Map();
+
+function getStudioMaterial( presetKey ) {
+
+	if ( ! studioMaterialCache.has( presetKey ) ) {
+
+		studioMaterialCache.set( presetKey, createStudioMaterial( presetKey ) );
+
+	}
+
+	return studioMaterialCache.get( presetKey );
+
+}
+
+// ---------------------------------------------------------------------------
+// 7 Hero Subject Builders
+// ---------------------------------------------------------------------------
+let activeSubjectHandle = null;
+const poseLibrary = new PoseLibrary();
+
+function buildMaterialSphereSubject() {
+
+	const root = new THREE.Group();
+	root.name = 'Subject_MaterialSphereTorus';
+
+	const heroMat = getStudioMaterial( state.material );
+	const darkCradleMat = new THREE.MeshStandardMaterial( { color: 0x161b24, roughness: 0.42, metalness: 0.65 } );
+	const matteGreyMat = new THREE.MeshStandardMaterial( { color: 0x767676, roughness: 0.85, metalness: 0.0 } );
+	const chromeRefMat = new THREE.MeshStandardMaterial( { color: 0xf4f7fa, roughness: 0.04, metalness: 1.0 } );
+
+	// Left-center sculpted shader-ball sphere in precision cradle
+	const cradle = new THREE.Mesh( new THREE.CylinderGeometry( 0.58, 0.72, 0.16, 48 ), darkCradleMat );
+	cradle.position.set( - 0.52, 0.08, 0.10 );
+	cradle.castShadow = true;
+	cradle.receiveShadow = true;
+	root.add( cradle );
+
+	const heroSphere = new THREE.Mesh( new THREE.SphereGeometry( 0.72, 64, 48 ), heroMat );
+	heroSphere.name = 'HeroMaterialSphere';
+	heroSphere.position.set( - 0.52, 0.88, 0.10 );
+	heroSphere.castShadow = true;
+	heroSphere.receiveShadow = true;
+	root.add( heroSphere );
+
+	// Decorative recessed meridian band on cradle
+	const collar = new THREE.Mesh( new THREE.TorusGeometry( 0.60, 0.022, 16, 64 ), darkCradleMat );
+	collar.rotation.x = Math.PI * 0.5;
+	collar.position.set( - 0.52, 0.16, 0.10 );
+	root.add( collar );
+
+	// Right-center interlocking TorusKnot sculpture
+	const knotStand = new THREE.Mesh( new THREE.CylinderGeometry( 0.36, 0.46, 0.12, 36 ), darkCradleMat );
+	knotStand.position.set( 0.76, 0.06, - 0.18 );
+	knotStand.castShadow = true;
+	knotStand.receiveShadow = true;
+	root.add( knotStand );
+
+	const heroTorus = new THREE.Mesh( new THREE.TorusKnotGeometry( 0.48, 0.15, 180, 32, 2, 3 ), heroMat );
+	heroTorus.name = 'HeroMaterialTorusKnot';
+	heroTorus.position.set( 0.76, 0.94, - 0.18 );
+	heroTorus.castShadow = true;
+	heroTorus.receiveShadow = true;
+	root.add( heroTorus );
+
+	// Authentic VFX Lookdev Chrome & 18% Matte Grey Reference Spheres at front edge
+	const refGeo = new THREE.SphereGeometry( 0.17, 32, 24 );
+	const greyBall = new THREE.Mesh( refGeo, matteGreyMat );
+	greyBall.position.set( - 0.24, 0.17, 1.32 );
+	greyBall.castShadow = true;
+	greyBall.receiveShadow = true;
+	root.add( greyBall );
+
+	const chromeBall = new THREE.Mesh( refGeo, chromeRefMat );
+	chromeBall.position.set( 0.24, 0.17, 1.32 );
+	chromeBall.castShadow = true;
+	chromeBall.receiveShadow = true;
+	root.add( chromeBall );
+
+	return {
+		root,
+		applyMaterial( mat ) {
+
+			heroSphere.material = mat;
+			heroTorus.material = mat;
+
+		},
+		update( t ) {
+
+			heroTorus.rotation.y = t * 0.55;
+			heroTorus.rotation.x = Math.sin( t * 0.42 ) * 0.22;
+
+		},
+		dispose() {
+
+			cradle.geometry.dispose();
+			heroSphere.geometry.dispose();
+			collar.geometry.dispose();
+			knotStand.geometry.dispose();
+			heroTorus.geometry.dispose();
+			refGeo.dispose();
+			darkCradleMat.dispose();
+			matteGreyMat.dispose();
+			chromeRefMat.dispose();
+
+		}
+	};
+
+}
+
+function buildDichroicGlassSubject() {
+
+	const root = new THREE.Group();
+	root.name = 'Subject_DichroicCrystalGlass';
+
+	const darkBaseMat = new THREE.MeshStandardMaterial( { color: 0x141820, roughness: 0.28, metalness: 0.80 } );
+	const coreMat = new THREE.MeshStandardMaterial( {
+		color: 0xffffff,
+		emissive: 0x8be4ff,
+		emissiveIntensity: 2.2,
+		roughness: 0.12,
+		metalness: 0.2
+	} );
+
+	const dichroicMat = createCrystalGlassMaterial( 'DICHROIC_PRISM', { depthWrite: true } );
+	const crystalMat = createCrystalGlassMaterial( 'OPTICAL_CRYSTAL', { depthWrite: true } );
+	const frostedMat = createCrystalGlassMaterial( 'FROSTED_ARCHITECTURAL', { depthWrite: true } );
+
+	// Center pedestal & faceted inner jewel core (renders before outer glass)
+	const pedestal = new THREE.Mesh( new THREE.CylinderGeometry( 0.52, 0.66, 0.16, 48 ), darkBaseMat );
+	pedestal.position.set( 0, 0.08, 0 );
+	pedestal.castShadow = true;
+	pedestal.receiveShadow = true;
+	root.add( pedestal );
+
+	const innerJewel = new THREE.Mesh( new THREE.OctahedronGeometry( 0.26, 0 ), coreMat );
+	innerJewel.position.set( 0, 1.08, 0 );
+	innerJewel.renderOrder = 1;
+	root.add( innerJewel );
+
+	// Outer Dichroic Spectral Prism TorusKnot + Faceted Octahedron Crown
+	const prismKnot = new THREE.Mesh( new THREE.TorusKnotGeometry( 0.56, 0.16, 160, 28, 2, 3 ), dichroicMat );
+	prismKnot.position.set( 0, 1.08, 0 );
+	prismKnot.renderOrder = 2;
+	root.add( prismKnot );
+
+	// Flanking Optical Lead Crystal Sphere (left) & Frosted Architectural Monolith (right)
+	const crystalSphere = new THREE.Mesh( new THREE.SphereGeometry( 0.42, 48, 36 ), crystalMat );
+	crystalSphere.position.set( - 1.20, 0.44, 0.36 );
+	crystalSphere.renderOrder = 2;
+	root.add( crystalSphere );
+
+	const frostedMonolith = new THREE.Mesh( new THREE.BoxGeometry( 0.56, 1.18, 0.28 ), frostedMat );
+	frostedMonolith.position.set( 1.24, 0.59, - 0.18 );
+	frostedMonolith.rotation.y = - 0.34;
+	frostedMonolith.renderOrder = 2;
+	root.add( frostedMonolith );
+
+	return {
+		root,
+		update( t ) {
+
+			prismKnot.rotation.y = t * 0.45;
+			prismKnot.rotation.x = Math.sin( t * 0.35 ) * 0.18;
+			innerJewel.rotation.y = - t * 0.75;
+			innerJewel.rotation.z = t * 0.4;
+
+		},
+		dispose() {
+
+			pedestal.geometry.dispose();
+			innerJewel.geometry.dispose();
+			prismKnot.geometry.dispose();
+			crystalSphere.geometry.dispose();
+			frostedMonolith.geometry.dispose();
+			darkBaseMat.dispose();
+			coreMat.dispose();
+			dichroicMat.dispose();
+			crystalMat.dispose();
+			frostedMat.dispose();
+
+		}
+	};
+
+}
+
+function buildSciFiHologramSubject() {
+
+	const root = new THREE.Group();
+	root.name = 'Subject_SciFiHologram';
+
+	const emitterBodyMat = createStudioMaterial( 'WEATHERED_METAL', { color: 0x2c3642, scale: 1.6 } );
+	const emitterLensMat = createStudioMaterial( 'NEON_LIGHT_BAR', {
+		color: 0xdafaff,
+		emissive: 0x38e8ff,
+		emissiveIntensity: 4.2
+	} );
+
+	const holoCyan = createHologramMaterial( 'CYAN_HUD' );
+	const holoAmber = createHologramMaterial( 'AMBER_TACTICAL' );
+	const holoEmerald = createHologramMaterial( 'EMERALD_DATA' );
+
+	// Solid industrial holographic projector emitter plinth
+	const emitterBase = new THREE.Mesh( new THREE.CylinderGeometry( 0.86, 1.04, 0.22, 32 ), emitterBodyMat );
+	emitterBase.position.y = 0.11;
+	emitterBase.castShadow = true;
+	emitterBase.receiveShadow = true;
+	root.add( emitterBase );
+
+	const emitterLens = new THREE.Mesh( new THREE.CylinderGeometry( 0.56, 0.62, 0.05, 32 ), emitterLensMat );
+	emitterLens.position.y = 0.23;
+	root.add( emitterLens );
+
+	// Holographic projection cone + floating core + dual orbiting tactical rings
+	const coneGeo = new THREE.CylinderGeometry( 0.92, 0.52, 1.55, 32, 1, true );
+	const holoCone = new THREE.Mesh( coneGeo, holoCyan );
+	holoCone.position.y = 1.02;
+	root.add( holoCone );
+
+	const holoIco = new THREE.Mesh( new THREE.IcosahedronGeometry( 0.58, 1 ), holoCyan );
+	holoIco.position.y = 1.24;
+	root.add( holoIco );
+
+	const holoKnot = new THREE.Mesh( new THREE.TorusKnotGeometry( 0.34, 0.075, 128, 20, 2, 3 ), holoEmerald );
+	holoKnot.position.y = 1.24;
+	root.add( holoKnot );
+
+	const ringOuter = new THREE.Mesh( new THREE.TorusGeometry( 0.98, 0.028, 14, 72 ), holoAmber );
+	ringOuter.position.y = 1.24;
+	ringOuter.rotation.x = Math.PI * 0.38;
+	root.add( ringOuter );
+
+	const ringInner = new THREE.Mesh( new THREE.TorusGeometry( 0.78, 0.020, 12, 64 ), holoCyan );
+	ringInner.position.y = 1.24;
+	ringInner.rotation.x = - Math.PI * 0.32;
+	root.add( ringInner );
+
+	return {
+		root,
+		update( t ) {
+
+			holoCyan.userData.setTime( t );
+			holoAmber.userData.setTime( t );
+			holoEmerald.userData.setTime( t );
+
+			holoIco.rotation.y = t * 0.55;
+			holoIco.rotation.x = Math.sin( t * 0.45 ) * 0.25;
+			holoIco.position.y = 1.24 + Math.sin( t * 1.6 ) * 0.05;
+
+			holoKnot.rotation.y = - t * 0.9;
+			holoKnot.rotation.z = t * 0.4;
+			holoKnot.position.y = holoIco.position.y;
+
+			ringOuter.rotation.z = t * 0.65;
+			ringInner.rotation.z = - t * 0.85;
+
+		},
+		dispose() {
+
+			emitterBase.geometry.dispose();
+			emitterLens.geometry.dispose();
+			coneGeo.dispose();
+			holoIco.geometry.dispose();
+			holoKnot.geometry.dispose();
+			ringOuter.geometry.dispose();
+			ringInner.geometry.dispose();
+			emitterBodyMat.dispose();
+			emitterLensMat.dispose();
+			holoCyan.dispose();
+			holoAmber.dispose();
+			holoEmerald.dispose();
+
+		}
+	};
+
+}
+
+function buildStylizedCharacterSubject( archetypeKey ) {
+
+	const root = new THREE.Group();
+	root.name = `Subject_Character_${ archetypeKey }`;
+
+	const skinMat = createStudioMaterial( 'STUDIO_SKIN' );
+	const charRig = buildStylizedCharacter( {
+		archetype: archetypeKey,
+		addScarf: true,
+		materials: { skin: skinMat }
+	} );
+	root.add( charRig.root );
+
+	const poseMap = {
+		EXPLAINER_HOST: 'PRESENTING_RIGHT',
+		HERO_STYLIZED: 'IDLE_RELAXED',
+		CHIBI_MASCOT: 'CELEBRATE'
+	};
+	const activePose = poseMap[ archetypeKey ] || 'IDLE_RELAXED';
+	const breathing = new IdleBreathing( { rateHz: 0.26, amplitude: 1.0, seed: 17 } );
+	const autoBlink = new AutoBlink( { seed: 29, minInterval: 2.4, maxInterval: 4.8 } );
+
+	function evaluateCharacter( t ) {
+
+		charRig.resetPose();
+		poseLibrary.applyPose( charRig, activePose, 1.0 );
+
+		const breath = breathing.evaluate( t );
+		charRig.bones.chest.rotation.x += breath.chestRise * 1.4;
+		charRig.bones.head.rotation.x += breath.headNod;
+		charRig.bones.head.rotation.y += Math.sin( t * 0.75 ) * 0.12;
+		charRig.bones.shoulderL.rotation.z += breath.shoulderLift * 1.6;
+		charRig.bones.shoulderR.rotation.z -= breath.shoulderLift * 1.6;
+
+		charRig.setExpression( archetypeKey === 'HERO_STYLIZED' ? 'focused' : 'happy', 0.72 );
+		charRig.setBlink( autoBlink.evaluate( t ) );
+		charRig.root.updateMatrixWorld( true );
+
+	}
+
+	evaluateCharacter( 0 );
+
+	return {
+		root,
+		archetype: archetypeKey,
+		update( t ) {
+
+			evaluateCharacter( t );
+
+		},
+		dispose() {
+
+			charRig.dispose();
+			skinMat.dispose();
+
+		}
+	};
+
+}
+
+function buildGoldCoupeSubject() {
+
+	const root = new THREE.Group();
+	root.name = 'Subject_GoldCoupe';
+
+	const paintMat = state.explicitMaterialOverride
+		? getStudioMaterial( state.material )
+		: createStudioMaterial( 'BRUSHED_GOLD', { color: 0xf0b849, roughness: 0.20, metalness: 0.90 } );
+	const ownedDefaultPaint = state.explicitMaterialOverride ? null : paintMat;
+	const glassMat = createCrystalGlassMaterial( 'SMOKED_STUDIO', { depthWrite: true } );
+
+	const coupe = buildStylizedCar( {
+		scale: 0.80,
+		seed: 7,
+		materials: {
+			metal: paintMat,
+			glass: glassMat
+		}
+	} );
+	coupe.rotation.y = Math.PI * 0.20;
+	root.add( coupe );
+
+	const paintableNames = [ 'Car_LowerBody', 'Car_RoofPanel', 'Car_APillar', 'Car_CPillar', 'Car_Mirror' ];
+	const bodyMeshes = [];
+
+	coupe.traverse( ( obj ) => {
+
+		if ( obj.isMesh ) {
+
+			for ( let i = 0; i < paintableNames.length; i ++ ) {
+
+				if ( obj.name.startsWith( paintableNames[ i ] ) ) {
+
+					bodyMeshes.push( obj );
+					break;
+
+				}
+
+			}
+
+		}
+
+	} );
+
+	return {
+		root,
+		applyMaterial( mat ) {
+
+			for ( let i = 0; i < bodyMeshes.length; i ++ ) {
+
+				bodyMeshes[ i ].material = mat;
+
+			}
+
+		},
+		update() {},
+		dispose() {
+
+			coupe.dispose();
+			glassMat.dispose();
+			if ( ownedDefaultPaint ) ownedDefaultPaint.dispose();
+
+		}
+	};
+
+}
+
+function buildOceanPatchSubject() {
+
+	const root = new THREE.Group();
+	root.name = 'Subject_GerstnerOceanPatch';
+
+	const basinRimMat = createStudioMaterial( 'CONCRETE_STUDIO', { color: 0x1e242c, roughness: 0.45, scale: 1.5 } );
+	const reefMat = new THREE.MeshStandardMaterial( { color: 0x3b3d3a, roughness: 0.88, metalness: 0.04 } );
+	const buoyMat = createStudioMaterial( 'BRUSHED_GOLD' );
+
+	// Basin perimeter rim resting cleanly on the turntable plinth
+	const basinSize = 3.24;
+	const wallH = 0.78;
+	const wallT = 0.14;
+	const wallSpecs = [
+		{ w: basinSize + wallT * 2, d: wallT, x: 0, z: basinSize * 0.5 + wallT * 0.5 },
+		{ w: basinSize + wallT * 2, d: wallT, x: 0, z: - ( basinSize * 0.5 + wallT * 0.5 ) },
+		{ w: wallT, d: basinSize, x: basinSize * 0.5 + wallT * 0.5, z: 0 },
+		{ w: wallT, d: basinSize, x: - ( basinSize * 0.5 + wallT * 0.5 ), z: 0 }
+	];
+	const wallGeos = [];
+
+	for ( let i = 0; i < wallSpecs.length; i ++ ) {
+
+		const s = wallSpecs[ i ];
+		const g = new THREE.BoxGeometry( s.w, wallH, s.d );
+		wallGeos.push( g );
+		const m = new THREE.Mesh( g, basinRimMat );
+		m.position.set( s.x, wallH * 0.5, s.z );
+		m.castShadow = true;
+		m.receiveShadow = true;
+		root.add( m );
+
+	}
+
+	// Submerged Voronoi caustics seabed
+	const causticsNode = causticsPatternNode( null, {
+		scale: 1.55,
+		speed: 1.25,
+		intensity: 1.35,
+		sharpness: 2.7,
+		chromatic: true
+	} );
+	const seabedMat = new THREE.MeshStandardNodeMaterial( { roughness: 0.90, metalness: 0.0 } );
+	seabedMat.colorNode = vec3( 0.48, 0.42, 0.30 ).add( causticsNode.mul( vec3( 0.55, 0.85, 0.78 ) ) );
+	seabedMat.emissiveNode = causticsNode.mul( vec3( 0.38, 0.56, 0.48 ) );
+
+	const seabedGeo = new THREE.PlaneGeometry( basinSize, basinSize );
+	seabedGeo.rotateX( - Math.PI * 0.5 );
+	const seabed = new THREE.Mesh( seabedGeo, seabedMat );
+	seabed.position.y = 0.04;
+	seabed.receiveShadow = true;
+	root.add( seabed );
+
+	// Submerged reef stones
+	const rockGeo = new THREE.DodecahedronGeometry( 0.34, 1 );
+	const rockA = new THREE.Mesh( rockGeo, reefMat );
+	rockA.position.set( - 0.65, 0.16, 0.42 );
+	rockA.scale.set( 1.35, 0.62, 1.05 );
+	root.add( rockA );
+
+	const rockB = new THREE.Mesh( rockGeo, reefMat );
+	rockB.position.set( 0.78, 0.18, - 0.54 );
+	rockB.scale.set( 1.10, 0.74, 1.25 );
+	root.add( rockB );
+
+	// Floating brushed-gold marker torus bobbing on the ocean patch
+	const buoyGeo = new THREE.TorusGeometry( 0.36, 0.095, 20, 48 );
+	const buoy = new THREE.Mesh( buoyGeo, buoyMat );
+	buoy.rotation.x = Math.PI * 0.5;
+	buoy.position.set( 0.18, 0.66, 0.14 );
+	buoy.castShadow = true;
+	root.add( buoy );
+
+	// Horizontal XZ-plane Gerstner Water Surface (geometry rotated to XZ so positionLocal.xz matches wave shader!)
+	const waterMat = createWaterMaterial( 'OCEAN_GOLDEN', {
+		amplitude: 0.14,
+		choppiness: 0.72,
+		speed: 1.15,
+		opacity: 0.84,
+		foamThreshold: 0.56
+	} );
+	const waterGeo = new THREE.PlaneGeometry( basinSize, basinSize, 72, 72 );
+	waterGeo.rotateX( - Math.PI * 0.5 );
+	const water = new THREE.Mesh( waterGeo, waterMat );
+	water.position.y = 0.64;
+	water.receiveShadow = true;
+	root.add( water );
+
+	return {
+		root,
+		update( t ) {
+
+			waterMat.userData.setTime( t );
+			causticsNode.setTime( t );
+			buoy.position.y = 0.64 + Math.sin( t * 2.1 ) * 0.06;
+			buoy.rotation.y = Math.sin( t * 1.3 ) * 0.18;
+			buoy.rotation.x = Math.PI * 0.5 + Math.cos( t * 1.7 ) * 0.14;
+
+		},
+		dispose() {
+
+			for ( let i = 0; i < wallGeos.length; i ++ ) wallGeos[ i ].dispose();
+			seabedGeo.dispose();
+			rockGeo.dispose();
+			buoyGeo.dispose();
+			waterGeo.dispose();
+			basinRimMat.dispose();
+			reefMat.dispose();
+			buoyMat.dispose();
+			seabedMat.dispose();
+			waterMat.dispose();
+
+		}
+	};
+
+}
+
+function buildMoGraphClonerSubject() {
+
+	const root = new THREE.Group();
+	root.name = 'Subject_MoGraphRadialCloner';
+
+	const pillarGeo = new THREE.BoxGeometry( 0.22, 0.86, 0.22 );
+	const clonerMat = new THREE.MeshStandardMaterial( {
+		color: 0xffffff,
+		roughness: 0.22,
+		metalness: 0.72
+	} );
+
+	const outerCloner = new Cloner( pillarGeo, clonerMat, {
+		mode: 'RADIAL',
+		count: 24,
+		radius: 1.48,
+		alignToCircle: true,
+		baseColor: 0x3b82f6
+	} );
+	outerCloner.position.y = 0.64;
+
+	const stepEff = new StepEffector( {
+		position: [ 0, 0.42, 0 ],
+		rotation: [ 0.25, 0.55, 0.18 ],
+		scale: [ 0.18, 0.58, 0.18 ],
+		timeOffset: 0.0,
+		duration: 0.75,
+		stagger: 0.045,
+		easing: 'cubicInOut',
+		colorStart: 0x26b4ff,
+		colorEnd: 0xf5a638
+	} );
+	const noiseEff = new NoiseEffector( {
+		positionAmp: [ 0.08, 0.28, 0.08 ],
+		rotationAmp: [ 0.35, 0.42, 0.35 ],
+		scaleAmp: [ 0.10, 0.26, 0.10 ],
+		frequency: 0.85,
+		speed: 1.35,
+		seed: 42
+	} );
+	outerCloner.addEffector( stepEff ).addEffector( noiseEff );
+	root.add( outerCloner );
+
+	// Inner counter-rotating radial ring
+	const innerGeo = new THREE.OctahedronGeometry( 0.15, 0 );
+	const innerCloner = new Cloner( innerGeo, clonerMat, {
+		mode: 'RADIAL',
+		count: 12,
+		radius: 0.78,
+		alignToCircle: true,
+		baseColor: 0xf5a638
+	} );
+	innerCloner.position.y = 0.96;
+	innerCloner.addEffector( new NoiseEffector( {
+		positionAmp: [ 0.04, 0.22, 0.04 ],
+		rotationAmp: [ 0.8, 0.8, 0.8 ],
+		scaleAmp: [ 0.18, 0.18, 0.18 ],
+		frequency: 1.1,
+		speed: 1.6,
+		seed: 99
+	} ) );
+	root.add( innerCloner );
+
+	// Central lookdev material core
+	const coreMat = getStudioMaterial( state.material );
+	const coreMesh = new THREE.Mesh( new THREE.IcosahedronGeometry( 0.38, 1 ), coreMat );
+	coreMesh.position.y = 0.98;
+	coreMesh.castShadow = true;
+	coreMesh.receiveShadow = true;
+	root.add( coreMesh );
+
+	return {
+		root,
+		applyMaterial( mat ) {
+
+			coreMesh.material = mat;
+
+		},
+		update( t ) {
+
+			// Oscillate step wave time smoothly between [0.35, 1.95] so radial color cascade stays alive forever
+			const waveT = 1.15 + Math.sin( t * 1.15 ) * 0.80;
+			outerCloner.evaluate( waveT );
+			innerCloner.evaluate( t );
+			outerCloner.rotation.y = t * 0.24;
+			innerCloner.rotation.y = - t * 0.42;
+			coreMesh.rotation.y = t * 0.65;
+			coreMesh.rotation.x = Math.sin( t * 0.55 ) * 0.25;
+
+		},
+		dispose() {
+
+			outerCloner.dispose();
+			innerCloner.dispose();
+			pillarGeo.dispose();
+			innerGeo.dispose();
+			coreMesh.geometry.dispose();
+			clonerMat.dispose();
+
+		}
+	};
+
+}
+
+function scheduleSafeDispose( handle ) {
+
+	if ( ! handle || typeof handle.dispose !== 'function' ) return;
+	const workDone = renderer.backend?.device?.queue?.onSubmittedWorkDone?.();
+
+	if ( workDone && typeof workDone.then === 'function' ) {
+
+		workDone.then( () => handle.dispose() ).catch( () => {} );
+
+	} else {
+
+		handle.dispose();
+
+	}
+
+}
+
+// ---------------------------------------------------------------------------
+// Live WebGPU Post-Processing RenderPipeline
+// pass -> BokehDoFNode -> AnamorphicFlareNode -> LensEffectsNode -> CinePostNode
+// -> renderOutput(AgX + sRGB) -> LUTPostNode (hot-swappable 3D Film Print LUT!)
+// ---------------------------------------------------------------------------
+const lutCache = new Map();
+
+function getFilmLUT( presetKey ) {
+
+	if ( ! lutCache.has( presetKey ) ) {
+
+		lutCache.set( presetKey, createFilmLUT( presetKey, 17 ) );
+
+	}
+
+	return lutCache.get( presetKey );
+
+}
+
+const initialLutKey = state.lut !== 'NONE' ? state.lut : 'KODAK_2383';
+const initialLutBundle = getFilmLUT( initialLutKey );
+
+const scenePass = pass( scene, camera );
+const sceneColor = scenePass.getTextureNode( 'output' );
+const sceneDepth = scenePass.getTextureNode( 'depth' );
+
+const dofNode = bokehDoF( sceneColor, sceneDepth, camera, {
+	samples: 16,
+	maxBlurRadius: 0.022,
+	bokehGain: 1.45,
+	bokehThreshold: 0.85
+} );
+
+const flareNode = anamorphicFlare( dofNode, {
+	intensity: 0.0,
+	stretch: 0.16,
+	threshold: 1.35,
+	ghostIntensity: 0.02
+} );
+
+const lensNode = lensEffects( flareNode, {
+	distortion: - 0.008,
+	distortionCubic: 0.0,
+	chromaticAberration: 0.0008,
+	bloomStrength: 0.08,
+	bloomThreshold: 1.25,
+	bloomRadius: 0.010
+} );
+
+const cineNode = cinePost( lensNode, {} );
+const displayNode = renderOutput( cineNode );
+const lutNode = lutGrade( displayNode, initialLutBundle, {
+	intensity: state.lut === 'NONE' ? 0.0 : 0.90
+} );
+
+const renderPipeline = new THREE.RenderPipeline( renderer );
+renderPipeline.outputColorTransform = false;
+renderPipeline.outputNode = lutNode;
+
+// ---------------------------------------------------------------------------
+// Framing, State Application & Live Hot-Swapping
+// ---------------------------------------------------------------------------
+const _camOffset = new THREE.Vector3();
+
+function frameCameraForSubject( resetAngles = true ) {
+
+	const def = SUBJECT_DEFS[ state.subject ] || SUBJECT_DEFS.material_sphere;
+	const lensScale = Math.pow( ( camera.focalLength / Math.max( 10, camera.sensorHeight ) ) / ( 35 / 18.66 ), 0.72 );
+	const dist = THREE.MathUtils.clamp( def.baseDistance * lensScale, 2.6, 12.5 );
+
+	controls.target.set( 0, def.focusY, 0 );
+
+	if ( resetAngles ) {
+
+		const az = def.camAzimuth;
+		const el = def.camElevation;
+		const cosEl = Math.cos( el );
+		camera.position.set(
+			Math.sin( az ) * cosEl * dist,
+			def.focusY + Math.sin( el ) * dist,
+			Math.cos( az ) * cosEl * dist
+		);
+
+	} else {
+
+		_camOffset.copy( camera.position ).sub( controls.target );
+		if ( _camOffset.lengthSq() < 1e-4 ) _camOffset.set( 0, 0.5, 1 );
+		_camOffset.normalize().multiplyScalar( dist );
+		camera.position.copy( controls.target ).add( _camOffset );
+
+	}
+
+	camera.focusDistance = camera.position.distanceTo( controls.target );
+	camera.updateLens();
+	camera.lookAt( controls.target );
+	controls.update();
+	dofNode.syncCamera( camera );
+
+}
+
+function applySkyState() {
+
+	const def = SKY_DEFS[ state.sky ] || SKY_DEFS.GOLDEN_HOUR;
+
+	if ( def.isStudioDark ) {
+
+		skyMixUniform.value = 0.0;
+		cloudsNode.coverage.value = 0.0;
+		skySunLight.intensity = 0.0;
+		bokehBeaconsGroup.visible = true;
+
+	} else {
+
+		skyNode.applyPreset( def.skyPreset );
+
+		if ( def.sunAngles ) {
+
+			skyNode.setSunAngles( def.sunAngles[ 0 ], def.sunAngles[ 1 ] );
+
+		}
+
+		cloudsNode.applyPreset( def.cloudPreset );
+		cloudsNode.syncToSky( skyNode );
+		skyNode.syncSunLight( skySunLight, 36 );
+		skySunLight.intensity *= def.sunScale;
+		skyMixUniform.value = 1.0;
+		bokehBeaconsGroup.visible = state.sky === 'NIGHT' || state.sky === 'TWILIGHT';
+
+	}
+
+	scene.environment = getStudioEnvTexture( def.hdriPreset );
+	scene.environmentIntensity = def.envIntensity;
+
+}
+
+function applyLookAndLensState( reframeCamera = false ) {
+
+	applyLookPreset( state.look, {
+		renderer,
+		lightRig,
+		cinePost: cineNode
+	} );
+
+	const profile = applyCinemaLens( state.lens, {
+		camera,
+		lensEffects: lensNode,
+		anamorphicFlare: flareNode,
+		bokehDoF: dofNode,
+		cinePost: cineNode
+	}, { blendCoating: true } );
+
+	// Keep additive hologram scanlines razor-sharp without far-depth bleed
+	if ( state.subject === 'scifi_hologram' ) {
+
+		dofNode.maxBlurRadius.value = 0.003;
+
+	}
+
+	camera.aspect = renderWidth / renderHeight;
+	camera.updateLens();
+
+	if ( reframeCamera ) {
+
+		frameCameraForSubject( false );
+
+	} else {
+
+		camera.focusDistance = camera.position.distanceTo( controls.target );
+		camera.updateLens();
+		dofNode.syncCamera( camera );
+
+	}
+
+	const specEl = document.getElementById( 'lensSpec' );
+
+	if ( specEl && profile ) {
+
+		const squeezeLabel = profile.anamorphicSqueeze > 1.01
+			? `${ profile.anamorphicSqueeze.toFixed( 1 ) }x Anamorphic`
+			: '1.0x Spherical';
+		specEl.textContent = `${ profile.focalLength }mm T${ profile.tStop } · ${ profile.sensorPreset } · ${ squeezeLabel }`;
+
+	}
+
+}
+
+function applyLutState() {
+
+	if ( state.lut === 'NONE' ) {
+
+		lutNode.intensity.value = 0.0;
+
+	} else {
+
+		lutNode.setLUT( getFilmLUT( state.lut ) );
+		lutNode.intensity.value = 0.90;
+
+	}
+
+}
+
+function applyMaterialState( userTriggered = false ) {
+
+	if ( userTriggered ) {
+
+		state.explicitMaterialOverride = true;
+
+	}
+
+	if ( activeSubjectHandle && typeof activeSubjectHandle.applyMaterial === 'function' ) {
+
+		activeSubjectHandle.applyMaterial( getStudioMaterial( state.material ) );
+
+	}
+
+}
+
+function mountSubject( resetCamera = true ) {
+
+	if ( activeSubjectHandle ) {
+
+		heroTurntable.remove( activeSubjectHandle.root );
+		scheduleSafeDispose( activeSubjectHandle );
+		activeSubjectHandle = null;
+
+	}
+
+	switch ( state.subject ) {
+
+		case 'dichroic_glass':
+			activeSubjectHandle = buildDichroicGlassSubject();
+			break;
+		case 'scifi_hologram':
+			activeSubjectHandle = buildSciFiHologramSubject();
+			break;
+		case 'stylized_character':
+			activeSubjectHandle = buildStylizedCharacterSubject( state.archetype );
+			break;
+		case 'gold_coupe':
+			activeSubjectHandle = buildGoldCoupeSubject();
+			break;
+		case 'ocean_patch':
+			activeSubjectHandle = buildOceanPatchSubject();
+			break;
+		case 'mograph_cloner':
+			activeSubjectHandle = buildMoGraphClonerSubject();
+			break;
+		case 'material_sphere':
+		default:
+			activeSubjectHandle = buildMaterialSphereSubject();
+			break;
+
+	}
+
+	heroTurntable.add( activeSubjectHandle.root );
+	heroTurntable.rotation.y = 0;
+
+	// Re-apply lens DoF tuning (hologram scanline sharpness vs normal bokeh)
+	applyLookAndLensState( false );
+	if ( resetCamera ) frameCameraForSubject( true );
+
+	updateHudReadouts();
+
+}
+
+function updateHudReadouts() {
+
+	const subjDef = SUBJECT_DEFS[ state.subject ] || SUBJECT_DEFS.material_sphere;
+	const titleEl = document.getElementById( 'slateTitle' );
+	const metaEl = document.getElementById( 'slateMeta' );
+	const subjectMetaEl = document.getElementById( 'subjectMeta' );
+	const archetypeBar = document.getElementById( 'archetypeBar' );
+
+	if ( titleEl ) titleEl.textContent = subjDef.label;
+	if ( subjectMetaEl ) subjectMetaEl.textContent = subjDef.meta;
+
+	if ( metaEl ) {
+
+		metaEl.textContent = `${ state.material } · ${ state.sky } · ${ state.lens } · LUT: ${ state.lut } · ${ state.look }`;
+
+	}
+
+	if ( archetypeBar ) {
+
+		archetypeBar.classList.toggle( 'hidden', state.subject !== 'stylized_character' );
+		const buttons = archetypeBar.querySelectorAll( 'button[data-archetype]' );
+
+		for ( let i = 0; i < buttons.length; i ++ ) {
+
+			buttons[ i ].classList.toggle( 'active', buttons[ i ].dataset.archetype === state.archetype );
+
+		}
+
+	}
+
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic Frame Evaluation & Rendering
+// ---------------------------------------------------------------------------
+let currentFrame = 0;
+let turntableAngle = 0;
+
+function evaluateAtTime( timeSeconds, frameIndex ) {
+
+	cloudsNode.setTime( timeSeconds );
+
+	if ( activeSubjectHandle && typeof activeSubjectHandle.update === 'function' ) {
+
+		activeSubjectHandle.update( timeSeconds );
+
+	}
+
+	if ( isHeadless ) {
+
+		// Deterministic slight showcase angle per frame for headless still/video capture
+		heroTurntable.rotation.y = timeSeconds * 0.42;
+
+	} else {
+
+		heroTurntable.rotation.y = turntableAngle;
+
+	}
+
+	camera.focusDistance = Math.max( 0.5, camera.position.distanceTo( controls.target ) );
+	camera.updateLens();
+	camera.updateMatrixWorld( true );
+	dofNode.syncCamera( camera );
+	cineNode.frameSeed.value = Math.floor( frameIndex );
+
+}
+
+function renderFrameSync( frameIndex = 0 ) {
+
+	currentFrame = frameIndex;
+	evaluateAtTime( frameIndex / fps, frameIndex );
+	renderPipeline.render();
+
+}
+
+const _captureSize = new THREE.Vector2();
+
+async function capturePng( frameIndex = currentFrame ) {
+
+	renderer.getDrawingBufferSize( _captureSize );
+	const w = Math.max( 1, Math.round( _captureSize.x ) );
+	const h = Math.max( 1, Math.round( _captureSize.y ) );
+	const rt = new THREE.RenderTarget( w, h );
+	renderer.setRenderTarget( rt );
+	renderFrameSync( frameIndex );
+	renderer.setRenderTarget( null );
+
+	const px = await renderer.readRenderTargetPixelsAsync( rt, 0, 0, w, h );
+	const stride = px.length / h;
+	const c2 = Object.assign( document.createElement( 'canvas' ), {
+		width: w,
+		height: h
+	} );
+	const ctx = c2.getContext( '2d' );
+	const img = ctx.createImageData( w, h );
+
+	for ( let y = 0; y < h; y ++ ) {
+
+		img.data.set( px.subarray( y * stride, y * stride + w * 4 ), y * w * 4 );
+
+	}
+
+	ctx.putImageData( img, 0, 0 );
+	rt.dispose();
+
+	return c2.toDataURL( 'image/png' );
+
+}
+
+// ---------------------------------------------------------------------------
+// Populate Sidebar Selectors & Bind Interactive Events
+// ---------------------------------------------------------------------------
+const ctrlSubject = document.getElementById( 'ctrlSubject' );
+const ctrlMaterial = document.getElementById( 'ctrlMaterial' );
+const ctrlSky = document.getElementById( 'ctrlSky' );
+const ctrlLens = document.getElementById( 'ctrlLens' );
+const ctrlLut = document.getElementById( 'ctrlLut' );
+const ctrlLook = document.getElementById( 'ctrlLook' );
+
+// Populate all 14 STUDIO_MATERIAL_PRESETS
+for ( const key of Object.keys( STUDIO_MATERIAL_PRESETS ) ) {
+
+	const preset = STUDIO_MATERIAL_PRESETS[ key ];
+	const opt = document.createElement( 'option' );
+	opt.value = key;
+	opt.textContent = `${ preset.label } (${ preset.category })`;
+	ctrlMaterial.appendChild( opt );
+
+}
+
+// Populate all 8 CINEMA_LENS_PROFILES
+for ( const key of Object.keys( CINEMA_LENS_PROFILES ) ) {
+
+	const profile = CINEMA_LENS_PROFILES[ key ];
+	const opt = document.createElement( 'option' );
+	opt.value = key;
+	opt.textContent = profile.label;
+	ctrlLens.appendChild( opt );
+
+}
+
+// Populate all 6 LOOK_PRESETS
+for ( const key of Object.keys( LOOK_PRESETS ) ) {
+
+	const preset = LOOK_PRESETS[ key ];
+	const opt = document.createElement( 'option' );
+	opt.value = key;
+	opt.textContent = preset.label;
+	ctrlLook.appendChild( opt );
+
+}
+
+function syncControlsFromState() {
+
+	ctrlSubject.value = state.subject;
+	ctrlMaterial.value = state.material;
+	ctrlSky.value = state.sky;
+	ctrlLens.value = state.lens;
+	ctrlLut.value = state.lut;
+	ctrlLook.value = state.look;
+	updateHudReadouts();
+
+}
+
+ctrlSubject.addEventListener( 'change', () => {
+
+	state.subject = ctrlSubject.value;
+	state.explicitMaterialOverride = false;
+	mountSubject( true );
+
+} );
+
+document.getElementById( 'archetypeBar' ).addEventListener( 'click', ( ev ) => {
+
+	const btn = ev.target.closest( 'button[data-archetype]' );
+	if ( ! btn ) return;
+	state.archetype = btn.dataset.archetype;
+	if ( state.subject === 'stylized_character' ) {
+
+		mountSubject( false );
+
+	}
+
+} );
+
+ctrlMaterial.addEventListener( 'change', () => {
+
+	state.material = ctrlMaterial.value;
+	applyMaterialState( true );
+	updateHudReadouts();
+
+} );
+
+ctrlSky.addEventListener( 'change', () => {
+
+	state.sky = ctrlSky.value;
+	applySkyState();
+	updateHudReadouts();
+
+} );
+
+ctrlLens.addEventListener( 'change', () => {
+
+	state.lens = ctrlLens.value;
+	applyLookAndLensState( true );
+	updateHudReadouts();
+
+} );
+
+ctrlLut.addEventListener( 'change', () => {
+
+	state.lut = ctrlLut.value;
+	applyLutState();
+	updateHudReadouts();
+
+} );
+
+ctrlLook.addEventListener( 'change', () => {
+
+	state.look = ctrlLook.value;
+	applyLookAndLensState( false );
+	updateHudReadouts();
+
+} );
+
+const btnSpin = document.getElementById( 'btnSpin' );
+btnSpin.addEventListener( 'click', () => {
+
+	state.spin = ! state.spin;
+	btnSpin.textContent = state.spin ? 'Spin: ON' : 'Spin: OFF';
+	btnSpin.classList.toggle( 'active', state.spin );
+
+} );
+
+document.getElementById( 'btnResetCam' ).addEventListener( 'click', () => {
+
+	turntableAngle = 0;
+	frameCameraForSubject( true );
+
+} );
+
+document.getElementById( 'btnSnap' ).addEventListener( 'click', async () => {
+
+	const dataUrl = await capturePng( currentFrame );
+	const link = document.createElement( 'a' );
+	link.download = `rusty3js_${ state.subject }_${ state.sky.toLowerCase() }.png`;
+	link.href = dataUrl;
+	link.click();
+
+} );
+
+// ---------------------------------------------------------------------------
+// Initial Setup & Warmup Render
+// ---------------------------------------------------------------------------
+applySkyState();
+applyLutState();
+mountSubject( true );
+syncControlsFromState();
+
+// Warmup WebGPU pipelines before exposing window.__rusty3js
+renderFrameSync( 0 );
+await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+window.__rusty3js = {
+	width: renderWidth,
+	height: renderHeight,
+	fps,
+	canvas: renderer.domElement,
+	renderFrameSync,
+	capturePng
+};
+
+// ---------------------------------------------------------------------------
+// Interactive Resize & Live Animation Loop (disabled during headless capture)
+// ---------------------------------------------------------------------------
+if ( ! isHeadless ) {
+
+	function handleResize() {
+
+		const next = computeViewportSize();
+		if ( next.w === renderWidth && next.h === renderHeight ) return;
+		renderWidth = next.w;
+		renderHeight = next.h;
+		renderer.setSize( renderWidth, renderHeight, false );
+		camera.aspect = renderWidth / renderHeight;
+		camera.updateLens();
+		dofNode.syncCamera( camera );
+		window.__rusty3js.width = renderWidth;
+		window.__rusty3js.height = renderHeight;
+
+	}
+
+	window.addEventListener( 'resize', handleResize );
+
+	if ( typeof ResizeObserver === 'function' ) {
+
+		const ro = new ResizeObserver( handleResize );
+		ro.observe( viewportEl );
+
+	}
+
+	let prevNow = performance.now();
+	let simTime = 0;
+	let fpsFrames = 0;
+	let fpsTimer = prevNow;
+	const fpsEl = document.getElementById( 'fpsReadout' );
+
+	function animate( now ) {
+
+		requestAnimationFrame( animate );
+
+		const dt = Math.min( 0.05, Math.max( 0.0, ( now - prevNow ) * 0.001 ) );
+		prevNow = now;
+		simTime += dt;
+
+		if ( state.spin ) {
+
+			turntableAngle += dt * 0.34;
+
+		}
+
+		controls.update();
+		currentFrame ++;
+		evaluateAtTime( simTime, currentFrame );
+		renderPipeline.render();
+
+		fpsFrames ++;
+
+		if ( now - fpsTimer >= 500 ) {
+
+			const measured = Math.round( ( fpsFrames * 1000 ) / ( now - fpsTimer ) );
+			if ( fpsEl ) fpsEl.textContent = `${ measured } fps`;
+			fpsFrames = 0;
+			fpsTimer = now;
+
+		}
+
+	}
+
+	requestAnimationFrame( animate );
+
+}
+</script>
+</body>
+</html>

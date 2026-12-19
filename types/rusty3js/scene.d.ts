@@ -1,0 +1,1262 @@
+/**
+ * TypeScript declarations for `rusty3js/scene` (`examples/jsm/scene/Scene.js`).
+ */
+
+import type { StudioLightRig } from './cine.js';
+import type { CurvatureAttributeOptions } from './stylized.js';
+
+// ---------------------------------------------------------------------------
+// Lightweight Structural Three.js Interfaces
+// ---------------------------------------------------------------------------
+
+export interface Vector2Like {
+	x: number;
+	y: number;
+}
+
+export interface Vector3Like {
+	x: number;
+	y: number;
+	z: number;
+}
+
+export type EulerOrder = 'XYZ' | 'YZX' | 'ZXY' | 'XZY' | 'YXZ' | 'ZYX';
+
+export interface EulerLike {
+	x: number;
+	y: number;
+	z: number;
+	order?: EulerOrder | string;
+}
+
+export interface QuaternionLike {
+	x: number;
+	y: number;
+	z: number;
+	w: number;
+}
+
+export interface Matrix4Like {
+	elements: number[];
+}
+
+export interface ColorLike {
+	r: number;
+	g: number;
+	b: number;
+}
+
+export type ColorRepresentation = number | string | ColorLike;
+
+export interface Box2Like {
+	min: Vector2Like;
+	max: Vector2Like;
+}
+
+export interface Box3Like {
+	min: Vector3Like;
+	max: Vector3Like;
+}
+
+export interface Object3DLike {
+	name?: string;
+	type?: string;
+	position: Vector3Like;
+	rotation?: EulerLike;
+	quaternion?: QuaternionLike;
+	scale?: Vector3Like;
+	visible?: boolean;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+	parent?: Object3DLike | null;
+	children?: Object3DLike[];
+	userData?: Record<string, unknown>;
+}
+
+export interface GroupLike extends Object3DLike {
+	isGroup?: boolean;
+}
+
+export interface BufferGeometryLike {
+	isBufferGeometry?: boolean;
+	dispose?(): void;
+}
+
+export interface MaterialLike {
+	isMaterial?: boolean;
+	name?: string;
+	dispose?(): void;
+}
+
+export interface TextureLike {
+	isTexture?: boolean;
+	dispose?(): void;
+}
+
+export interface MeshLike extends Object3DLike {
+	isMesh?: boolean;
+	geometry: BufferGeometryLike;
+	material: MaterialLike | MaterialLike[];
+}
+
+export interface InstancedMeshLike extends MeshLike {
+	isInstancedMesh?: boolean;
+	count: number;
+}
+
+export interface CameraLike extends Object3DLike {
+	isCamera?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// SceneLayer & SceneLayerStack (`examples/jsm/scene/SceneLayer.js`)
+// ---------------------------------------------------------------------------
+
+export type SceneVec3Input = Vector3Like | [ number, number, number ] | { x?: number; y?: number; z?: number } | number;
+export type SceneRotationInput =
+	| EulerLike
+	| [ number, number, number ]
+	| [ number, number, number, EulerOrder ]
+	| { x?: number; y?: number; z?: number; order?: EulerOrder };
+export type SceneQuaternionInput =
+	| QuaternionLike
+	| [ number, number, number, number? ]
+	| { x?: number; y?: number; z?: number; w?: number };
+export type SceneColorInput = ColorLike | [ number, number, number ] | number | string;
+export type NormalizedRotation = [ number, number, number ] | [ number, number, number, EulerOrder ];
+export type NormalizedColor = [ number, number, number ] | number | string;
+
+export interface SceneMaterialOpinionInput {
+	color?: SceneColorInput;
+	roughness?: number;
+	metalness?: number;
+	emissive?: SceneColorInput;
+	emissiveIntensity?: number;
+	opacity?: number;
+	transparent?: boolean;
+}
+
+export interface NormalizedMaterialOpinion {
+	color?: NormalizedColor;
+	roughness?: number;
+	metalness?: number;
+	emissive?: NormalizedColor;
+	emissiveIntensity?: number;
+	opacity?: number;
+	transparent?: boolean;
+}
+
+export interface SceneLightOpinionInput {
+	color?: SceneColorInput;
+	intensity?: number;
+	distance?: number;
+	angle?: number;
+	penumbra?: number;
+	decay?: number;
+	groundColor?: SceneColorInput;
+}
+
+export interface NormalizedLightOpinion {
+	color?: NormalizedColor;
+	intensity?: number;
+	distance?: number;
+	angle?: number;
+	penumbra?: number;
+	decay?: number;
+	groundColor?: NormalizedColor;
+}
+
+export interface SceneOpinionInput {
+	position?: SceneVec3Input;
+	rotation?: SceneRotationInput;
+	quaternion?: SceneQuaternionInput;
+	scale?: SceneVec3Input;
+	visible?: boolean;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+	removed?: boolean;
+	material?: SceneMaterialOpinionInput;
+	light?: SceneLightOpinionInput;
+	userData?: Record<string, unknown>;
+}
+
+export interface NormalizedSceneOpinion {
+	position?: [ number, number, number ];
+	rotation?: NormalizedRotation;
+	quaternion?: [ number, number, number, number ];
+	scale?: [ number, number, number ];
+	visible?: boolean;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+	removed?: boolean;
+	material?: NormalizedMaterialOpinion;
+	light?: NormalizedLightOpinion;
+	userData?: Record<string, unknown>;
+}
+
+export interface SceneAdditionInput extends SceneOpinionInput {
+	id?: string;
+	name?: string;
+	asset?: string;
+	type?: string;
+	parent?: string;
+	object?: Object3DLike;
+	[ key: string ]: unknown;
+}
+
+export interface NormalizedSceneAddition extends NormalizedSceneOpinion {
+	id?: string;
+	name?: string;
+	asset?: string;
+	type?: string;
+	parent?: string;
+	object?: Object3DLike;
+	[ key: string ]: unknown;
+}
+
+export type SerializedSceneAddition = Omit<NormalizedSceneAddition, 'object'>;
+
+export interface SceneVariantPayloadInput {
+	overrides?: Record<string, SceneOpinionInput>;
+	additions?: SceneAdditionInput[];
+}
+
+export interface SceneVariantPayload {
+	overrides: Record<string, NormalizedSceneOpinion>;
+	additions: NormalizedSceneAddition[];
+}
+
+export interface SerializedSceneVariantPayload {
+	overrides: Record<string, NormalizedSceneOpinion>;
+	additions: SerializedSceneAddition[];
+}
+
+export interface SceneLayerOptions {
+	active?: boolean;
+	overrides?: Record<string, SceneOpinionInput>;
+	additions?: SceneAdditionInput[];
+	variants?: Record<string, Record<string, SceneVariantPayloadInput>>;
+	selectedVariants?: Record<string, string | null | undefined>;
+}
+
+export interface SerializedSceneLayer {
+	name: string;
+	active: boolean;
+	overrides: Record<string, NormalizedSceneOpinion>;
+	additions: SerializedSceneAddition[];
+	variants: Record<string, Record<string, SerializedSceneVariantPayload>>;
+	selectedVariants: Record<string, string>;
+}
+
+export type SceneLayerJSONInput = SerializedSceneLayer | ( SceneLayerOptions & { name?: string } );
+
+export type SceneAssetResolverFn = (
+	addition: NormalizedSceneAddition,
+	scene: Object3DLike
+) => Object3DLike | null | undefined;
+export type SceneAssetResolverEntry = Object3DLike | SceneAssetResolverFn;
+export type SceneAssetResolver =
+	| SceneAssetResolverFn
+	| Map<string | undefined, SceneAssetResolverEntry>
+	| Record<string, SceneAssetResolverEntry>;
+
+export interface MaterialPropsSnapshot {
+	color?: [ number, number, number ];
+	roughness?: number;
+	metalness?: number;
+	emissive?: [ number, number, number ];
+	emissiveIntensity?: number;
+	opacity?: number;
+	transparent?: boolean;
+}
+
+export interface LightPropsSnapshot {
+	color: [ number, number, number ] | null;
+	intensity: number;
+	distance?: number;
+	angle?: number;
+	penumbra?: number;
+	decay?: number;
+	groundColor?: [ number, number, number ];
+}
+
+export interface SceneBaselineEntry {
+	object: Object3DLike;
+	parent: Object3DLike | null;
+	childIndex: number;
+	position: [ number, number, number ];
+	rotation: [ number, number, number, EulerOrder ];
+	scale: [ number, number, number ];
+	visible: boolean;
+	castShadow: boolean;
+	receiveShadow: boolean;
+	userData: Record<string, unknown>;
+	material: MaterialLike | MaterialLike[] | null;
+	materialProps: MaterialPropsSnapshot | Array<MaterialPropsSnapshot | null> | null;
+	light: LightPropsSnapshot | null;
+}
+
+export interface ComposedSceneState {
+	overrides: Record<string, NormalizedSceneOpinion>;
+	additions: NormalizedSceneAddition[];
+	activeLayers: string[];
+	selectedVariants: Record<string, string>;
+}
+
+export interface ApplySceneLayerResult {
+	appliedOverrides: number;
+	appliedAdditions: number;
+	removedObjects: string[];
+	missingTargets: string[];
+}
+
+export interface SerializedSceneLayerStack {
+	layers: SerializedSceneLayer[];
+	selectedVariants: Record<string, string>;
+}
+
+export declare class SceneLayer {
+	name: string;
+	active: boolean;
+	overrides: Record<string, NormalizedSceneOpinion>;
+	additions: NormalizedSceneAddition[];
+	variants: Record<string, Record<string, SceneVariantPayload>>;
+	selectedVariants: Record<string, string>;
+
+	constructor( name?: string, options?: SceneLayerOptions );
+
+	static fromJSON( json: SceneLayerJSONInput | string ): SceneLayer;
+
+	setOverride( target: string, opinion: SceneOpinionInput ): this;
+	getOverride( target: string ): NormalizedSceneOpinion | null;
+	removeOverride( target: string ): boolean;
+	addObject( addition: SceneAdditionInput ): this;
+	removeAddition( nameOrId: string ): boolean;
+	defineVariant( variantSet: string, variantName: string, payload: SceneVariantPayloadInput | SceneLayer ): this;
+	selectVariant( variantSet: string, variantName?: string | null ): this;
+	clone(): SceneLayer;
+	toJSON(): SerializedSceneLayer;
+}
+
+export declare class SceneLayerStack {
+	layers: SceneLayer[];
+	selectedVariants: Record<string, string>;
+
+	constructor( layers?: Array<SceneLayer | SceneLayerJSONInput> );
+
+	static fromJSON(
+		json: { layers?: SceneLayerJSONInput[]; selectedVariants?: Record<string, string> } | string
+	): SceneLayerStack;
+
+	addLayer( layer: SceneLayer | SceneLayerJSONInput, index?: number ): SceneLayer;
+	removeLayer( nameOrLayer: string | SceneLayer ): SceneLayer | null;
+	getLayer( name: string ): SceneLayer | null;
+	setLayerActive( name: string, active: boolean ): boolean;
+	setVariant( variantSet: string, variantName?: string | null, layerName?: string ): this;
+	compose(): ComposedSceneState;
+	captureBaseline( scene: Object3DLike ): Map<string, SceneBaselineEntry>;
+	applyTo( scene: Object3DLike, assetResolver?: SceneAssetResolver ): ApplySceneLayerResult;
+	revert( scene: Object3DLike ): boolean;
+	toJSON(): SerializedSceneLayerStack;
+}
+
+// ---------------------------------------------------------------------------
+// ProceduralScatter (`examples/jsm/scene/ProceduralScatter.js`)
+// ---------------------------------------------------------------------------
+
+export interface Mulberry32PRNG {
+	(): number;
+	next(): number;
+	range( min: number, max: number ): number;
+	int( min: number, max: number ): number;
+}
+
+export interface Mulberry32Constructor {
+	( seed?: number | string ): Mulberry32PRNG;
+	new ( seed?: number | string ): Mulberry32PRNG;
+}
+
+export declare const Mulberry32: Mulberry32Constructor;
+
+export declare function valueNoise2D( x: number, y: number, seed?: number | string ): number;
+
+export interface Fbm2DOptions {
+	octaves?: number;
+	frequency?: number;
+	lacunarity?: number;
+	gain?: number;
+	seed?: number | string;
+}
+
+export declare function fbm2D( x: number, y: number, options?: Fbm2DOptions ): number;
+
+export interface CreateNoise2DOptions {
+	scale?: number;
+	octaves?: number;
+	lacunarity?: number;
+	gain?: number;
+	threshold?: number;
+	contrast?: number;
+}
+
+export declare function createNoise2D(
+	seed?: number | string,
+	options?: CreateNoise2DOptions
+): ( x: number, z: number ) => number;
+
+export type ScatterBounds2D =
+	| Box3Like
+	| Box2Like
+	| [ number, number, number, number ]
+	| {
+		minX?: number;
+		maxX?: number;
+		minZ?: number;
+		maxZ?: number;
+		minY?: number;
+		maxY?: number;
+		min?: { x: number; y?: number; z?: number };
+		max?: { x: number; y?: number; z?: number };
+	};
+
+export interface PoissonDiskSampleOptions {
+	bounds: ScatterBounds2D;
+	minDistance?: number;
+	maxPoints?: number;
+	k?: number;
+	seed?: number | string;
+	densityMask?: ( x: number, y: number ) => number;
+}
+
+export declare function poissonDiskSample( options?: PoissonDiskSampleOptions ): Vector2Like[];
+
+export type ScatterExcludeZone =
+	| Box3Like
+	| {
+		min: Vector3Like | [ number, number, number ] | { x: number; y: number; z: number };
+		max: Vector3Like | [ number, number, number ] | { x: number; y: number; z: number };
+	}
+	| {
+		center:
+			| Vector3Like
+			| Vector2Like
+			| [ number, number ]
+			| [ number, number, number ]
+			| { x?: number; y?: number; z?: number };
+		radius: number;
+		cylinder?: boolean;
+	};
+
+export type ScatterPrototypeSpec =
+	| MeshLike
+	| {
+		geometry: BufferGeometryLike;
+		material: MaterialLike | MaterialLike[];
+		weight?: number;
+		castShadow?: boolean;
+		receiveShadow?: boolean;
+		name?: string;
+	};
+
+export interface ScatterTransform {
+	position: Vector3Like;
+	quaternion: QuaternionLike;
+	scale: Vector3Like;
+	matrix: Matrix4Like;
+	normal: Vector3Like;
+	prototypeIndex: number;
+}
+
+export interface ProceduralScatterOptions {
+	targets?: Object3DLike | Object3DLike[];
+	groundY?: number;
+	bounds?: ScatterBounds2D;
+	minDistance?: number;
+	maxPoints?: number;
+	k?: number;
+	seed?: number | string;
+	densityMask?: ( x: number, z: number ) => number;
+	minHeight?: number;
+	maxHeight?: number;
+	heightRange?: [ number, number ];
+	heightMask?: ( y: number ) => boolean | number;
+	minSlope?: number;
+	maxSlope?: number;
+	slopeRange?: [ number, number ];
+	slopeMask?: ( slopeRad: number, normal: Vector3Like ) => boolean | number;
+	excludeZones?: ScatterExcludeZone[];
+	alignToNormal?: boolean | number;
+	randomYaw?: boolean;
+	yawRange?: [ number, number ];
+	scaleMin?: number;
+	scaleMax?: number;
+	scaleRange?: [ number, number ];
+	sinkOffset?: number;
+	frustumCamera?: CameraLike;
+	frustumMargin?: number;
+	rayOriginY?: number;
+	rayMaxDistance?: number;
+	prototypes?: ScatterPrototypeSpec[];
+	geometry?: BufferGeometryLike;
+	material?: MaterialLike | MaterialLike[];
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+	name?: string;
+	output?: 'instanced' | 'transforms';
+}
+
+export declare class ProceduralScatter {
+	defaults: ProceduralScatterOptions;
+
+	constructor( defaults?: ProceduralScatterOptions );
+
+	static buildInstancedMeshes(
+		transforms: ScatterTransform[],
+		prototypes: ScatterPrototypeSpec[],
+		seed?: number | string
+	): InstancedMeshLike[];
+	static scatter( options: ProceduralScatterOptions & { output: 'transforms' } ): ScatterTransform[];
+	static scatter( options: ProceduralScatterOptions & { output: 'instanced' } ): InstancedMeshLike[];
+	static scatter( options?: ProceduralScatterOptions ): InstancedMeshLike[] | ScatterTransform[];
+
+	scatter( options: ProceduralScatterOptions & { output: 'transforms' } ): ScatterTransform[];
+	scatter( options: ProceduralScatterOptions & { output: 'instanced' } ): InstancedMeshLike[];
+	scatter( options?: ProceduralScatterOptions ): InstancedMeshLike[] | ScatterTransform[];
+}
+
+// ---------------------------------------------------------------------------
+// KitPlacement (`examples/jsm/scene/KitPlacement.js`)
+// ---------------------------------------------------------------------------
+
+export type KitVec3Like = Vector3Like | [ number, number, number ] | { x?: number; y?: number; z?: number };
+
+export interface SocketDescriptor {
+	position?: KitVec3Like;
+	quaternion?: QuaternionLike | [ number, number, number, number? ] | { x?: number; y?: number; z?: number; w?: number };
+	rotation?: EulerLike | [ number, number, number, EulerOrder? ] | { x?: number; y?: number; z?: number; order?: EulerOrder };
+	forward?: KitVec3Like;
+	up?: KitVec3Like;
+}
+
+export interface SocketFrame {
+	name: string;
+	position: Vector3Like;
+	quaternion: QuaternionLike;
+	object: Object3DLike | null;
+}
+
+export interface SnapTransformResult {
+	position: Vector3Like;
+	quaternion: QuaternionLike;
+}
+
+export interface SnapSocketOptions {
+	flipForward?: boolean;
+	yawOffset?: number;
+}
+
+export interface SnapSurfaceOptions {
+	alignNormal?: boolean;
+	offset?: number;
+	yaw?: number;
+}
+
+export type GridSizeInput = number | Vector3Like | [ number, number, number ] | { x?: number; y?: number; z?: number };
+
+export declare function registerSockets<T extends Object3DLike>(
+	object: T,
+	sockets: Record<string, Object3DLike | SocketDescriptor>
+): T;
+export declare function getSockets( object: Object3DLike ): Record<string, SocketFrame>;
+export declare function getSocket( object: Object3DLike, socketName: string ): SocketFrame | null;
+export declare function snapSocketToSocket(
+	piece: Object3DLike,
+	pieceSocketName: string,
+	target: Object3DLike,
+	targetSocketName: string,
+	options?: SnapSocketOptions
+): SnapTransformResult;
+export declare function snapToSurface(
+	object: Object3DLike,
+	hitPoint: KitVec3Like,
+	hitNormal?: KitVec3Like,
+	options?: SnapSurfaceOptions
+): SnapTransformResult;
+export declare function snapAngle( angleRad: number, angleSnapRad: number ): number;
+export declare function snapToGrid(
+	position: Object3DLike,
+	gridSize?: GridSizeInput,
+	angleSnapRad?: number
+): Object3DLike;
+export declare function snapToGrid(
+	position: Vector3Like,
+	gridSize?: GridSizeInput,
+	angleSnapRad?: number,
+	rotation?: EulerLike | { x?: number; y?: number; z?: number }
+): Vector3Like;
+export declare function snapToGrid(
+	position: number[],
+	gridSize?: GridSizeInput,
+	angleSnapRad?: number
+): [ number, number, number ];
+export declare function snapToGrid<
+	T extends {
+		position?: Object3DLike | Vector3Like | number[] | { x?: number; y?: number; z?: number };
+		rotation?: EulerLike;
+		yaw?: number;
+		angle?: number;
+		x?: number;
+		y?: number;
+		z?: number;
+	}
+>( position: T, gridSize?: GridSizeInput, angleSnapRad?: number ): T;
+
+export type ProxyHeroMode = 'proxy' | 'hero';
+export type ProxyHeroLoader = ( proxy: Object3DLike, id: string ) => Object3DLike | Promise<Object3DLike>;
+
+export interface ProxyHeroRegisterOptions {
+	propagateShadows?: boolean;
+	preserveName?: boolean;
+	mode?: ProxyHeroMode;
+}
+
+export interface ProxyHeroEntry {
+	id: string;
+	proxy: Object3DLike;
+	hero: Object3DLike | null;
+	mode: ProxyHeroMode;
+}
+
+export declare class ProxyHeroManager {
+	readonly size: number;
+
+	constructor();
+
+	register(
+		id: string,
+		proxy: Object3DLike,
+		heroOrLoader: Object3DLike | ProxyHeroLoader | null,
+		options?: ProxyHeroRegisterOptions
+	): this;
+	unregister( id: string ): boolean;
+	getIds(): string[];
+	getMode( id: string ): ProxyHeroMode | null;
+	getActive( id: string ): Object3DLike | null;
+	getEntry( id: string ): ProxyHeroEntry | null;
+	setMode( id: string, mode: ProxyHeroMode ): Object3DLike;
+	setModeAsync( id: string, mode: ProxyHeroMode ): Promise<Object3DLike>;
+	useHero( id: string ): Object3DLike;
+	useProxy( id: string ): Object3DLike;
+	toggle( id: string ): Object3DLike;
+	setAllMode( mode: ProxyHeroMode ): Object3DLike[];
+	setAllModeAsync( mode: ProxyHeroMode ): Promise<Object3DLike[]>;
+	useAllHero(): Object3DLike[];
+	useAllProxy(): Object3DLike[];
+}
+
+// ---------------------------------------------------------------------------
+// GreyboxSetAdapter (`examples/jsm/scene/GreyboxSetAdapter.js`)
+// ---------------------------------------------------------------------------
+
+export type GreyboxBlockShape = 'box' | 'cylinder' | 'sphere' | 'capsule' | 'plane';
+export type GreyboxTimeOfDay = 'day' | 'dusk' | 'night' | 'dawn';
+export type GreyboxLightKind = 'key' | 'fill' | 'practical';
+export type GreyboxMarkTuple = [ number, number, number ] | [ number, number, number, number ];
+
+export interface GreyboxBlockJSON {
+	name?: string;
+	shape?: GreyboxBlockShape;
+	pos?: [ number, number ] | [ number, number, number ];
+	size?: [ number, number, number ];
+	yaw?: number;
+	rot?: [ number, number ];
+	shade?: number;
+	rgb?: [ number, number, number ];
+	emit?: number | boolean;
+	emissive?: number | boolean;
+	shadow?: boolean;
+	collide?: boolean;
+	key?: string | number | boolean;
+}
+
+export interface GreyboxGroundJSON {
+	size?: [ number, number ];
+	shade?: number;
+	rgb?: [ number, number, number ];
+	pos?: [ number, number ] | [ number, number, number ];
+	z?: number;
+}
+
+export interface GreyboxLightJSON {
+	name?: string;
+	kind?: GreyboxLightKind;
+	type?: 'spot' | 'sun' | string;
+	pos?: [ number, number ] | [ number, number, number ];
+	aim?: [ number, number ] | [ number, number, number ];
+	color?: [ number, number, number ];
+	power?: number;
+	range?: number;
+	bulb?: boolean;
+	note?: string;
+}
+
+export interface GreyboxSetJSON {
+	name?: string;
+	description?: string;
+	world_color?: [ number, number, number ];
+	fog?: unknown;
+	fill_level?: number;
+	ground?: false | GreyboxGroundJSON;
+	blocks?: GreyboxBlockJSON[];
+	lights?: GreyboxLightJSON[];
+	marks?: Record<string, GreyboxMarkTuple>;
+}
+
+export interface SerializedGreyboxSetJSON {
+	name: string;
+	description?: string;
+	world_color: [ number, number, number ];
+	fog?: unknown;
+	fill_level?: number;
+	ground?: false | GreyboxGroundJSON;
+	blocks: GreyboxBlockJSON[];
+	lights: GreyboxLightJSON[];
+	marks?: Record<string, GreyboxMarkTuple>;
+}
+
+export interface FromGreyboxOptions {
+	timeOfDay?: GreyboxTimeOfDay;
+	includeAmbientLight?: boolean;
+	includePracticalBulbs?: boolean;
+	layerName?: string;
+}
+
+export interface GreyboxMetadata {
+	name: string;
+	description: string | undefined;
+	world_color: [ number, number, number ];
+	worldColor: ColorLike;
+	ground: false | {
+		size: [ number, number ];
+		shade: number | undefined;
+		rgb: [ number, number, number ] | undefined;
+		pos?: number[];
+		z?: number;
+	};
+	lights: GreyboxLightJSON[];
+	marks: Record<string, number[]>;
+	bounds: Box3Like;
+	fog?: unknown;
+	fill_level?: number;
+}
+
+export interface FromGreyboxResult {
+	group: GroupLike;
+	layer: SceneLayer;
+	metadata: GreyboxMetadata;
+}
+
+export interface ToGreyboxMetadataOverrides {
+	name?: string;
+	description?: string;
+	world_color?: [ number, number, number ];
+	worldColor?: ColorLike;
+	fog?: unknown;
+	fill_level?: number;
+	ground?: false | GreyboxGroundJSON;
+	marks?: Record<string, GreyboxMarkTuple>;
+}
+
+export declare function greyboxToThree( point: readonly number[], target?: Vector3Like ): Vector3Like;
+export declare function threeToGreybox( vec: Vector3Like ): [ number, number, number ];
+export declare function fromGreyboxJSON(
+	json: GreyboxSetJSON | string,
+	options?: FromGreyboxOptions
+): FromGreyboxResult;
+export declare function toGreyboxJSON(
+	group: Object3DLike,
+	metadata?: ToGreyboxMetadataOverrides
+): SerializedGreyboxSetJSON;
+
+export declare class GreyboxSetAdapter {
+	static fromGreyboxJSON( json: GreyboxSetJSON | string, options?: FromGreyboxOptions ): FromGreyboxResult;
+	static toGreyboxJSON( group: Object3DLike, metadata?: ToGreyboxMetadataOverrides ): SerializedGreyboxSetJSON;
+	static greyboxToThree( point: readonly number[], target?: Vector3Like ): Vector3Like;
+	static threeToGreybox( vec: Vector3Like ): [ number, number, number ];
+}
+
+// ---------------------------------------------------------------------------
+// ArchitecturalKit (`examples/jsm/scene/ArchitecturalKit.js`)
+// ---------------------------------------------------------------------------
+
+export type ArchWallSide = 'north' | 'south' | 'east' | 'west';
+
+export interface RoomWindowSpec {
+	wall?: ArchWallSide;
+	offset?: number;
+	width?: number;
+	height?: number;
+	sill?: number;
+}
+
+export interface RoomDoorSpec {
+	wall?: ArchWallSide;
+	offset?: number;
+	width?: number;
+	height?: number;
+	openAngle?: number;
+}
+
+export interface BuildRoomOptions {
+	name?: string;
+	width?: number;
+	depth?: number;
+	height?: number;
+	wallThickness?: number;
+	windows?: RoomWindowSpec[];
+	doors?: RoomDoorSpec[];
+	omitWalls?: ArchWallSide[];
+	ceiling?: boolean;
+	baseboard?: boolean;
+	crownMolding?: boolean;
+	materials?: Partial<Record<'floor' | 'wall' | 'ceiling' | 'trim' | 'door' | 'window', MaterialLike>>;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+}
+
+export interface BuildCorridorOptions {
+	name?: string;
+	segments?: number;
+	segmentLength?: number;
+	width?: number;
+	height?: number;
+	neonStrips?: boolean;
+	materials?: Partial<Record<'floor' | 'pillar' | 'ceiling' | 'neon', MaterialLike>>;
+}
+
+export interface BuildStaircaseOptions {
+	name?: string;
+	steps?: number;
+	width?: number;
+	stepRise?: number;
+	stepRun?: number;
+	handrails?: boolean;
+	materials?: Partial<Record<'stair' | 'trim', MaterialLike>>;
+}
+
+export interface BuildCityBlockOptions {
+	name?: string;
+	length?: number;
+	streetWidth?: number;
+	buildingsPerSide?: number;
+	minHeight?: number;
+	maxHeight?: number;
+	seed?: number | string;
+	materials?: Partial<Record<'road' | 'sidewalk' | 'building' | 'neon' | 'neonWarm', MaterialLike>>;
+}
+
+export declare function buildRoom( options?: BuildRoomOptions ): GroupLike;
+export declare function buildCorridor( options?: BuildCorridorOptions ): GroupLike;
+export declare function buildStaircase( options?: BuildStaircaseOptions ): GroupLike;
+export declare function buildCityBlock( options?: BuildCityBlockOptions ): GroupLike;
+
+export declare const ArchitecturalKit: {
+	buildRoom: typeof buildRoom;
+	buildCorridor: typeof buildCorridor;
+	buildStaircase: typeof buildStaircase;
+	buildCityBlock: typeof buildCityBlock;
+};
+
+// ---------------------------------------------------------------------------
+// AssetInspector (`examples/jsm/scene/AssetInspector.js`)
+// ---------------------------------------------------------------------------
+
+export declare const INSPECT_SEVERITY: Readonly<{
+	ERROR: 'error';
+	WARN: 'warn';
+	INFO: 'info';
+}>;
+export type InspectSeverity = ( typeof INSPECT_SEVERITY )[ keyof typeof INSPECT_SEVERITY ];
+
+export type InspectIssueCode =
+	| 'ZERO_SCALE'
+	| 'NEGATIVE_SCALE'
+	| 'MISSING_NORMALS'
+	| 'MISSING_UVS'
+	| 'MIRROR_ROUGHNESS'
+	| 'OVERSIZED_TEXTURE'
+	| 'HIGH_TRIANGLE_COUNT'
+	| 'HIGH_DRAW_CALLS'
+	| 'FAR_FROM_ORIGIN';
+
+export type InspectAssetTarget = Object3DLike | { root: Object3DLike };
+
+export interface InspectAssetOptions {
+	maxTriangles?: number;
+	maxDrawCalls?: number;
+	maxTextureSize?: number;
+	minRoughness?: number;
+	maxOriginDistance?: number;
+}
+
+export interface InspectIssue {
+	code: InspectIssueCode;
+	severity: InspectSeverity;
+	message: string;
+	object: Object3DLike | MaterialLike | TextureLike;
+	nodeName: string;
+}
+
+export interface InspectSummary {
+	nodes: number;
+	meshes: number;
+	skinnedMeshes: number;
+	instancedMeshes: number;
+	geometries: number;
+	triangles: number;
+	vertices: number;
+	materials: number;
+	textures: number;
+	lights: number;
+	bones: number;
+	drawCalls: number;
+	errors: number;
+	warnings: number;
+	infos: number;
+}
+
+export interface InspectAssetReport {
+	summary: InspectSummary;
+	boundingBox: Box3Like;
+	size: Vector3Like;
+	center: Vector3Like;
+	issues: InspectIssue[];
+	passed: boolean;
+}
+
+export interface PrepareAssetOptions {
+	castShadow?: boolean | null;
+	receiveShadow?: boolean | null;
+	clampRoughness?: number | boolean | null;
+	computeMissingNormals?: boolean;
+	computeCurvature?: boolean | CurvatureAttributeOptions;
+	groundToFloor?: boolean;
+	centerXZ?: boolean;
+	targetHeight?: number | null;
+	lightChannel?: number | Iterable<number> | 'all' | 'none' | null;
+}
+
+export interface PrepareAssetResult {
+	modifiedMeshes: number;
+	modifiedMaterials: number;
+	computedCurvatures: number;
+	scaleFactor: number;
+	offsetApplied: Vector3Like;
+}
+
+export declare function inspectAsset( root: InspectAssetTarget, options?: InspectAssetOptions ): InspectAssetReport;
+export declare function prepareAssetForStudio(
+	root: InspectAssetTarget,
+	options?: PrepareAssetOptions
+): PrepareAssetResult;
+export declare function formatInspectReport( report: InspectAssetReport ): string;
+
+// ---------------------------------------------------------------------------
+// TerrainGenerator (`examples/jsm/scene/TerrainGenerator.js`)
+// ---------------------------------------------------------------------------
+
+export type TerrainPresetName =
+	| 'ROLLING_HILLS'
+	| 'COASTAL_ISLAND'
+	| 'ALPINE_RIDGE'
+	| 'CANYON_MESA'
+	| 'STUDIO_PLINTH';
+
+export interface TerrainPalette {
+	readonly deepWater: number;
+	readonly sand: number;
+	readonly meadow: number;
+	readonly highland: number;
+	readonly rock: number;
+	readonly snow: number;
+}
+
+export type TerrainPaletteInput = Partial<Record<keyof TerrainPalette, ColorRepresentation>>;
+
+export interface TerrainPresetConfig {
+	readonly name: TerrainPresetName;
+	readonly label: string;
+	readonly width: number;
+	readonly depth: number;
+	readonly segmentsX: number;
+	readonly segmentsZ: number;
+	readonly heightScale: number;
+	readonly frequency: number;
+	readonly octaves: number;
+	readonly lacunarity: number;
+	readonly gain: number;
+	readonly ridgeWeight: number;
+	readonly islandFalloff: number;
+	readonly seaLevel: number;
+	readonly terraceSteps: number;
+	readonly terraceSharpness: number;
+	readonly plinthFlatness: number;
+	readonly plinthRadius: number;
+	readonly roughness: number;
+	readonly rockSlopeStart: number;
+	readonly rockSlopeEnd: number;
+	readonly snowAltStart: number;
+	readonly snowAltEnd: number;
+	readonly palette: TerrainPalette;
+}
+
+export declare const TERRAIN_PRESETS: Readonly<Record<TerrainPresetName, TerrainPresetConfig>>;
+
+export interface TerrainHeightField {
+	heights: Float32Array;
+	normals: Float32Array | ArrayLike<number> | null;
+	width: number;
+	depth: number;
+	segmentsX: number;
+	segmentsZ: number;
+	cellSizeX: number;
+	cellSizeZ: number;
+	minHeight: number;
+	maxHeight: number;
+	seaLevel: number;
+}
+
+export interface BuildTerrainOptions {
+	preset?: TerrainPresetName | string;
+	width?: number;
+	depth?: number;
+	segmentsX?: number;
+	segmentsZ?: number;
+	heightScale?: number;
+	frequency?: number;
+	octaves?: number;
+	lacunarity?: number;
+	gain?: number;
+	ridgeWeight?: number;
+	islandFalloff?: number;
+	seaLevel?: number;
+	terraceSteps?: number;
+	terraceSharpness?: number;
+	plinthFlatness?: number;
+	plinthRadius?: number;
+	seed?: number | string;
+	vertexColors?: boolean;
+	palette?: TerrainPaletteInput;
+	material?: MaterialLike | null;
+	name?: string;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+}
+
+export interface TerrainHandle {
+	mesh: MeshLike;
+	geometry: BufferGeometryLike;
+	heightField: TerrainHeightField;
+	sampleHeight( x: number, z: number ): number;
+	sampleNormal( x: number, z: number, target?: Vector3Like ): Vector3Like;
+	width: number;
+	depth: number;
+	segmentsX: number;
+	segmentsZ: number;
+	minHeight: number;
+	maxHeight: number;
+	dispose(): void;
+}
+
+export type TerrainOrHeightField =
+	| TerrainHandle
+	| ( Pick<TerrainHeightField, 'heights' | 'width' | 'depth' | 'segmentsX' | 'segmentsZ'> & {
+		normals?: Float32Array | ArrayLike<number> | null;
+	} );
+
+export declare function sampleTerrainHeight( terrainOrField: TerrainOrHeightField, x: number, z: number ): number;
+export declare function sampleTerrainNormal(
+	terrainOrField: TerrainOrHeightField,
+	x: number,
+	z: number,
+	target?: Vector3Like
+): Vector3Like;
+export declare function buildTerrain( options?: BuildTerrainOptions ): TerrainHandle;
+
+// ---------------------------------------------------------------------------
+// StudioPropKit (`examples/jsm/scene/StudioPropKit.js`)
+// ---------------------------------------------------------------------------
+
+export declare const PROP_CATALOG: readonly [
+	'buildDesk',
+	'buildChair',
+	'buildBookshelf',
+	'buildLamp',
+	'buildMonitor',
+	'buildStylizedTree',
+	'buildStreetLamp',
+	'buildStylizedCar',
+	'buildCrate',
+	'buildPlantPot'
+];
+
+export type PropMaterialRole =
+	| 'wood'
+	| 'metal'
+	| 'fabric'
+	| 'glass'
+	| 'emissive'
+	| 'foliage'
+	| 'plastic'
+	| 'concrete';
+
+export interface PropBuildOptions {
+	scale?: number;
+	seed?: number | string;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+	materials?: Partial<Record<PropMaterialRole, MaterialLike>>;
+	name?: string;
+}
+
+export interface PropGroup extends GroupLike {
+	dispose(): void;
+}
+
+export declare function buildDesk( options?: PropBuildOptions ): PropGroup;
+export declare function buildChair( options?: PropBuildOptions ): PropGroup;
+export declare function buildBookshelf( options?: PropBuildOptions ): PropGroup;
+export declare function buildLamp( options?: PropBuildOptions ): PropGroup;
+export declare function buildMonitor( options?: PropBuildOptions ): PropGroup;
+export declare function buildStylizedTree( options?: PropBuildOptions ): PropGroup;
+export declare function buildStreetLamp( options?: PropBuildOptions ): PropGroup;
+export declare function buildStylizedCar( options?: PropBuildOptions ): PropGroup;
+export declare function buildCrate( options?: PropBuildOptions ): PropGroup;
+export declare function buildPlantPot( options?: PropBuildOptions ): PropGroup;
+
+export declare const StudioPropKit: Readonly<{
+	buildDesk: typeof buildDesk;
+	buildChair: typeof buildChair;
+	buildBookshelf: typeof buildBookshelf;
+	buildLamp: typeof buildLamp;
+	buildMonitor: typeof buildMonitor;
+	buildStylizedTree: typeof buildStylizedTree;
+	buildStreetLamp: typeof buildStreetLamp;
+	buildStylizedCar: typeof buildStylizedCar;
+	buildCrate: typeof buildCrate;
+	buildPlantPot: typeof buildPlantPot;
+}>;
+
+// ---------------------------------------------------------------------------
+// InteriorDecorator (`examples/jsm/scene/InteriorDecorator.js`)
+// ---------------------------------------------------------------------------
+
+export type StudioSetPresetName =
+	| 'EXPLAINER_DESK_STUDIO'
+	| 'PODCAST_LOUNGE'
+	| 'ARCHITECT_LOFT'
+	| 'CYBERPUNK_CONTROL_ROOM'
+	| 'GALLERY_ATELIER';
+
+export interface StudioSetPaletteMaterial {
+	readonly color: number;
+	readonly roughness: number;
+	readonly metalness: number;
+	readonly transparent?: boolean;
+	readonly opacity?: number;
+}
+
+export interface StudioSetPresetConfig {
+	readonly name: StudioSetPresetName;
+	readonly label: string;
+	readonly description: string;
+	readonly room: Readonly<{
+		width: number;
+		depth: number;
+		height: number;
+		wallThickness: number;
+		omitWalls: readonly ArchWallSide[];
+		ceiling: boolean;
+		baseboard: boolean;
+		crownMolding: boolean;
+		windows: readonly Readonly<{ wall: ArchWallSide; offset: number; width: number; height: number; sill: number }>[];
+		doors: readonly Readonly<{ wall: ArchWallSide; offset: number; width: number; height: number; openAngle: number }>[];
+	}>;
+	readonly palette: Readonly<{
+		floor: StudioSetPaletteMaterial;
+		wall: StudioSetPaletteMaterial;
+		ceiling: StudioSetPaletteMaterial;
+		trim: StudioSetPaletteMaterial;
+		door: StudioSetPaletteMaterial;
+		window: StudioSetPaletteMaterial;
+		rug: StudioSetPaletteMaterial;
+		accentA: number;
+		accentB: number;
+		accentC: number;
+	}>;
+	readonly lighting: Readonly<{
+		preset: 'SOFT_COMMERCIAL' | 'REMBRANDT' | 'THREE_POINT' | 'DRAMATIC_RIM' | 'HIGH_KEY';
+		subjectRadius: number;
+		target: readonly [ number, number, number ];
+		contrastRatio: number;
+		keyAzimuth: number;
+		keyElevation: number;
+	}>;
+	readonly actorSpots: Readonly<
+		Record<'host' | 'guest' | 'center' | 'hero', Readonly<{ position: readonly [ number, number, number ]; rotationY: number }>>
+	>;
+	readonly cameraAnchors: Readonly<
+		Record<
+			'wide' | 'medium' | 'closeUp' | 'sideAngle',
+			Readonly<{
+				position: readonly [ number, number, number ];
+				target: readonly [ number, number, number ];
+				focalLength: number;
+				fStop: number;
+			}>
+		>
+	>;
+}
+
+export declare const STUDIO_SET_PRESETS: Readonly<Record<StudioSetPresetName, StudioSetPresetConfig>>;
+
+export interface ActorSpot {
+	position: Vector3Like;
+	rotationY: number;
+}
+
+export interface CameraAnchor {
+	position: Vector3Like;
+	target: Vector3Like;
+	focalLength: number;
+	fStop: number;
+}
+
+export interface BuildFurnishedStudioOptions {
+	seed?: number | string;
+	includeLightRig?: boolean;
+	materialResolver?: ( ( role: string ) => MaterialLike | null | undefined ) | null;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+	name?: string;
+}
+
+export interface FurnishedStudioHandle {
+	preset: StudioSetPresetName;
+	presetConfig: StudioSetPresetConfig;
+	root: GroupLike;
+	room: GroupLike;
+	propsGroup: GroupLike;
+	fixturesGroup: GroupLike;
+	markersGroup: GroupLike;
+	props: PropGroup[];
+	actorSpots: Record<'host' | 'guest' | 'center' | 'hero', ActorSpot>;
+	cameraAnchors: Record<'wide' | 'medium' | 'closeUp' | 'sideAngle', CameraAnchor>;
+	lightRig: StudioLightRig | null;
+	dispose(): void;
+}
+
+export declare function buildFurnishedStudio(
+	presetName?: StudioSetPresetName | string,
+	options?: BuildFurnishedStudioOptions
+): FurnishedStudioHandle;

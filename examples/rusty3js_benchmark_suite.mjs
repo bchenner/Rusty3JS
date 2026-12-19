@@ -6,6 +6,7 @@
  *   1. WebCodecs HW H.264 capture throughput at 720p (1280x720) and vertical 1080p (1080x1920)
  *   2. OfflineAccumulatorWebGPU MRQ sample scaling (1x, 4x, 8x, 16x, 32x) with DoF + motion blur + CinePostNode
  *   3. CinematicGI & VolumetricFogNode preset cost (RAW, PREVIEW, STUDIO, VOLUMETRIC)
+ *   4. Act II-VII Engine Systems at 960x540 (PhysicalSky+VolumetricClouds, Gerstner Water+Caustics, BokehDoF+3D LUT+CinePost, MoGraph 64-instance Cloner+GI)
  *
  * Usage:
  *   node examples/rusty3js_benchmark_suite.mjs [--out results.json] [--frames 90]
@@ -58,15 +59,23 @@ const BENCH_HTML = `<!doctype html>
 <body>
 <script type="module">
 import * as THREE from 'three/webgpu';
-import { pass } from 'three/tsl';
+import { pass, renderOutput, vec3 } from 'three/tsl';
 import { OfflineAccumulatorWebGPU } from 'three/addons/offline/OfflineAccumulatorWebGPU.js';
 import { CineCamera } from 'three/addons/cine/CineCamera.js';
+import { createFilmLUT } from 'three/addons/cine/CubeLUTLoader.js';
 import { CinematicGI } from 'three/addons/lighting/CinematicGI.js';
+import { bokehDoF } from 'three/addons/tsl/display/BokehDoFNode.js';
 import { cinePost } from 'three/addons/tsl/display/CinePostNode.js';
+import { lutGrade } from 'three/addons/tsl/display/LUTPostNode.js';
+import { physicalSky } from 'three/addons/tsl/display/PhysicalSkyNode.js';
+import { volumetricClouds } from 'three/addons/tsl/display/VolumetricCloudsNode.js';
 import { volumetricFog } from 'three/addons/tsl/display/VolumetricFogNode.js';
+import { causticsPatternNode, createWaterMaterial } from 'three/addons/tsl/materials/WaterSurfaceNode.js';
+import { Cloner, NoiseEffector, StepEffector } from 'three/addons/mograph/MoGraph.js';
 
 const params = new URLSearchParams( location.search );
 const mode = params.get( 'mode' ) || 'mrq';
+const sys = params.get( 'sys' ) || '';
 const width = Number( params.get( 'w' ) || 960 );
 const height = Number( params.get( 'h' ) || 540 );
 const temporalSamples = Number( params.get( 't' ) || 1 );
@@ -182,7 +191,178 @@ function updateScene( t ) {
 
 let renderFrameSync;
 
-if ( mode === 'gi' ) {
+if ( mode === 'engine' ) {
+
+	if ( sys === 'sky_clouds' ) {
+
+		scene.remove( backWall, leftWall, rightWall );
+		floor.position.y = - 0.6;
+		camera.far = 200;
+		camera.position.set( 0, 1.35, 6.2 );
+		camera.lookAt( 0, 2.35, 0 );
+		camera.updateLens();
+
+		const sky = physicalSky( { preset: 'GOLDEN_HOUR' } );
+		const clouds = volumetricClouds( sky, {
+			preset: 'GOLDEN_STRATUS',
+			steps: 16,
+			lightSteps: 4
+		} );
+		clouds.syncToSky( sky );
+		scene.backgroundNode = clouds;
+		sky.syncSunLight( key, 30 );
+
+		renderFrameSync = ( frame ) => {
+
+			const t = frame / fps;
+			updateScene( t );
+			clouds.setTime( t );
+			renderer.render( scene, camera );
+
+		};
+
+	} else if ( sys === 'water_caustics' ) {
+
+		scene.remove( floor, backWall, leftWall, rightWall );
+		scene.background = new THREE.Color( 0x0f2236 );
+		camera.far = 200;
+		camera.position.set( 0, 3.4, 8.2 );
+		camera.lookAt( 0, 0.0, 0 );
+		camera.updateLens();
+
+		const causticsNode = causticsPatternNode( null, {
+			scale: 1.15,
+			speed: 1.2,
+			intensity: 1.25,
+			sharpness: 2.6,
+			chromatic: true
+		} );
+		const seabedMat = new THREE.MeshStandardNodeMaterial( { roughness: 0.9, metalness: 0.0 } );
+		seabedMat.colorNode = vec3( 0.48, 0.42, 0.30 ).add( causticsNode.mul( vec3( 0.55, 0.85, 0.78 ) ) );
+		seabedMat.emissiveNode = causticsNode.mul( vec3( 0.38, 0.56, 0.48 ) );
+		const seabedGeo = new THREE.PlaneGeometry( 36, 36 );
+		seabedGeo.rotateX( - Math.PI * 0.5 );
+		const seabed = new THREE.Mesh( seabedGeo, seabedMat );
+		seabed.position.y = - 1.05;
+		seabed.receiveShadow = true;
+		scene.add( seabed );
+
+		const waterMat = createWaterMaterial( 'OCEAN_GOLDEN', { opacity: 0.85 } );
+		const waterGeo = new THREE.PlaneGeometry( 36, 36, 96, 96 );
+		waterGeo.rotateX( - Math.PI * 0.5 );
+		const water = new THREE.Mesh( waterGeo, waterMat );
+		water.position.y = 0.0;
+		water.receiveShadow = true;
+		scene.add( water );
+
+		renderFrameSync = ( frame ) => {
+
+			const t = frame / fps;
+			updateScene( t );
+			waterMat.userData.setTime( t );
+			causticsNode.setTime( t );
+			renderer.render( scene, camera );
+
+		};
+
+	} else if ( sys === 'bokeh_lut' ) {
+
+		camera.focalLength = 50;
+		camera.fStop = 1.8;
+		camera.focusDistance = 6.2;
+		camera.updateLens();
+
+		const sp = pass( scene, camera );
+		const dofNode = bokehDoF( sp.getTextureNode( 'output' ), sp.getTextureNode( 'depth' ), camera, {
+			samples: 16,
+			maxBlurRadius: 0.024
+		} );
+		const cineNode = cinePost( dofNode, {
+			saturation: 1.08,
+			halationStrength: 0.16,
+			vignetteIntensity: 0.25,
+			grainIntensity: 0.012
+		} );
+		const kodakLut = createFilmLUT( 'KODAK_2383', 17 );
+		const lutNode = lutGrade( renderOutput( cineNode ), kodakLut, { intensity: 0.85 } );
+
+		const pipe = new THREE.RenderPipeline( renderer );
+		pipe.outputColorTransform = false;
+		pipe.outputNode = lutNode;
+
+		renderFrameSync = ( frame ) => {
+
+			updateScene( frame / fps );
+			dofNode.syncCamera( camera );
+			cineNode.frameSeed.value = frame;
+			pipe.render();
+
+		};
+
+	} else if ( sys === 'mograph_cloner' ) {
+
+		scene.remove( hero );
+		for ( let i = 0; i < orbiters.length; i ++ ) scene.remove( orbiters[ i ] );
+
+		const clonerGeo = new THREE.BoxGeometry( 0.36, 0.36, 0.36 );
+		const clonerMat = new THREE.MeshStandardMaterial( {
+			color: 0xffffff,
+			roughness: 0.28,
+			metalness: 0.55
+		} );
+		const cloner = new Cloner( clonerGeo, clonerMat, {
+			mode: 'GRID',
+			gridCount: [ 4, 4, 4 ],
+			spacing: [ 0.72, 0.72, 0.72 ],
+			baseColor: 0x3b82f6
+		} );
+		cloner.position.set( 0, 1.75, 0 );
+		cloner.addEffector( new StepEffector( {
+			position: [ 0, 0.35, 0 ],
+			rotation: [ 0.4, Math.PI * 0.5, 0 ],
+			scale: [ 0.2, 0.2, 0.2 ],
+			duration: 0.9,
+			stagger: 0.025,
+			colorStart: 0x2f7df6,
+			colorEnd: 0xffaa44
+		} ) );
+		cloner.addEffector( new NoiseEffector( {
+			positionAmp: [ 0.18, 0.24, 0.18 ],
+			rotationAmp: [ 0.45, 0.45, 0.45 ],
+			scaleAmp: [ 0.15, 0.15, 0.15 ],
+			frequency: 0.75,
+			speed: 1.4
+		} ) );
+		scene.add( cloner );
+
+		const gi = new CinematicGI( scene, camera, {
+			preset: 'preview',
+			enableVXGI: false,
+			denoiseTemporal: false
+		} );
+		const { outputNode } = gi.buildOutputNode();
+		const pipe = new THREE.RenderPipeline( renderer );
+		pipe.outputNode = outputNode;
+
+		renderFrameSync = ( frame ) => {
+
+			cloner.evaluate( frame / fps );
+			pipe.render();
+
+		};
+
+	} else {
+
+		renderFrameSync = ( frame ) => {
+
+			updateScene( frame / fps );
+			renderer.render( scene, camera );
+
+		};
+
+	}
+
+} else if ( mode === 'gi' ) {
 
 	let pipe = null;
 	let gi = null;
@@ -304,7 +484,8 @@ async function runSuite() {
 		cpu: os.cpus()[ 0 ]?.model || 'unknown',
 		capture: [],
 		mrqScaling: [],
-		giPresets: []
+		giPresets: [],
+		engineSystems: []
 	};
 
 	try {
@@ -423,6 +604,43 @@ async function runSuite() {
 			};
 			results.giPresets.push( entry );
 			console.log( `  ${ entry.label.padEnd( 42 ) }: ${ String( entry.steadyFps ).padStart( 5 ) } fps | ${ entry.msPerFrame } ms/frame` );
+
+		}
+
+		// 4. WebGPU Act II-VII Engine Systems Scaling (960x540)
+		const engineCases = [
+			{ id: 'sky_clouds', label: 'PhysicalSky + VolumetricClouds (16 steps)', frames: 24 },
+			{ id: 'water_caustics', label: 'Gerstner Water + Voronoi Caustics Seabed', frames: 24 },
+			{ id: 'bokeh_lut', label: 'BokehDoF (16) + 3D LUT (KODAK_2383) + CinePost', frames: 24 },
+			{ id: 'mograph_cloner', label: 'MoGraph Cloner (64 GRID + Effectors) + GI Preview', frames: 24 }
+		];
+
+		console.log( '\n--- 4. WebGPU Act II-VII Engine Systems (960x540) ---' );
+
+		for ( const s of engineCases ) {
+
+			const outMp4 = path.join( tmpDir, `sys_${ s.id }.mp4` );
+			const r = await renderVideo( {
+				rootDir: tmpDir,
+				pagePath: `/bench.html?mode=engine&w=960&h=540&sys=${ s.id }`,
+				outputPath: outMp4,
+				fromFrame: 0,
+				toFrame: s.frames - 1,
+				bitrate: 16_000_000,
+				webgpu: true
+			} );
+
+			const entry = {
+				id: s.id,
+				label: s.label,
+				width: 960,
+				height: 540,
+				frames: r.frames,
+				steadyFps: Number( r.fps.toFixed( 1 ) ),
+				msPerFrame: Number( ( 1000 / r.fps ).toFixed( 2 ) )
+			};
+			results.engineSystems.push( entry );
+			console.log( `  ${ entry.label.padEnd( 50 ) }: ${ String( entry.steadyFps ).padStart( 5 ) } fps | ${ entry.msPerFrame } ms/frame` );
 
 		}
 

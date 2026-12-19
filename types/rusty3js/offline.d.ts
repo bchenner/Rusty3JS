@@ -1,0 +1,1222 @@
+/**
+ * TypeScript declarations for `rusty3js/offline` (`examples/jsm/offline/Offline.js`)
+ * and Node-only offline pipeline utilities (`CaptureServer`, `HeadlessRunner`,
+ * `AudioTrackMuxer`, `CaptionBurner`, `RenderQueue`).
+ */
+
+// ---------------------------------------------------------------------------
+// Lightweight Structural Three.js / Platform Interfaces
+// ---------------------------------------------------------------------------
+
+export interface Vector2Like {
+	x: number;
+	y: number;
+	width?: number;
+	height?: number;
+}
+
+export interface Vector3Like {
+	x: number;
+	y: number;
+	z: number;
+	copy?( v: Vector3Like ): this;
+	clone?(): Vector3Like;
+	add?( v: Vector3Like ): this;
+}
+
+export interface Matrix4Like {
+	elements: number[];
+}
+
+export interface CameraViewOffset {
+	enabled: boolean;
+	fullWidth: number;
+	fullHeight: number;
+	offsetX: number;
+	offsetY: number;
+	width: number;
+	height: number;
+}
+
+export interface Object3DLike {
+	name?: string;
+	position: Vector3Like;
+	parent?: Object3DLike | null;
+	matrixWorld?: Matrix4Like;
+	userData?: Record<string, unknown>;
+	updateMatrixWorld?( force?: boolean ): void;
+}
+
+export interface CameraLike extends Object3DLike {
+	isCamera?: boolean;
+	isPerspectiveCamera?: boolean;
+	isCineCamera?: boolean;
+	fov?: number;
+	aspect?: number;
+	zoom?: number;
+	focus?: number;
+	focusDistance?: number;
+	shutterAngle?: number;
+	apertureBlades?: number;
+	apertureRotation?: number;
+	anamorphicSqueeze?: number;
+	view?: CameraViewOffset | null;
+	getApertureRadius?(): number;
+	setViewOffset?( fullWidth: number, fullHeight: number, x: number, y: number, width: number, height: number ): void;
+	clearViewOffset?(): void;
+}
+
+export interface SceneLike extends Object3DLike {
+	isScene?: boolean;
+}
+
+export interface TextureLike {
+	isTexture?: boolean;
+	dispose(): void;
+}
+
+export interface RenderTargetLike {
+	width: number;
+	height: number;
+	texture: TextureLike;
+	dispose(): void;
+}
+
+export interface WebGLRendererLike {
+	autoClear: boolean;
+	toneMapping: number;
+	getDrawingBufferSize( target: Vector2Like ): Vector2Like;
+	getRenderTarget(): RenderTargetLike | null;
+	setRenderTarget( target: RenderTargetLike | null ): void;
+	getClearColor( target: unknown ): unknown;
+	getClearAlpha(): number;
+	setClearColor( color: unknown, alpha?: number ): void;
+	clear( color?: boolean, depth?: boolean, stencil?: boolean ): void;
+	render( scene: SceneLike, camera: CameraLike ): void;
+}
+
+export interface CanvasLike {
+	width: number;
+	height: number;
+	toDataURL?( type?: string, quality?: number ): string;
+}
+
+export type BinaryBufferLike = Uint8Array | ArrayBuffer | ArrayBufferView;
+
+// ---------------------------------------------------------------------------
+// Sampling (`examples/jsm/offline/Sampling.js`)
+// ---------------------------------------------------------------------------
+
+export type ReconstructionFilter = 'blackman-harris' | 'gaussian' | 'box';
+export type ShutterCurve = 'uniform' | 'triangle' | 'trapezoid' | 'gaussian';
+export type ShutterTiming = 'center' | 'start' | 'end';
+
+export interface ApertureSampleOptions {
+	blades?: number;
+	rotation?: number;
+	anamorphicSqueeze?: number;
+}
+
+export interface SampleScheduleOptions {
+	temporalSamples?: number;
+	spatialSamples?: number;
+	shutterAngle?: number;
+	shutterTiming?: ShutterTiming;
+	shutterCurve?: ShutterCurve;
+	filter?: ReconstructionFilter;
+	filterRadius?: number;
+	jitterScale?: number;
+	apertureBlades?: number;
+	apertureRotation?: number;
+	anamorphicSqueeze?: number;
+	frameIndex?: number;
+	seed?: number;
+}
+
+export interface SampleDescriptor {
+	sampleIndex: number;
+	temporalIndex: number;
+	spatialIndex: number;
+	frameOffset: number;
+	shutterWeight: number;
+	filterWeight: number;
+	weight: number;
+	jitterX: number;
+	jitterY: number;
+	apertureX: number;
+	apertureY: number;
+	lightU: number;
+	lightV: number;
+	seed: number;
+}
+
+export declare function mulberry32( seed: number ): () => number;
+export declare function halton( index: number, base: number ): number;
+export declare function r2Sequence( index: number, target?: [ number, number ] ): [ number, number ];
+export declare function blackmanHarris1D( r: number ): number;
+export declare function reconstructionWeight(
+	dx: number,
+	dy: number,
+	filter?: ReconstructionFilter,
+	radius?: number
+): number;
+export declare function sampleDiskConcentric(
+	u: number,
+	v: number,
+	target?: [ number, number ]
+): [ number, number ];
+export declare function sampleAperture(
+	u: number,
+	v: number,
+	options?: ApertureSampleOptions,
+	target?: [ number, number ]
+): [ number, number ];
+export declare function shutterWeight( s: number, curve?: ShutterCurve ): number;
+export declare function buildSampleSchedule( options?: SampleScheduleOptions ): SampleDescriptor[];
+
+// ---------------------------------------------------------------------------
+// OfflineAccumulator (`examples/jsm/offline/OfflineAccumulator.js`)
+// ---------------------------------------------------------------------------
+
+export interface CameraJitterState {
+	savedPos: Vector3Like;
+	savedView: CameraViewOffset | null;
+}
+
+export type LightJitterCallback = ( lightU: number, lightV: number, sample: SampleDescriptor ) => void;
+export type SubSampleHook = ( sample: SampleDescriptor ) => void;
+export type SceneUpdateCallback = (
+	timeSeconds: number,
+	frameFloat: number,
+	sample?: SampleDescriptor
+) => Promise<void> | void;
+export type SyncSceneUpdateCallback = (
+	timeSeconds: number,
+	frameFloat: number,
+	sample?: SampleDescriptor
+) => void;
+
+export interface OfflineAccumulatorOptions {
+	temporalSamples?: number;
+	spatialSamples?: number;
+	fps?: number;
+	shutterAngle?: number;
+	shutterTiming?: ShutterTiming;
+	shutterCurve?: ShutterCurve;
+	filter?: ReconstructionFilter;
+	filterRadius?: number;
+	jitterScale?: number;
+	apertureRadius?: number;
+	useCameraAperture?: boolean;
+	apertureBlades?: number;
+	apertureRotation?: number;
+	anamorphicSqueeze?: number;
+	warmUpFrames?: number;
+	seed?: number;
+	lightJitters?: LightJitterCallback[];
+	onSubSample?: SubSampleHook | null;
+	type?: number;
+	samples?: number;
+}
+
+export interface FramePlan {
+	samples: SampleDescriptor[];
+	apertureRadius: number;
+	focusDistance: number;
+}
+
+export interface RenderFrameParams<TTarget = RenderTargetLike> {
+	scene: SceneLike;
+	camera: CameraLike;
+	frameIndex: number;
+	updateScene?: SceneUpdateCallback;
+	renderSample?: ( target: TTarget, sample: SampleDescriptor ) => void;
+	outputTarget?: TTarget | null;
+	resolveToOutput?: boolean;
+}
+
+export interface RenderFrameSyncParams<TTarget = RenderTargetLike> {
+	scene: SceneLike;
+	camera: CameraLike;
+	frameIndex: number;
+	updateScene?: SyncSceneUpdateCallback;
+	renderSample?: ( target: TTarget, sample: SampleDescriptor ) => void;
+	outputTarget?: TTarget | null;
+	resolveToOutput?: boolean;
+}
+
+export interface RenderFrameStats {
+	samples: number;
+	renderMs: number;
+	apertureRadius: number;
+	focusDistance: number;
+}
+
+export declare function applyCameraJitter(
+	camera: CameraLike,
+	width: number,
+	height: number,
+	jitterX: number,
+	jitterY: number,
+	apertureX: number,
+	apertureY: number,
+	apertureRadius: number,
+	focusDistance: number
+): CameraJitterState;
+
+export declare function restoreCameraJitter( camera: CameraLike, state: CameraJitterState ): void;
+
+export declare class OfflineAccumulatorBase {
+	temporalSamples: number;
+	spatialSamples: number;
+	fps: number;
+	shutterAngle: number;
+	shutterTiming: ShutterTiming;
+	shutterCurve: ShutterCurve;
+	filter: ReconstructionFilter;
+	filterRadius: number;
+	jitterScale: number;
+	apertureRadius: number;
+	useCameraAperture: boolean;
+	apertureBlades: number;
+	apertureRotation: number;
+	anamorphicSqueeze: number;
+	warmUpFrames: number;
+	seed: number;
+	lightJitters: LightJitterCallback[];
+	onSubSample: SubSampleHook | null;
+
+	constructor( options?: OfflineAccumulatorOptions );
+
+	readonly totalSamples: number;
+
+	getFramePlan( frameIndex: number, camera: CameraLike ): FramePlan;
+	runWarmUp( startFrame: number, updateScene: SceneUpdateCallback ): Promise<void>;
+}
+
+export declare class OfflineAccumulator extends OfflineAccumulatorBase {
+	renderer: WebGLRendererLike;
+	targetType: number;
+	msaaSamples: number;
+
+	constructor( renderer: WebGLRendererLike, options?: OfflineAccumulatorOptions );
+
+	readonly accumulationTarget: RenderTargetLike | null;
+
+	renderFrame( params: RenderFrameParams<RenderTargetLike> ): Promise<RenderFrameStats>;
+	renderFrameSync( params: RenderFrameSyncParams<RenderTargetLike> ): RenderFrameStats;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// WebCodecsRecorder (`examples/jsm/offline/WebCodecsRecorder.js`)
+// ---------------------------------------------------------------------------
+
+export type HardwareAccelerationPreference = 'prefer-hardware' | 'prefer-software' | 'no-preference';
+
+export interface WebCodecsRecorderOptions {
+	canvas: CanvasLike;
+	width: number;
+	height: number;
+	fps?: number;
+	codec?: string;
+	bitrate?: number;
+	keyFrameInterval?: number;
+	hardwareAcceleration?: HardwareAccelerationPreference;
+	maxQueueSize?: number;
+	batchBytes?: number;
+	ingestUrl?: string | null;
+	onBatch?: ( ( chunk: Uint8Array, seq: number ) => Promise<void> ) | null;
+}
+
+export interface WebCodecsSupportOptions {
+	width: number;
+	height: number;
+	fps?: number;
+	codec?: string;
+	bitrate?: number;
+	hardwareAcceleration?: HardwareAccelerationPreference;
+}
+
+export interface VideoColorSpaceMetadata {
+	primaries: string | null;
+	transfer: string | null;
+	matrix: string | null;
+	fullRange: boolean | null;
+}
+
+export interface WebCodecsEncoderConfig {
+	codec: string;
+	width: number;
+	height: number;
+	bitrate: number;
+	framerate: number;
+	hardwareAcceleration: HardwareAccelerationPreference;
+	latencyMode: 'quality';
+	avc?: { format: 'annexb' };
+	hevc?: { format: 'annexb' };
+}
+
+export interface WebCodecsInitResult {
+	initMs: number;
+	config: WebCodecsEncoderConfig;
+}
+
+export interface RecordFramesParams {
+	startFrame: number;
+	count: number;
+	prepareFrame?: ( sceneFrame: number ) => Promise<void> | void;
+	renderFrameSync: ( sceneFrame: number ) => boolean | void;
+}
+
+export interface WebCodecsRecordingStats {
+	frames: number;
+	encodedChunks: number;
+	encodedBytes: number;
+	initMs: number;
+	totalMs: number;
+	fps: number;
+	renderMs: number;
+	frameGrabMs: number;
+	queueWaitMs: number;
+	postTimeMs: number;
+	flushAndSendMs: number;
+	colorSpace: VideoColorSpaceMetadata | null;
+	hardwareAcceleration: HardwareAccelerationPreference;
+}
+
+export declare class WebCodecsRecorder {
+	canvas: CanvasLike;
+	width: number;
+	height: number;
+	fps: number;
+	codec: string;
+	bitrate: number;
+	keyFrameInterval: number;
+	hardwareAcceleration: HardwareAccelerationPreference;
+	maxQueueSize: number;
+	batchBytes: number;
+	ingestUrl: string | null;
+	onBatch: ( ( chunk: Uint8Array, seq: number ) => Promise<void> ) | null;
+
+	constructor( options: WebCodecsRecorderOptions );
+
+	static isSupported( options: WebCodecsSupportOptions ): Promise<boolean>;
+
+	init(): Promise<WebCodecsInitResult>;
+	waitForQueue(): Promise<void>;
+	captureFrameSync( frameIndex?: number, forceKeyFrame?: boolean ): void;
+	recordFrames( params: RecordFramesParams ): Promise<WebCodecsRecordingStats>;
+	finish(): Promise<WebCodecsRecordingStats>;
+}
+
+// ---------------------------------------------------------------------------
+// ShotManifest (`examples/jsm/offline/ShotManifest.js`)
+// ---------------------------------------------------------------------------
+
+export type OfflineRendererBackend = 'webgpu' | 'webgl';
+
+export interface ManifestQualityConfig {
+	temporalSamples?: number;
+	spatialSamples?: number;
+	shutterAngle?: number;
+	bitrate?: number;
+}
+
+export interface NormalizedManifestQuality {
+	temporalSamples: number;
+	spatialSamples: number;
+	shutterAngle: number;
+	bitrate: number;
+}
+
+export interface ShotCameraRailSpec {
+	points?: Array<[ number, number, number ] | Vector3Like>;
+	closed?: boolean;
+	[ key: string ]: unknown;
+}
+
+export interface ShotCameraCraneSpec {
+	armLength?: number;
+	[ key: string ]: unknown;
+}
+
+export interface ShotCameraSpec {
+	preset?: string | null;
+	focalLength?: number | null;
+	fStop?: number | null;
+	focusDistance?: number | null;
+	rail?: ShotCameraRailSpec | null;
+	crane?: ShotCameraCraneSpec | null;
+	handheld?: boolean | Record<string, unknown> | null;
+	[ key: string ]: unknown;
+}
+
+export interface ShotSpec {
+	id: string;
+	durationFrames: number;
+	look?: string | Record<string, unknown> | null;
+	camera?: ShotCameraSpec | null;
+	layers?: unknown[];
+	variants?: Record<string, string>;
+	stepFps?: number | null;
+	set?: string | Record<string, unknown> | null;
+	quality?: ManifestQualityConfig;
+	meta?: unknown;
+}
+
+export interface ShotManifest {
+	name: string;
+	width: number;
+	height: number;
+	fps: number;
+	renderer?: OfflineRendererBackend | string;
+	quality?: ManifestQualityConfig;
+	sets?: Array<string | { id?: string; name?: string; [ key: string ]: unknown }>;
+	shots: ShotSpec[];
+}
+
+export interface NormalizedShot {
+	id: string;
+	durationFrames: number;
+	startFrame: number;
+	endFrame: number;
+	startTime: number;
+	endTime: number;
+	durationSeconds: number;
+	look: string | Record<string, unknown> | null;
+	camera: ShotCameraSpec | null;
+	layers: unknown[];
+	variants: Record<string, string>;
+	stepFps: number | null;
+	set: string | Record<string, unknown> | null;
+	quality: NormalizedManifestQuality;
+	meta: unknown;
+}
+
+export interface NormalizedShotManifest {
+	name: string;
+	width: number;
+	height: number;
+	fps: number;
+	renderer: OfflineRendererBackend;
+	quality: NormalizedManifestQuality;
+	sets: Array<string | Record<string, unknown>>;
+	shots: NormalizedShot[];
+	durationInFrames: number;
+	durationSeconds: number;
+}
+
+export interface ShotManifestValidationResult {
+	valid: boolean;
+	errors: string[];
+	warnings: string[];
+	normalized: NormalizedShotManifest | null;
+}
+
+export interface ResolvedShotFrame {
+	shot: NormalizedShot;
+	shotIndex: number;
+	localFrame: number;
+	localTime: number;
+	globalTime: number;
+	isShotCut: boolean;
+	steppedLocalTime: number;
+}
+
+export interface ShotManifestPlanOptions {
+	maxChunkFrames?: number;
+}
+
+export interface RenderChunkJob {
+	chunkId: string;
+	shotId: string;
+	shotIndex: number;
+	chunkIndex: number;
+	fromFrame: number;
+	toFrame: number;
+	frameCount: number;
+	look: string | Record<string, unknown> | null;
+	renderer: OfflineRendererBackend;
+	width: number;
+	height: number;
+	fps: number;
+	bitrate: number;
+}
+
+export declare const VALID_RENDERERS: readonly OfflineRendererBackend[];
+export declare const DEFAULT_MANIFEST_QUALITY: Readonly<NormalizedManifestQuality>;
+
+export declare function validateShotManifest( manifest: ShotManifest | Record<string, unknown> ): ShotManifestValidationResult;
+export declare function resolveShotAtFrame(
+	normalizedManifest: NormalizedShotManifest | ShotManifest,
+	frameIndex: number
+): ResolvedShotFrame | null;
+export declare function createShotManifestPlan(
+	normalizedManifest: NormalizedShotManifest | ShotManifest,
+	options?: ShotManifestPlanOptions
+): RenderChunkJob[];
+
+// ---------------------------------------------------------------------------
+// EXRSequenceWriter (`examples/jsm/offline/EXRSequenceWriter.js`)
+// ---------------------------------------------------------------------------
+
+export interface EXRSequenceFsModule {
+	mkdir( path: string, options?: { recursive?: boolean } ): Promise<unknown>;
+	writeFile( path: string, data: Uint8Array | string, encoding?: string ): Promise<void>;
+}
+
+export interface EXRSequencePathModule {
+	join( ...paths: string[] ): string;
+}
+
+export interface EXRSequenceWriterOptions {
+	outDir: string;
+	prefix?: string;
+	pad?: number;
+	aovs?: string[];
+	writeManifest?: boolean;
+	fsModule?: EXRSequenceFsModule | null;
+	pathModule?: EXRSequencePathModule | null;
+}
+
+export interface EXRFrameEntry {
+	aov: string;
+	frameIndex: number;
+	filename: string;
+	filePath: string;
+	bytes: number;
+}
+
+export interface EXRWriteOptions {
+	type?: number;
+	compression?: number;
+	[ key: string ]: unknown;
+}
+
+export interface EXRManifestWriteResult {
+	filePath: string;
+	filename: string;
+	bytes: number;
+}
+
+export interface EXRSequenceSummary {
+	outDir: string;
+	totalFiles: number;
+	totalBytes: number;
+	aovs: Record<string, { count: number; bytes: number }>;
+}
+
+export declare function formatFrameFilename(
+	prefix: string,
+	frameIndex: number,
+	pad?: number,
+	ext?: string
+): string;
+
+export declare class EXRSequenceWriter {
+	readonly isEXRSequenceWriter: true;
+	outDir: string;
+	prefix: string;
+	pad: number;
+	aovs: string[];
+	writeManifest: boolean;
+	framesWritten: EXRFrameEntry[];
+	cryptomatteManifestPath: string | null;
+
+	constructor( options: EXRSequenceWriterOptions );
+
+	writeFrameBuffer( aovName: string, frameIndex: number, exrData: BinaryBufferLike ): Promise<EXRFrameEntry>;
+	writeFloatRGBA(
+		aovName: string,
+		frameIndex: number,
+		floatPixels: Float32Array,
+		width: number,
+		height: number,
+		exrOptions?: EXRWriteOptions
+	): Promise<EXRFrameEntry>;
+	writeCryptomatteManifest(
+		manifestObjectOrJson: Record<string, unknown> | unknown[] | string,
+		filename?: string
+	): Promise<EXRManifestWriteResult>;
+	getSummary(): EXRSequenceSummary;
+}
+
+// ---------------------------------------------------------------------------
+// Node-Only Offline Utilities (import from `rusty3js/offline/<Module>.js`)
+// ---------------------------------------------------------------------------
+
+// --- CaptureServer (`examples/jsm/offline/CaptureServer.js`) ---
+
+export interface HttpRequestLike {
+	method?: string;
+	url?: string;
+	headers: Record<string, string | string[] | undefined>;
+	on( event: string, listener: ( ...args: unknown[] ) => void ): unknown;
+}
+
+export interface HttpResponseLike {
+	setHeader( name: string, value: string ): unknown;
+	writeHead( statusCode: number, headers?: Record<string, string> ): { end( body?: string | Uint8Array ): void };
+}
+
+export interface FileIngestStats {
+	chunks: number;
+	totalBytes: number;
+	pending: number;
+}
+
+export interface FileIngestCloseResult {
+	chunks: number;
+	totalBytes: number;
+}
+
+export interface FileIngestHandle {
+	handle( req: HttpRequestLike, res: HttpResponseLike ): void;
+	close(): Promise<FileIngestCloseResult>;
+	stats(): FileIngestStats;
+}
+
+export interface RemuxAnnexBOptions {
+	inputPath: string;
+	outputPath: string;
+	fps?: number;
+	fullRange?: boolean;
+	softwareEncoder?: boolean;
+	timescale?: number;
+	ffmpegPath?: string;
+	removeInput?: boolean;
+}
+
+export interface RemuxAnnexBResult {
+	remuxMs: number;
+	outputPath: string;
+}
+
+export interface ConcatMp4Result {
+	concatMs: number;
+	outputPath: string;
+}
+
+export interface CaptureServerOptions {
+	outputPath: string;
+	port?: number;
+	host?: string;
+	ffmpegPath?: string;
+}
+
+export interface CaptureServerFinishOptions {
+	fps?: number;
+	fullRange?: boolean;
+	softwareEncoder?: boolean;
+	timescale?: number;
+	removeInput?: boolean;
+}
+
+export interface CaptureServerFinishResult extends FileIngestCloseResult, RemuxAnnexBResult {}
+
+export declare function createFileIngest( filePath: string ): FileIngestHandle;
+export declare function remuxAnnexBToMp4( options: RemuxAnnexBOptions ): RemuxAnnexBResult;
+export declare function concatMp4Chunks(
+	inputPaths: string[],
+	outputPath: string,
+	ffmpegPath?: string
+): ConcatMp4Result;
+
+export declare class CaptureServer {
+	outputPath: string;
+	h264Path: string;
+	port: number;
+	host: string;
+	ffmpegPath: string;
+	url: string | null;
+
+	constructor( options: CaptureServerOptions );
+
+	start(): Promise<string>;
+	finish( remuxOptions?: CaptureServerFinishOptions ): Promise<CaptureServerFinishResult>;
+	close(): Promise<void>;
+}
+
+// --- HeadlessRunner (`examples/jsm/offline/HeadlessRunner.js`) ---
+
+export interface LaunchChromeOptions {
+	width?: number;
+	height?: number;
+	webgpu?: boolean;
+	angle?: string;
+	chromePath?: string;
+	verbose?: boolean;
+}
+
+export interface HeadlessChromeClient {
+	send<T = Record<string, unknown>>( method: string, params?: Record<string, unknown> ): Promise<T>;
+	evaluate<T = unknown>( expression: string ): Promise<T>;
+	errors: string[];
+	close(): void;
+}
+
+export interface RenderServerOptions {
+	rootDir: string;
+	h264Path?: string;
+}
+
+export interface RenderServerHandle {
+	server: unknown;
+	baseUrl: string;
+	ingest: FileIngestHandle | null;
+	close(): Promise<void>;
+}
+
+export interface RenderVideoOptions {
+	rootDir: string;
+	pagePath: string;
+	outputPath: string;
+	fromFrame?: number;
+	toFrame?: number;
+	width?: number;
+	height?: number;
+	fps?: number;
+	bitrate?: number;
+	webgpu?: boolean;
+	hardwareAcceleration?: HardwareAccelerationPreference;
+	angle?: string;
+	fullRange?: boolean;
+	chromePath?: string;
+	verbose?: boolean;
+}
+
+export interface RenderVideoResult extends WebCodecsRecordingStats, FileIngestCloseResult {
+	outputPath: string;
+	width: number;
+	height: number;
+	fps: number;
+	frames: number;
+	totalWallMs: number;
+	fpsTotal: number;
+	remuxMs: number;
+}
+
+export interface RenderStillsOptions {
+	rootDir: string;
+	pagePath: string;
+	outDir: string;
+	frames: number[];
+	width?: number;
+	height?: number;
+	webgpu?: boolean;
+	angle?: string;
+	chromePath?: string;
+	verbose?: boolean;
+}
+
+export interface RenderManifestChunkEntry extends RenderChunkJob {
+	outputPath: string;
+	pagePath: string;
+	result: unknown;
+}
+
+export interface RenderManifestChunkProgress {
+	chunkIndex: number;
+	totalChunks: number;
+	chunk: RenderChunkJob;
+	outputPath: string;
+	result: unknown;
+}
+
+export interface RenderManifestOptions {
+	manifestPath?: string;
+	manifest?: ShotManifest | NormalizedShotManifest;
+	rootDir?: string;
+	pagePath: string;
+	outputPath: string;
+	maxChunkFrames?: number;
+	keepChunks?: boolean;
+	webgpu?: boolean;
+	bitrate?: number;
+	angle?: string;
+	hardwareAcceleration?: HardwareAccelerationPreference;
+	fullRange?: boolean;
+	chromePath?: string;
+	ffmpegPath?: string;
+	verbose?: boolean;
+	onChunkProgress?: ( progress: RenderManifestChunkProgress ) => void;
+	renderChunk?: ( options: RenderVideoOptions ) => Promise<unknown>;
+	concatChunks?: ( inputPaths: string[], outputPath: string, ffmpegPath?: string ) => Promise<unknown> | unknown;
+}
+
+export interface RenderManifestResult {
+	outputPath: string;
+	manifestName: string;
+	totalFrames: number;
+	fps: number;
+	chunks: RenderManifestChunkEntry[];
+	totalWallMs: number;
+	fpsTotal: number;
+}
+
+export declare function findChromeExecutable( override?: string ): string;
+export declare function launchHeadlessChrome( options?: LaunchChromeOptions ): Promise<HeadlessChromeClient>;
+export declare function startRenderServer( options: RenderServerOptions ): Promise<RenderServerHandle>;
+export declare function renderVideo( options: RenderVideoOptions ): Promise<RenderVideoResult>;
+export declare function renderStills( options: RenderStillsOptions ): Promise<string[]>;
+export declare function renderManifest( options: RenderManifestOptions ): Promise<RenderManifestResult>;
+
+// --- AudioTrackMuxer (`examples/jsm/offline/AudioTrackMuxer.js`) ---
+
+export type SynthTrackStyle = 'CINEMA_PULSE' | 'EXPLAINER_BEAT' | 'AMBIENT_PAD';
+
+export interface SynthTrackOptions {
+	duration?: number;
+	sampleRate?: number;
+	bpm?: number;
+	style?: SynthTrackStyle;
+	seed?: number;
+	bitDepth?: 16 | 32;
+}
+
+export interface SynthTrackResult {
+	left: Float32Array;
+	right: Float32Array;
+	mono: Float32Array;
+	sampleRate: number;
+	duration: number;
+	bpm: number;
+	style: SynthTrackStyle;
+	seed: number;
+	wavBuffer: Uint8Array;
+}
+
+export interface AudioTrackInput {
+	path: string;
+	delaySeconds?: number;
+	gain?: number;
+	fadeIn?: number;
+	fadeOut?: number;
+	fadeOutStart?: number;
+	duration?: number;
+	loop?: boolean;
+}
+
+export interface AudioMuxOptions {
+	videoPath: string;
+	outputPath: string;
+	audioTracks?: AudioTrackInput[];
+	audioCodec?: string;
+	audioBitrate?: string;
+	videoCopy?: boolean;
+	videoCodec?: string;
+	shortest?: boolean;
+	faststart?: boolean;
+	mixDuration?: 'longest' | 'shortest' | 'first';
+	normalizeMix?: boolean;
+	duration?: number;
+	ffmpegPath?: string;
+}
+
+export interface AudioMuxResult {
+	outputPath: string;
+	args: string[];
+	wallMs: number;
+}
+
+export interface ProbeMediaOptions {
+	ffprobePath?: string;
+}
+
+export interface MediaProbeResult {
+	duration: number;
+	width: number;
+	height: number;
+	fps: number;
+	videoCodec: string | null;
+	audioCodec: string | null;
+	frameCount: number;
+	raw: Record<string, unknown>;
+}
+
+export declare function encodeWavBuffer(
+	channels: Float32Array | Float32Array[] | number[] | number[][],
+	sampleRate?: number,
+	bitDepth?: 16 | 32
+): Uint8Array;
+
+export declare function generateSynthTrack( options?: SynthTrackOptions ): SynthTrackResult;
+export declare function buildMuxArgs( options: AudioMuxOptions ): string[];
+export declare function muxAudioVideo( options: AudioMuxOptions ): AudioMuxResult;
+export declare function probeMedia( mediaPath: string, options?: ProbeMediaOptions ): MediaProbeResult;
+
+// --- CaptionBurner (`examples/jsm/offline/CaptionBurner.js`) ---
+
+export type CaptionStyleName = 'STUDIO_CLEAN' | 'VIRAL_POP' | 'CINEMA_SUBTITLE' | 'DOC_LOWER_THIRD';
+
+export interface ASSCaptionStyle {
+	name: string;
+	description?: string;
+	fontName: string;
+	fontSize: number;
+	primaryColor: string;
+	secondaryColor: string;
+	outlineColor: string;
+	backColor: string;
+	bold: number;
+	italic: number;
+	underline: number;
+	strikeOut: number;
+	scaleX: number;
+	scaleY: number;
+	spacing: number;
+	angle: number;
+	borderStyle: number;
+	outline: number;
+	shadow: number;
+	alignment: number;
+	marginL: number;
+	marginR: number;
+	marginV: number;
+	encoding: number;
+}
+
+export interface CaptionWordTiming {
+	word: string;
+	start: number;
+	end: number;
+}
+
+export interface CaptionCue {
+	start: number;
+	end: number;
+	text: string;
+	speaker?: string;
+	words?: CaptionWordTiming[];
+}
+
+export interface ParsedSRTCue {
+	start: number;
+	end: number;
+	text: string;
+}
+
+export interface GenerateASSOptions {
+	style?: CaptionStyleName | Partial<ASSCaptionStyle>;
+	width?: number;
+	height?: number;
+	title?: string;
+	karaoke?: boolean;
+}
+
+export interface CaptionBurnArgsOptions {
+	videoPath: string;
+	subtitlePath: string;
+	outputPath: string;
+	crf?: number;
+	preset?: string;
+	audioCopy?: boolean;
+	faststart?: boolean;
+	videoCodec?: string;
+	pixelFormat?: string;
+	audioCodec?: string;
+	audioBitrate?: string;
+	fontsDir?: string;
+}
+
+export interface BurnCaptionsOptions extends Omit<CaptionBurnArgsOptions, 'subtitlePath'> {
+	subtitlePath?: string;
+	cues?: CaptionCue[];
+	format?: 'ass' | 'srt' | 'vtt';
+	style?: CaptionStyleName | Partial<ASSCaptionStyle>;
+	width?: number;
+	height?: number;
+	title?: string;
+	karaoke?: boolean;
+	ffmpegPath?: string;
+}
+
+export interface BurnCaptionsResult {
+	outputPath: string;
+	args: string[];
+	wallMs: number;
+}
+
+export declare const CAPTION_STYLES: Readonly<Record<CaptionStyleName, Readonly<ASSCaptionStyle>>>;
+
+export declare function formatSRTTime( seconds: number ): string;
+export declare function formatVTTTime( seconds: number ): string;
+export declare function formatASSTime( seconds: number ): string;
+export declare function parseSRT( srtText: string ): ParsedSRTCue[];
+export declare function generateSRT( cues: CaptionCue[] ): string;
+export declare function generateVTT( cues: CaptionCue[] ): string;
+export declare function generateASS( cues: CaptionCue[], options?: GenerateASSOptions ): string;
+export declare function buildCaptionBurnArgs( options: CaptionBurnArgsOptions ): string[];
+export declare function burnCaptions( options: BurnCaptionsOptions ): BurnCaptionsResult;
+
+// --- RenderQueue (`examples/jsm/offline/RenderQueue.js`) ---
+
+export type RenderJobStatus = 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
+
+export interface RenderJobInput<TPayload = unknown, TOutput = unknown> {
+	id?: string;
+	type?: string;
+	label?: string;
+	frames?: number;
+	payload?: TPayload;
+	status?: RenderJobStatus;
+	attempts?: number;
+	wallMs?: number;
+	error?: string | null;
+	output?: TOutput | null;
+	startedAt?: string | null;
+	completedAt?: string | null;
+}
+
+export interface RenderJobEntry<TPayload = unknown, TOutput = unknown> {
+	id: string;
+	type: string;
+	label: string;
+	frames: number;
+	payload: TPayload | null;
+	status: RenderJobStatus;
+	attempts: number;
+	wallMs: number;
+	error: string | null;
+	output: TOutput | null;
+	startedAt: string | null;
+	completedAt: string | null;
+}
+
+export interface RenderQueueStats {
+	total: number;
+	pending: number;
+	completed: number;
+	failed: number;
+	skipped: number;
+	totalFrames: number;
+	completedFrames: number;
+	progressFraction: number;
+	avgFps: number;
+	estimatedRemainingSeconds: number | null;
+}
+
+export interface RenderJobErrorMeta {
+	willRetry: boolean;
+	attempt: number;
+	maxAttempts: number;
+}
+
+export interface RenderQueueOptions {
+	checkpointPath?: string | null;
+	maxRetries?: number;
+	onJobStart?: ( ( job: RenderJobEntry, stats: RenderQueueStats ) => void ) | null;
+	onJobComplete?: ( ( job: RenderJobEntry, output: unknown, stats: RenderQueueStats ) => void ) | null;
+	onJobError?: ( ( job: RenderJobEntry, error: unknown, meta: RenderJobErrorMeta ) => void ) | null;
+	onProgress?: ( ( stats: RenderQueueStats, job: RenderJobEntry ) => void ) | null;
+}
+
+export interface RenderQueueCheckpointJSON {
+	version: 1;
+	maxRetries: number;
+	createdAt: string;
+	updatedAt: string;
+	jobs: RenderJobEntry[];
+}
+
+export interface RenderQueueRunSummary {
+	completed: number;
+	failed: number;
+	skipped: number;
+	totalWallMs: number;
+	stats: RenderQueueStats;
+}
+
+export declare const JOB_STATUS: Readonly<{
+	PENDING: 'pending';
+	RUNNING: 'running';
+	COMPLETED: 'completed';
+	FAILED: 'failed';
+	SKIPPED: 'skipped';
+}>;
+
+export declare class RenderQueue {
+	checkpointPath: string | null;
+	maxRetries: number;
+	onJobStart: ( ( job: RenderJobEntry, stats: RenderQueueStats ) => void ) | null;
+	onJobComplete: ( ( job: RenderJobEntry, output: unknown, stats: RenderQueueStats ) => void ) | null;
+	onJobError: ( ( job: RenderJobEntry, error: unknown, meta: RenderJobErrorMeta ) => void ) | null;
+	onProgress: ( ( stats: RenderQueueStats, job: RenderJobEntry ) => void ) | null;
+	jobs: RenderJobEntry[];
+	createdAt: string;
+	updatedAt: string;
+
+	constructor( options?: RenderQueueOptions );
+
+	static loadCheckpoint( filePath: string, options?: RenderQueueOptions ): RenderQueue;
+
+	addJob<TPayload = unknown, TOutput = unknown>( job: RenderJobInput<TPayload, TOutput> ): RenderJobEntry<TPayload, TOutput>;
+	getJob( id: string ): RenderJobEntry | null;
+	resetFailed(): number;
+	toJSON(): RenderQueueCheckpointJSON;
+	saveCheckpoint( filePath?: string | null ): string;
+	getStats(): RenderQueueStats;
+	run<TOutput = unknown>(
+		executorFn: ( job: RenderJobEntry ) => Promise<TOutput> | TOutput
+	): Promise<RenderQueueRunSummary>;
+}
+
+// ---------------------------------------------------------------------------
+// FrameQualityMetrics (`examples/jsm/offline/FrameQualityMetrics.js`)
+// ---------------------------------------------------------------------------
+
+export type FrameRGBABuffer = Uint8Array | Uint8ClampedArray | Float32Array;
+
+export interface MAEResult {
+	mae: number;
+	maxAbsDiff: number;
+	changedPixelFraction: number;
+	changedPixels: number;
+	totalPixels: number;
+}
+
+export interface SSIMResult {
+	ssim: number;
+	minBlockSSIM: number;
+	blocksEvaluated: number;
+}
+
+export interface BlankFrameCheckResult {
+	ok: boolean;
+	isBlank: boolean;
+	isAllBlack: boolean;
+	isAllWhite: boolean;
+	isFlat: boolean;
+	hasNonFinite: boolean;
+	meanLuma: number;
+	stdLuma: number;
+	reasons: string[];
+}
+
+export interface ShotQAComparison {
+	mse: number;
+	psnr: number;
+	ssim: number;
+	minBlockSSIM: number;
+	mae: number;
+	maxAbsDiff: number;
+	changedPixelFraction: number;
+}
+
+export interface ShotQAReport {
+	passed: boolean;
+	blankCheck: BlankFrameCheckResult;
+	scopes: Record<string, unknown>;
+	comparison: ShotQAComparison | null;
+	warnings: string[];
+	failures: string[];
+}
+
+export declare function computeMSE( rgbaA: FrameRGBABuffer, rgbaB: FrameRGBABuffer, options?: { isLinear?: boolean; maxValue?: number } ): number;
+export declare function computePSNR( rgbaA: FrameRGBABuffer, rgbaB: FrameRGBABuffer, options?: { isLinear?: boolean; maxValue?: number } ): number;
+export declare function computeMAE( rgbaA: FrameRGBABuffer, rgbaB: FrameRGBABuffer, options?: { threshold?: number; isLinear?: boolean } ): MAEResult;
+export declare function computeSSIM( rgbaA: FrameRGBABuffer, rgbaB: FrameRGBABuffer, width: number, height: number, options?: { windowSize?: number; stride?: number } ): SSIMResult;
+export declare function computeDiffHeatmapRGBA( rgbaA: FrameRGBABuffer, rgbaB: FrameRGBABuffer, width: number, height: number, options?: { gain?: number } ): Uint8ClampedArray;
+export declare function detectBlankOrCorruptFrame( rgba: FrameRGBABuffer, width: number, height: number, options?: { blackThreshold?: number; whiteThreshold?: number; flatStdThreshold?: number; stride?: number; isLinear?: boolean } ): BlankFrameCheckResult;
+export declare function evaluateShotQA( rgba: FrameRGBABuffer, width: number, height: number, options?: { referenceRGBA?: FrameRGBABuffer | null; minPSNR?: number; minSSIM?: number; maxClippedHigh?: number; maxCrushedLow?: number; stride?: number; isLinear?: boolean } ): ShotQAReport;

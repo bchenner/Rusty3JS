@@ -1,0 +1,371 @@
+/**
+ * TypeScript declarations for `rusty3js/fx` (`examples/jsm/fx/FX.js`).
+ */
+
+// ---------------------------------------------------------------------------
+// Lightweight Structural Three.js Interfaces
+// ---------------------------------------------------------------------------
+
+export interface Vector3Like {
+	x: number;
+	y: number;
+	z: number;
+}
+
+export interface EulerLike {
+	x: number;
+	y: number;
+	z: number;
+	order?: string;
+}
+
+export interface QuaternionLike {
+	x: number;
+	y: number;
+	z: number;
+	w: number;
+}
+
+export interface ColorLike {
+	r: number;
+	g: number;
+	b: number;
+}
+
+export type ColorRepresentation = number | string | ColorLike;
+
+export interface Box3Like {
+	min: Vector3Like;
+	max: Vector3Like;
+}
+
+export interface Object3DLike {
+	name?: string;
+	type?: string;
+	position: Vector3Like;
+	rotation?: EulerLike;
+	quaternion?: QuaternionLike;
+	scale?: Vector3Like;
+	visible?: boolean;
+	parent?: Object3DLike | null;
+	children?: Object3DLike[];
+	userData?: Record<string, unknown>;
+}
+
+export interface BufferGeometryLike {
+	isBufferGeometry?: boolean;
+	dispose?(): void;
+}
+
+export interface MaterialLike {
+	isMaterial?: boolean;
+	dispose?(): void;
+}
+
+export interface MeshLike extends Object3DLike {
+	isMesh?: boolean;
+	geometry: BufferGeometryLike;
+	material: MaterialLike | MaterialLike[];
+}
+
+export interface InstancedMeshLike extends MeshLike {
+	isInstancedMesh?: boolean;
+	count: number;
+}
+
+export interface CurveLike<T = Vector3Like> {
+	getPoint( t: number, optionalTarget?: T ): T;
+	getPointAt?( u: number, optionalTarget?: T ): T;
+}
+
+// ---------------------------------------------------------------------------
+// DeterministicParticles (`examples/jsm/fx/DeterministicParticles.js`)
+// ---------------------------------------------------------------------------
+
+export type ParticlePresetName =
+	| 'DUST_MOTES'
+	| 'RAIN_STREAKS'
+	| 'SNOW_FLURRIES'
+	| 'EMBERS_SPARKS'
+	| 'FIREFLIES'
+	| 'COMIC_SPEED_LINES';
+
+export type ParticleVec3Input = Vector3Like | [ number, number, number ] | { x?: number; y?: number; z?: number };
+
+export type ParticleBoundsInput = Box3Like | { min: ParticleVec3Input; max: ParticleVec3Input };
+
+export interface ParticlePresetConfig {
+	readonly name: ParticlePresetName;
+	readonly label: string;
+	readonly description: string;
+	readonly count: number;
+	readonly bounds: Readonly<{
+		min: readonly [ number, number, number ];
+		max: readonly [ number, number, number ];
+	}>;
+	readonly velocity: readonly [ number, number, number ];
+	readonly velocityVariance: readonly [ number, number, number ];
+	readonly turbulence: number;
+	readonly turbulenceFrequency: number;
+	readonly size: number;
+	readonly sizeVariance: number;
+	readonly aspect: readonly [ number, number ];
+	readonly pulseAmount: number;
+	readonly pulseSpeed: number;
+	readonly spinSpeed: number;
+	readonly velocityStretch: boolean;
+	readonly stretchFactor: number;
+	readonly billboard: boolean;
+	readonly radialMode: boolean;
+	readonly radialInnerFraction: number;
+	readonly edgeFade: number;
+	readonly lifespanFade: boolean;
+	readonly lifespan: number;
+	readonly color: number;
+	readonly palette: readonly number[];
+	readonly opacity: number;
+	readonly blending: number;
+	readonly depthWrite: boolean;
+}
+
+export declare const PARTICLE_PRESETS: Readonly<Record<ParticlePresetName, ParticlePresetConfig>>;
+
+export interface DeterministicParticlesOptions {
+	preset?: ParticlePresetName | string | Partial<ParticlePresetConfig>;
+	count?: number;
+	bounds?: ParticleBoundsInput;
+	seed?: number | string;
+	velocity?: ParticleVec3Input;
+	turbulence?: number;
+	turbulenceFrequency?: number;
+	size?: number;
+	sizeVariance?: number;
+	velocityStretch?: boolean;
+	stretchFactor?: number;
+	billboard?: boolean;
+	edgeFade?: number;
+	lifespanFade?: boolean;
+	lifespan?: number;
+	color?: ColorRepresentation;
+	palette?: ColorRepresentation[];
+	opacity?: number;
+	blending?: number;
+	geometry?: BufferGeometryLike;
+	material?: MaterialLike;
+}
+
+export interface ParticleState {
+	position: Vector3Like;
+	velocity: Vector3Like;
+	quaternion: QuaternionLike;
+	scale: Vector3Like;
+	color: ColorLike;
+	fade: number;
+	age: number;
+	speed: number;
+	timeSeconds: number;
+}
+
+export declare class DeterministicParticles {
+	readonly isDeterministicParticles: true;
+	presetName: string;
+	seed: number | string;
+	count: number;
+	turbulence: number;
+	turbulenceFrequency: number;
+	size: number;
+	sizeVariance: number;
+	velocityStretch: boolean;
+	stretchFactor: number;
+	billboard: boolean;
+	edgeFade: number;
+	lifespanFade: boolean;
+	lifespan: number;
+	opacity: number;
+	blending: number;
+	bounds: { min: [ number, number, number ]; max: [ number, number, number ] };
+	mesh: InstancedMeshLike;
+
+	constructor( options?: DeterministicParticlesOptions );
+
+	evaluate( timeSeconds: number, camera?: Object3DLike | null ): this;
+	setWind( x: number, y?: number, z?: number ): this;
+	setWind( wind: ParticleVec3Input ): this;
+	setBounds( bounds: ParticleBoundsInput ): this;
+	setBounds( min: ParticleVec3Input, max: ParticleVec3Input ): this;
+	getParticleState(
+		index: number,
+		timeSeconds: number,
+		target?: Partial<ParticleState> | null
+	): ParticleState;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// AudioReactiveDriver (`examples/jsm/fx/AudioReactiveDriver.js`)
+// ---------------------------------------------------------------------------
+
+export type AudioBandName = 'rms' | 'peak' | 'bass' | 'mid' | 'treble' | 'onset' | 'speechGate';
+
+export interface ParsedWavBuffer {
+	sampleRate: number;
+	numChannels: number;
+	bitsPerSample: number;
+	duration: number;
+	samples: Float32Array;
+}
+
+export declare function parseWavBuffer( arrayBufferOrUint8Array: ArrayBuffer | ArrayBufferView ): ParsedWavBuffer;
+
+export interface AnalyzePCMOptions {
+	hopFps?: number;
+	fftSize?: number;
+	bassRange?: [ number, number ];
+	midRange?: [ number, number ];
+	trebleRange?: [ number, number ];
+	speechThreshold?: number;
+	normalize?: boolean;
+}
+
+export interface AudioEnvelopeFrames<T = Float32Array> {
+	rms: T;
+	peak: T;
+	bass: T;
+	mid: T;
+	treble: T;
+	onset: T;
+	speechGate: T;
+}
+
+export interface AudioEnvelope {
+	fps: number;
+	duration: number;
+	frameCount: number;
+	frames: AudioEnvelopeFrames<Float32Array>;
+}
+
+export interface SerializedAudioEnvelope {
+	version: 1;
+	fps: number;
+	duration: number;
+	frameCount: number;
+	frames: AudioEnvelopeFrames<number[]>;
+}
+
+export interface AudioEnvelopeInput {
+	fps?: number;
+	duration?: number;
+	frameCount?: number;
+	frames: Partial<AudioEnvelopeFrames<Float32Array | ArrayLike<number>>>;
+}
+
+export interface AudioPCMConstructorOptions extends AnalyzePCMOptions {
+	samples: Float32Array | ArrayLike<number>;
+	sampleRate: number;
+}
+
+export interface AudioBandSample {
+	rms: number;
+	peak: number;
+	bass: number;
+	mid: number;
+	treble: number;
+	onset: number;
+	speechGate: number;
+	timeSeconds: number;
+}
+
+export declare function analyzePCMToEnvelope(
+	samples: Float32Array | ArrayLike<number>,
+	sampleRate: number,
+	options?: AnalyzePCMOptions
+): AudioEnvelope;
+
+export declare class AudioReactiveDriver {
+	readonly isAudioReactiveDriver: true;
+	fps: number;
+	duration: number;
+	frameCount: number;
+	frames: AudioEnvelopeFrames<Float32Array>;
+
+	constructor( envelopeOrOptions: AudioEnvelopeInput | AudioPCMConstructorOptions );
+
+	static fromWavBuffer( buffer: ArrayBuffer | ArrayBufferView, options?: AnalyzePCMOptions ): AudioReactiveDriver;
+	static fromJSON( json: string | SerializedAudioEnvelope | AudioEnvelopeInput ): AudioReactiveDriver;
+
+	evaluate( timeSeconds: number, target?: AudioBandSample | null ): AudioBandSample;
+	driveProperty(
+		timeSeconds: number,
+		band: AudioBandName,
+		minOut: number,
+		maxOut: number,
+		curve?: number
+	): number;
+	toJSON(): SerializedAudioEnvelope;
+}
+
+// ---------------------------------------------------------------------------
+// MotionRibbon (`examples/jsm/fx/MotionRibbon.js`)
+// ---------------------------------------------------------------------------
+
+export type MotionRibbonTaperCurve = 'linear' | 'smooth' | 'flame' | 'constant' | ( ( age: number ) => number );
+
+export type MotionRibbonSamplePosition = (
+	t: number,
+	target: Vector3Like
+) => Vector3Like | { x: number; y: number; z: number } | void;
+
+export interface MotionRibbonOptions {
+	samplePosition?: MotionRibbonSamplePosition | null;
+	curve?: CurveLike<Vector3Like> | null;
+	curveDuration?: number;
+	curveLoop?: boolean;
+	segments?: number;
+	trailDuration?: number;
+	minTime?: number;
+	width?: number;
+	taperCurve?: MotionRibbonTaperCurve;
+	billboard?: boolean;
+	colorStart?: ColorRepresentation;
+	colorEnd?: ColorRepresentation;
+	opacity?: number;
+	additive?: boolean;
+	material?: MaterialLike | null;
+}
+
+export declare class MotionRibbon implements MeshLike {
+	readonly isObject3D: true;
+	readonly isMesh: true;
+	readonly isMotionRibbon: true;
+	name: string;
+	type: 'MotionRibbon' | string;
+	position: Vector3Like;
+	rotation: EulerLike;
+	quaternion: QuaternionLike;
+	scale: Vector3Like;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	geometry: BufferGeometryLike;
+	material: MaterialLike;
+	readonly segments: number;
+	samplePosition: MotionRibbonSamplePosition | null;
+	curve: CurveLike<Vector3Like> | null;
+	curveDuration: number;
+	curveLoop: boolean;
+	trailDuration: number;
+	minTime: number;
+	width: number;
+	taperCurve: MotionRibbonTaperCurve;
+	billboard: boolean;
+	colorStart: ColorLike;
+	colorEnd: ColorLike;
+	opacity: number;
+	additive: boolean;
+
+	constructor( options?: MotionRibbonOptions );
+
+	evaluate( time: number, camera?: Object3DLike | null ): this;
+	dispose(): void;
+}

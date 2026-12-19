@@ -7,7 +7,8 @@
   "module": "./build/three.module.js",
   "bin": {
     "rusty3js-render": "./bin/rusty3js-render.mjs",
-    "rusty3js-init": "./bin/rusty3js-init.mjs"
+    "rusty3js-init": "./bin/rusty3js-init.mjs",
+    "rusty3js-qa": "./bin/rusty3js-qa.mjs"
   },
   "exports": {
     ".": {
@@ -21,21 +22,48 @@
     "./src/*": "./src/*",
     "./webgpu": "./build/three.webgpu.js",
     "./tsl": "./build/three.tsl.js",
-    "./offline": "./examples/jsm/offline/Offline.js",
-    "./offline/webgpu": "./examples/jsm/offline/OfflineWebGPU.js",
+    "./offline": {
+      "types": "./types/rusty3js/offline.d.ts",
+      "import": "./examples/jsm/offline/Offline.js"
+    },
+    "./offline/webgpu": {
+      "types": "./types/rusty3js/offline-webgpu.d.ts",
+      "import": "./examples/jsm/offline/OfflineWebGPU.js"
+    },
     "./offline/*": "./examples/jsm/offline/*",
-    "./cine": "./examples/jsm/cine/Cine.js",
-    "./cine/webgpu": "./examples/jsm/cine/CineWebGPU.js",
+    "./cine": {
+      "types": "./types/rusty3js/cine.d.ts",
+      "import": "./examples/jsm/cine/Cine.js"
+    },
+    "./cine/webgpu": {
+      "types": "./types/rusty3js/cine-webgpu.d.ts",
+      "import": "./examples/jsm/cine/CineWebGPU.js"
+    },
     "./cine/*": "./examples/jsm/cine/*",
-    "./animation": "./examples/jsm/animation/Animation.js",
+    "./animation": {
+      "types": "./types/rusty3js/animation.d.ts",
+      "import": "./examples/jsm/animation/Animation.js"
+    },
     "./animation/*": "./examples/jsm/animation/*",
-    "./scene": "./examples/jsm/scene/Scene.js",
+    "./scene": {
+      "types": "./types/rusty3js/scene.d.ts",
+      "import": "./examples/jsm/scene/Scene.js"
+    },
     "./scene/*": "./examples/jsm/scene/*",
-    "./stylized": "./examples/jsm/tsl/stylized/Stylized.js",
+    "./stylized": {
+      "types": "./types/rusty3js/stylized.d.ts",
+      "import": "./examples/jsm/tsl/stylized/Stylized.js"
+    },
     "./stylized/*": "./examples/jsm/tsl/stylized/*",
-    "./fx": "./examples/jsm/fx/FX.js",
+    "./fx": {
+      "types": "./types/rusty3js/fx.d.ts",
+      "import": "./examples/jsm/fx/FX.js"
+    },
     "./fx/*": "./examples/jsm/fx/*",
-    "./mograph": "./examples/jsm/mograph/MoGraph.js",
+    "./mograph": {
+      "types": "./types/rusty3js/mograph.d.ts",
+      "import": "./examples/jsm/mograph/MoGraph.js"
+    },
     "./mograph/*": "./examples/jsm/mograph/*"
   },
   "repository": {
@@ -53,7 +81,8 @@
     "package.json",
     "README.md",
     "ROADMAP.md",
-    "src"
+    "src",
+    "types"
   ],
   "directories": {
     "doc": "docs",
