@@ -26,3 +26,8 @@ export {
 	resolveShotAtFrame,
 	createShotManifestPlan
 } from './ShotManifest.js';
+
+export {
+	formatFrameFilename,
+	EXRSequenceWriter
+} from './EXRSequenceWriter.js';

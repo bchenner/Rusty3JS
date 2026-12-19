@@ -1,3 +1,27 @@
+import { RectAreaLightNode } from 'three/webgpu';
+import { RectAreaLightTexturesLib } from '../lights/RectAreaLightTexturesLib.js';
+
+let _ltcInitialized = false;
+
+/**
+ * Idempotently initializes the Linearly Transformed Cosines (LTC) lookup tables required
+ * for `RectAreaLight`, `StudioLightRig`, and `AreaLightShadowRig` under `WebGPURenderer`.
+ *
+ * @return {boolean} `true` when LTC tables are initialized.
+ */
+export function initWebGPURectAreaLights() {
+
+	if ( ! _ltcInitialized ) {
+
+		RectAreaLightNode.setLTC( RectAreaLightTexturesLib.init() );
+		_ltcInitialized = true;
+
+	}
+
+	return true;
+
+}
+
 export * from './Cine.js';
 export { CinematicGI, GI_PRESETS } from '../lighting/CinematicGI.js';
 export { PCSSShadowNode, PCSSShadowFilter, createPCSSFilter } from '../tsl/shadows/PCSSShadowNode.js';
@@ -13,3 +37,9 @@ export { cinePost, CinePostNode } from '../tsl/display/CinePostNode.js';
 export { anamorphicFlare, AnamorphicFlareNode } from '../tsl/display/AnamorphicFlareNode.js';
 export { volumetricFog, VolumetricFogNode } from '../tsl/display/VolumetricFogNode.js';
 export { separableSSS, SeparableSSSNode, SSS_PROFILES } from '../tsl/display/SeparableSSSNode.js';
+export {
+	STUDIO_MATERIAL_PRESETS,
+	listStudioMaterials,
+	createStudioMaterial,
+	applyStudioMaterialsByRole
+} from './MaterialLibrary.js';

@@ -9,12 +9,12 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { createFileIngest, remuxAnnexBToMp4 } from './CaptureServer.js';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { concatMp4Chunks, createFileIngest, remuxAnnexBToMp4 } from './CaptureServer.js';
 
 const MIME_TYPES = {
 	'.html': 'text/html; charset=utf-8',
@@ -563,10 +563,327 @@ async function renderStills( options ) {
 
 }
 
+let _shotManifestPromise = null;
+
+/**
+ * Loads `./ShotManifest.js`, registering a local `'three'` -> `src/Three.js` Node hook
+ * when invoked directly from the repository checkout without a preinstalled `three` package.
+ *
+ * @private
+ * @return {Promise<Object>} ShotManifest module exports.
+ */
+async function _loadShotManifest() {
+
+	if ( _shotManifestPromise !== null ) {
+
+		return _shotManifestPromise;
+
+	}
+
+	_shotManifestPromise = ( async () => {
+
+		try {
+
+			return await import( './ShotManifest.js' );
+
+		} catch ( err ) {
+
+			if ( err && err.code === 'ERR_MODULE_NOT_FOUND' ) {
+
+				const repoRoot = path.resolve( path.dirname( fileURLToPath( import.meta.url ) ), '../../..' );
+				const threeEntry = path.join( repoRoot, 'src', 'Three.js' );
+
+				if ( existsSync( threeEntry ) ) {
+
+					const mod = await import( 'node:module' );
+
+					if ( typeof mod.registerHooks === 'function' ) {
+
+						const threeUrl = pathToFileURL( threeEntry ).href;
+
+						mod.registerHooks( {
+
+							resolve( specifier, context, nextResolve ) {
+
+								if ( specifier === 'three' ) {
+
+									return { url: threeUrl, shortCircuit: true };
+
+								}
+
+								return nextResolve( specifier, context );
+
+							}
+
+						} );
+
+						return await import( './ShotManifest.js' );
+
+					}
+
+				}
+
+			}
+
+			throw err;
+
+		}
+
+	} )();
+
+	try {
+
+		return await _shotManifestPromise;
+
+	} catch ( err ) {
+
+		_shotManifestPromise = null;
+		throw err;
+
+	}
+
+}
+
+/**
+ * Appends or updates query parameters on a relative URL path while preserving existing
+ * query parameters and any hash fragment.
+ *
+ * @private
+ * @param {string} pagePath - Relative URL path (with optional query string and/or hash).
+ * @param {Object<string, string>} queryParams - Key-value query parameters to set.
+ * @return {string} Updated page path.
+ */
+function _appendQueryParams( pagePath, queryParams ) {
+
+	const hashIndex = pagePath.indexOf( '#' );
+	const hash = hashIndex >= 0 ? pagePath.slice( hashIndex ) : '';
+	const withoutHash = hashIndex >= 0 ? pagePath.slice( 0, hashIndex ) : pagePath;
+
+	const queryIndex = withoutHash.indexOf( '?' );
+	const basePath = queryIndex >= 0 ? withoutHash.slice( 0, queryIndex ) : withoutHash;
+	const existingQuery = queryIndex >= 0 ? withoutHash.slice( queryIndex + 1 ) : '';
+
+	const params = new URLSearchParams( existingQuery );
+
+	for ( const [ key, value ] of Object.entries( queryParams ) ) {
+
+		params.set( key, String( value ) );
+
+	}
+
+	const qs = params.toString();
+	return `${ basePath }${ qs ? `?${ qs }` : '' }${ hash }`;
+
+}
+
+/**
+ * Renders a declarative multi-shot JSON film manifest by planning shot-aligned chunks via
+ * `ShotManifest`, rendering each chunk through `renderVideo` (or an injected `renderChunk`),
+ * and losslessly concatenating multi-chunk outputs via `concatMp4Chunks` (or `concatChunks`).
+ *
+ * @param {Object} options - Manifest render options.
+ * @param {string} [options.manifestPath] - Path to JSON shot manifest file (used if `manifest` is omitted).
+ * @param {Object} [options.manifest] - Pre-loaded shot manifest object.
+ * @param {string} [options.rootDir] - Workspace root directory to serve over `http://127.0.0.1`.
+ * @param {string} options.pagePath - Relative URL path to the scene HTML page (existing query params are preserved).
+ * @param {string} options.outputPath - Final destination MP4 path.
+ * @param {number} [options.maxChunkFrames=300] - Maximum frames per render chunk (positive integer or `Infinity`).
+ * @param {boolean} [options.keepChunks=false] - Preserve temporary chunk MP4 files under `<outDir>/.rusty3js-chunks`.
+ * @param {boolean} [options.webgpu] - Optional override for WebGPU mode (defaults to each chunk's `renderer === 'webgpu'`).
+ * @param {number} [options.bitrate] - Optional override for encoder bitrate (defaults to each chunk's `bitrate`).
+ * @param {string} [options.chromePath] - Explicit Chrome executable path.
+ * @param {boolean} [options.verbose=false] - Log browser console warnings/errors.
+ * @param {Function} [options.onChunkProgress] - Optional callback invoked after each chunk completes.
+ * @param {Function} [options.renderChunk] - Optional chunk renderer function (defaults to `renderVideo`).
+ * @param {Function} [options.concatChunks] - Optional MP4 concatenation function (defaults to `concatMp4Chunks`).
+ * @return {Promise<Object>} Manifest render telemetry `{ outputPath, manifestName, totalFrames, fps, chunks, totalWallMs, fpsTotal }`.
+ */
+async function renderManifest( options = {} ) {
+
+	if ( typeof options.pagePath !== 'string' || options.pagePath.trim().length === 0 ) {
+
+		throw new Error( 'Rusty3JS.HeadlessRunner.renderManifest: "pagePath" is required.' );
+
+	}
+
+	if ( typeof options.outputPath !== 'string' || options.outputPath.trim().length === 0 ) {
+
+		throw new Error( 'Rusty3JS.HeadlessRunner.renderManifest: "outputPath" is required.' );
+
+	}
+
+	let rawManifest;
+
+	if ( 'manifest' in options && options.manifest !== undefined ) {
+
+		rawManifest = options.manifest;
+
+	} else if ( typeof options.manifestPath === 'string' && options.manifestPath.trim().length > 0 ) {
+
+		const absManifestPath = path.resolve( options.manifestPath );
+		const rawJson = readFileSync( absManifestPath, 'utf8' );
+
+		try {
+
+			rawManifest = JSON.parse( rawJson );
+
+		} catch ( err ) {
+
+			throw new Error( `Rusty3JS.HeadlessRunner.renderManifest: Failed to parse manifest JSON at "${ absManifestPath }": ${ err.message }` );
+
+		}
+
+	} else {
+
+		throw new Error( 'Rusty3JS.HeadlessRunner.renderManifest: Either "manifest" or "manifestPath" is required.' );
+
+	}
+
+	const { validateShotManifest, createShotManifestPlan } = await _loadShotManifest();
+	const validation = validateShotManifest( rawManifest );
+
+	if ( ! validation.valid || ! validation.normalized ) {
+
+		throw new Error( `Rusty3JS.HeadlessRunner.renderManifest: Invalid shot manifest:\n - ${ validation.errors.join( '\n - ' ) }` );
+
+	}
+
+	const normalized = validation.normalized;
+	const maxChunkFrames = options.maxChunkFrames ?? 300;
+	const keepChunks = options.keepChunks ?? false;
+	const renderChunk = options.renderChunk ?? renderVideo;
+	const concatChunks = options.concatChunks ?? concatMp4Chunks;
+
+	const plan = createShotManifestPlan( normalized, { maxChunkFrames } );
+
+	const absOut = path.resolve( options.outputPath );
+	const outDir = path.dirname( absOut );
+	const chunkDir = path.join( outDir, '.rusty3js-chunks' );
+
+	mkdirSync( chunkDir, { recursive: true } );
+
+	const tWall0 = performance.now();
+	const chunkResults = [];
+	const chunkPaths = [];
+
+	try {
+
+		for ( let i = 0; i < plan.length; i ++ ) {
+
+			const chunk = plan[ i ];
+			const chunkPath = path.join( chunkDir, `${ chunk.chunkId }.mp4` );
+			const chunkPagePath = _appendQueryParams( options.pagePath, {
+				shot: chunk.shotId,
+				chunk: chunk.chunkId
+			} );
+
+			const chunkRenderOptions = {
+				rootDir: options.rootDir,
+				pagePath: chunkPagePath,
+				outputPath: chunkPath,
+				fromFrame: chunk.fromFrame,
+				toFrame: chunk.toFrame,
+				width: chunk.width,
+				height: chunk.height,
+				fps: chunk.fps,
+				bitrate: options.bitrate !== undefined ? options.bitrate : chunk.bitrate,
+				webgpu: options.webgpu !== undefined ? options.webgpu : chunk.renderer === 'webgpu',
+				chromePath: options.chromePath,
+				verbose: options.verbose ?? false
+			};
+
+			if ( options.angle !== undefined ) chunkRenderOptions.angle = options.angle;
+			if ( options.hardwareAcceleration !== undefined ) chunkRenderOptions.hardwareAcceleration = options.hardwareAcceleration;
+			if ( options.fullRange !== undefined ) chunkRenderOptions.fullRange = options.fullRange;
+
+			const result = await renderChunk( chunkRenderOptions );
+
+			const entry = {
+				...chunk,
+				outputPath: chunkPath,
+				pagePath: chunkPagePath,
+				result
+			};
+
+			chunkResults.push( entry );
+			chunkPaths.push( chunkPath );
+
+			if ( typeof options.onChunkProgress === 'function' ) {
+
+				options.onChunkProgress( {
+					chunkIndex: i,
+					totalChunks: plan.length,
+					chunk,
+					outputPath: chunkPath,
+					result
+				} );
+
+			}
+
+		}
+
+		mkdirSync( outDir, { recursive: true } );
+
+		if ( chunkPaths.length === 1 ) {
+
+			if ( keepChunks ) {
+
+				copyFileSync( chunkPaths[ 0 ], absOut );
+
+			} else {
+
+				try {
+
+					renameSync( chunkPaths[ 0 ], absOut );
+
+				} catch {
+
+					copyFileSync( chunkPaths[ 0 ], absOut );
+
+				}
+
+			}
+
+		} else if ( options.ffmpegPath !== undefined ) {
+
+			await concatChunks( chunkPaths, absOut, options.ffmpegPath );
+
+		} else {
+
+			await concatChunks( chunkPaths, absOut );
+
+		}
+
+	} finally {
+
+		if ( ! keepChunks ) {
+
+			rmSync( chunkDir, { recursive: true, force: true } );
+
+		}
+
+	}
+
+	const totalWallMs = performance.now() - tWall0;
+	const totalFrames = normalized.durationInFrames;
+
+	return {
+		outputPath: absOut,
+		manifestName: normalized.name,
+		totalFrames,
+		fps: normalized.fps,
+		chunks: chunkResults,
+		totalWallMs,
+		fpsTotal: totalWallMs > 0 ? ( totalFrames / totalWallMs ) * 1000 : 0
+	};
+
+}
+
 export {
 	findChromeExecutable,
 	launchHeadlessChrome,
 	startRenderServer,
 	renderVideo,
-	renderStills
+	renderStills,
+	renderManifest
 };

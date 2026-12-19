@@ -1,0 +1,128 @@
+{
+	"name": "rusty3js_cinematic_showcase",
+	"width": 1280,
+	"height": 720,
+	"fps": 30,
+	"renderer": "webgpu",
+	"sets": [
+		{
+			"id": "atelier_gallery",
+			"description": "Procedural PBR architectural studio gallery with warm plaster, polished concrete, brushed gold, and neon light bars"
+		},
+		{
+			"id": "character_stage",
+			"description": "Studio animation stage with rigged IK puppet, SpringChain secondary motion, LipSync, AutoBlink, and channel-isolated rim lighting"
+		},
+		{
+			"id": "spiderverse_rooftop",
+			"description": "Stylized NPR comic stage with stepped 12fps character timing, Ben-Day halftones, cross-hatching, and Sobel ink outlines"
+		},
+		{
+			"id": "noir_boulevard",
+			"description": "Procedural Poisson-scattered colonnade avenue with SceneLayer night override, 32-agent CrowdInstancer, and raymarched VolumetricFogNode"
+		}
+	],
+	"quality": {
+		"temporalSamples": 2,
+		"spatialSamples": 4,
+		"shutterAngle": 180,
+		"bitrate": 24000000
+	},
+	"shots": [
+		{
+			"id": "shot_01_atelier_pbr",
+			"durationFrames": 60,
+			"look": "PIXAR_WARM",
+			"set": "atelier_gallery",
+			"camera": {
+				"preset": "FULL_FRAME",
+				"focalLength": 38,
+				"fStop": 2.4,
+				"focusDistance": 5.6,
+				"rail": {
+					"points": [
+						[ -2.2, 2.2, 6.2 ],
+						[ 0.0, 2.1, 5.8 ],
+						[ 2.1, 2.35, 5.4 ]
+					]
+				}
+			},
+			"layers": [ "atelier_base", "atelier_props" ],
+			"variants": {
+				"lighting": "warm_gallery"
+			}
+		},
+		{
+			"id": "shot_02_character_ik",
+			"durationFrames": 60,
+			"look": "STUDIO_PRODUCT",
+			"set": "character_stage",
+			"camera": {
+				"preset": "SUPER_35",
+				"focalLength": 50,
+				"fStop": 2.8,
+				"focusDistance": 4.8,
+				"crane": {
+					"pivot": [ 0, 1.4, 0 ],
+					"armLength": 5.0
+				},
+				"handheld": {
+					"amplitude": 0.015,
+					"frequency": 1.6
+				}
+			},
+			"layers": [ "character_stage", "hero_puppet" ],
+			"variants": {
+				"lighting": "hero_rim"
+			}
+		},
+		{
+			"id": "shot_03_spiderverse_npr",
+			"durationFrames": 60,
+			"look": "SPIDERVERSE_COMIC",
+			"set": "spiderverse_rooftop",
+			"camera": {
+				"preset": "SUPER_35",
+				"focalLength": 35,
+				"fStop": 5.6,
+				"focusDistance": 5.4,
+				"rail": {
+					"points": [
+						[ -3.0, 2.0, 5.2 ],
+						[ 0.0, 2.4, 5.8 ],
+						[ 3.2, 1.9, 4.9 ]
+					]
+				}
+			},
+			"layers": [ "comic_stage" ],
+			"variants": {
+				"style": "halftone_ink"
+			},
+			"stepFps": 12
+		},
+		{
+			"id": "shot_04_noir_boulevard",
+			"durationFrames": 60,
+			"look": "BLADE_RUNNER_NOIR",
+			"set": "noir_boulevard",
+			"camera": {
+				"preset": "ANAMORPHIC_2X",
+				"focalLength": 35,
+				"fStop": 2.8,
+				"focusDistance": 9.5,
+				"rail": {
+					"points": [
+						[ -0.8, 2.2, 12.0 ],
+						[ 0.0, 2.1, 9.2 ],
+						[ 0.7, 2.0, 6.4 ]
+					]
+				}
+			},
+			"layers": [ "boulevard_base", "night_neon_override" ],
+			"variants": {
+				"lighting": "night_neon",
+				"atmosphere": "heavy_mist"
+			}
+		}
+	]
+}
