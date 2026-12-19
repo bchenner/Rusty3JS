@@ -1,0 +1,186 @@
+{
+	"schemaVersion": 1,
+	"name": "Rusty3JS Director's Cut v0.2",
+	"width": 1280,
+	"height": 720,
+	"fps": 30,
+	"renderer": "webgpu",
+	"bitrate": 24000000,
+	"sets": [
+		{
+			"id": "golden_coast",
+			"description": "Golden hour coastal island with PhysicalSky, VolumetricClouds, TerrainGenerator, Gerstner ocean water + caustics seabed, oak pier with ClothFlutter flag, FoliageWind trees, and brushed-gold stylized coupe"
+		},
+		{
+			"id": "studio_host_room",
+			"description": "Sunlit ArchitecturalKit studio interior with StudioPropKit furniture, Explainer Host with PoseLibrary + FacialRig + LipSync + AutoBlink, CinematicGI, and golden dust motes"
+		},
+		{
+			"id": "vertigo_neon_boulevard",
+			"description": "Nocturnal rain-slicked neon city avenue with Hitchcock 24-75mm dolly-zoom, Hero WalkCycle, night sky with stars and moonlit clouds, rain streaks, anamorphic flares, and handheld shake"
+		},
+		{
+			"id": "mograph_explainer_stage",
+			"description": "Dark slate Cinema 4D MoGraph studio with 24-instance radial Cloner driven by Step/Noise/Audio effectors, rising BarChart3D, golden AnimatedSplineTube arrow, emerald ProgressArc3D, Callout3D, and CinematicGI"
+		},
+		{
+			"id": "spiderverse_rooftop",
+			"description": "Vibrant comic-city rooftop stage with on-2s 12fps quantized hero & mascot action, StylizedToon + CurvatureMask wear, Ben-Day halftone, cross-hatching, Sobel ink outlines, speed lines, and trauma impact shake"
+		},
+		{
+			"id": "atelier_aov_stage",
+			"description": "Warm gallery atelier hero stage with TransitionNode filmBurn wipe resolving into a live 4-way AOV split screen across Beauty, World Normal, Linear Depth, and Cryptomatte Object ID"
+		}
+	],
+	"quality": {
+		"temporalSamples": 2,
+		"spatialSamples": 2,
+		"shutterAngle": 180,
+		"bitrate": 24000000
+	},
+	"shots": [
+		{
+			"id": "shot_01_golden_coast",
+			"durationFrames": 60,
+			"look": "ANIME_GOLDEN_HOUR",
+			"set": "golden_coast",
+			"camera": {
+				"preset": "FULL_FRAME",
+				"focalLength": 32,
+				"fStop": 2.8,
+				"focusDistance": 12.0,
+				"crane": {
+					"pivot": [ 0.5, 2.0, -1.0 ],
+					"armLength": 14.5
+				}
+			},
+			"layers": [ "coastal_island", "ocean_water", "oak_pier", "gold_coupe" ],
+			"variants": {
+				"timeOfDay": "golden_hour",
+				"clouds": "GOLDEN_STRATUS"
+			},
+			"notes": "Golden Hour Coast — PhysicalSky, VolumetricClouds, TerrainGenerator, Gerstner Water + Caustics, ClothFlutter, FoliageWind, StudioPropKit"
+		},
+		{
+			"id": "shot_02_studio_host",
+			"durationFrames": 60,
+			"look": "PIXAR_WARM",
+			"set": "studio_host_room",
+			"camera": {
+				"preset": "FULL_FRAME",
+				"focalLength": 50,
+				"fStop": 2.0,
+				"focusDistance": 2.9,
+				"rail": {
+					"points": [
+						[ -0.25, 1.48, 3.05 ],
+						[ -0.06, 1.46, 2.58 ],
+						[ 0.12, 1.44, 2.15 ]
+					]
+				}
+			},
+			"layers": [ "studio_room", "studio_furniture", "explainer_host", "dust_motes" ],
+			"variants": {
+				"lighting": "warm_window_gi"
+			},
+			"notes": "Studio Host Interior — ArchitecturalKit Room, StudioPropKit Furniture, Explainer Host, FacialRig + LipSync + AutoBlink, CinematicGI, Dust Motes"
+		},
+		{
+			"id": "shot_03_vertigo_neon",
+			"durationFrames": 60,
+			"look": "BLADE_RUNNER_NOIR",
+			"set": "vertigo_neon_boulevard",
+			"camera": {
+				"preset": "ANAMORPHIC_2X",
+				"focalLength": 24,
+				"fStop": 2.2,
+				"focusDistance": 4.8,
+				"handheld": {
+					"preset": "HANDHELD_DOC",
+					"intensity": 0.45
+				}
+			},
+			"layers": [ "neon_city_block", "hero_walker", "noir_rain" ],
+			"variants": {
+				"move": "dollyZoom_24_to_75mm",
+				"atmosphere": "moonlit_rain_fog"
+			},
+			"notes": "Vertigo Neon Boulevard — Hitchcock Dolly-Zoom, Hero WalkCycle, Night Sky + Stars + Clouds, Rain Streaks, Anamorphic Flares, Handheld Shake"
+		},
+		{
+			"id": "shot_04_mograph_explainer",
+			"durationFrames": 60,
+			"look": "STUDIO_PRODUCT",
+			"set": "mograph_explainer_stage",
+			"camera": {
+				"preset": "FULL_FRAME",
+				"focalLength": 35,
+				"fStop": 2.8,
+				"focusDistance": 8.4,
+				"rail": {
+					"points": [
+						[ -1.25, 2.35, 8.6 ],
+						[ 0.0, 2.25, 8.35 ],
+						[ 1.25, 2.40, 8.05 ]
+					]
+				}
+			},
+			"layers": [ "radial_cloner", "bar_chart", "spline_arrow", "progress_arc", "callout_3d" ],
+			"variants": {
+				"audio": "synthetic_120bpm",
+				"gi": "glossy_slate"
+			},
+			"notes": "Cinema 4D MoGraph Explainer — Radial Cloner + Step/Noise/Audio Effectors, BarChart3D, AnimatedSplineTube, ProgressArc3D, Callout3D, CinematicGI"
+		},
+		{
+			"id": "shot_05_spiderverse_action",
+			"durationFrames": 60,
+			"look": "SPIDERVERSE_COMIC",
+			"set": "spiderverse_rooftop",
+			"camera": {
+				"preset": "SUPER_35",
+				"focalLength": 28,
+				"fStop": 4.0,
+				"focusDistance": 4.5,
+				"rail": {
+					"points": [
+						[ -2.15, 1.48, 4.35 ],
+						[ 0.0, 1.65, 4.65 ],
+						[ 2.05, 1.42, 4.05 ]
+					]
+				}
+			},
+			"layers": [ "comic_rooftop", "comic_heroes", "speed_lines" ],
+			"variants": {
+				"style": "halftone_crosshatch_ink"
+			},
+			"stepFps": 12,
+			"notes": "Stepped 12fps Comic Action — On-2s Quantized Time, StylizedToon + CurvatureMask + Halftone + CrossHatch + InkOutline + Speed Lines + Impact Shake"
+		},
+		{
+			"id": "shot_06_aov_finale",
+			"durationFrames": 60,
+			"look": "PIXAR_WARM",
+			"set": "atelier_aov_stage",
+			"camera": {
+				"preset": "FULL_FRAME",
+				"focalLength": 38,
+				"fStop": 2.4,
+				"focusDistance": 5.2,
+				"rail": {
+					"points": [
+						[ -1.55, 2.02, 5.45 ],
+						[ 0.0, 1.92, 5.10 ],
+						[ 1.55, 2.08, 4.80 ]
+					]
+				}
+			},
+			"layers": [ "atelier_stage", "hero_sculpture", "glass_sphere", "studio_desk", "atelier_mascot" ],
+			"variants": {
+				"transition": "filmBurn",
+				"aovSplit": "beauty_normal_depth_cryptomatte"
+			},
+			"notes": "Cinema Transition & AOV Finale — TransitionNode Film Burn Wipe into Live Beauty / Normal / Depth / Cryptomatte AOV Split"
+		}
+	]
+}

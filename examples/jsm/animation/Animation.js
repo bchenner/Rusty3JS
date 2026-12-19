@@ -36,3 +36,4 @@ export {
 	ARKIT_BLENDSHAPES,
 	FacialRig
 } from './FacialRig.js';
+export { TimeRemapper } from './TimeRemapper.js';
