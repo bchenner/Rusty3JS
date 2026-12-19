@@ -33,7 +33,11 @@ function Config() {
 		'settings/shortcuts/focus': 'f',
 		'settings/shortcuts/perspective': 'p',
 		'settings/shortcuts/orthographic': 'o',
-		'settings/shortcuts/selectAll': 'a'
+		'settings/shortcuts/selectAll': 'a',
+
+		'viewport/frameGuide': 'off',
+		'viewport/frameGuide/thirds': true,
+		'viewport/frameGuide/safeGuides': true
 	};
 
 	if ( window.localStorage[ name ] === undefined ) {

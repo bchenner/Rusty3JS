@@ -1,4 +1,5 @@
 import { UIPanel, UISelect } from './libs/ui.js';
+import { FRAME_GUIDE_PRESETS } from './Viewport.FrameGuides.js';
 
 function ViewportControls( editor ) {
 
@@ -35,6 +36,7 @@ function ViewportControls( editor ) {
 	// shading
 
 	const shadingSelect = new UISelect();
+	shadingSelect.setMarginRight( '10px' );
 	shadingSelect.setOptions( { 'realistic': 'realistic', 'solid': 'solid', 'normals': 'normals', 'wireframe': 'wireframe' } );
 	shadingSelect.setValue( 'solid' );
 	shadingSelect.onChange( function () {
@@ -43,6 +45,41 @@ function ViewportControls( editor ) {
 
 	} );
 	container.add( shadingSelect );
+
+	// frame guides
+
+	const frameGuideOptions = {};
+
+	for ( const key in FRAME_GUIDE_PRESETS ) {
+
+		frameGuideOptions[ key ] = FRAME_GUIDE_PRESETS[ key ].label;
+
+	}
+
+	const frameGuideSelect = new UISelect();
+	frameGuideSelect.setOptions( frameGuideOptions );
+	frameGuideSelect.dom.title = editor.strings.getKey( 'viewport/controls/frameGuides' );
+
+	const savedFrameGuide = editor.config.getKey( 'viewport/frameGuide' );
+	const initialFrameGuide = Object.prototype.hasOwnProperty.call( FRAME_GUIDE_PRESETS, savedFrameGuide ) ? savedFrameGuide : 'off';
+	frameGuideSelect.setValue( initialFrameGuide );
+
+	frameGuideSelect.onChange( function () {
+
+		editor.setViewportFrameGuide( this.getValue() );
+
+	} );
+	container.add( frameGuideSelect );
+
+	signals.viewportFrameGuideChanged.add( function ( preset ) {
+
+		if ( Object.prototype.hasOwnProperty.call( FRAME_GUIDE_PRESETS, preset ) ) {
+
+			frameGuideSelect.setValue( preset );
+
+		}
+
+	} );
 
 	signals.editorCleared.add( function () {
 

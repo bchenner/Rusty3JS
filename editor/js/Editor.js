@@ -89,6 +89,7 @@ function Editor() {
 
 		viewportCameraChanged: new Signal(),
 		viewportShadingChanged: new Signal(),
+		viewportFrameGuideChanged: new Signal(),
 
 		intersectionsDetected: new Signal(),
 
@@ -137,6 +138,7 @@ function Editor() {
 
 	this.viewportCamera = this.camera;
 	this.viewportShading = 'default';
+	this.viewportFrameGuide = this.config.getKey( 'viewport/frameGuide' ) || 'off';
 	this.viewportColor = new THREE.Color();
 
 	this.addCamera( this.camera );
@@ -631,6 +633,14 @@ Editor.prototype = {
 
 		this.viewportShading = value;
 		this.signals.viewportShadingChanged.dispatch();
+
+	},
+
+	setViewportFrameGuide: function ( value ) {
+
+		this.viewportFrameGuide = value;
+		this.config.setKey( 'viewport/frameGuide', value );
+		this.signals.viewportFrameGuideChanged.dispatch( value );
 
 	},
 

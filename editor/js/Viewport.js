@@ -8,6 +8,7 @@ import { UIPanel } from './libs/ui.js';
 import { EditorControls } from './EditorControls.js';
 
 import { ViewportControls } from './Viewport.Controls.js';
+import { ViewportFrameGuides } from './Viewport.FrameGuides.js';
 import { ViewportInfo } from './Viewport.Info.js';
 
 import { ViewHelper } from './Viewport.ViewHelper.js';
@@ -31,6 +32,7 @@ function Viewport( editor ) {
 	container.setId( 'viewport' );
 	container.setPosition( 'absolute' );
 
+	container.add( new ViewportFrameGuides( editor ) );
 	container.add( new ViewportControls( editor ) );
 	container.add( new ViewportInfo( editor ) );
 

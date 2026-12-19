@@ -6,6 +6,7 @@ function Strings( config ) {
 		fa: {
 			'prompt/file/open': 'تمام داده های ذخیره نشده پاک خواهند شد آیا مطمئنید؟',
 			'prompt/file/failedToOpenProject': 'خطایی در باز کردن پروژه پیش آمده',
+			'prompt/file/failedToImportGreyboxSet': 'Failed to import Greybox Set!',
 			'prompt/file/export/noMeshSelected': 'هیچ Mesh ای انتخاب نکردید',
 			'prompt/file/export/noObjectSelected': 'هیچ آبجکتی انتخاب نکردید!',
 			'prompt/file/export/duplicateNames': 'Some objects share the same name. They will be renamed to ensure unique names. Are you sure?',
@@ -51,7 +52,10 @@ function Strings( config ) {
 			'menubar/file/open': 'باز کردن',
 			'menubar/file/save': 'ذخیره تغییرات',
 			'menubar/file/import': 'ایمپورت',
+			'menubar/file/importGreyboxSet': 'Import Greybox Set (.json)',
 			'menubar/file/export': 'اکسپورت',
+			'menubar/file/exportGreyboxSet': 'Export Greybox Set (.json)',
+			'menubar/file/exportSceneLayer': 'Export SceneLayer (.json)',
 
 			'menubar/edit': 'تغییر',
 			'menubar/edit/undo': 'بازگشت',
@@ -101,6 +105,8 @@ function Strings( config ) {
 			'menubar/view/cameraHelpers': 'کمک کننده دوربین',
 			'menubar/view/lightHelpers': 'کمک کننده نور',
 			'menubar/view/skeletonHelpers': 'کمک کننده اسکلتون',
+			'menubar/view/frameGuideThirds': 'Rule of Thirds',
+			'menubar/view/frameGuideSafeGuides': 'Safe Guides',
 
 			'menubar/render': 'رندر',
 			'menubar/render/image': 'عکس',
@@ -416,6 +422,7 @@ function Strings( config ) {
 
 			'viewport/controls/grid': 'گرید',
 			'viewport/controls/helpers': 'کمک کننده',
+			'viewport/controls/frameGuides': 'Frame Guides',
 
 			'viewport/info/object': 'آبجکت',
 			'viewport/info/objects': 'آبجکت ها',
@@ -459,6 +466,7 @@ function Strings( config ) {
 
 			'prompt/file/open': 'Any unsaved data will be lost. Are you sure?',
 			'prompt/file/failedToOpenProject': 'Failed to open project!',
+			'prompt/file/failedToImportGreyboxSet': 'Failed to import Greybox Set!',
 			'prompt/file/export/noMeshSelected': 'No Mesh selected!',
 			'prompt/file/export/noObjectSelected': 'No Object selected!',
 			'prompt/file/export/duplicateNames': 'Some objects share the same name. They will be renamed to ensure unique names. Are you sure?',
@@ -504,7 +512,10 @@ function Strings( config ) {
 			'menubar/file/open': 'Open',
 			'menubar/file/save': 'Save',
 			'menubar/file/import': 'Import',
+			'menubar/file/importGreyboxSet': 'Import Greybox Set (.json)',
 			'menubar/file/export': 'Export',
+			'menubar/file/exportGreyboxSet': 'Export Greybox Set (.json)',
+			'menubar/file/exportSceneLayer': 'Export SceneLayer (.json)',
 
 			'menubar/edit': 'Edit',
 			'menubar/edit/undo': 'Undo',
@@ -554,6 +565,8 @@ function Strings( config ) {
 			'menubar/view/cameraHelpers': 'Camera Helpers',
 			'menubar/view/lightHelpers': 'Light Helpers',
 			'menubar/view/skeletonHelpers': 'Skeleton Helpers',
+			'menubar/view/frameGuideThirds': 'Rule of Thirds',
+			'menubar/view/frameGuideSafeGuides': 'Safe Guides',
 
 			'menubar/render': 'Render',
 			'menubar/render/image': 'Image',
@@ -869,6 +882,7 @@ function Strings( config ) {
 
 			'viewport/controls/grid': 'Grid',
 			'viewport/controls/helpers': 'Helpers',
+			'viewport/controls/frameGuides': 'Frame Guides',
 
 			'viewport/info/object': 'Object',
 			'viewport/info/objects': 'Objects',
@@ -913,6 +927,7 @@ function Strings( config ) {
 
 			'prompt/file/open': 'Toutes les données non enregistrées seront perdues Êtes-vous sûr ?',
 			'prompt/file/failedToOpenProject': 'Échec de l\'ouverture du projet !',
+			'prompt/file/failedToImportGreyboxSet': 'Failed to import Greybox Set!',
 			'prompt/file/export/noMeshSelected': 'Aucun maillage sélectionné !',
 			'prompt/file/export/noObjectSelected': 'Aucun objet sélectionné !',
 			'prompt/file/export/duplicateNames': 'Certains objets portent le même nom. Ils seront renommés afin de garantir des noms uniques. Êtes-vous sûr ?',
@@ -958,7 +973,10 @@ function Strings( config ) {
 			'menubar/file/open': 'Open',
 			'menubar/file/save': 'Save',
 			'menubar/file/import': 'Importer',
+			'menubar/file/importGreyboxSet': 'Import Greybox Set (.json)',
 			'menubar/file/export': 'Exporter',
+			'menubar/file/exportGreyboxSet': 'Export Greybox Set (.json)',
+			'menubar/file/exportSceneLayer': 'Export SceneLayer (.json)',
 
 			'menubar/edit': 'Edition',
 			'menubar/edit/undo': 'Annuler',
@@ -1008,6 +1026,8 @@ function Strings( config ) {
 			'menubar/view/cameraHelpers': 'Aides à la caméra',
 			'menubar/view/lightHelpers': 'Aides Lumière',
 			'menubar/view/skeletonHelpers': 'Aides squelettes',
+			'menubar/view/frameGuideThirds': 'Rule of Thirds',
+			'menubar/view/frameGuideSafeGuides': 'Safe Guides',
 
 			'menubar/render': 'Rendu',
 			'menubar/render/image': 'Image',
@@ -1323,6 +1343,7 @@ function Strings( config ) {
 
 			'viewport/controls/grid': 'Grille',
 			'viewport/controls/helpers': 'Helpers',
+			'viewport/controls/frameGuides': 'Frame Guides',
 
 			'viewport/info/object': 'Objet',
 			'viewport/info/objects': 'Objets',
@@ -1367,6 +1388,7 @@ function Strings( config ) {
 
 			'prompt/file/open': '您确定吗？未保存的数据将会丢失。',
 			'prompt/file/failedToOpenProject': '无法打开项目！',
+			'prompt/file/failedToImportGreyboxSet': 'Failed to import Greybox Set!',
 			'prompt/file/export/noMeshSelected': '未选择网格！',
 			'prompt/file/export/noObjectSelected': '未选择对象！',
 			'prompt/file/export/duplicateNames': '部分对象具有相同的名称。它们将被重命名以确保名称唯一。确定吗？',
@@ -1412,7 +1434,10 @@ function Strings( config ) {
 			'menubar/file/open': '打开',
 			'menubar/file/save': '保存',
 			'menubar/file/import': '导入',
+			'menubar/file/importGreyboxSet': 'Import Greybox Set (.json)',
 			'menubar/file/export': '导出',
+			'menubar/file/exportGreyboxSet': 'Export Greybox Set (.json)',
+			'menubar/file/exportSceneLayer': 'Export SceneLayer (.json)',
 
 			'menubar/edit': '编辑',
 			'menubar/edit/undo': '撤销',
@@ -1462,6 +1487,8 @@ function Strings( config ) {
 			'menubar/view/cameraHelpers': '相机助手',
 			'menubar/view/lightHelpers': '光助手',
 			'menubar/view/skeletonHelpers': '骷髅助手',
+			'menubar/view/frameGuideThirds': 'Rule of Thirds',
+			'menubar/view/frameGuideSafeGuides': 'Safe Guides',
 
 			'menubar/render': '渲染',
 			'menubar/render/image': '图片',
@@ -1777,6 +1804,7 @@ function Strings( config ) {
 
 			'viewport/controls/grid': '网格',
 			'viewport/controls/helpers': '辅助',
+			'viewport/controls/frameGuides': 'Frame Guides',
 
 			'viewport/info/object': '物体',
 			'viewport/info/objects': '物体',
@@ -1821,6 +1849,7 @@ function Strings( config ) {
 
 			'prompt/file/open': '保存されていないデータは失われます。 本気ですか？',
 			'prompt/file/failedToOpenProject': 'プロジェクトを開くことができませんでした!',
+			'prompt/file/failedToImportGreyboxSet': 'Failed to import Greybox Set!',
 			'prompt/file/export/noMeshSelected': 'メッシュが選択されていません!',
 			'prompt/file/export/noObjectSelected': 'オブジェクトが選択されていません!',
 			'prompt/file/export/duplicateNames': '一部のオブジェクトの名前が重複しています。名前を一意にするために変更します。よろしいですか？',
@@ -1866,7 +1895,10 @@ function Strings( config ) {
 			'menubar/file/open': '開く',
 			'menubar/file/save': '保存',
 			'menubar/file/import': 'インポート',
+			'menubar/file/importGreyboxSet': 'Import Greybox Set (.json)',
 			'menubar/file/export': 'エクスポート',
+			'menubar/file/exportGreyboxSet': 'Export Greybox Set (.json)',
+			'menubar/file/exportSceneLayer': 'Export SceneLayer (.json)',
 
 			'menubar/edit': '編集',
 			'menubar/edit/undo': '元に戻す',
@@ -1916,6 +1948,8 @@ function Strings( config ) {
 			'menubar/view/cameraHelpers': 'カメラヘルパー',
 			'menubar/view/lightHelpers': 'ライトヘルパー',
 			'menubar/view/skeletonHelpers': 'スケルトンヘルパー',
+			'menubar/view/frameGuideThirds': 'Rule of Thirds',
+			'menubar/view/frameGuideSafeGuides': 'Safe Guides',
 
 			'menubar/render': 'レンダー',
 			'menubar/render/image': '画像',
@@ -2231,6 +2265,7 @@ function Strings( config ) {
 
 			'viewport/controls/grid': 'グリッド',
 			'viewport/controls/helpers': 'オーバーレイ表示',
+			'viewport/controls/frameGuides': 'Frame Guides',
 
 			'viewport/info/object': 'オブジェクト',
 			'viewport/info/objects': 'オブジェクト',
@@ -2274,6 +2309,7 @@ function Strings( config ) {
 		ko: {
 			'prompt/file/open': '저장되지 않은 데이터는 손실됩니다. 진행하시겠습니까?',
 			'prompt/file/failedToOpenProject': '프로젝트를 여는 데 실패했습니다!',
+			'prompt/file/failedToImportGreyboxSet': 'Failed to import Greybox Set!',
 			'prompt/file/export/noMeshSelected': '메시가 선택되지 않았습니다!',
 			'prompt/file/export/noObjectSelected': '객체가 선택되지 않았습니다!',
 			'prompt/file/export/duplicateNames': '일부 객체의 이름이 중복됩니다. 이름을 고유하게 만들기 위해 변경됩니다. 계속하시겠습니까?',
@@ -2319,7 +2355,10 @@ function Strings( config ) {
 			'menubar/file/open': '열기',
 			'menubar/file/save': '저장',
 			'menubar/file/import': '가져오기',
+			'menubar/file/importGreyboxSet': 'Import Greybox Set (.json)',
 			'menubar/file/export': '내보내기',
+			'menubar/file/exportGreyboxSet': 'Export Greybox Set (.json)',
+			'menubar/file/exportSceneLayer': 'Export SceneLayer (.json)',
 
 			'menubar/edit': '편집',
 			'menubar/edit/undo': '되돌리기',
@@ -2369,6 +2408,8 @@ function Strings( config ) {
 			'menubar/view/cameraHelpers': '카메라 도우미',
 			'menubar/view/lightHelpers': '조명 도우미',
 			'menubar/view/skeletonHelpers': '골격 도우미',
+			'menubar/view/frameGuideThirds': 'Rule of Thirds',
+			'menubar/view/frameGuideSafeGuides': 'Safe Guides',
 
 			'menubar/render': '렌더',
 			'menubar/render/image': '이미지',
@@ -2684,6 +2725,7 @@ function Strings( config ) {
 
 			'viewport/controls/grid': '그리드',
 			'viewport/controls/helpers': '도우미 보기',
+			'viewport/controls/frameGuides': 'Frame Guides',
 
 			'viewport/info/object': '객체',
 			'viewport/info/objects': '객체',
@@ -2728,7 +2770,7 @@ function Strings( config ) {
 
 		getKey: function ( key ) {
 
-			return values[ language ][ key ] || '???';
+			return values[ language ][ key ] || values.en[ key ] || '???';
 
 		}
 

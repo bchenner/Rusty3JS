@@ -1,6 +1,11 @@
 import { UIPanel, UIRow, UIHorizontalRule } from './libs/ui.js';
 import { FileLoader, PropertyBinding } from 'three';
 
+import { fromGreyboxJSON, toGreyboxJSON } from 'three/addons/scene/GreyboxSetAdapter.js';
+import { SceneLayer } from 'three/addons/scene/SceneLayer.js';
+
+import { AddObjectCommand } from './commands/AddObjectCommand.js';
+
 function MenubarFile( editor ) {
 
 	const strings = editor.strings;
@@ -460,6 +465,244 @@ function MenubarFile( editor ) {
 
 	} );
 	fileExportSubmenu.add( option );
+
+	// Rusty3JS Greybox Set & SceneLayer
+
+	options.add( new UIHorizontalRule() );
+
+	// Import Greybox Set (.json)
+
+	const importGreyboxForm = document.createElement( 'form' );
+	importGreyboxForm.style.display = 'none';
+	document.body.appendChild( importGreyboxForm );
+
+	const importGreyboxInput = document.createElement( 'input' );
+	importGreyboxInput.multiple = false;
+	importGreyboxInput.type = 'file';
+	importGreyboxInput.accept = '.json';
+	importGreyboxInput.addEventListener( 'change', async function () {
+
+		const file = importGreyboxInput.files[ 0 ];
+
+		if ( file === undefined ) return;
+
+		try {
+
+			const json = JSON.parse( await file.text() );
+
+			if ( json === null || typeof json !== 'object' || Array.isArray( json ) ) {
+
+				throw new Error( 'Invalid Greybox Set JSON.' );
+
+			}
+
+			const { group } = fromGreyboxJSON( json );
+
+			if ( ! json.name && file.name ) {
+
+				const fallbackName = file.name.replace( /(\.set)?\.json$/i, '' );
+				if ( fallbackName.length > 0 ) group.name = fallbackName;
+
+			}
+
+			editor.execute( new AddObjectCommand( editor, group ) );
+
+		} catch ( e ) {
+
+			alert( strings.getKey( 'prompt/file/failedToImportGreyboxSet' ) );
+			console.error( e );
+
+		} finally {
+
+			importGreyboxForm.reset();
+
+		}
+
+	} );
+	importGreyboxForm.appendChild( importGreyboxInput );
+
+	option = new UIRow();
+	option.setClass( 'option' );
+	option.setTextContent( strings.getKey( 'menubar/file/importGreyboxSet' ) );
+	option.onClick( function () {
+
+		importGreyboxInput.click();
+
+	} );
+	options.add( option );
+
+	// Export Greybox Set (.json)
+
+	option = new UIRow();
+	option.setClass( 'option' );
+	option.setTextContent( strings.getKey( 'menubar/file/exportGreyboxSet' ) );
+	option.onClick( function () {
+
+		const selected = editor.selected;
+		const target = ( selected !== null && ( selected.isGroup || selected.isScene ) ) ? selected : editor.scene;
+
+		const greyboxData = toGreyboxJSON( target );
+		const filename = sanitizeFilename( greyboxData.name || target.name, 'scene' ) + '.set.json';
+
+		saveString( JSON.stringify( greyboxData, null, 2 ), filename );
+
+	} );
+	options.add( option );
+
+	// Export SceneLayer (.json)
+
+	option = new UIRow();
+	option.setClass( 'option' );
+	option.setTextContent( strings.getKey( 'menubar/file/exportSceneLayer' ) );
+	option.onClick( function () {
+
+		const selected = editor.selected;
+		const scene = editor.scene;
+
+		let layerName = scene.name;
+
+		if ( ! layerName || layerName === 'Scene' ) {
+
+			if ( selected !== null && selected.isGroup && selected.name ) {
+
+				layerName = selected.name;
+
+			} else if ( scene.children.length === 1 && scene.children[ 0 ].name ) {
+
+				layerName = scene.children[ 0 ].name;
+
+			} else {
+
+				layerName = 'scene';
+
+			}
+
+		}
+
+		const layer = captureSceneLayer( scene, layerName );
+		const filename = sanitizeFilename( layer.name, 'scene' ) + '.layer.json';
+
+		saveString( JSON.stringify( layer.toJSON(), null, 2 ), filename );
+
+	} );
+	options.add( option );
+
+	//
+
+	function sanitizeFilename( name, fallback ) {
+
+		const cleaned = String( name || '' ).trim().replace( /[^a-zA-Z0-9._-]+/g, '_' ).replace( /^_+|_+$/g, '' );
+		return cleaned.length > 0 ? cleaned : fallback;
+
+	}
+
+	function getObjectPath( object, root ) {
+
+		const segments = [];
+		let current = object;
+
+		while ( current !== null && current !== root ) {
+
+			segments.unshift( current.name || current.uuid );
+			current = current.parent;
+
+		}
+
+		return segments.join( '/' );
+
+	}
+
+	function captureSceneLayer( scene, layerName ) {
+
+		const layer = new SceneLayer( layerName );
+		const nameCounts = new Map();
+
+		scene.traverse( function ( object ) {
+
+			if ( object === scene || ! object.name ) return;
+
+			nameCounts.set( object.name, ( nameCounts.get( object.name ) || 0 ) + 1 );
+
+		} );
+
+		scene.traverse( function ( object ) {
+
+			if ( object === scene || ! object.name ) return;
+
+			const targetKey = nameCounts.get( object.name ) > 1 ? getObjectPath( object, scene ) : object.name;
+
+			const opinion = {
+				position: [ object.position.x, object.position.y, object.position.z ],
+				rotation: object.rotation,
+				scale: [ object.scale.x, object.scale.y, object.scale.z ],
+				visible: object.visible
+			};
+
+			if ( object.isMesh || object.isLight ) {
+
+				opinion.castShadow = object.castShadow;
+
+			}
+
+			if ( object.isMesh ) {
+
+				opinion.receiveShadow = object.receiveShadow;
+
+			}
+
+			if ( object.material ) {
+
+				const mat = Array.isArray( object.material ) ? object.material[ 0 ] : object.material;
+
+				if ( mat ) {
+
+					const matOpinion = {};
+
+					if ( mat.color && mat.color.isColor ) matOpinion.color = [ mat.color.r, mat.color.g, mat.color.b ];
+					if ( typeof mat.roughness === 'number' ) matOpinion.roughness = mat.roughness;
+					if ( typeof mat.metalness === 'number' ) matOpinion.metalness = mat.metalness;
+					if ( mat.emissive && mat.emissive.isColor ) matOpinion.emissive = [ mat.emissive.r, mat.emissive.g, mat.emissive.b ];
+					if ( typeof mat.emissiveIntensity === 'number' ) matOpinion.emissiveIntensity = mat.emissiveIntensity;
+					if ( typeof mat.opacity === 'number' ) matOpinion.opacity = mat.opacity;
+					if ( typeof mat.transparent === 'boolean' ) matOpinion.transparent = mat.transparent;
+
+					if ( Object.keys( matOpinion ).length > 0 ) {
+
+						opinion.material = matOpinion;
+
+					}
+
+				}
+
+			}
+
+			if ( object.isLight ) {
+
+				const lightOpinion = {};
+
+				if ( object.color && object.color.isColor ) lightOpinion.color = [ object.color.r, object.color.g, object.color.b ];
+				if ( typeof object.intensity === 'number' ) lightOpinion.intensity = object.intensity;
+				if ( typeof object.distance === 'number' ) lightOpinion.distance = object.distance;
+				if ( typeof object.angle === 'number' ) lightOpinion.angle = object.angle;
+				if ( typeof object.penumbra === 'number' ) lightOpinion.penumbra = object.penumbra;
+				if ( typeof object.decay === 'number' ) lightOpinion.decay = object.decay;
+				if ( object.groundColor && object.groundColor.isColor ) lightOpinion.groundColor = [ object.groundColor.r, object.groundColor.g, object.groundColor.b ];
+
+				if ( Object.keys( lightOpinion ).length > 0 ) {
+
+					opinion.light = lightOpinion;
+
+				}
+
+			}
+
+			layer.setOverride( targetKey, opinion );
+
+		} );
+
+		return layer;
+
+	}
 
 	//
 

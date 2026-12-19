@@ -94,6 +94,40 @@ function MenubarView( editor ) {
 
 	} );
 
+	// Frame Guides
+
+	options.add( new UIHorizontalRule() );
+
+	let showThirds = editor.config.getKey( 'viewport/frameGuide/thirds' ) !== false;
+
+	option = new UIRow().addClass( 'option' ).addClass( 'toggle' ).setTextContent( strings.getKey( 'menubar/view/frameGuideThirds' ) ).onClick( function () {
+
+		showThirds = ! showThirds;
+
+		this.toggleClass( 'toggle-on', showThirds );
+
+		editor.config.setKey( 'viewport/frameGuide/thirds', showThirds );
+		signals.viewportFrameGuideChanged.dispatch( editor.viewportFrameGuide );
+
+	} ).toggleClass( 'toggle-on', showThirds );
+
+	options.add( option );
+
+	let showSafeGuides = editor.config.getKey( 'viewport/frameGuide/safeGuides' ) !== false;
+
+	option = new UIRow().addClass( 'option' ).addClass( 'toggle' ).setTextContent( strings.getKey( 'menubar/view/frameGuideSafeGuides' ) ).onClick( function () {
+
+		showSafeGuides = ! showSafeGuides;
+
+		this.toggleClass( 'toggle-on', showSafeGuides );
+
+		editor.config.setKey( 'viewport/frameGuide/safeGuides', showSafeGuides );
+		signals.viewportFrameGuideChanged.dispatch( editor.viewportFrameGuide );
+
+	} ).toggleClass( 'toggle-on', showSafeGuides );
+
+	options.add( option );
+
 	//
 
 	options.add( new UIHorizontalRule() );

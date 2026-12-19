@@ -206,10 +206,11 @@ class CinePostNode extends Node {
 			const cdlLuma = dot( cdlBase, rec709 );
 			let color = max( mix( vec3( cdlLuma ), cdlBase, this.saturation ), vec3( 0.0 ) );
 
-			// 2. Shadow / highlight split toning
+			// 2. Shadow / highlight split toning (with black-toe rolloff so pure black stays deep)
 			const toneLuma = clamp( dot( color, rec709 ), 0.0, 1.0 );
 			const balance = clamp( this.splitBalance, 0.01, 0.99 );
-			const shadowMask = float( 1.0 ).sub( smoothstep( float( 0.0 ), balance, toneLuma ) );
+			const blackToe = smoothstep( float( 0.001 ), float( 0.035 ), toneLuma );
+			const shadowMask = float( 1.0 ).sub( smoothstep( float( 0.0 ), balance, toneLuma ) ).mul( blackToe );
 			const highlightMask = smoothstep( balance, float( 1.0 ), toneLuma );
 			const splitTint = this.shadowTint.mul( shadowMask ).add( this.highlightTint.mul( highlightMask ) );
 			color = max( color.add( splitTint.mul( this.splitStrength ) ), vec3( 0.0 ) );
