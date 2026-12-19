@@ -1,0 +1,1462 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rusty3JS — Cinematic Offline Animation Showcase</title>
+<style>
+	* { box-sizing: border-box; }
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		background: #050608;
+		color: #e6ebf2;
+		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+		overflow: hidden;
+	}
+	canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	#hud {
+		position: fixed;
+		left: 16px;
+		right: 16px;
+		bottom: 16px;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+		padding: 10px 14px;
+		border-radius: 10px;
+		background: rgba(10, 12, 18, 0.82);
+		border: 1px solid rgba(255, 255, 255, 0.12);
+		backdrop-filter: blur(10px);
+		font-size: 12px;
+		z-index: 20;
+	}
+	#hud .group {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		flex-wrap: wrap;
+	}
+	#hud button {
+		appearance: none;
+		border: 1px solid rgba(255, 255, 255, 0.16);
+		background: rgba(255, 255, 255, 0.06);
+		color: #dce3ee;
+		padding: 5px 10px;
+		border-radius: 6px;
+		cursor: pointer;
+		font-size: 12px;
+	}
+	#hud button.active {
+		background: #2f7df6;
+		border-color: #5ca0ff;
+		color: #fff;
+	}
+	#badge {
+		position: fixed;
+		top: 14px;
+		left: 16px;
+		padding: 6px 10px;
+		border-radius: 7px;
+		background: rgba(10, 12, 18, 0.76);
+		border: 1px solid rgba(255, 255, 255, 0.12);
+		font-size: 12px;
+		letter-spacing: 0.03em;
+		z-index: 20;
+	}
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../src/Three.WebGPU.js",
+    "three/webgpu": "../src/Three.WebGPU.js",
+    "three/tsl": "../src/Three.TSL.js",
+    "three/addons/": "./jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="badge">Rusty3JS Showcase</div>
+<div id="hud">
+	<div class="group" id="shotButtons"></div>
+	<div class="group">
+		<button id="btnPlay">Pause</button>
+		<button id="btnVanilla">Vanilla Compare: OFF</button>
+		<span id="frameLabel">Frame 000 / 240</span>
+	</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import {
+	float,
+	mrt,
+	normalView,
+	output,
+	pass,
+	renderOutput,
+	vec3,
+	vec4
+} from 'three/tsl';
+
+import { OfflineAccumulatorWebGPU } from 'three/addons/offline/OfflineAccumulatorWebGPU.js';
+import {
+	AOVPipeline,
+	CameraRig,
+	CineCamera,
+	CinematicGI,
+	LightLinkingManager,
+	StudioLightRig,
+	anamorphicFlare,
+	applyLookPreset,
+	assignObjectIds,
+	cinePost,
+	createPCSSFilter,
+	createStudioMaterial,
+	initWebGPURectAreaLights,
+	separableSSS,
+	setLightChannels,
+	volumetricFog
+} from 'three/addons/cine/CineWebGPU.js';
+import {
+	AutoBlink,
+	ConstraintStack,
+	CrowdInstancer,
+	FootLockConstraint,
+	IKRig,
+	IdleBreathing,
+	LipSyncTrack,
+	SpringChain,
+	SquashStretchModifier,
+	TwoBoneIKSolver,
+	quantizeTime
+} from 'three/addons/animation/Animation.js';
+import {
+	ProceduralScatter,
+	SceneLayer,
+	SceneLayerStack
+} from 'three/addons/scene/Scene.js';
+import {
+	comicChromaticPrint,
+	computeCurvatureAttribute,
+	createStylizedToonMaterial,
+	crossHatchShadow,
+	halftoneShadow,
+	inkOutline
+} from 'three/addons/tsl/stylized/Stylized.js';
+
+const params = new URLSearchParams( location.search );
+const shotParam = params.get( 'shot' ) || 'all';
+const vanillaMode = params.get( 'vanilla' ) === '1';
+const aovMode = params.get( 'aov' ) || null; // 'normal' | 'depth' | 'objectId'
+const hideHud = params.get( 'hud' ) === '0' || Boolean( params.get( 'chunk' ) ) || navigator.webdriver === true;
+
+const width = Number( params.get( 'w' ) || 1280 );
+const height = Number( params.get( 'h' ) || 720 );
+const fps = 30;
+const SHOT_LEN = 60;
+const TOTAL_FRAMES = SHOT_LEN * 4;
+const sampleBudget = Math.max( 1, Number( params.get( 'samples' ) || ( navigator.webdriver ? 4 : 1 ) ) );
+
+if ( hideHud ) {
+
+	document.getElementById( 'hud' ).style.display = 'none';
+	document.getElementById( 'badge' ).style.display = 'none';
+
+}
+
+initWebGPURectAreaLights();
+
+const renderer = new THREE.WebGPURenderer( { antialias: false } );
+await renderer.init();
+renderer.setPixelRatio( 1 );
+renderer.setSize( width, height, false );
+renderer.shadowMap.enabled = true;
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 1.05;
+document.body.appendChild( renderer.domElement );
+
+// Helper to map global frame or shot id -> shot index 0..3
+const SHOT_IDS = [
+	'shot_01_atelier_pbr',
+	'shot_02_character_ik',
+	'shot_03_spiderverse_npr',
+	'shot_04_noir_boulevard'
+];
+
+const SHOT_TITLES = [
+	'Shot 1 · Atelier Cinema PBR (GI + PCSS + Procedural PBR + MRQ DoF/MB + Anamorphic)',
+	'Shot 2 · Character Life (2-Bone IK + FootLock + SpringChain + LipSync + SSS + LightLinking)',
+	'Shot 3 · Across the Stylized Verse (On-2s 12fps + Toon + Halftone + CrossHatch + Ink)',
+	'Shot 4 · Noir Boulevard (ProceduralScatter + SceneLayer + CrowdInstancer + VolumetricFog)'
+];
+
+function resolveShotIndex( frameIndex ) {
+
+	if ( shotParam !== 'all' ) {
+
+		const byId = SHOT_IDS.indexOf( shotParam );
+		if ( byId >= 0 ) return byId;
+		const num = Number( shotParam );
+		if ( num >= 1 && num <= 4 ) return num - 1;
+
+	}
+
+	const clamped = Math.max( 0, Math.min( TOTAL_FRAMES - 1, Math.floor( frameIndex ) ) );
+	return Math.floor( clamped / SHOT_LEN );
+
+}
+
+// ---------------------------------------------------------------------------
+// SHOT 1: Atelier Cinema PBR (Procedural Materials + GI + PCSS + MRQ + Flare)
+// ---------------------------------------------------------------------------
+function buildShot1( isVanilla ) {
+
+	const scene = new THREE.Scene();
+	scene.background = new THREE.Color( 0x0b0e15 );
+
+	const camera = new CineCamera( {
+		focalLength: 38,
+		sensor: 'FULL_FRAME',
+		fStop: 2.2,
+		focusDistance: 5.5,
+		aspect: width / height,
+		near: 0.2,
+		far: 45
+	} );
+
+	const focusTarget = new THREE.Vector3( 0, 1.45, 0 );
+	const railCurve = new THREE.CatmullRomCurve3( [
+		new THREE.Vector3( - 1.9, 2.25, 6.1 ),
+		new THREE.Vector3( 0.0, 2.08, 5.75 ),
+		new THREE.Vector3( 1.95, 2.3, 5.45 )
+	] );
+	const rig = new CameraRig( camera, {
+		mode: 'spline',
+		positionCurve: railCurve,
+		targetPosition: focusTarget,
+		duration: 2.0,
+		rackFocus: { enabled: true, target: focusTarget }
+	} );
+
+	// Architectural studio materials (Procedural WebGPU PBR vs flat plastic in vanilla mode)
+	const floorMat = isVanilla
+		? new THREE.MeshStandardMaterial( { color: 0x3b4048, roughness: 0.5, metalness: 0.0 } )
+		: createStudioMaterial( 'CONCRETE_STUDIO', { color: 0x262b33, roughness: 0.18, scale: 1.5 } );
+
+	const backMat = isVanilla
+		? new THREE.MeshStandardMaterial( { color: 0xd8d0c6, roughness: 0.85 } )
+		: createStudioMaterial( 'PLASTER_WARM', { color: 0xdfd6ca, scale: 2.0 } );
+
+	const leftMat = isVanilla
+		? new THREE.MeshStandardMaterial( { color: 0xd03b2f, roughness: 0.85 } )
+		: createStudioMaterial( 'PLASTER_WARM', { color: 0xd93a2e, scale: 2.2 } );
+
+	const rightMat = isVanilla
+		? new THREE.MeshStandardMaterial( { color: 0x2665c4, roughness: 0.85 } )
+		: createStudioMaterial( 'PLASTER_COOL', { color: 0x2467d4, scale: 2.2 } );
+
+	const plinthMat = isVanilla
+		? new THREE.MeshStandardMaterial( { color: 0x5c3c26, roughness: 0.5 } )
+		: createStudioMaterial( 'WOOD_WALNUT', { scale: 1.4 } );
+
+	const goldMat = isVanilla
+		? new THREE.MeshStandardMaterial( { color: 0xd9b15f, roughness: 0.3, metalness: 0.9 } )
+		: createStudioMaterial( 'BRUSHED_GOLD', { roughness: 0.18 } );
+
+	const steelMat = isVanilla
+		? new THREE.MeshStandardMaterial( { color: 0xd0d8e0, roughness: 0.15, metalness: 0.95 } )
+		: createStudioMaterial( 'BRUSHED_STEEL', { roughness: 0.08, roughnessVariation: 0.02 } );
+
+	const heroMat = isVanilla
+		? new THREE.MeshStandardMaterial( { color: 0xeaecef, roughness: 0.4, metalness: 0.05 } )
+		: createStudioMaterial( 'TILE_CERAMIC', { color: 0xeef0f5, groutColor: 0xd0d6e0, roughness: 0.24, scale: 2.5 } );
+
+	const neonCyanMat = isVanilla
+		? new THREE.MeshStandardMaterial( { color: 0x6cd8ff, emissive: 0x6cd8ff, emissiveIntensity: 2.0 } )
+		: createStudioMaterial( 'NEON_LIGHT_BAR', { emissive: 0x76dcff, emissiveIntensity: 8.0 } );
+
+	const neonWarmMat = isVanilla
+		? new THREE.MeshStandardMaterial( { color: 0xffb366, emissive: 0xffb366, emissiveIntensity: 2.0 } )
+		: createStudioMaterial( 'NEON_LIGHT_BAR', { emissive: 0xffae58, emissiveIntensity: 7.5 } );
+
+	const floor = new THREE.Mesh( new THREE.PlaneGeometry( 10, 10 ), floorMat );
+	floor.name = 'AtelierFloor';
+	floor.rotation.x = - Math.PI / 2;
+	floor.receiveShadow = true;
+	scene.add( floor );
+
+	const backWall = new THREE.Mesh( new THREE.PlaneGeometry( 10, 5.5 ), backMat );
+	backWall.name = 'AtelierBackWall';
+	backWall.position.set( 0, 2.75, - 3.3 );
+	backWall.receiveShadow = true;
+	scene.add( backWall );
+
+	const leftWall = new THREE.Mesh( new THREE.PlaneGeometry( 10, 5.5 ), leftMat );
+	leftWall.name = 'AtelierRedWall';
+	leftWall.position.set( - 3.9, 2.75, 0 );
+	leftWall.rotation.y = Math.PI / 2;
+	leftWall.receiveShadow = true;
+	scene.add( leftWall );
+
+	const rightWall = new THREE.Mesh( new THREE.PlaneGeometry( 10, 5.5 ), rightMat );
+	rightWall.name = 'AtelierBlueWall';
+	rightWall.position.set( 3.9, 2.75, 0 );
+	rightWall.rotation.y = - Math.PI / 2;
+	rightWall.receiveShadow = true;
+	scene.add( rightWall );
+
+	// Walnut gallery pedestal
+	const plinth = new THREE.Mesh( new THREE.BoxGeometry( 1.9, 0.55, 1.9 ), plinthMat );
+	plinth.name = 'WalnutPlinth';
+	plinth.position.set( 0, 0.275, 0 );
+	plinth.castShadow = true;
+	plinth.receiveShadow = true;
+	scene.add( plinth );
+
+	// Tall gallery pillar for contact-hardening PCSS shadow demonstration
+	const pillar = new THREE.Mesh( new THREE.BoxGeometry( 0.55, 2.8, 0.55 ), backMat );
+	pillar.name = 'GalleryPillar';
+	pillar.position.set( - 1.85, 1.4, - 0.35 );
+	pillar.rotation.y = 0.28;
+	pillar.castShadow = true;
+	pillar.receiveShadow = true;
+	scene.add( pillar );
+
+	// Hero ceramic torus knot sculpture
+	const hero = new THREE.Mesh( new THREE.TorusKnotGeometry( 0.58, 0.19, 144, 28 ), heroMat );
+	hero.name = 'HeroSculpture';
+	hero.position.set( 0, 1.48, 0 );
+	hero.castShadow = true;
+	hero.receiveShadow = true;
+	scene.add( hero );
+
+	// Fast-spinning brushed gold gyroscope ring around sculpture (showcases true curved motion blur!)
+	const gyroRing = new THREE.Mesh( new THREE.TorusGeometry( 1.08, 0.045, 20, 72 ), goldMat );
+	gyroRing.name = 'BrushedGoldGyro';
+	gyroRing.position.set( 0, 1.48, 0 );
+	gyroRing.castShadow = true;
+	scene.add( gyroRing );
+
+	const gyroOrb = new THREE.Mesh( new THREE.SphereGeometry( 0.14, 24, 16 ), goldMat );
+	gyroOrb.name = 'GyroWeight';
+	gyroOrb.position.set( 1.08, 0, 0 );
+	gyroOrb.castShadow = true;
+	gyroRing.add( gyroOrb );
+
+	// Mirror brushed-steel sphere on right catching SSR + Fresnel
+	const chromeOrb = new THREE.Mesh( new THREE.SphereGeometry( 0.52, 48, 32 ), steelMat );
+	chromeOrb.name = 'ChromeOrb';
+	chromeOrb.position.set( 1.85, 0.52, 0.65 );
+	chromeOrb.castShadow = true;
+	chromeOrb.receiveShadow = true;
+	scene.add( chromeOrb );
+
+	// Emissive cinema light bar & warm sconce (triggers Panavision anamorphic flare!)
+	const neonBar = new THREE.Mesh( new THREE.BoxGeometry( 0.14, 1.8, 0.14 ), neonCyanMat );
+	neonBar.name = 'CyanLightBar';
+	neonBar.position.set( 2.65, 2.0, - 2.75 );
+	scene.add( neonBar );
+
+	const warmSconce = new THREE.Mesh( new THREE.SphereGeometry( 0.16, 24, 16 ), neonWarmMat );
+	warmSconce.name = 'WarmSconce';
+	warmSconce.position.set( - 2.45, 2.75, - 2.4 );
+	scene.add( warmSconce );
+
+	// Out-of-focus foreground floating bokeh gem (demonstrates 7-bladed aperture bokeh!)
+	const fgBokeh = new THREE.Mesh( new THREE.OctahedronGeometry( 0.12, 1 ), neonWarmMat );
+	fgBokeh.name = 'ForegroundBokeh';
+	fgBokeh.position.set( - 1.35, 1.85, 3.1 );
+	scene.add( fgBokeh );
+
+	// Studio Light Rig + Key Directional Light with PCSS
+	const lightRig = new StudioLightRig( { preset: 'REMBRANDT', distance: 6.5 } );
+	lightRig.aimAt( new THREE.Vector3( 0, 1.4, 0 ) );
+	scene.add( lightRig );
+
+	const key = new THREE.DirectionalLight( 0xffe9cc, 3.0 );
+	key.position.set( 3.2, 5.4, 3.8 );
+	key.castShadow = true;
+	key.shadow.mapSize.set( 2048, 2048 );
+	key.shadow.camera.left = - 5.2;
+	key.shadow.camera.right = 5.2;
+	key.shadow.camera.top = 5.2;
+	key.shadow.camera.bottom = - 5.2;
+	key.shadow.camera.near = 1.0;
+	key.shadow.camera.far = 20.0;
+	key.shadow.bias = - 0.0004;
+	key.shadow.normalBias = 0.02;
+	scene.add( key );
+	scene.add( new THREE.HemisphereLight( 0xa6c4ff, 0x261e18, 0.35 ) );
+
+	let gi = null;
+	let pipe = null;
+	let accum = null;
+	let aovPipe = null;
+	let cineNode = null;
+
+	if ( aovMode ) {
+
+		assignObjectIds( scene );
+		const aov = new AOVPipeline( scene, camera );
+		aovPipe = new THREE.RenderPipeline( renderer );
+		aovPipe.outputColorTransform = false;
+
+		if ( aovMode === 'normal' ) {
+
+			aovPipe.outputNode = vec4( aov.getPassTexture( 'normal' ).rgb, float( 1.0 ) );
+
+		} else if ( aovMode === 'depth' ) {
+
+			const d = aov.getPassTexture( 'depth' ).clamp( 0, 1 );
+			aovPipe.outputNode = vec4( vec3( float( 1.0 ).sub( d ) ), float( 1.0 ) );
+
+		} else {
+
+			aovPipe.outputNode = vec4( aov.getPassTexture( 'objectId' ).rgb, float( 1.0 ) );
+
+		}
+
+	} else if ( ! isVanilla ) {
+
+		gi = new CinematicGI( scene, camera, {
+			preset: 'studio',
+			enableVXGI: false,
+			denoiseTemporal: false,
+			giIntensity: 1.35,
+			ssrIntensity: 1.0,
+			aoIntensity: 1.0
+		} );
+
+		key.shadow.radius = 2.0;
+		key.shadow.filterNode = createPCSSFilter( {
+			lightSize: 0.032,
+			blockerSamples: 12,
+			pcfSamples: 16,
+			blockerBias: 0.002,
+			seedNode: gi.subSampleSeedNode
+		} );
+
+		const { outputNode: giLinear } = gi.buildOutputNode();
+		pipe = new THREE.RenderPipeline( renderer );
+		pipe.outputColorTransform = false;
+		pipe.outputNode = giLinear;
+
+		const tSamples = sampleBudget >= 8 ? 2 : ( sampleBudget >= 4 ? 2 : 1 );
+		const sSamples = Math.max( 1, Math.round( sampleBudget / tSamples ) );
+
+		accum = new OfflineAccumulatorWebGPU( renderer, {
+			fps,
+			temporalSamples: tSamples,
+			spatialSamples: sSamples,
+			shutterAngle: 180,
+			apertureBlades: 7,
+			onSubSample: ( sample ) => {
+
+				gi.applySubSampleSeed( sample.index, 0 );
+
+			},
+			postNode: ( hdrTex ) => {
+
+				const flared = anamorphicFlare( hdrTex, {
+					threshold: 2.4,
+					knee: 0.6,
+					intensity: 0.30,
+					stretch: 0.24,
+					chromaticSpread: 0.005,
+					ghostIntensity: 0.03
+				} );
+
+				cineNode = cinePost( flared, {} );
+				applyLookPreset( 'PIXAR_WARM', { renderer, cinePost: cineNode } );
+				return cineNode;
+
+			}
+		} );
+
+	}
+
+	function update( localTime ) {
+
+		rig.evaluate( localTime );
+		camera.updateMatrixWorld( true );
+
+		hero.rotation.y = localTime * 0.9;
+		hero.rotation.x = Math.sin( localTime * 1.2 ) * 0.22;
+
+		// High angular velocity so 180-deg shutter yields unmistakable curved motion blur!
+		gyroRing.rotation.z = localTime * 4.8;
+		gyroRing.rotation.x = 0.45 + Math.sin( localTime * 2.0 ) * 0.2;
+
+		fgBokeh.position.y = 1.75 + Math.sin( localTime * 2.5 ) * 0.16;
+		fgBokeh.rotation.y = localTime * 1.8;
+
+		if ( cineNode ) cineNode.frameSeed.value = Math.floor( localTime * fps );
+
+	}
+
+	function render( target, globalFrame ) {
+
+		const localFrame = globalFrame % SHOT_LEN;
+
+		if ( aovPipe ) {
+
+			update( localFrame / fps );
+			renderer.setRenderTarget( target );
+			aovPipe.render();
+			return;
+
+		}
+
+		if ( isVanilla ) {
+
+			renderer.toneMapping = THREE.AgXToneMapping;
+			renderer.toneMappingExposure = 1.05;
+			update( localFrame / fps );
+			renderer.setRenderTarget( target );
+			renderer.render( scene, camera );
+			return;
+
+		}
+
+		accum.renderFrameSync( {
+			scene,
+			camera,
+			frameIndex: localFrame,
+			updateScene: ( t ) => update( t ),
+			renderSample: () => pipe.render(),
+			outputTarget: target
+		} );
+
+	}
+
+	return { scene, camera, render, onCut: () => {
+
+		if ( gi ) gi.notifyCameraCut();
+
+	} };
+
+}
+
+// ---------------------------------------------------------------------------
+// SHOT 2: Character Life (IK + FootLock + SpringChain + LipSync + SSS + LightLink)
+// ---------------------------------------------------------------------------
+function buildShot2() {
+
+	const scene = new THREE.Scene();
+	scene.background = new THREE.Color( 0x0d1018 );
+
+	const camera = new CineCamera( {
+		focalLength: 48,
+		sensor: 'SUPER_35',
+		fStop: 2.8,
+		focusDistance: 4.9,
+		aspect: width / height,
+		near: 0.2,
+		far: 40
+	} );
+
+	const rig = new CameraRig( camera, {
+		mode: 'crane',
+		pivot: new THREE.Vector3( 0, 1.08, 0 ),
+		armLength: 5.65,
+		duration: 2.0,
+		swingAngleFn: ( u, t ) => - 0.32 + t * 0.34,
+		boomAngleFn: ( u, t ) => 0.14 + Math.sin( t * 1.2 ) * 0.05,
+		handheld: { enabled: true, amplitudePos: 0.01, amplitudeRot: 0.003, frequency: 1.8, seed: 77 }
+	} );
+
+	// Stage floor & dark backdrop (channel 0: immune to hero magenta rim light!)
+	const floor = new THREE.Mesh(
+		new THREE.PlaneGeometry( 14, 14 ),
+		createStudioMaterial( 'WOOD_OAK', { color: 0x7c5c3e, roughness: 0.36, scale: 1.2 } )
+	);
+	floor.rotation.x = - Math.PI / 2;
+	floor.receiveShadow = true;
+	scene.add( floor );
+
+	const backdrop = new THREE.Mesh(
+		new THREE.PlaneGeometry( 14, 7 ),
+		createStudioMaterial( 'PLASTER_COOL', { color: 0x262d3a, roughness: 0.88 } )
+	);
+	backdrop.position.set( 0, 3.5, - 3.6 );
+	backdrop.receiveShadow = true;
+	scene.add( backdrop );
+
+	// Articulated studio puppet hero (channel 1: receives exclusive hero magenta rim light!)
+	const heroRoot = new THREE.Group();
+	heroRoot.name = 'HeroPuppet';
+	scene.add( heroRoot );
+
+	const skinMat = createStudioMaterial( 'STUDIO_SKIN', { color: 0xe3a88b, roughness: 0.44 } );
+	const tunicMat = createStudioMaterial( 'FABRIC_VELVET', { color: 0x263f66, sheenColor: 0x6ea4e8 } );
+	const scarfMat = createStudioMaterial( 'FABRIC_VELVET', { color: 0xd94448, sheenColor: 0xff8a7a } );
+	const jointMat = createStudioMaterial( 'BRUSHED_STEEL', { roughness: 0.25 } );
+	const eyeMat = new THREE.MeshStandardMaterial( { color: 0x111520, roughness: 0.12 } );
+	const eyeWhiteMat = new THREE.MeshStandardMaterial( { color: 0xf8f8fc, roughness: 0.2 } );
+
+	const hips = new THREE.Bone();
+	hips.position.set( 0, 1.05, 0 );
+	heroRoot.add( hips );
+
+	const chest = new THREE.Bone();
+	chest.position.set( 0, 0.36, 0 );
+	hips.add( chest );
+
+	const torsoMesh = new THREE.Mesh( new THREE.CapsuleGeometry( 0.25, 0.42, 8, 18 ), tunicMat );
+	torsoMesh.position.set( 0, 0.16, 0 );
+	torsoMesh.castShadow = true;
+	torsoMesh.receiveShadow = true;
+	chest.add( torsoMesh );
+
+	const neck = new THREE.Bone();
+	neck.position.set( 0, 0.52, 0 );
+	chest.add( neck );
+
+	const head = new THREE.Mesh( new THREE.SphereGeometry( 0.26, 32, 24 ), skinMat );
+	head.position.set( 0, 0.18, 0 );
+	head.castShadow = true;
+	head.receiveShadow = true;
+	neck.add( head );
+
+	// Blinking eyelids + expressive eyes
+	const eyeL = new THREE.Mesh( new THREE.SphereGeometry( 0.045, 16, 12 ), eyeWhiteMat );
+	eyeL.position.set( - 0.09, 0.04, 0.22 );
+	head.add( eyeL );
+	const pupilL = new THREE.Mesh( new THREE.SphereGeometry( 0.024, 12, 10 ), eyeMat );
+	pupilL.position.set( 0, 0, 0.032 );
+	eyeL.add( pupilL );
+
+	const eyeR = eyeL.clone();
+	eyeR.position.x = 0.09;
+	head.add( eyeR );
+
+	const lidL = new THREE.Mesh( new THREE.SphereGeometry( 0.052, 14, 10 ), skinMat );
+	lidL.position.set( - 0.09, 0.06, 0.225 );
+	head.add( lidL );
+	const lidR = lidL.clone();
+	lidR.position.x = 0.09;
+	head.add( lidR );
+
+	// Articulated jaw driven by LipSyncTrack!
+	const jawPivot = new THREE.Object3D();
+	jawPivot.position.set( 0, - 0.06, 0.16 );
+	head.add( jawPivot );
+	const jawMesh = new THREE.Mesh( new THREE.BoxGeometry( 0.14, 0.055, 0.11 ), skinMat );
+	jawMesh.position.set( 0, - 0.03, 0.04 );
+	jawMesh.castShadow = true;
+	jawPivot.add( jawMesh );
+
+	// Helper to create 2-bone limb + capsules
+	function makeLimb( parent, rootPos, upperLen, lowerLen, limbMat ) {
+
+		const rootB = new THREE.Bone();
+		rootB.position.copy( rootPos );
+		parent.add( rootB );
+
+		const rootJoint = new THREE.Mesh( new THREE.SphereGeometry( 0.09, 14, 10 ), jointMat );
+		rootJoint.castShadow = true;
+		rootB.add( rootJoint );
+
+		const upperMesh = new THREE.Mesh( new THREE.CapsuleGeometry( 0.075, upperLen * 0.72, 6, 12 ), limbMat );
+		upperMesh.position.set( 0, - upperLen * 0.5, 0 );
+		upperMesh.castShadow = true;
+		rootB.add( upperMesh );
+
+		const midB = new THREE.Bone();
+		midB.position.set( 0, - upperLen, 0 );
+		rootB.add( midB );
+
+		const joint = new THREE.Mesh( new THREE.SphereGeometry( 0.085, 14, 10 ), jointMat );
+		midB.add( joint );
+
+		const lowerMesh = new THREE.Mesh( new THREE.CapsuleGeometry( 0.065, lowerLen * 0.72, 6, 12 ), skinMat );
+		lowerMesh.position.set( 0, - lowerLen * 0.5, 0 );
+		lowerMesh.castShadow = true;
+		midB.add( lowerMesh );
+
+		const endB = new THREE.Bone();
+		endB.position.set( 0, - lowerLen, 0 );
+		midB.add( endB );
+
+		const handOrFoot = new THREE.Mesh( new THREE.SphereGeometry( 0.085, 14, 10 ), skinMat );
+		handOrFoot.castShadow = true;
+		endB.add( handOrFoot );
+
+		return { rootB, midB, endB };
+
+	}
+
+	const armR = makeLimb( chest, new THREE.Vector3( 0.34, 0.38, 0 ), 0.42, 0.40, tunicMat );
+	const armL = makeLimb( chest, new THREE.Vector3( - 0.34, 0.38, 0 ), 0.42, 0.40, tunicMat );
+	const legR = makeLimb( hips, new THREE.Vector3( 0.16, - 0.06, 0 ), 0.48, 0.48, tunicMat );
+	const legL = makeLimb( hips, new THREE.Vector3( - 0.16, - 0.06, 0 ), 0.48, 0.48, tunicMat );
+
+	// 5-bone scarf chain driven by deterministic SpringChain!
+	const scarfBones = [];
+	let scarfParent = chest;
+	for ( let i = 0; i < 5; i ++ ) {
+
+		const b = new THREE.Bone();
+		b.position.set( i === 0 ? - 0.12 : 0, i === 0 ? 0.44 : - 0.22, i === 0 ? - 0.24 : - 0.06 );
+		scarfParent.add( b );
+		const seg = new THREE.Mesh( new THREE.BoxGeometry( 0.16 - i * 0.015, 0.22, 0.05 ), scarfMat );
+		seg.position.set( 0, - 0.11, 0 );
+		seg.castShadow = true;
+		b.add( seg );
+		scarfBones.push( b );
+		scarfParent = b;
+
+	}
+
+	const springScarf = new SpringChain( scarfBones, {
+		stiffness: 18,
+		damping: 3.5,
+		gravity: new THREE.Vector3( 0, - 9.8, 0 ),
+		wind: new THREE.Vector3( 2.4, 0.3, - 1.2 )
+	} );
+
+	// Floating golden target orb that the right IK arm tracks!
+	const orbMat = createStudioMaterial( 'NEON_LIGHT_BAR', { emissive: 0xffc048, emissiveIntensity: 6.5 } );
+	const targetOrb = new THREE.Mesh( new THREE.SphereGeometry( 0.13, 24, 16 ), orbMat );
+	scene.add( targetOrb );
+
+	// Bouncy companion cube driven by SquashStretchModifier (exact volume preservation!)
+	const hopperGeo = new THREE.BoxGeometry( 0.42, 0.42, 0.42 );
+	const hopper = new THREE.Mesh(
+		hopperGeo,
+		createStudioMaterial( 'TILE_CERAMIC', { color: 0xff6b52, roughness: 0.22, scale: 3.0 } )
+	);
+	hopper.position.set( - 1.25, 0.21, 0.45 );
+	hopper.castShadow = true;
+	hopper.receiveShadow = true;
+	scene.add( hopper );
+	const squasher = new SquashStretchModifier( { axis: 'y', pivotBottom: true } );
+	squasher.captureRest( hopper );
+
+	// IK Rig + FootLock Constraints
+	const armRTarget = new THREE.Object3D();
+	const armLTarget = new THREE.Object3D();
+	const footRTarget = new THREE.Object3D();
+	const footLTarget = new THREE.Object3D();
+	footRTarget.position.set( 0.22, 0.085, 0.05 );
+	footLTarget.position.set( - 0.22, 0.085, - 0.04 );
+	scene.add( armRTarget, armLTarget, footRTarget, footLTarget );
+
+	const ikRig = new IKRig();
+	ikRig.add( new TwoBoneIKSolver( {
+		root: armR.rootB,
+		mid: armR.midB,
+		end: armR.endB,
+		target: armRTarget,
+		poleTarget: new THREE.Vector3( 0.8, 1.1, - 0.7 )
+	} ) );
+	ikRig.add( new TwoBoneIKSolver( {
+		root: armL.rootB,
+		mid: armL.midB,
+		end: armL.endB,
+		target: armLTarget,
+		poleTarget: new THREE.Vector3( - 0.85, 1.0, - 0.6 )
+	} ) );
+	ikRig.add( new TwoBoneIKSolver( {
+		root: legR.rootB,
+		mid: legR.midB,
+		end: legR.endB,
+		target: footRTarget,
+		poleTarget: new THREE.Vector3( 0.25, 0.55, 1.2 )
+	} ) );
+	ikRig.add( new TwoBoneIKSolver( {
+		root: legL.rootB,
+		mid: legL.midB,
+		end: legL.endB,
+		target: footLTarget,
+		poleTarget: new THREE.Vector3( - 0.25, 0.55, 1.2 )
+	} ) );
+
+	const constraints = new ConstraintStack();
+	constraints.add( new FootLockConstraint( footRTarget, { floorY: 0.085, pinPosition: footRTarget.position.clone() } ) );
+	constraints.add( new FootLockConstraint( footLTarget, { floorY: 0.085, pinPosition: footLTarget.position.clone() } ) );
+
+	// Narrative animation: LipSync + AutoBlink + IdleBreathing
+	const lipSync = new LipSyncTrack( {
+		fps,
+		words: [
+			{ w: 'Welcome', f: 4 },
+			{ w: 'to', f: 18 },
+			{ w: 'Rusty', f: 24 },
+			{ w: 'three', f: 38 },
+			{ w: 'engine', f: 48 }
+		]
+	} );
+	const blinker = new AutoBlink( { seed: 19, minInterval: 0.65, maxInterval: 1.2 } );
+	const breather = new IdleBreathing( { seed: 11, rateHz: 0.45, chestScale: 0.04, headScale: 0.03 } );
+
+	// Lighting + LightLinking (hot magenta rim strictly isolated to hero puppet!)
+	const key = new THREE.DirectionalLight( 0xfff1dc, 3.2 );
+	key.position.set( 3.0, 4.8, 4.2 );
+	key.castShadow = true;
+	key.shadow.mapSize.set( 2048, 2048 );
+	key.shadow.camera.left = - 4.5;
+	key.shadow.camera.right = 4.5;
+	key.shadow.camera.top = 4.5;
+	key.shadow.camera.bottom = - 4.5;
+	key.shadow.camera.near = 1;
+	key.shadow.camera.far = 18;
+	key.shadow.bias = - 0.0004;
+	scene.add( key );
+
+	const fill = new THREE.HemisphereLight( 0x8bb6ff, 0x1d1a26, 0.42 );
+	scene.add( fill );
+
+	const heroRim = new THREE.PointLight( 0xff2898, 24, 10, 2 );
+	heroRim.position.set( - 0.3, 2.2, - 1.35 );
+	scene.add( heroRim );
+
+	setLightChannels( key, [ 0, 1 ] );
+	setLightChannels( fill, [ 0, 1 ] );
+	setLightChannels( heroRim, [ 1 ] ); // Channel 1 ONLY!
+	setLightChannels( floor, [ 0 ] );
+	setLightChannels( backdrop, [ 0 ] );
+	setLightChannels( hopper, [ 0, 1 ] );
+	setLightChannels( heroRoot, [ 1 ], true );
+
+	const linker = new LightLinkingManager();
+	linker.applyWebGPU( scene );
+
+	// WebGPU RenderPipeline with Jimenez SeparableSSSNode (SKIN) + AnamorphicFlare + CinePost
+	const sp = pass( scene, camera );
+	const sssOut = separableSSS( sp.getTextureNode( 'output' ), sp.getTextureNode( 'depth' ), {
+		profile: 'SKIN',
+		sssWidth: 0.014,
+		strength: 0.65,
+		camera
+	} );
+	const flared = anamorphicFlare( sssOut, { threshold: 1.5, intensity: 0.32, stretch: 0.20, ghostIntensity: 0.04 } );
+	const cineNode = cinePost( flared, {} );
+	applyLookPreset( 'STUDIO_PRODUCT', { renderer, cinePost: cineNode } );
+
+	const pipe = new THREE.RenderPipeline( renderer );
+	pipe.outputColorTransform = false;
+	pipe.outputNode = cineNode;
+
+	const accum = new OfflineAccumulatorWebGPU( renderer, {
+		fps,
+		temporalSamples: sampleBudget >= 4 ? 2 : 1,
+		spatialSamples: Math.max( 1, Math.round( sampleBudget / ( sampleBudget >= 4 ? 2 : 1 ) ) ),
+		apertureBlades: 7
+	} );
+
+	function posePuppet( t ) {
+
+		// Reset animated local transforms deterministically before solving IK/Constraints/Spring
+		hips.position.set( Math.sin( t * 2.2 ) * 0.14, 1.03 + Math.sin( t * 4.4 ) * 0.05, 0 );
+		hips.rotation.set( 0, Math.sin( t * 1.4 ) * 0.25, Math.sin( t * 2.2 ) * 0.05 );
+		chest.rotation.set( 0, Math.sin( t * 1.6 ) * 0.14, 0 );
+		neck.rotation.set( Math.sin( t * 2.0 ) * 0.08, Math.sin( t * 1.5 ) * 0.2, 0 );
+
+		const breath = breather.evaluate( t );
+		chest.position.y = 0.36 + breath.chestRise;
+		neck.rotation.x += breath.headNod;
+
+		// LipSync jaw rotation
+		lipSync.applyToJaw( jawPivot, t, { maxAngle: 0.42 } );
+
+		// AutoBlink eyelids
+		const blinkW = blinker.evaluate( t );
+		lidL.scale.y = 0.2 + blinkW * 1.1;
+		lidR.scale.y = 0.2 + blinkW * 1.1;
+
+		// Orbit glowing target orb for right hand IK
+		targetOrb.position.set(
+			0.78 + Math.sin( t * 2.4 ) * 0.24,
+			1.58 + Math.cos( t * 3.1 ) * 0.26,
+			0.62 + Math.sin( t * 1.8 ) * 0.18
+		);
+		armRTarget.position.copy( targetOrb.position );
+		armLTarget.position.set( - 0.62, 1.25 + Math.sin( t * 2.6 + 1.0 ) * 0.18, 0.35 );
+
+		heroRoot.updateMatrixWorld( true );
+		constraints.evaluate();
+		ikRig.solve();
+		heroRoot.updateMatrixWorld( true );
+
+		// Bouncy cube with exact volume-preserving Squash & Stretch
+		const phase = ( t * 1.45 ) % 1.0;
+		const jumpH = Math.sin( phase * Math.PI );
+		const stretchFactor = phase < 0.14 || phase > 0.86 ? - 0.28 : ( Math.abs( Math.cos( phase * Math.PI ) ) * 0.28 );
+		squasher.applyFactor( hopper, stretchFactor );
+		hopper.position.y += jumpH * 0.85;
+
+	}
+
+	function update( localTime ) {
+
+		rig.evaluate( localTime );
+		camera.lookAt( 0, 1.12, 0 );
+		camera.updateMatrixWorld( true );
+
+		// Deterministic pre-rolled scarf physics
+		springScarf.evaluateDeterministic( localTime, ( tSim ) => posePuppet( tSim ), { startTime: 0, preRollSeconds: 0.3 } );
+		cineNode.frameSeed.value = Math.floor( localTime * fps );
+
+	}
+
+	function render( target, globalFrame ) {
+
+		const localFrame = globalFrame % SHOT_LEN;
+		accum.renderFrameSync( {
+			scene,
+			camera,
+			frameIndex: localFrame,
+			updateScene: ( t ) => update( t ),
+			renderSample: () => pipe.render(),
+			outputTarget: target
+		} );
+
+	}
+
+	return { scene, camera, render, onCut: () => {} };
+
+}
+
+// ---------------------------------------------------------------------------
+// SHOT 3: Across the Stylized Verse (On-2s 12fps + Toon + Halftone + Hatch + Ink)
+// ---------------------------------------------------------------------------
+function buildShot3() {
+
+	const scene = new THREE.Scene();
+	scene.background = new THREE.Color( 0x16142c );
+
+	const camera = new CineCamera( {
+		focalLength: 35,
+		sensor: 'SUPER_35',
+		fStop: 5.6,
+		focusDistance: 5.4,
+		aspect: width / height,
+		near: 0.2,
+		far: 45
+	} );
+
+	const rail = new THREE.CatmullRomCurve3( [
+		new THREE.Vector3( - 2.9, 2.0, 5.1 ),
+		new THREE.Vector3( 0.0, 2.45, 5.6 ),
+		new THREE.Vector3( 3.0, 1.85, 4.9 )
+	] );
+	const rig = new CameraRig( camera, {
+		mode: 'spline',
+		positionCurve: rail,
+		targetPosition: new THREE.Vector3( 0, 1.45, 0 ),
+		duration: 2.0
+	} );
+
+	// Comic pedestal & bold cel-shaded hero shapes
+	const floor = new THREE.Mesh(
+		new THREE.PlaneGeometry( 18, 18 ),
+		createStylizedToonMaterial( {
+			color: 0x26294a,
+			bands: 3,
+			softness: 0.03,
+			shadowColor: 0x0f1024,
+			rimColor: 0x26294a,
+			rimIntensity: 0.0
+		} )
+	);
+	floor.rotation.x = - Math.PI / 2;
+	floor.receiveShadow = true;
+	scene.add( floor );
+
+	const heroKnot = new THREE.Mesh(
+		new THREE.TorusKnotGeometry( 0.85, 0.26, 128, 24 ),
+		createStylizedToonMaterial( {
+			color: 0xff3b5c,
+			bands: 3,
+			softness: 0.035,
+			shadowColor: 0x2b124c,
+			rimColor: 0x5ae6ff,
+			rimIntensity: 1.05
+		} )
+	);
+	heroKnot.position.set( 0, 1.65, 0 );
+	heroKnot.castShadow = true;
+	heroKnot.receiveShadow = true;
+	scene.add( heroKnot );
+
+	const actionCubes = [];
+	const cubeColors = [ 0x3ba4ff, 0xffd54a, 0x4be3a8, 0xff7043, 0xb85cff ];
+	const cubeGeo = new THREE.BoxGeometry( 0.65, 0.65, 0.65 );
+	for ( let i = 0; i < 5; i ++ ) {
+
+		const mat = createStylizedToonMaterial( {
+			color: cubeColors[ i ],
+			bands: 3,
+			softness: 0.03,
+			shadowColor: 0x1a1a42,
+			rimColor: 0xffffff,
+			rimIntensity: 0.9
+		} );
+		const m = new THREE.Mesh( cubeGeo, mat );
+		m.castShadow = true;
+		m.receiveShadow = true;
+		scene.add( m );
+		actionCubes.push( m );
+
+	}
+
+	const key = new THREE.DirectionalLight( 0xfff5e4, 3.6 );
+	key.position.set( 4.0, 5.2, 3.6 );
+	key.castShadow = true;
+	key.shadow.mapSize.set( 2048, 2048 );
+	key.shadow.camera.left = - 6;
+	key.shadow.camera.right = 6;
+	key.shadow.camera.top = 6;
+	key.shadow.camera.bottom = - 6;
+	key.shadow.bias = - 0.0005;
+	scene.add( key );
+	scene.add( new THREE.HemisphereLight( 0x8bb4ff, 0x201432, 0.5 ) );
+
+	// Spider-Verse NPR post chain: AgX -> Halftone -> CrossHatch -> InkOutline -> ComicChromaticPrint
+	const sp = pass( scene, camera );
+	sp.setMRT( mrt( { output, normal: normalView } ) );
+
+	const beauty = sp.getTextureNode( 'output' );
+	const depth = sp.getTextureNode( 'depth' );
+	const normal = sp.getTextureNode( 'normal' );
+
+	const display = renderOutput( beauty, THREE.AgXToneMapping, THREE.SRGBColorSpace );
+	const dotted = halftoneShadow( display, null, { dotScale: 92, shadowThreshold: 0.52, dotIntensity: 0.72 } );
+	const hatched = crossHatchShadow( dotted, null, { lineScale: 112, intensity: 0.52, thresholds: [ 0.46, 0.26, 0.12 ] } );
+	const inked = inkOutline( hatched, depth, normal, { thickness: 2.2, depthThreshold: 0.08, normalThreshold: 0.35, wobbleStrength: 0.35, camera } );
+	const finalComic = comicChromaticPrint( inked, depth, { focalDistance: 5.4, maxOffset: 0.0038, camera } );
+
+	const pipe = new THREE.RenderPipeline( renderer );
+	pipe.outputColorTransform = false;
+	pipe.outputNode = finalComic;
+
+	function update( localTime ) {
+
+		// Camera moves smoothly on "1s" (30 fps)
+		rig.evaluate( localTime );
+		camera.lookAt( 0, 1.45, 0 );
+		camera.updateMatrixWorld( true );
+
+		// Characters & action props animate crisply on "2s" (12 fps stepped!)
+		const steppedT = quantizeTime( localTime, 12 );
+		heroKnot.rotation.y = steppedT * 1.45;
+		heroKnot.rotation.x = Math.sin( steppedT * 2.0 ) * 0.4;
+		heroKnot.position.y = 1.65 + Math.sin( steppedT * 3.0 ) * 0.22;
+
+		for ( let i = 0; i < actionCubes.length; i ++ ) {
+
+			const a = steppedT * 1.9 + ( i / actionCubes.length ) * Math.PI * 2;
+			actionCubes[ i ].position.set(
+				Math.cos( a ) * 2.25,
+				1.35 + Math.sin( a * 2.0 ) * 0.55,
+				Math.sin( a ) * 1.85
+			);
+			actionCubes[ i ].rotation.set( steppedT * 1.6 + i, steppedT * 2.1, i * 0.7 );
+
+		}
+
+	}
+
+	function render( target, globalFrame ) {
+
+		const localFrame = globalFrame % SHOT_LEN;
+		renderer.toneMapping = THREE.AgXToneMapping;
+		renderer.toneMappingExposure = 1.08;
+		update( localFrame / fps );
+		renderer.setRenderTarget( target );
+		pipe.render();
+
+	}
+
+	return { scene, camera, render, onCut: () => {} };
+
+}
+
+// ---------------------------------------------------------------------------
+// SHOT 4: Noir Boulevard (ProceduralScatter + SceneLayer + Crowd + Volumetrics)
+// ---------------------------------------------------------------------------
+function buildShot4() {
+
+	const scene = new THREE.Scene();
+
+	const camera = new CineCamera( {
+		focalLength: 35,
+		sensor: 'ANAMORPHIC_2X',
+		fStop: 2.8,
+		focusDistance: 9.5,
+		aspect: width / height,
+		near: 0.2,
+		far: 80
+	} );
+
+	const rail = new THREE.CatmullRomCurve3( [
+		new THREE.Vector3( - 0.75, 2.2, 11.8 ),
+		new THREE.Vector3( 0.0, 2.1, 9.2 ),
+		new THREE.Vector3( 0.7, 2.0, 6.6 )
+	] );
+	const rig = new CameraRig( camera, {
+		mode: 'spline',
+		positionCurve: rail,
+		targetPosition: new THREE.Vector3( 0.2, 2.2, - 14 ),
+		duration: 2.0
+	} );
+
+	// Wet noir asphalt street + concrete colonnade
+	const street = new THREE.Mesh(
+		new THREE.PlaneGeometry( 36, 48 ),
+		createStudioMaterial( 'ASPHALT_WET', { wetness: 0.55, scale: 1.0 } )
+	);
+	street.name = 'NoirStreet';
+	street.rotation.x = - Math.PI / 2;
+	street.receiveShadow = true;
+	scene.add( street );
+
+	const pillarGeo = new THREE.BoxGeometry( 0.85, 8.6, 0.85 );
+	const pillarMat = createStudioMaterial( 'CONCRETE_STUDIO', { color: 0x3a404c, roughness: 0.68, scale: 0.9 } );
+	const lintelGeo = new THREE.BoxGeometry( 11.8, 0.62, 0.9 );
+
+	const signGroup = new THREE.Group();
+	signGroup.name = 'NeonSignLayer';
+	scene.add( signGroup );
+
+	const cyanNeon = createStudioMaterial( 'NEON_LIGHT_BAR', { emissive: 0x48e0ff, emissiveIntensity: 7.0 } );
+	const amberNeon = createStudioMaterial( 'NEON_LIGHT_BAR', { emissive: 0xff9d3b, emissiveIntensity: 6.5 } );
+
+	for ( let i = 0; i < 6; i ++ ) {
+
+		const z = 5 - i * 4.5;
+		for ( const side of [ - 1, 1 ] ) {
+
+			const p = new THREE.Mesh( pillarGeo, pillarMat );
+			p.position.set( side * 4.8, 4.3, z );
+			p.castShadow = true;
+			p.receiveShadow = true;
+			scene.add( p );
+
+			const strip = new THREE.Mesh(
+				new THREE.BoxGeometry( 0.12, 2.2, 0.12 ),
+				side < 0 ? cyanNeon : amberNeon
+			);
+			strip.name = `NeonStrip_${ i }_${ side < 0 ? 'L' : 'R' }`;
+			strip.position.set( side * 4.32, 3.2, z );
+			signGroup.add( strip );
+
+		}
+
+		const lintel = new THREE.Mesh( lintelGeo, pillarMat );
+		lintel.position.set( 0, 8.3, z );
+		lintel.castShadow = true;
+		scene.add( lintel );
+
+	}
+
+	// Distant luminous beacon anchoring volumetric Mie shafts & anamorphic streak
+	const beacon = new THREE.Mesh(
+		new THREE.BoxGeometry( 2.3, 5.4, 0.35 ),
+		createStudioMaterial( 'NEON_LIGHT_BAR', { emissive: 0x70deff, emissiveIntensity: 7.5 } )
+	);
+	beacon.name = 'BoulevardBeacon';
+	beacon.position.set( 0.4, 3.2, - 22 );
+	scene.add( beacon );
+
+	// ProceduralScatter: weathered curvature-worn bollards along sidewalk edges (excluding central walkway!)
+	const bollardGeo = new THREE.CylinderGeometry( 0.14, 0.18, 0.92, 12, 4 );
+	bollardGeo.translate( 0, 0.46, 0 );
+	computeCurvatureAttribute( bollardGeo );
+	const bollardMat = createStudioMaterial( 'WEATHERED_METAL', { useCurvature: true, wearAmount: 0.65 } );
+	const scatter = new ProceduralScatter( { seed: 2049 } );
+	const scatteredMeshes = scatter.scatter( {
+		targets: [ street ],
+		bounds: { minX: - 4.1, maxX: 4.1, minZ: - 14, maxZ: 7 },
+		minDistance: 2.3,
+		maxPoints: 16,
+		excludeZones: [ { type: 'box', minX: - 2.6, maxX: 2.6, minZ: - 16, maxZ: 10 } ],
+		prototypes: [ { geometry: bollardGeo, material: bollardMat, scaleRange: [ 0.85, 1.15 ], castShadow: true, receiveShadow: true } ]
+	} );
+	if ( scatteredMeshes.length > 0 ) scene.add( ...scatteredMeshes );
+
+	// SceneLayerStack: USD-style non-destructive shot override toggling night neon accent!
+	const baseLayer = new SceneLayer( 'boulevard_base' );
+	const nightLayer = new SceneLayer( 'night_neon_override' );
+	nightLayer.setOverride( 'NeonSignLayer', { visible: true } );
+	const layerStack = new SceneLayerStack( [ baseLayer, nightLayer ] );
+	layerStack.applyTo( scene );
+
+	// CrowdInstancer: 32 multi-part (body + head) deterministic walking silhouettes
+	const bodyGeo = new THREE.CapsuleGeometry( 0.22, 0.95, 6, 12 );
+	bodyGeo.translate( 0, 0.68, 0 );
+	const headGeo = new THREE.SphereGeometry( 0.16, 12, 10 );
+	headGeo.translate( 0, 1.48, 0 );
+	const crowdMat = new THREE.MeshStandardMaterial( { color: 0xffffff, roughness: 0.65, metalness: 0.08 } );
+	const crowdBody = new THREE.InstancedMesh( bodyGeo, crowdMat, 32 );
+	const crowdHead = new THREE.InstancedMesh( headGeo, crowdMat, 32 );
+	crowdBody.castShadow = true;
+	crowdHead.castShadow = true;
+	scene.add( crowdBody, crowdHead );
+
+	const crowd = new CrowdInstancer( [ crowdBody, crowdHead ], {
+		count: 32,
+		seed: 99,
+		scaleRange: [ 0.88, 1.12 ]
+	} );
+	crowd.setWanderBounds( { minX: - 3.3, maxX: 3.3, minZ: - 14, maxZ: 5.5 } );
+	crowd.setPalette( [ 0x263244, 0x3b2c38, 0x263c3e, 0x423830, 0x2d3345 ] );
+
+	// StudioLightRig + VolumetricFogNode + AnamorphicFlare + CinePost (BLADE_RUNNER_NOIR)
+	const lightRig = new StudioLightRig( { preset: 'THREE_POINT', distance: 9.0 } );
+	scene.add( lightRig );
+
+	const sp = pass( scene, camera );
+	const fogNode = volumetricFog( sp.getTextureNode( 'output' ), sp.getTextureNode( 'depth' ), camera, {
+		steps: 28,
+		baseDensity: 0.022,
+		heightBase: 0.0,
+		heightFalloff: 0.22,
+		maxDistance: 40.0,
+		anisotropy: 0.8,
+		noiseScale: 0.18,
+		noiseStrength: 0.45
+	} );
+
+	const flared = anamorphicFlare( fogNode, { threshold: 1.35, intensity: 0.36, stretch: 0.24, ghostIntensity: 0.05 } );
+	const cineNode = cinePost( flared, {} );
+
+	applyLookPreset( 'BLADE_RUNNER_NOIR', {
+		renderer,
+		scene,
+		camera,
+		lightRig,
+		cinePost: cineNode,
+		volumetricFog: fogNode
+	} );
+	fogNode.sunDirection.value.set( 0.06, 0.2, - 0.98 ).normalize();
+	fogNode.baseDensity.value = 0.021;
+	fogNode.heightFalloff.value = 0.24;
+	fogNode.sunIntensity.value = 1.75;
+	fogNode.maxDistance.value = 40.0;
+
+	const pipe = new THREE.RenderPipeline( renderer );
+	pipe.outputColorTransform = false;
+	pipe.outputNode = cineNode;
+
+	const accum = new OfflineAccumulatorWebGPU( renderer, {
+		fps,
+		temporalSamples: sampleBudget >= 4 ? 2 : 1,
+		spatialSamples: Math.max( 1, Math.round( sampleBudget / ( sampleBudget >= 4 ? 2 : 1 ) ) ),
+		apertureBlades: 7,
+		onSubSample: ( sample ) => {
+
+			fogNode.applySubSampleSeed( sample.index, 0 );
+			fogNode.syncCamera( camera );
+
+		}
+	} );
+
+	function update( localTime ) {
+
+		rig.evaluate( localTime );
+		camera.lookAt( 0.2, 2.2, - 14 );
+		camera.updateMatrixWorld( true );
+		fogNode.syncCamera( camera );
+		fogNode.windOffset.value.set( localTime * 0.35, 0, localTime * 0.18 );
+		crowd.evaluate( 3.0 + localTime );
+		cineNode.frameSeed.value = Math.floor( localTime * fps );
+
+	}
+
+	function render( target, globalFrame ) {
+
+		const localFrame = globalFrame % SHOT_LEN;
+		accum.renderFrameSync( {
+			scene,
+			camera,
+			frameIndex: localFrame,
+			updateScene: ( t ) => update( t ),
+			renderSample: () => pipe.render(),
+			outputTarget: target
+		} );
+
+	}
+
+	return { scene, camera, render, onCut: () => {} };
+
+}
+
+// Lazy shot registry (only compiles the shots actually rendered!)
+const shotCache = new Map();
+let lastShotKey = null;
+
+function getShot( shotIdx, isVanilla ) {
+
+	const key = `${ shotIdx }:${ isVanilla ? 'v' : 'r' }`;
+	if ( shotCache.has( key ) ) return shotCache.get( key );
+
+	let built;
+	if ( shotIdx === 0 ) built = buildShot1( isVanilla );
+	else if ( shotIdx === 1 ) built = buildShot2();
+	else if ( shotIdx === 2 ) built = buildShot3();
+	else built = buildShot4();
+
+	shotCache.set( key, built );
+	return built;
+
+}
+
+let currentFrame = 0;
+let playing = ! hideHud;
+let interactiveVanilla = vanillaMode;
+let interactiveShotOverride = shotParam === 'all' ? null : resolveShotIndex( 0 );
+
+function renderGlobalFrame( frameIndex, target = null ) {
+
+	const shotIdx = interactiveShotOverride !== null ? interactiveShotOverride : resolveShotIndex( frameIndex );
+	const key = `${ shotIdx }:${ interactiveVanilla ? 'v' : 'r' }`;
+	const shot = getShot( shotIdx, interactiveVanilla );
+
+	if ( key !== lastShotKey ) {
+
+		shot.onCut();
+		lastShotKey = key;
+
+	}
+
+	shot.render( target, frameIndex );
+
+	if ( ! hideHud ) {
+
+		document.getElementById( 'badge' ).textContent =
+			( interactiveVanilla && shotIdx === 0 ? '[VANILLA THREE.JS] ' : '[RUSTY3JS] ' ) + SHOT_TITLES[ shotIdx ];
+		document.getElementById( 'frameLabel' ).textContent =
+			`Frame ${ String( frameIndex ).padStart( 3, '0' ) } / ${ TOTAL_FRAMES }`;
+
+	}
+
+}
+
+// Warmup initial shot shader pipelines before signalling readiness
+const initialFrame = shotParam !== 'all' ? resolveShotIndex( 0 ) * SHOT_LEN : 0;
+renderGlobalFrame( initialFrame, null );
+await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+// Expose deterministic offline capture API for HeadlessRunner / rusty3js-render CLI
+window.__rusty3js = {
+	width,
+	height,
+	fps,
+	durationInFrames: TOTAL_FRAMES,
+	canvas: renderer.domElement,
+	renderFrameSync: ( frame ) => renderGlobalFrame( frame, null ),
+	capturePng: async ( frame ) => {
+
+		const rt = new THREE.RenderTarget( width, height );
+		renderGlobalFrame( frame, rt );
+		const px = await renderer.readRenderTargetPixelsAsync( rt, 0, 0, width, height );
+		const stride = px.length / height;
+		const c2 = Object.assign( document.createElement( 'canvas' ), { width, height } );
+		const ctx = c2.getContext( '2d' );
+		const img = ctx.createImageData( width, height );
+		for ( let y = 0; y < height; y ++ ) {
+
+			img.data.set( px.subarray( y * stride, y * stride + width * 4 ), y * width * 4 );
+
+		}
+
+		ctx.putImageData( img, 0, 0 );
+		rt.dispose();
+		return c2.toDataURL( 'image/png' );
+
+	}
+};
+
+// Interactive Director HUD wiring (skipped in headless offline render mode)
+if ( ! hideHud ) {
+
+	const btns = document.getElementById( 'shotButtons' );
+	const allBtn = document.createElement( 'button' );
+	allBtn.textContent = 'Full Reel (4 Shots)';
+	allBtn.className = interactiveShotOverride === null ? 'active' : '';
+	allBtn.onclick = () => {
+
+		interactiveShotOverride = null;
+		updateButtons();
+
+	};
+
+	btns.appendChild( allBtn );
+
+	const shotBtns = [ allBtn ];
+	for ( let i = 0; i < 4; i ++ ) {
+
+		const b = document.createElement( 'button' );
+		b.textContent = `Shot ${ i + 1 }`;
+		b.onclick = () => {
+
+			interactiveShotOverride = i;
+			currentFrame = i * SHOT_LEN;
+			updateButtons();
+
+		};
+
+		btns.appendChild( b );
+		shotBtns.push( b );
+
+	}
+
+	function updateButtons() {
+
+		allBtn.className = interactiveShotOverride === null ? 'active' : '';
+		for ( let i = 0; i < 4; i ++ ) {
+
+			shotBtns[ i + 1 ].className = interactiveShotOverride === i ? 'active' : '';
+
+		}
+
+	}
+
+	const btnPlay = document.getElementById( 'btnPlay' );
+	btnPlay.onclick = () => {
+
+		playing = ! playing;
+		btnPlay.textContent = playing ? 'Pause' : 'Play';
+
+	};
+
+	const btnVanilla = document.getElementById( 'btnVanilla' );
+	btnVanilla.onclick = () => {
+
+		interactiveVanilla = ! interactiveVanilla;
+		btnVanilla.textContent = `Vanilla Compare: ${ interactiveVanilla ? 'ON' : 'OFF' }`;
+		btnVanilla.className = interactiveVanilla ? 'active' : '';
+
+	};
+
+	let lastTick = performance.now();
+	function animate( now ) {
+
+		requestAnimationFrame( animate );
+		if ( playing && now - lastTick >= 1000 / fps ) {
+
+			lastTick = now;
+			renderGlobalFrame( currentFrame, null );
+			currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+
+		}
+
+	}
+
+	requestAnimationFrame( animate );
+
+}
+</script>
+</body>
+</html>

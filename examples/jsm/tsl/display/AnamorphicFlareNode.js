@@ -267,15 +267,15 @@ class AnamorphicFlareNode extends Node {
 		};
 
 		// Stage 1: Tight horizontal bright-pass pre-blur (bridges single-pixel specular highlights cleanly)
-		const stage1Pass = makeHorizBlur( sourceTex, stretch.mul( 0.045 ), 0.0018, true );
+		const stage1Pass = makeHorizBlur( sourceTex, stretch.mul( 0.045 ), 0.0012, true );
 		const stage1Tex = convertToTexture( stage1Pass() );
 
-		// Stage 2: Medium continuous horizontal streak blur (overlaps Stage 1 footprint + soft vertical halo)
-		const stage2Pass = makeHorizBlur( stage1Tex, stretch.mul( 0.22 ), 0.0045, false );
+		// Stage 2: Medium continuous horizontal streak blur (overlaps Stage 1 footprint)
+		const stage2Pass = makeHorizBlur( stage1Tex, stretch.mul( 0.22 ), 0.0020, false );
 		const stage2Tex = convertToTexture( stage2Pass() );
 
 		// Stage 3: Wide Panavision horizontal streak blur (overlaps Stage 2 footprint -> seamless ribbon!)
-		const stage3Pass = makeHorizBlur( stage2Tex, stretch, 0.009, false );
+		const stage3Pass = makeHorizBlur( stage2Tex, stretch, 0.0, false );
 		const stage3Tex = convertToTexture( stage3Pass() );
 
 		// Final optical composite with subtle chromatic edge dispersion + soft lens ghosts
