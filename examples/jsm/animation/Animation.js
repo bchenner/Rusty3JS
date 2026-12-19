@@ -51,3 +51,9 @@ export {
 	CROWD_FORMATIONS,
 	CrowdDirector
 } from './CrowdDirector.js';
+export {
+	classifyFormantViseme,
+	analyzeVoiceoverToLipSync,
+	synthesizeFormantSpeech
+} from './AudioLipSyncAnalyzer.js';
+export { VehicleRig } from './VehicleRig.js';

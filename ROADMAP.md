@@ -36,7 +36,7 @@ Every Rusty3JS subsystem across all **9 typed subpath exports** evaluates as a p
 
 ---
 
-## Completed Milestones (Acts I–X)
+## Completed Milestones (Acts I–XI)
 
 ### Act I — Core Offline Engine, Capture, GI, Animation, NPR & Integrations (Phases 0–8)
 - [x] **Phase 0 — Repo Packaging & Toolchain:** Public `bchenner/Rusty3JS` fork on `main` (clean `dev` mirroring `upstream/dev`), MIT attribution preserved, subpath exports, ESLint configured.
@@ -93,8 +93,14 @@ Every Rusty3JS subsystem across all **9 typed subpath exports** evaluates as a p
 - [x] **Phase 39 — Unified WebGPU Composer & God-Rays:** `CinemaPipeline.js` (`createCinemaPipeline` one-call studio composer) and `ScreenSpaceSunShaftsNode.js`.
 - [x] **Phase 40 — Performance Telemetry:** `RenderProfiler.js` (zero-dependency frame-phase telemetry, percentiles, and interactive HTML/SVG flame-timeline report).
 
-### Act X — Flagship Internals Guide & v0.2.0 Documentation Gate (Phase 41)
-- [x] **Phase 41 — Documentation & Verification:** Authored [ENGINE_INTERNALS.md](./ENGINE_INTERNALS.md) (verified line-by-line Three.js WebGL/WebGPU frame trace, TSL->WGSL compilation, capture analysis & copy-pasteable recipes), updated `README.md` & `ROADMAP.md` for `v0.2.0`, verified **385+ passing tests** across Node unit, WGSL shader compilation, and strict TypeScript 6 declaration checks.
+### Act X — Flagship Internals Guide, Debug Inspector & v0.2.0 Documentation Gate (Phase 41)
+- [x] **Phase 41 — Documentation, Blueprint CLI & Inspector:** Shipped `rusty3js-render blueprint` end-to-end JSON-to-MP4+audio+karaoke CLI, `StudioDebugInspector` (`examples/jsm/cine/DebugOverlay.js`), and authored [ENGINE_INTERNALS.md](./ENGINE_INTERNALS.md) (verified line-by-line Three.js WebGL/WebGPU frame trace, TSL->WGSL compilation, capture analysis & copy-pasteable recipes).
+
+### Act XI — Procedural Foley SFX, Audio Lip-Sync, Vehicle Rig, Weather TSL & Upgrade Demos (Phases 42–45)
+- [x] **Phase 42 — Procedural Studio Foley & SFX Synthesizer:** `SoundFXSynth.js` (`SFX_PRESETS`: `WHOOSH_TRANSITION`, `UI_POP`, `SUB_IMPACT`, `FOOTSTEP_HARD`, `SHUTTER_CLICK`, `RISER_TENSION`, `RAIN_BED`, `OCEAN_SURF`; `synthesizeSFX`, `mixStereoEvents`, `renderSoundscapeFromEvents`, `generateFootstepEvents`).
+- [x] **Phase 43 — Audio-Driven Lip-Sync & Vehicle Rig:** `AudioLipSyncAnalyzer.js` (`classifyFormantViseme`, `analyzeVoiceoverToLipSync`, `synthesizeFormantSpeech`) for zero-alignment WAV/PCM voiceover lip-sync, plus deterministic 4-wheel `VehicleRig.js` (arc-length wheel spin, true Ackermann steering, cornering roll, accel/brake pitch, automatic brake-light glow, and terrain slope hugging).
+- [x] **Phase 44 — Weather & Surface Accumulation TSL Shaders:** `RainPuddleRipplesNode.js` (`RAIN_SURFACE_PRESETS`, dual-layer Voronoi raindrop ripples + wet mirror puddles) and `SnowAccumulationNode.js` (`ACCUMULATION_PRESETS`: `SNOW`, `MOSS`, `DUST`, `FROST`, world-up 3D-noise accumulation + micro-crystal sparkles).
+- [x] **Phase 45 — Real-World Upgrade & Weather Showcases:** `examples/rusty3js_greybox_upgrade.html` (live Raw vs. Rusty3JS Cinema A/B upgrade of real `greybox-three` `example_room.json`), `examples/rusty3js_explainer_upgrade.html` (`9:16` audio-driven lip-sync + 3D MoGraph upgrade), `examples/rusty3js_weather_drive.html` (rain puddles + snow/frost + Ackermann `VehicleRig` twilight drive), and updated 8-app `examples/rusty3js_studio_hub.html`. Verified **426 / 426 passing tests across 125 suites** (including strict TypeScript 6.0.3 `--strict` 0 diagnostics).
 
 ---
 

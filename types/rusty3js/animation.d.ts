@@ -1758,3 +1758,138 @@ export declare class CrowdDirector {
 	evaluate( time: number ): this;
 	dispose(): void;
 }
+
+// ---------------------------------------------------------------------------
+// AudioLipSyncAnalyzer (`examples/jsm/animation/AudioLipSyncAnalyzer.js`)
+// ---------------------------------------------------------------------------
+
+export interface AnalyzeVoiceoverOptions {
+	sampleRate?: number;
+	windowMs?: number;
+	hopMs?: number;
+	silenceThreshold?: number;
+	minHoldSeconds?: number;
+	intensityScale?: number;
+}
+
+export interface AnalyzedVisemeKeyframe {
+	time: number;
+	viseme: VisemeCode;
+	energy: number;
+}
+
+export interface AnalyzeVoiceoverResult {
+	track: LipSyncTrack;
+	keyframes: AnalyzedVisemeKeyframe[];
+	duration: number;
+	sampleRate: number;
+	voicedRatio: number;
+}
+
+export interface SynthesizeFormantSpeechOptions {
+	sampleRate?: number;
+	duration?: number;
+	wordsPerSecond?: number;
+	pitchHz?: number;
+}
+
+export interface SynthesizeFormantSpeechResult {
+	samples: Float32Array;
+	sampleRate: number;
+	duration: number;
+}
+
+export declare function classifyFormantViseme(
+	lowBand: number,
+	midLowBand: number,
+	midHighBand: number,
+	highBand: number,
+	zcr: number,
+	rms: number,
+	silenceThreshold?: number
+): VisemeCode;
+
+export declare function analyzeVoiceoverToLipSync(
+	input: ArrayBuffer | Uint8Array | Float32Array,
+	options?: AnalyzeVoiceoverOptions
+): AnalyzeVoiceoverResult;
+
+export declare function synthesizeFormantSpeech(
+	text: string,
+	options?: SynthesizeFormantSpeechOptions
+): SynthesizeFormantSpeechResult;
+
+// ---------------------------------------------------------------------------
+// VehicleRig (`examples/jsm/animation/VehicleRig.js`)
+// ---------------------------------------------------------------------------
+
+export interface VehicleRigWheelsOverride {
+	fl?: Object3DLike | Object3DLike[];
+	fr?: Object3DLike | Object3DLike[];
+	rl?: Object3DLike | Object3DLike[];
+	rr?: Object3DLike | Object3DLike[];
+}
+
+export interface VehicleRigOptions {
+	curve?: CurveLike<Vector3Like> | null;
+	duration?: number;
+	speed?: number;
+	distanceFn?: ( ( timeSeconds: number ) => number ) | null;
+	loop?: boolean;
+	wheelRadius?: number;
+	wheelbase?: number;
+	trackWidth?: number;
+	maxSteerAngle?: number;
+	rollStiffness?: number;
+	pitchStiffness?: number;
+	bankingAngle?: number;
+	groundHeightFn?: ( ( x: number, z: number ) => number ) | null;
+	baseTaillightIntensity?: number;
+	brakeTaillightIntensity?: number;
+	wheels?: VehicleRigWheelsOverride | null;
+	chassis?: Object3DLike | Object3DLike[] | null;
+	taillights?: Object3DLike[] | null;
+}
+
+export interface VehicleRigState {
+	position: Vector3Like;
+	heading: number;
+	speed: number;
+	acceleration: number;
+	curvature: number;
+	wheelSpinAngle: number;
+	steerAngleL: number;
+	steerAngleR: number;
+	bodyRoll: number;
+	bodyPitch: number;
+	braking: boolean;
+}
+
+export declare class VehicleRig {
+	readonly isVehicleRig: true;
+	vehicle: Object3DLike;
+	curve: CurveLike<Vector3Like> | null;
+	duration: number;
+	speed: number;
+	loop: boolean;
+	wheelRadius: number;
+	wheelbase: number;
+	trackWidth: number;
+	maxSteerAngle: number;
+	rollStiffness: number;
+	pitchStiffness: number;
+	bankingAngle: number;
+	chassisPivot: GroupLike;
+	steerPivotFL: GroupLike | null;
+	steerPivotFR: GroupLike | null;
+	spinPivotFL: GroupLike | null;
+	spinPivotFR: GroupLike | null;
+	spinPivotRL: GroupLike | null;
+	spinPivotRR: GroupLike | null;
+
+	constructor( vehicleGroup: Object3DLike, options?: VehicleRigOptions );
+
+	evaluate( timeSeconds: number, target?: Partial<VehicleRigState> ): VehicleRigState;
+	apply( timeSeconds: number, target?: Partial<VehicleRigState> ): VehicleRigState;
+	dispose(): void;
+}

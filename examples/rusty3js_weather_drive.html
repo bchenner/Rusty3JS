@@ -1,0 +1,2081 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rusty3JS — Twilight Neon Rain &amp; Snow Cinema Drive (WebGPU)</title>
+<style>
+	* { box-sizing: border-box; }
+	:root {
+		--bg: #05060b;
+		--surface: rgba(9, 13, 22, 0.84);
+		--border: rgba(148, 210, 255, 0.16);
+		--text: #edf3fb;
+		--muted: #93a7c4;
+		--accent: #22d3ee;
+		--amber: #f59e0b;
+		--crimson: #f43f5e;
+		--blue: #0284c7;
+		--blue-border: #38bdf8;
+	}
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		background: var(--bg);
+		color: var(--text);
+		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+		overflow: hidden;
+	}
+	#stage {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		background: var(--bg);
+	}
+	canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	#badge {
+		position: fixed;
+		top: 14px;
+		left: 16px;
+		max-width: calc(100vw - 32px);
+		padding: 9px 13px;
+		border-radius: 10px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		backdrop-filter: blur(12px);
+		font-size: 13px;
+		font-weight: 600;
+		letter-spacing: 0.02em;
+		z-index: 20;
+	}
+	#badge .sub {
+		display: block;
+		margin-top: 3px;
+		font-size: 11px;
+		font-weight: 400;
+		color: var(--muted);
+		letter-spacing: 0.01em;
+	}
+	#telemetry {
+		position: fixed;
+		top: 14px;
+		right: 16px;
+		padding: 8px 12px;
+		border-radius: 10px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		backdrop-filter: blur(12px);
+		font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+		font-size: 11px;
+		line-height: 1.5;
+		color: #cde8ff;
+		white-space: pre;
+		z-index: 20;
+		pointer-events: none;
+	}
+	#telemetry.braking {
+		border-color: rgba(244, 63, 94, 0.72);
+		box-shadow: 0 0 18px rgba(244, 63, 94, 0.24);
+	}
+	#hud {
+		position: fixed;
+		left: 16px;
+		right: 16px;
+		bottom: 16px;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 10px 14px;
+		border-radius: 12px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		backdrop-filter: blur(12px);
+		font-size: 12px;
+		z-index: 20;
+	}
+	#hud .row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		flex-wrap: wrap;
+	}
+	#hud .group {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		flex-wrap: wrap;
+	}
+	#hud button {
+		appearance: none;
+		border: 1px solid rgba(255, 255, 255, 0.16);
+		background: rgba(255, 255, 255, 0.06);
+		color: #dce6f5;
+		padding: 5px 10px;
+		border-radius: 6px;
+		cursor: pointer;
+		font-size: 12px;
+	}
+	#hud button:hover {
+		background: rgba(255, 255, 255, 0.14);
+	}
+	#hud button.active {
+		background: var(--blue);
+		border-color: var(--blue-border);
+		color: #fff;
+	}
+	#scrubber {
+		flex: 1 1 220px;
+		accent-color: var(--accent);
+		cursor: pointer;
+		height: 6px;
+	}
+	#frameLabel {
+		font-variant-numeric: tabular-nums;
+		color: #b7c8e0;
+	}
+	#statusBanner {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 24px;
+		text-align: center;
+		font-size: 14px;
+		color: var(--muted);
+		background: var(--bg);
+		z-index: 30;
+	}
+	#statusBanner.error {
+		color: #ff7b89;
+	}
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../src/Three.WebGPU.js",
+    "three/webgpu": "../src/Three.WebGPU.js",
+    "three/tsl": "../src/Three.TSL.js",
+    "three/addons/": "./jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="statusBanner">Initializing Rusty3JS WebGPU Weather Cinema Drive&hellip;</div>
+<div id="stage"></div>
+<div id="badge">
+	<span id="badgeTitle">Twilight Neon Rain &amp; Snow Drive &mdash; Rusty3JS Act XI</span>
+	<span class="sub" id="badgeMeta">1280&times;720 &middot; RainPuddleRipples &middot; SnowAccumulation &middot; VehicleRig &middot; 35mm f/2.0 &middot; BLADE_RUNNER_NOIR &middot; TEAL_ORANGE</span>
+</div>
+<div id="telemetry"></div>
+<div id="hud">
+	<div class="row">
+		<div class="group">
+			<button id="btnPrev" title="Previous frame (Left Arrow)">&lsaquo;</button>
+			<button id="btnPlay" title="Play / Pause (Space)">Pause</button>
+			<button id="btnNext" title="Next frame (Right Arrow)">&rsaquo;</button>
+		</div>
+		<input id="scrubber" type="range" min="0" max="119" value="0" step="1" aria-label="Timeline frame scrubber" />
+		<span id="frameLabel">Frame 000 / 120 &middot; 00:00.00</span>
+	</div>
+	<div class="row">
+		<div class="group" id="camButtons"></div>
+		<div class="group">
+			<button id="btnRain" title="Cycle rain intensity (R)">Rain: Steady</button>
+			<button id="btnSnow" title="Toggle snow accumulation depth (S)">Snow: Fresh</button>
+		</div>
+	</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import { positionLocal } from 'three/tsl';
+import { createRainPuddleMaterial } from 'three/addons/tsl/materials/RainPuddleRipplesNode.js';
+import { applyTopAccumulation } from 'three/addons/tsl/materials/SnowAccumulationNode.js';
+import { applyFoliageWind } from 'three/addons/tsl/materials/FoliageWindNode.js';
+import { VehicleRig } from 'three/addons/animation/VehicleRig.js';
+import {
+	buildCrate,
+	buildStreetLamp,
+	buildStylizedCar,
+	buildStylizedTree
+} from 'three/addons/scene/StudioPropKit.js';
+import { DeterministicParticles } from 'three/addons/fx/DeterministicParticles.js';
+import { createCinemaPipeline } from 'three/addons/cine/CinemaPipeline.js';
+import { CineCamera } from 'three/addons/cine/CineCamera.js';
+import { createStudioMaterial } from 'three/addons/cine/MaterialLibrary.js';
+import { createStudioEnvironmentTexture } from 'three/addons/environments/StudioHDRIEnvironment.js';
+import { physicalSky } from 'three/addons/tsl/display/PhysicalSkyNode.js';
+import { volumetricClouds } from 'three/addons/tsl/display/VolumetricCloudsNode.js';
+
+// ---------------------------------------------------------------------------
+// Query Parameters & Headless Capture Detection
+// ---------------------------------------------------------------------------
+const params = new URLSearchParams( location.search );
+const hideHud = (
+	params.get( 'headless' ) === '1' ||
+	params.get( 'hud' ) === '0' ||
+	Boolean( params.get( 'chunk' ) ) ||
+	navigator.webdriver === true
+);
+
+const width = Math.max( 160, Math.floor( Number( params.get( 'w' ) || 1280 ) ) );
+const height = Math.max( 90, Math.floor( Number( params.get( 'h' ) || 720 ) ) );
+const fps = 30;
+const TOTAL_FRAMES = 120;
+const DURATION_SEC = TOTAL_FRAMES / fps;
+
+const CAMERA_MODES = [
+	{ id: 'arc', label: '1: Dynamic Hero Arc' },
+	{ id: 'front', label: '2: Low Front 3/4' },
+	{ id: 'wheel', label: '3: Ackermann & Frost' },
+	{ id: 'brake', label: '4: Rear Brake Chase' }
+];
+
+const camParam = ( params.get( 'cam' ) || 'arc' ).trim().toLowerCase();
+
+const statusEl = document.getElementById( 'statusBanner' );
+const badgeEl = document.getElementById( 'badge' );
+const telemetryEl = document.getElementById( 'telemetry' );
+const hudEl = document.getElementById( 'hud' );
+
+if ( hideHud ) {
+
+	badgeEl.style.display = 'none';
+	telemetryEl.style.display = 'none';
+	hudEl.style.display = 'none';
+
+}
+
+function computeSampleSplit( budget ) {
+
+	const n = Math.max( 1, Math.round( budget ) );
+	if ( n <= 1 ) return { temporalSamples: 1, spatialSamples: 1 };
+	if ( n === 2 ) return { temporalSamples: 2, spatialSamples: 1 };
+	if ( n === 4 ) return { temporalSamples: 2, spatialSamples: 2 };
+
+	const temporalSamples = Math.min( 4, Math.max( 1, Math.round( Math.sqrt( n ) ) ) );
+	const spatialSamples = Math.max( 1, Math.round( n / temporalSamples ) );
+	return { temporalSamples, spatialSamples };
+
+}
+
+function formatTimecode( frameIndex, fpsVal ) {
+
+	const totalSec = frameIndex / Math.max( 1, fpsVal );
+	const mins = Math.floor( totalSec / 60 );
+	const secs = Math.floor( totalSec % 60 );
+	const centis = Math.floor( ( totalSec - Math.floor( totalSec ) ) * 100 );
+	return `${ String( mins ).padStart( 2, '0' ) }:${ String( secs ).padStart( 2, '0' ) }.${ String( centis ).padStart( 2, '0' ) }`;
+
+}
+
+function smoothstep01( x ) {
+
+	const t = THREE.MathUtils.clamp( x, 0, 1 );
+	return t * t * ( 3 - 2 * t );
+
+}
+
+function smootherstep01( x ) {
+
+	const t = THREE.MathUtils.clamp( x, 0, 1 );
+	return t * t * t * ( t * ( t * 6 - 15 ) + 10 );
+
+}
+
+function showFatalError( err ) {
+
+	const message = err && err.message ? err.message : String( err );
+	statusEl.style.display = 'flex';
+	statusEl.classList.add( 'error' );
+	statusEl.textContent = `Weather Drive Error: ${ message }`;
+	console.error( '[Rusty3JS Weather Drive]', err );
+
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic S-Bend Boulevard Geometry Helpers
+// ---------------------------------------------------------------------------
+function sampleCurveFrame( curve, pathLength, s, outPos, outTan, outSide ) {
+
+	const u = THREE.MathUtils.clamp( s / Math.max( 1e-4, pathLength ), 0, 1 );
+	curve.getPointAt( u, outPos );
+	curve.getTangentAt( u, outTan );
+	outTan.y = 0;
+
+	if ( outTan.lengthSq() > 1e-8 ) {
+
+		outTan.normalize();
+
+	} else {
+
+		outTan.set( 0, 0, 1 );
+
+	}
+
+	// Horizontal unit normal pointing to +side (world +X when tangent is +Z)
+	outSide.set( outTan.z, 0, - outTan.x ).normalize();
+
+}
+
+/**
+ * Builds a flat, upward-facing curved ribbon mesh along `curve` spanning `[offsetLeft, offsetRight]`
+ * at constant elevation `y` with crisp `(0, 1, 0)` normals.
+ */
+function buildFlatRibbonGeometry( curve, pathLength, sStart, sEnd, segments, offsetA, offsetB, y, crossSteps = 1 ) {
+
+	const cols = Math.max( 1, crossSteps ) + 1;
+	const rows = segments + 1;
+	const positions = new Float32Array( rows * cols * 3 );
+	const normals = new Float32Array( rows * cols * 3 );
+	const uvs = new Float32Array( rows * cols * 2 );
+	const indices = [];
+
+	const p = new THREE.Vector3();
+	const tan = new THREE.Vector3();
+	const side = new THREE.Vector3();
+
+	const lo = Math.min( offsetA, offsetB );
+	const hi = Math.max( offsetA, offsetB );
+
+	for ( let i = 0; i <= segments; i ++ ) {
+
+		const vFrac = i / segments;
+		const s = THREE.MathUtils.lerp( sStart, sEnd, vFrac );
+		sampleCurveFrame( curve, pathLength, s, p, tan, side );
+
+		for ( let c = 0; c < cols; c ++ ) {
+
+			const uFrac = c / ( cols - 1 );
+			const lat = THREE.MathUtils.lerp( lo, hi, uFrac );
+			const idx = i * cols + c;
+
+			positions[ idx * 3 ] = p.x + side.x * lat;
+			positions[ idx * 3 + 1 ] = y;
+			positions[ idx * 3 + 2 ] = p.z + side.z * lat;
+
+			normals[ idx * 3 ] = 0;
+			normals[ idx * 3 + 1 ] = 1;
+			normals[ idx * 3 + 2 ] = 0;
+
+			uvs[ idx * 2 ] = uFrac;
+			uvs[ idx * 2 + 1 ] = ( s - sStart ) * 0.2;
+
+		}
+
+	}
+
+	for ( let i = 0; i < segments; i ++ ) {
+
+		for ( let c = 0; c < cols - 1; c ++ ) {
+
+			const a = i * cols + c;
+			const b = a + 1;
+			const d = ( i + 1 ) * cols + c;
+			const e = d + 1;
+
+			// Upward (+Y) counter-clockwise winding: side=+X, forward=+Z => (hi - lo) x (forward) = +X x +Z = -Y, so wind a -> d -> b
+			indices.push( a, d, b );
+			indices.push( b, d, e );
+
+		}
+
+	}
+
+	const geo = new THREE.BufferGeometry();
+	geo.setAttribute( 'position', new THREE.Float32BufferAttribute( positions, 3 ) );
+	geo.setAttribute( 'normal', new THREE.Float32BufferAttribute( normals, 3 ) );
+	geo.setAttribute( 'uv', new THREE.Float32BufferAttribute( uvs, 2 ) );
+	geo.setIndex( indices );
+	return geo;
+
+}
+
+/**
+ * Builds a vertical + 45-deg beveled curb + horizontal snow-receiving sidewalk along one side
+ * (`sideSign = -1` or `+1`) of `curve`, with split hard normals so vertical curb faces stay wet
+ * granite while the top sidewalk catches fresh sparkling snow via `applyTopAccumulation`.
+ */
+function buildCurbAndSidewalkGeometry( curve, pathLength, sStart, sEnd, segments, sideSign, innerOffset, outerOffset, curbHeight ) {
+
+	const bevel = 0.045;
+	// Profile segments in (lateralOffsetFromCenter, y, normalLatMultiplier, normalY)
+	const stripSpecs = [
+		// 1. Vertical dark granite curb face (normal points horizontally toward road)
+		{
+			aLat: innerOffset, aY: 0.0,
+			bLat: innerOffset, bY: curbHeight - bevel,
+			nLat: - sideSign, nY: 0.0
+		},
+		// 2. 45-degree beveled granite curb lip (catches feathered snow drift edge)
+		{
+			aLat: innerOffset, aY: curbHeight - bevel,
+			bLat: innerOffset + sideSign * bevel, bY: curbHeight,
+			nLat: - sideSign * 0.7071, nY: 0.7071
+		},
+		// 3. Broad horizontal sidewalk top (normal strictly +Y => rich snow accumulation)
+		{
+			aLat: innerOffset + sideSign * bevel, aY: curbHeight,
+			bLat: outerOffset, bY: curbHeight,
+			nLat: 0.0, nY: 1.0
+		},
+		// 4. Outer sidewalk apron drop to ground
+		{
+			aLat: outerOffset, aY: curbHeight,
+			bLat: outerOffset, bY: 0.0,
+			nLat: sideSign, nY: 0.0
+		}
+	];
+
+	const positions = [];
+	const normals = [];
+	const uvs = [];
+	const indices = [];
+
+	const p = new THREE.Vector3();
+	const tan = new THREE.Vector3();
+	const side = new THREE.Vector3();
+
+	let baseVertex = 0;
+
+	for ( let st = 0; st < stripSpecs.length; st ++ ) {
+
+		const spec = stripSpecs[ st ];
+
+		for ( let i = 0; i <= segments; i ++ ) {
+
+			const s = THREE.MathUtils.lerp( sStart, sEnd, i / segments );
+			sampleCurveFrame( curve, pathLength, s, p, tan, side );
+
+			const ax = p.x + side.x * spec.aLat;
+			const az = p.z + side.z * spec.aLat;
+			const bx = p.x + side.x * spec.bLat;
+			const bz = p.z + side.z * spec.bLat;
+
+			const nx = side.x * spec.nLat;
+			const ny = spec.nY;
+			const nz = side.z * spec.nLat;
+
+			positions.push( ax, spec.aY, az, bx, spec.bY, bz );
+			normals.push( nx, ny, nz, nx, ny, nz );
+			uvs.push( 0, s * 0.25, 1, s * 0.25 );
+
+		}
+
+		for ( let i = 0; i < segments; i ++ ) {
+
+			const v0 = baseVertex + i * 2;
+			const v1 = v0 + 1;
+			const v2 = v0 + 2;
+			const v3 = v0 + 3;
+
+			if ( sideSign > 0 ) {
+
+				indices.push( v0, v2, v1 );
+				indices.push( v1, v2, v3 );
+
+			} else {
+
+				indices.push( v0, v1, v2 );
+				indices.push( v1, v3, v2 );
+
+			}
+
+		}
+
+		baseVertex += ( segments + 1 ) * 2;
+
+	}
+
+	const geo = new THREE.BufferGeometry();
+	geo.setAttribute( 'position', new THREE.Float32BufferAttribute( positions, 3 ) );
+	geo.setAttribute( 'normal', new THREE.Float32BufferAttribute( normals, 3 ) );
+	geo.setAttribute( 'uv', new THREE.Float32BufferAttribute( uvs, 2 ) );
+	geo.setIndex( indices );
+	return geo;
+
+}
+
+/**
+ * Builds a sleek architectural neon boulevard totem signpost (dark steel pylon, snow-capped stone
+ * plinth, dual glowing HDR neon tubes, and glowing cross-bar) that casts rich vertical reflections
+ * into the rain-rippled asphalt puddles.
+ */
+function buildNeonSignpost( { poleMat, stoneMat, neonPrimaryMat, neonAccentMat, height: totalH = 4.5 } ) {
+
+	const group = new THREE.Group();
+	group.name = 'Boulevard_NeonSignpost';
+
+	// Chamfered concrete pedestal base (snow accumulates cleanly on its top)
+	const plinth = new THREE.Mesh( new THREE.CylinderGeometry( 0.24, 0.30, 0.42, 8 ), stoneMat );
+	plinth.position.y = 0.21;
+	plinth.castShadow = true;
+	plinth.receiveShadow = true;
+	group.add( plinth );
+
+	// Twin anodized steel frame uprights
+	const pylonGeo = new THREE.BoxGeometry( 0.085, totalH, 0.11 );
+	const pylonL = new THREE.Mesh( pylonGeo, poleMat );
+	pylonL.position.set( 0, 0.40 + totalH * 0.5, - 0.24 );
+	pylonL.castShadow = true;
+	group.add( pylonL );
+
+	const pylonR = new THREE.Mesh( pylonGeo, poleMat );
+	pylonR.position.set( 0, 0.40 + totalH * 0.5, 0.24 );
+	pylonR.castShadow = true;
+	group.add( pylonR );
+
+	// Snow-catching architectural top cornice hood
+	const cap = new THREE.Mesh( new THREE.BoxGeometry( 0.26, 0.12, 0.78 ), stoneMat );
+	cap.position.set( 0, 0.40 + totalH + 0.05, 0 );
+	cap.castShadow = true;
+	cap.receiveShadow = true;
+	group.add( cap );
+
+	// Dark opaque backing panel between uprights
+	const panelH = totalH * 0.72;
+	const panelY = 0.40 + totalH * 0.56;
+	const backing = new THREE.Mesh( new THREE.BoxGeometry( 0.05, panelH, 0.42 ), poleMat );
+	backing.position.set( 0, panelY, 0 );
+	group.add( backing );
+
+	// Tall vertical twin HDR neon light bars on both faces so front & rear cameras catch full glow
+	const tubeGeo = new THREE.BoxGeometry( 0.11, panelH - 0.16, 0.065 );
+	const tubeA = new THREE.Mesh( tubeGeo, neonPrimaryMat );
+	tubeA.position.set( 0, panelY, - 0.13 );
+	group.add( tubeA );
+
+	const tubeB = new THREE.Mesh( tubeGeo, neonPrimaryMat );
+	tubeB.position.set( 0, panelY, 0.13 );
+	group.add( tubeB );
+
+	// Accent horizontal neon header & chevron bars
+	const accentTop = new THREE.Mesh( new THREE.BoxGeometry( 0.13, 0.075, 0.56 ), neonAccentMat );
+	accentTop.position.set( 0, panelY + panelH * 0.48, 0 );
+	group.add( accentTop );
+
+	const accentMid = new THREE.Mesh( new THREE.BoxGeometry( 0.12, 0.055, 0.44 ), neonAccentMat );
+	accentMid.position.set( 0, panelY - panelH * 0.34, 0 );
+	group.add( accentMid );
+
+	return group;
+
+}
+
+/**
+ * Builds a sleek snow-capped granite architectural bollard with a warm amber recessed LED collar.
+ */
+function buildStoneBollard( stoneMat, ledMat ) {
+
+	const group = new THREE.Group();
+	group.name = 'Boulevard_StoneBollard';
+
+	const base = new THREE.Mesh( new THREE.CylinderGeometry( 0.145, 0.175, 0.72, 8 ), stoneMat );
+	base.position.y = 0.36;
+	base.castShadow = true;
+	base.receiveShadow = true;
+	group.add( base );
+
+	const collar = new THREE.Mesh( new THREE.CylinderGeometry( 0.138, 0.138, 0.055, 12 ), ledMat );
+	collar.position.y = 0.745;
+	group.add( collar );
+
+	// Gently domed stone cap so snow drapes naturally across the upper crown
+	const cap = new THREE.Mesh( new THREE.SphereGeometry( 0.15, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52 ), stoneMat );
+	cap.scale.set( 1.0, 0.62, 1.0 );
+	cap.position.y = 0.77;
+	cap.castShadow = true;
+	cap.receiveShadow = true;
+	group.add( cap );
+
+	return group;
+
+}
+
+/**
+ * Builds a cantilevered twilight neon gateway arch spanning the S-bend avenue.
+ */
+function buildNeonGatewayArch( { poleMat, stoneMat, neonMainMat, neonTrimMat, spanWidth = 10.6, archHeight = 5.9 } ) {
+
+	const group = new THREE.Group();
+	group.name = 'Boulevard_NeonArch';
+
+	const halfSpan = spanWidth * 0.5;
+
+	for ( const s of [ - 1, 1 ] ) {
+
+		const plinth = new THREE.Mesh( new THREE.BoxGeometry( 0.68, 0.58, 0.68 ), stoneMat );
+		plinth.position.set( s * halfSpan, 0.29, 0 );
+		plinth.castShadow = true;
+		plinth.receiveShadow = true;
+		group.add( plinth );
+
+		const col = new THREE.Mesh( new THREE.BoxGeometry( 0.26, archHeight, 0.34 ), poleMat );
+		col.position.set( s * halfSpan, archHeight * 0.5 + 0.12, 0 );
+		col.castShadow = true;
+		group.add( col );
+
+		// Vertical neon accent rib facing the road
+		const rib = new THREE.Mesh( new THREE.BoxGeometry( 0.06, archHeight * 0.68, 0.10 ), neonTrimMat );
+		rib.position.set( s * ( halfSpan - 0.14 ), archHeight * 0.52, 0 );
+		group.add( rib );
+
+	}
+
+	// Overhead steel truss beam with snow-capped top ledge
+	const beam = new THREE.Mesh( new THREE.BoxGeometry( spanWidth + 0.6, 0.34, 0.44 ), poleMat );
+	beam.position.set( 0, archHeight + 0.14, 0 );
+	beam.castShadow = true;
+	group.add( beam );
+
+	const snowLedge = new THREE.Mesh( new THREE.BoxGeometry( spanWidth + 0.64, 0.09, 0.48 ), stoneMat );
+	snowLedge.position.set( 0, archHeight + 0.34, 0 );
+	snowLedge.receiveShadow = true;
+	group.add( snowLedge );
+
+	// Twin vivid overhead HDR neon strips reflecting straight down the wet asphalt puddles
+	const stripMain = new THREE.Mesh( new THREE.BoxGeometry( spanWidth - 0.6, 0.095, 0.12 ), neonMainMat );
+	stripMain.position.set( 0, archHeight - 0.06, 0 );
+	group.add( stripMain );
+
+	const stripAccent = new THREE.Mesh( new THREE.BoxGeometry( spanWidth * 0.58, 0.06, 0.48 ), neonTrimMat );
+	stripAccent.position.set( 0, archHeight + 0.14, 0 );
+	group.add( stripAccent );
+
+	return group;
+
+}
+
+// ---------------------------------------------------------------------------
+// Main Async Bootstrap
+// ---------------------------------------------------------------------------
+async function boot() {
+
+	const hasExplicitSamples = params.has( 'samples' );
+	const sampleBudget = hasExplicitSamples
+		? Math.max( 1, Number( params.get( 'samples' ) ) || 1 )
+		: ( hideHud ? 4 : 1 );
+	const { temporalSamples, spatialSamples } = computeSampleSplit( sampleBudget );
+
+	// 1. Initialize WebGPU Renderer
+	const renderer = new THREE.WebGPURenderer( { antialias: false } );
+	await renderer.init();
+	renderer.setPixelRatio( 1 );
+	renderer.setSize( width, height, false );
+	renderer.shadowMap.enabled = true;
+	renderer.toneMapping = THREE.AgXToneMapping;
+	renderer.toneMappingExposure = 1.06;
+	renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+	document.getElementById( 'stage' ).appendChild( renderer.domElement );
+
+	// 2. Scene, CineCamera (35mm f/2.0), Twilight Sky + Volumetric Clouds, & NIGHT_NEON IBL
+	const scene = new THREE.Scene();
+
+	const camera = new CineCamera( {
+		sensorPreset: 'FULL_FRAME',
+		focalLength: 35,
+		fStop: 2.0,
+		focusDistance: 6.2,
+		aspect: width / height,
+		near: 0.15,
+		far: 240
+	} );
+
+	const sky = physicalSky( {
+		preset: 'TWILIGHT',
+		sunElevationDeg: - 2.4,
+		sunAzimuthDeg: 342,
+		exposure: 1.38,
+		starIntensity: 0.55
+	} );
+	const clouds = volumetricClouds( sky, {
+		preset: 'SUNSET_WISPS',
+		steps: 14,
+		lightSteps: 3,
+		coverage: 0.42,
+		density: 0.62,
+		windSpeed: 0.10,
+		exposure: 1.32
+	} );
+	clouds.syncToSky( sky );
+	scene.backgroundNode = clouds;
+
+	const envHandle = createStudioEnvironmentTexture( renderer, 'NIGHT_NEON', {
+		exposure: 1.05,
+		rotationY: 0.45
+	} );
+	scene.environment = envHandle.texture;
+	scene.environmentIntensity = 1.15;
+
+	// 3. Sweeping S-Bend CatmullRomCurve3 Boulevard Centerline (y = 0, monotonic S-curvature)
+	const roadCurve = new THREE.CatmullRomCurve3( [
+		new THREE.Vector3( - 1.5, 0, - 26 ),
+		new THREE.Vector3( - 6.6, 0, - 12 ),
+		new THREE.Vector3( - 7.0, 0, - 1 ),
+		new THREE.Vector3( 7.0, 0, 23 ),
+		new THREE.Vector3( 6.4, 0, 35 ),
+		new THREE.Vector3( 0.8, 0, 49 ),
+		new THREE.Vector3( - 1.0, 0, 64 )
+	], false, 'centripetal', 0.5 );
+
+	const pathLength = roadCurve.getLength();
+
+	// 4. Shared Weather & Neon Materials (Act XI Systems #1 & #2)
+	// System #1: Mirror-wet rain-rippled night neon street asphalt
+	const roadMat = createRainPuddleMaterial( 'NIGHT_NEON_STREET', {
+		puddleCoverage: 0.68,
+		rainIntensity: 1.30,
+		rippleScale: 2.55,
+		rippleStrength: 0.40,
+		puddleScale: 0.22,
+		puddleRoughness: 0.02,
+		clearcoatStrength: 0.98,
+		clearcoatRoughness: 0.02
+	} );
+
+	// System #2: Sparkling fresh snow accumulation on sidewalks, curbs, stone bollards, trees, crates, & rooftops
+	const snowAccumMaterials = [];
+
+	const sidewalkMat = applyTopAccumulation(
+		createStudioMaterial( 'CONCRETE_STUDIO', {
+			color: 0x4b5260,
+			roughness: 0.64,
+			scale: 1.35
+		} ),
+		{
+			preset: 'SNOW',
+			amount: 0.88,
+			threshold: 0.54,
+			softness: 0.18,
+			noiseScale: 0.72,
+			noiseStrength: 0.34,
+			sparkleScale: 34.0,
+			sparkleStrength: 0.68
+		}
+	);
+	snowAccumMaterials.push( { mat: sidewalkMat, baseAmount: 0.88 } );
+
+	const bollardStoneMat = applyTopAccumulation(
+		createStudioMaterial( 'CONCRETE_STUDIO', {
+			color: 0x5c6472,
+			roughness: 0.70,
+			scale: 2.1
+		} ),
+		{
+			preset: 'SNOW',
+			amount: 0.95,
+			threshold: 0.48,
+			softness: 0.18,
+			noiseScale: 2.1,
+			noiseStrength: 0.22,
+			sparkleScale: 42.0,
+			sparkleStrength: 0.78
+		}
+	);
+	snowAccumMaterials.push( { mat: bollardStoneMat, baseAmount: 0.95 } );
+
+	const lampIronMat = applyTopAccumulation(
+		new THREE.MeshPhysicalNodeMaterial( {
+			color: 0x202530,
+			roughness: 0.34,
+			metalness: 0.84
+		} ),
+		{
+			preset: 'SNOW',
+			amount: 0.84,
+			threshold: 0.56,
+			softness: 0.16,
+			noiseScale: 2.6,
+			noiseStrength: 0.20,
+			sparkleScale: 40.0,
+			sparkleStrength: 0.55
+		}
+	);
+	snowAccumMaterials.push( { mat: lampIronMat, baseAmount: 0.84 } );
+
+	const crateWoodMat = applyTopAccumulation(
+		new THREE.MeshPhysicalNodeMaterial( {
+			color: 0x7a5738,
+			roughness: 0.76,
+			metalness: 0.0
+		} ),
+		{
+			preset: 'SNOW',
+			amount: 0.92,
+			threshold: 0.52,
+			softness: 0.18,
+			noiseScale: 2.0,
+			noiseStrength: 0.26,
+			sparkleScale: 38.0,
+			sparkleStrength: 0.66
+		}
+	);
+	snowAccumMaterials.push( { mat: crateWoodMat, baseAmount: 0.92 } );
+
+	const crateSteelMat = applyTopAccumulation(
+		new THREE.MeshPhysicalNodeMaterial( {
+			color: 0x3b424d,
+			roughness: 0.36,
+			metalness: 0.85
+		} ),
+		{
+			preset: 'FROST',
+			amount: 0.68,
+			threshold: 0.44,
+			softness: 0.22,
+			sparkleStrength: 0.65
+		}
+	);
+	snowAccumMaterials.push( { mat: crateSteelMat, baseAmount: 0.68 } );
+
+	const buildingMat = applyTopAccumulation(
+		createStudioMaterial( 'CONCRETE_STUDIO', {
+			color: 0x1a2030,
+			roughness: 0.62,
+			scale: 0.9
+		} ),
+		{
+			preset: 'SNOW',
+			amount: 0.94,
+			threshold: 0.58,
+			softness: 0.14,
+			noiseScale: 0.65,
+			noiseStrength: 0.20,
+			sparkleScale: 26.0,
+			sparkleStrength: 0.45
+		}
+	);
+	snowAccumMaterials.push( { mat: buildingMat, baseAmount: 0.94 } );
+
+	// Tree bark & 3 winter-evergreen canopy tones with crisp fresh snow + subtle cold breeze wind
+	const treeBarkMat = applyTopAccumulation(
+		new THREE.MeshPhysicalNodeMaterial( {
+			color: 0x3f2d21,
+			roughness: 0.88,
+			metalness: 0.0
+		} ),
+		{
+			preset: 'SNOW',
+			amount: 0.72,
+			threshold: 0.56,
+			softness: 0.18,
+			noiseScale: 2.4,
+			noiseStrength: 0.22,
+			sparkleScale: 34.0,
+			sparkleStrength: 0.45
+		}
+	);
+	snowAccumMaterials.push( { mat: treeBarkMat, baseAmount: 0.72 } );
+
+	const foliageWindMaterials = [];
+	const pineTones = [ 0x1d4a3a, 0x245946, 0x173c30 ];
+	const treeCanopyMats = pineTones.map( ( hex ) => {
+
+		const mat = new THREE.MeshPhysicalNodeMaterial( {
+			color: hex,
+			roughness: 0.78,
+			metalness: 0.0,
+			flatShading: true
+		} );
+		applyTopAccumulation( mat, {
+			preset: 'SNOW',
+			amount: 0.96,
+			threshold: 0.42,
+			softness: 0.20,
+			noiseScale: 1.5,
+			noiseStrength: 0.26,
+			sparkleScale: 36.0,
+			sparkleStrength: 0.76
+		} );
+		applyFoliageWind( mat, {
+			windSpeed: 1.35,
+			windStrength: 0.085,
+			bendStiffness: 0.72,
+			flutterAmplitude: 0.015,
+			flutterFrequency: 4.2,
+			heightScale: 3.4,
+			windDirection: [ 0.85, 0.0, 0.42 ]
+		} );
+		snowAccumMaterials.push( { mat, baseAmount: 0.96 } );
+		foliageWindMaterials.push( mat );
+		return mat;
+
+	} );
+
+	// Architectural steel & vivid HDR emissive neon / streetlamp materials
+	const darkSteelMat = createStudioMaterial( 'BRUSHED_STEEL', {
+		color: 0x262d38,
+		roughness: 0.30,
+		metalness: 0.90
+	} );
+	const neonTealMat = createStudioMaterial( 'NEON_LIGHT_BAR', {
+		color: 0xd8fdff,
+		emissive: 0x0cecff,
+		emissiveIntensity: 9.8
+	} );
+	const neonMagentaMat = createStudioMaterial( 'NEON_LIGHT_BAR', {
+		color: 0xffd6ec,
+		emissive: 0xff1e8a,
+		emissiveIntensity: 9.6
+	} );
+	const neonAmberMat = createStudioMaterial( 'NEON_LIGHT_BAR', {
+		color: 0xfff0cc,
+		emissive: 0xffa634,
+		emissiveIntensity: 8.8
+	} );
+	const warmWindowMat = createStudioMaterial( 'NEON_LIGHT_BAR', {
+		color: 0xffe4b8,
+		emissive: 0xffb354,
+		emissiveIntensity: 2.35
+	} );
+
+	const laneAmberMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0xdca03a,
+		roughness: 0.18,
+		metalness: 0.0,
+		clearcoat: 0.85,
+		clearcoatRoughness: 0.08
+	} );
+	const laneWhiteMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0xbac8d8,
+		roughness: 0.22,
+		metalness: 0.0,
+		clearcoat: 0.80,
+		clearcoatRoughness: 0.10
+	} );
+
+	// 5. Build Wet S-Bend Asphalt Avenue, Lane Markings, & Snow-Blanketed Curbs/Sidewalks
+	const worldGroup = new THREE.Group();
+	worldGroup.name = 'WeatherDrive_World';
+	scene.add( worldGroup );
+
+	// Wide continuous rain-puddle ground apron beneath the entire boulevard to the horizon
+	const apronGeo = new THREE.PlaneGeometry( 180, 180, 1, 1 );
+	apronGeo.rotateX( - Math.PI * 0.5 );
+	const apronMesh = new THREE.Mesh( apronGeo, roadMat );
+	apronMesh.name = 'WetAsphalt_HorizonApron';
+	apronMesh.position.set( 0, - 0.025, 20 );
+	apronMesh.receiveShadow = true;
+	worldGroup.add( apronMesh );
+
+	// Primary S-bend rain-rippled asphalt carriageway (9.2m wide, y = 0)
+	const roadHalfWidth = 4.6;
+	const roadMesh = new THREE.Mesh(
+		buildFlatRibbonGeometry( roadCurve, pathLength, 0, pathLength, 160, - roadHalfWidth, roadHalfWidth, 0.0, 4 ),
+		roadMat
+	);
+	roadMesh.name = 'WetAsphalt_Carriageway';
+	roadMesh.receiveShadow = true;
+	worldGroup.add( roadMesh );
+
+	// Continuous wet-sheen white edge lines + dashed amber centerline
+	for ( const sSign of [ - 1, 1 ] ) {
+
+		const edgeLat = sSign * ( roadHalfWidth - 0.34 );
+		const edgeMesh = new THREE.Mesh(
+			buildFlatRibbonGeometry( roadCurve, pathLength, 2, pathLength - 2, 140, edgeLat - 0.06, edgeLat + 0.06, 0.008, 1 ),
+			laneWhiteMat
+		);
+		edgeMesh.name = `LaneEdge_${ sSign < 0 ? 'R' : 'L' }`;
+		edgeMesh.receiveShadow = true;
+		worldGroup.add( edgeMesh );
+
+	}
+
+	for ( let s = 4; s < pathLength - 5; s += 5.4 ) {
+
+		const dashMesh = new THREE.Mesh(
+			buildFlatRibbonGeometry( roadCurve, pathLength, s, Math.min( s + 2.5, pathLength - 2 ), 8, - 0.07, 0.07, 0.008, 1 ),
+			laneAmberMat
+		);
+		dashMesh.receiveShadow = true;
+		worldGroup.add( dashMesh );
+
+	}
+
+	// Raised beveled snow-topped granite curbs & broad sidewalks on both sides of the S-bend
+	const curbHeight = 0.16;
+	const sidewalkOuter = 9.0;
+
+	for ( const sideSign of [ - 1, 1 ] ) {
+
+		const sidewalkMesh = new THREE.Mesh(
+			buildCurbAndSidewalkGeometry(
+				roadCurve,
+				pathLength,
+				0,
+				pathLength,
+				150,
+				sideSign,
+				sideSign * roadHalfWidth,
+				sideSign * sidewalkOuter,
+				curbHeight
+			),
+			sidewalkMat
+		);
+		sidewalkMesh.name = `SnowSidewalk_${ sideSign < 0 ? 'Right' : 'Left' }`;
+		sidewalkMesh.castShadow = true;
+		sidewalkMesh.receiveShadow = true;
+		worldGroup.add( sidewalkMesh );
+
+	}
+
+	// 6. Populate Boulevard Props Along the S-Bend Curve
+	const tmpPos = new THREE.Vector3();
+	const tmpTan = new THREE.Vector3();
+	const tmpSide = new THREE.Vector3();
+
+	// 6a. Warm Amber Streetlamps (facing inward over the rain-rippled asphalt) + Practical Light Pools
+	const lampStations = [ 9, 20, 31, 42, 53, 64, 75, 85 ];
+
+	for ( let i = 0; i < lampStations.length; i ++ ) {
+
+		const s = lampStations[ i ];
+		sampleCurveFrame( roadCurve, pathLength, s, tmpPos, tmpTan, tmpSide );
+
+		for ( const sideSign of [ - 1, 1 ] ) {
+
+			const lat = sideSign * ( roadHalfWidth + 0.58 );
+			const lamp = buildStreetLamp( {
+				name: `Boulevard_StreetLamp_${ i }_${ sideSign > 0 ? 'L' : 'R' }`,
+				scale: 1.06,
+				materials: {
+					concrete: bollardStoneMat,
+					metal: lampIronMat,
+					emissive: neonAmberMat
+				}
+			} );
+			lamp.position.set( tmpPos.x + tmpSide.x * lat, curbHeight, tmpPos.z + tmpSide.z * lat );
+
+			// buildStreetLamp arm reaches along local +X => align +X inward toward road centerline (-sideSign * tmpSide)
+			const inX = - sideSign * tmpSide.x;
+			const inZ = - sideSign * tmpSide.z;
+			lamp.rotation.y = Math.atan2( - inZ, inX );
+			worldGroup.add( lamp );
+
+		}
+
+		// Practical warm amber PointLights on alternating hero stations for vivid puddle speculars
+		if ( i >= 1 && i <= 6 ) {
+
+			const litSide = ( i % 2 === 0 ) ? 1 : - 1;
+			const poolLat = litSide * ( roadHalfWidth - 0.45 );
+			const lampLight = new THREE.PointLight( 0xffaa44, 18.0, 19.0, 1.65 );
+			lampLight.position.set(
+				tmpPos.x + tmpSide.x * poolLat,
+				4.15,
+				tmpPos.z + tmpSide.z * poolLat
+			);
+			worldGroup.add( lampLight );
+
+		}
+
+	}
+
+	// 6b. Alternating Teal & Magenta Neon Signposts + Real Colored Specular Light Pools
+	const neonStations = [ 14, 24.5, 35.5, 46.5, 57.5, 68.5, 79 ];
+
+	for ( let i = 0; i < neonStations.length; i ++ ) {
+
+		const s = neonStations[ i ];
+		sampleCurveFrame( roadCurve, pathLength, s, tmpPos, tmpTan, tmpSide );
+
+		for ( const sideSign of [ - 1, 1 ] ) {
+
+			const isTeal = ( ( i + ( sideSign > 0 ? 0 : 1 ) ) % 2 ) === 0;
+			const sign = buildNeonSignpost( {
+				poleMat: darkSteelMat,
+				stoneMat: bollardStoneMat,
+				neonPrimaryMat: isTeal ? neonTealMat : neonMagentaMat,
+				neonAccentMat: isTeal ? neonAmberMat : neonTealMat,
+				height: 3.9 + ( ( i * 3 + ( sideSign > 0 ? 1 : 0 ) ) % 3 ) * 0.42
+			} );
+
+			const lat = sideSign * ( roadHalfWidth + 1.15 );
+			sign.position.set( tmpPos.x + tmpSide.x * lat, curbHeight, tmpPos.z + tmpSide.z * lat );
+			// Face panel broadside slightly angled toward oncoming & receding road traffic
+			const faceX = - sideSign * tmpSide.x;
+			const faceZ = - sideSign * tmpSide.z;
+			sign.rotation.y = Math.atan2( - faceZ, faceX ) + sideSign * 0.42;
+			worldGroup.add( sign );
+
+			// Attach real colored specular PointLights near the hero drive zone
+			if ( i >= 1 && i <= 4 && ( ( i + ( sideSign > 0 ? 1 : 0 ) ) % 2 === 0 ) ) {
+
+				const neonLight = new THREE.PointLight(
+					isTeal ? 0x16e8ff : 0xff2892,
+					14.5,
+					16.5,
+					1.7
+				);
+				neonLight.position.set(
+					tmpPos.x + tmpSide.x * ( sideSign * ( roadHalfWidth + 0.35 ) ),
+					2.8,
+					tmpPos.z + tmpSide.z * ( sideSign * ( roadHalfWidth + 0.35 ) )
+				);
+				worldGroup.add( neonLight );
+
+			}
+
+		}
+
+	}
+
+	// 6c. Two Overhead Cantilevered Neon Boulevard Archways (s = 37m inflection & s = 63m plaza)
+	const archSpecs = [
+		{ s: 37.0, mainMat: neonTealMat, trimMat: neonMagentaMat },
+		{ s: 63.0, mainMat: neonMagentaMat, trimMat: neonAmberMat }
+	];
+
+	for ( let i = 0; i < archSpecs.length; i ++ ) {
+
+		const spec = archSpecs[ i ];
+		sampleCurveFrame( roadCurve, pathLength, spec.s, tmpPos, tmpTan, tmpSide );
+		const arch = buildNeonGatewayArch( {
+			poleMat: darkSteelMat,
+			stoneMat: bollardStoneMat,
+			neonMainMat: spec.mainMat,
+			neonTrimMat: spec.trimMat,
+			spanWidth: roadHalfWidth * 2 + 1.5,
+			archHeight: 5.8
+		} );
+		arch.position.set( tmpPos.x, curbHeight, tmpPos.z );
+		arch.rotation.y = Math.atan2( - tmpSide.z, tmpSide.x );
+		worldGroup.add( arch );
+
+	}
+
+	// 6d. Snow-Dusted Stylized Winter Trees Lining Both Curbs (buildStylizedTree + SNOW + Wind)
+	const treeStations = [ 11, 19, 27, 34, 43, 51, 59, 67, 76, 84 ];
+
+	for ( let i = 0; i < treeStations.length; i ++ ) {
+
+		const s = treeStations[ i ];
+		sampleCurveFrame( roadCurve, pathLength, s, tmpPos, tmpTan, tmpSide );
+
+		for ( const sideSign of [ - 1, 1 ] ) {
+
+			const treeSeed = 300 + i * 17 + ( sideSign > 0 ? 5 : 0 );
+			const treeScale = 1.02 + ( ( i * 7 + ( sideSign > 0 ? 3 : 1 ) ) % 5 ) * 0.08;
+			const tree = buildStylizedTree( {
+				name: `SnowTree_${ i }_${ sideSign > 0 ? 'L' : 'R' }`,
+				seed: treeSeed,
+				scale: treeScale,
+				materials: {
+					wood: treeBarkMat
+				}
+			} );
+
+			// Assign snow-blanketed + wind-swaying evergreen canopy node materials per lobe
+			let lobeIdx = 0;
+			tree.traverse( ( child ) => {
+
+				if ( child.isMesh && child.userData.role === 'foliage' ) {
+
+					child.material = treeCanopyMats[ ( i + lobeIdx ) % treeCanopyMats.length ];
+					lobeIdx ++;
+
+				}
+
+			} );
+
+			const lat = sideSign * ( roadHalfWidth + 2.75 + ( ( i % 2 ) * 0.65 ) );
+			tree.position.set( tmpPos.x + tmpSide.x * lat, curbHeight, tmpPos.z + tmpSide.z * lat );
+			tree.rotation.y = ( treeSeed * 1.13 ) % ( Math.PI * 2 );
+			worldGroup.add( tree );
+
+		}
+
+	}
+
+	// 6e. Snow-Capped Architectural Stone Bollards & Curbside Crates (buildCrate + SNOW)
+	for ( let s = 13.5; s <= 79.0; s += 7.5 ) {
+
+		sampleCurveFrame( roadCurve, pathLength, s, tmpPos, tmpTan, tmpSide );
+
+		for ( const sideSign of [ - 1, 1 ] ) {
+
+			const bollard = buildStoneBollard( bollardStoneMat, neonAmberMat );
+			const lat = sideSign * ( roadHalfWidth + 0.36 );
+			bollard.position.set( tmpPos.x + tmpSide.x * lat, curbHeight, tmpPos.z + tmpSide.z * lat );
+			worldGroup.add( bollard );
+
+		}
+
+	}
+
+	const crateClusters = [
+		{ s: 23.0, side: - 1, scale: 0.94, yaw: 0.35 },
+		{ s: 24.1, side: - 1, scale: 0.78, yaw: - 0.22 },
+		{ s: 34.0, side: 1, scale: 0.96, yaw: 0.55 },
+		{ s: 46.5, side: - 1, scale: 0.92, yaw: - 0.40 },
+		{ s: 56.5, side: 1, scale: 1.02, yaw: 0.25 },
+		{ s: 57.6, side: 1, scale: 0.80, yaw: 0.82 },
+		{ s: 64.5, side: - 1, scale: 0.94, yaw: - 0.15 }
+	];
+
+	for ( let i = 0; i < crateClusters.length; i ++ ) {
+
+		const cfg = crateClusters[ i ];
+		sampleCurveFrame( roadCurve, pathLength, cfg.s, tmpPos, tmpTan, tmpSide );
+
+		const crate = buildCrate( {
+			name: `SnowCrate_${ i }`,
+			seed: 70 + i,
+			scale: cfg.scale,
+			materials: {
+				wood: crateWoodMat,
+				metal: crateSteelMat
+			}
+		} );
+		const lat = cfg.side * ( roadHalfWidth + 1.85 );
+		crate.position.set( tmpPos.x + tmpSide.x * lat, curbHeight, tmpPos.z + tmpSide.z * lat );
+		crate.rotation.y = cfg.yaw;
+		worldGroup.add( crate );
+
+	}
+
+	// 6f. Low-Profile Twilight Architectural Storefronts Backdrop (keeps upper sky & clouds open!)
+	const bldgStations = [ 11, 23, 35, 48, 60, 72, 84 ];
+
+	for ( let i = 0; i < bldgStations.length; i ++ ) {
+
+		const s = bldgStations[ i ];
+		sampleCurveFrame( roadCurve, pathLength, s, tmpPos, tmpTan, tmpSide );
+
+		for ( const sideSign of [ - 1, 1 ] ) {
+
+			const bW = 7.4 + ( ( i * 5 + ( sideSign > 0 ? 2 : 0 ) ) % 4 ) * 1.1;
+			const bH = 6.2 + ( ( i * 3 + ( sideSign > 0 ? 1 : 2 ) ) % 5 ) * 1.6;
+			const bD = 6.8;
+
+			const bGroup = new THREE.Group();
+			const body = new THREE.Mesh( new THREE.BoxGeometry( bD, bH, bW ), buildingMat );
+			body.position.y = bH * 0.5;
+			body.castShadow = true;
+			body.receiveShadow = true;
+			bGroup.add( body );
+
+			// Warm glowing ground-floor storefront & upper window ribbon
+			const storefront = new THREE.Mesh( new THREE.BoxGeometry( 0.14, 1.8, bW * 0.72 ), warmWindowMat );
+			storefront.position.set( - sideSign * ( bD * 0.5 + 0.04 ), 1.45, 0 );
+			bGroup.add( storefront );
+
+			const upperBand = new THREE.Mesh( new THREE.BoxGeometry( 0.12, 0.72, bW * 0.68 ), warmWindowMat );
+			upperBand.position.set( - sideSign * ( bD * 0.5 + 0.04 ), bH * 0.64, 0 );
+			bGroup.add( upperBand );
+
+			// Rooftop cyan / magenta neon architectural fascia bar
+			const fasciaMat = ( ( i + ( sideSign > 0 ? 0 : 1 ) ) % 2 === 0 ) ? neonTealMat : neonMagentaMat;
+			const fascia = new THREE.Mesh( new THREE.BoxGeometry( 0.16, 0.18, bW * 0.86 ), fasciaMat );
+			fascia.position.set( - sideSign * ( bD * 0.5 + 0.06 ), bH - 0.35, 0 );
+			bGroup.add( fascia );
+
+			const lat = sideSign * ( sidewalkOuter + bD * 0.5 + 2.8 );
+			bGroup.position.set( tmpPos.x + tmpSide.x * lat, 0, tmpPos.z + tmpSide.z * lat );
+			bGroup.rotation.y = Math.atan2( - tmpSide.z, tmpSide.x );
+			worldGroup.add( bGroup );
+
+		}
+
+	}
+
+	// 7. Hero Stylized Coupe with Subtle Crystal FROST + Custom Alloy Spokes + VehicleRig (System #3)
+	const car = buildStylizedCar( {
+		name: 'Hero_FrostCoupe',
+		scale: 1.0
+	} );
+
+	// Metallic midnight-sapphire clearcoat paint + subtle FROST accumulation locked via positionLocal
+	const carBodyMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0x1c4b75,
+		roughness: 0.18,
+		metalness: 0.76,
+		clearcoat: 0.94,
+		clearcoatRoughness: 0.07,
+		ior: 1.52
+	} );
+	applyTopAccumulation( carBodyMat, {
+		preset: 'FROST',
+		worldPosNode: positionLocal,
+		amount: 0.54,
+		threshold: 0.52,
+		softness: 0.22,
+		noiseScale: 2.8,
+		noiseStrength: 0.28,
+		sparkleScale: 52.0,
+		sparkleStrength: 0.85
+	} );
+	snowAccumMaterials.push( { mat: carBodyMat, baseAmount: 0.54 } );
+
+	const carChromeMat = createStudioMaterial( 'BRUSHED_STEEL', {
+		color: 0xe6eef8,
+		roughness: 0.15,
+		metalness: 0.96
+	} );
+
+	const carGlassMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0x162638,
+		roughness: 0.06,
+		metalness: 0.14,
+		clearcoat: 1.0,
+		clearcoatRoughness: 0.04,
+		transparent: true,
+		opacity: 0.78
+	} );
+	applyTopAccumulation( carGlassMat, {
+		preset: 'FROST',
+		worldPosNode: positionLocal,
+		amount: 0.26,
+		threshold: 0.62,
+		softness: 0.24,
+		noiseScale: 3.6,
+		noiseStrength: 0.30,
+		sparkleScale: 56.0,
+		sparkleStrength: 0.70
+	} );
+	snowAccumMaterials.push( { mat: carGlassMat, baseAmount: 0.26 } );
+
+	const carHeadlightMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0xfff8e8,
+		emissive: 0xffecc2,
+		emissiveIntensity: 9.2,
+		roughness: 0.10,
+		metalness: 0.0
+	} );
+
+	const carTaillightMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0xff2230,
+		emissive: 0xff1426,
+		emissiveIntensity: 3.8,
+		roughness: 0.12,
+		metalness: 0.0
+	} );
+
+	const carTireMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0x161920,
+		roughness: 0.42,
+		metalness: 0.04,
+		clearcoat: 0.38,
+		clearcoatRoughness: 0.24
+	} );
+
+	const carTrimMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0x1a1e28,
+		roughness: 0.48,
+		metalness: 0.14,
+		clearcoat: 0.42,
+		clearcoatRoughness: 0.22
+	} );
+
+	car.traverse( ( child ) => {
+
+		if ( ! child.isMesh ) return;
+		const n = child.name || '';
+
+		if (
+			n === 'Car_LowerBody' ||
+			n === 'Car_RoofPanel' ||
+			n.startsWith( 'Car_APillar_' ) ||
+			n.startsWith( 'Car_CPillar_' ) ||
+			n.startsWith( 'Car_Mirror_' )
+		) {
+
+			child.material = carBodyMat;
+
+		} else if (
+			n.startsWith( 'Car_Rim_' ) ||
+			n.startsWith( 'Car_HubCap_' ) ||
+			n === 'Car_GrilleTrim' ||
+			n.startsWith( 'Car_Exhaust_' )
+		) {
+
+			child.material = carChromeMat;
+
+		} else if ( n === 'Car_CabinGlass' ) {
+
+			child.material = carGlassMat;
+
+		} else if ( n.startsWith( 'Car_Headlight_' ) ) {
+
+			child.material = carHeadlightMat;
+
+		} else if ( n.startsWith( 'Car_Taillight_' ) ) {
+
+			child.material = carTaillightMat;
+
+		} else if ( n.startsWith( 'Car_Tire_' ) ) {
+
+			child.material = carTireMat;
+
+		} else if (
+			n.startsWith( 'Car_WheelArch_' ) ||
+			n === 'Car_FrontBumper' ||
+			n === 'Car_RearBumper' ||
+			n === 'Car_FrontGrille'
+		) {
+
+			child.material = carTrimMat;
+
+		}
+
+	} );
+
+	// Pure-time C2-smooth S-bend speed profile:
+	//   t in [0.00, 1.40): brisk launch acceleration 6.0 -> 12.0 m/s through Bend 1
+	//   t in [1.40, 2.35): high-speed S-bend carving cruise at 12.0 m/s across inflection into Bend 2
+	//   t in [2.35, 4.00]: decisive cinema braking 12.0 -> 2.6 m/s (acceleration < -0.5 => brake lights blaze!)
+	const START_S = 22.0;
+	const T_ACCEL = 1.40;
+	const T_CRUISE_END = 2.35;
+	const T_BRAKE_SPAN = 1.65;
+	const V0 = 6.0;
+	const V1 = 12.0;
+	const DV_ACCEL = V1 - V0;
+	const DV_BRAKE = 9.4;
+	const S_AFTER_ACCEL = V0 * T_ACCEL + DV_ACCEL * T_ACCEL * 0.5;
+	const S_AFTER_CRUISE = S_AFTER_ACCEL + V1 * ( T_CRUISE_END - T_ACCEL );
+
+	function carDistanceFn( timeSeconds ) {
+
+		const t = Math.max( 0, timeSeconds );
+
+		if ( t < T_ACCEL ) {
+
+			const u = t / T_ACCEL;
+			return START_S + V0 * t + DV_ACCEL * T_ACCEL * ( u * u * u - 0.5 * u * u * u * u );
+
+		}
+
+		if ( t < T_CRUISE_END ) {
+
+			return START_S + S_AFTER_ACCEL + V1 * ( t - T_ACCEL );
+
+		}
+
+		const u = ( t - T_CRUISE_END ) / T_BRAKE_SPAN;
+		const u3 = u * u * u;
+		const u4 = u3 * u;
+		return START_S + S_AFTER_CRUISE + T_BRAKE_SPAN * ( V1 * u - DV_BRAKE * ( 0.5 * u3 - 0.125 * u4 ) );
+
+	}
+
+	const vehicleRig = new VehicleRig( car, {
+		curve: roadCurve,
+		distanceFn: carDistanceFn,
+		loop: false,
+		wheelRadius: 0.34,
+		wheelbase: 2.46,
+		trackWidth: 1.68,
+		maxSteerAngle: 0.52,
+		rollStiffness: 0.013,
+		pitchStiffness: 0.011,
+		baseTaillightIntensity: 3.8,
+		brakeTaillightIntensity: 12.0
+	} );
+
+	// Add 5-spoke machined alloy stars directly inside each spin pivot so wheel rotation & Ackermann steer read unmistakably
+	const spokeGeo = new THREE.BoxGeometry( 0.022, 0.39, 0.036 );
+	const spokeDarkMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0x161b24,
+		roughness: 0.45,
+		metalness: 0.65
+	} );
+	const wheelSpokeTargets = [
+		{ pivot: vehicleRig.spinPivotFL, outDir: - 1 },
+		{ pivot: vehicleRig.spinPivotFR, outDir: 1 },
+		{ pivot: vehicleRig.spinPivotRL, outDir: - 1 },
+		{ pivot: vehicleRig.spinPivotRR, outDir: 1 }
+	];
+
+	for ( let w = 0; w < wheelSpokeTargets.length; w ++ ) {
+
+		const entry = wheelSpokeTargets[ w ];
+		if ( ! entry.pivot ) continue;
+
+		// Recessed dark brake-rotor backing disc behind alloy spokes for sharp silhouette contrast
+		const rotor = new THREE.Mesh( new THREE.CylinderGeometry( 0.195, 0.195, 0.018, 18 ), spokeDarkMat );
+		rotor.rotation.z = Math.PI * 0.5;
+		rotor.position.x = entry.outDir * 0.112;
+		entry.pivot.add( rotor );
+
+		for ( let k = 0; k < 5; k ++ ) {
+
+			const spoke = new THREE.Mesh( spokeGeo, carChromeMat );
+			spoke.position.x = entry.outDir * 0.122;
+			spoke.rotation.x = ( k / 5 ) * Math.PI;
+			entry.pivot.add( spoke );
+
+		}
+
+	}
+
+	// Attach real xenon headlight beams + dynamic crimson rear brake glow directly onto chassisPivot
+	const headlightRigTargetL = new THREE.Object3D();
+	headlightRigTargetL.position.set( - 0.68, - 0.34, 15.0 );
+	const headlightRigTargetR = new THREE.Object3D();
+	headlightRigTargetR.position.set( 0.68, - 0.34, 15.0 );
+	vehicleRig.chassisPivot.add( headlightRigTargetL, headlightRigTargetR );
+
+	const headSpotL = new THREE.SpotLight( 0xfff0cc, 38.0, 38.0, 0.54, 0.72, 1.45 );
+	headSpotL.position.set( - 0.58, 0.25, 2.06 );
+	headSpotL.target = headlightRigTargetL;
+
+	const headSpotR = new THREE.SpotLight( 0xfff0cc, 38.0, 38.0, 0.54, 0.72, 1.45 );
+	headSpotR.position.set( 0.58, 0.25, 2.06 );
+	headSpotR.target = headlightRigTargetR;
+
+	const rearBrakeLight = new THREE.PointLight( 0xff1c2d, 4.0, 12.5, 1.65 );
+	rearBrakeLight.position.set( 0, 0.36, - 2.38 );
+
+	vehicleRig.chassisPivot.add( headSpotL, headSpotR, rearBrakeLight );
+	scene.add( car );
+
+	// 8. Twilight Key & Skylight Rig (Shadow frustum dynamically follows the coupe along the S-bend)
+	const hemiLight = new THREE.HemisphereLight( 0x6280bc, 0x241d30, 0.68 );
+	scene.add( hemiLight );
+
+	const twilightDirLight = new THREE.DirectionalLight( 0xb0c8f4, 1.42 );
+	twilightDirLight.castShadow = true;
+	twilightDirLight.shadow.mapSize.set( 2048, 2048 );
+	twilightDirLight.shadow.camera.near = 2;
+	twilightDirLight.shadow.camera.far = 78;
+	twilightDirLight.shadow.camera.left = - 22;
+	twilightDirLight.shadow.camera.right = 22;
+	twilightDirLight.shadow.camera.top = 22;
+	twilightDirLight.shadow.camera.bottom = - 22;
+	twilightDirLight.shadow.bias = - 0.0004;
+	scene.add( twilightDirLight );
+	scene.add( twilightDirLight.target );
+
+	// 9. Gentle Soft Rain Streaks (DeterministicParticles preset 'RAIN_STREAKS')
+	const rainParticles = new DeterministicParticles( {
+		preset: 'RAIN_STREAKS',
+		count: 1050,
+		bounds: { min: [ - 15, 0.05, - 14 ], max: [ 15, 10.0, 46 ] },
+		velocity: [ - 0.95, - 11.8, - 0.35 ],
+		size: 0.010,
+		stretchFactor: 1.35,
+		opacity: 0.26,
+		palette: [ 0xd4ebff, 0x9ed8f5, 0xf2d4e8, 0xffe8c6 ],
+		seed: 2049
+	} );
+	scene.add( rainParticles.mesh );
+
+	// 10. Unified WebGPU Cinema Pipeline (SVGF GI + SSR, BLADE_RUNNER_NOIR, Anamorphic Flare, TEAL_ORANGE LUT, Bokeh DoF)
+	const pipeline = createCinemaPipeline( renderer, scene, camera, {
+		gi: {
+			preset: 'studio',
+			enableVXGI: false,
+			denoiseTemporal: false,
+			ssrMaxDistance: 14,
+			ssrMaxLuminance: 10.0
+		},
+		look: 'BLADE_RUNNER_NOIR',
+		anamorphicFlare: {
+			threshold: 1.05,
+			intensity: 0.42,
+			stretch: 0.22,
+			streakTint: [ 0.46, 0.80, 1.0 ],
+			ghostIntensity: 0.06
+		},
+		bokehDoF: {
+			samples: 16,
+			focusDistance: 6.2,
+			fStop: 2.0,
+			maxBlurRadius: 0.010,
+			bokehGain: 1.45,
+			bokehThreshold: 0.92
+		},
+		lensEffects: {
+			distortion: - 0.022,
+			chromaticAberration: 0.0020,
+			bloomStrength: 0.14,
+			bloomThreshold: 1.08
+		},
+		lut: 'TEAL_ORANGE',
+		lutIntensity: 0.58,
+		accumulator: {
+			fps,
+			temporalSamples,
+			spatialSamples
+		}
+	} );
+
+	// Restore exact Full-Frame 35mm f/2.0 cinema optics + twilight exposure after BLADE_RUNNER_NOIR look preset
+	camera.setSensorPreset( 'FULL_FRAME' );
+	camera.focalLength = 35;
+	camera.fStop = 2.0;
+	camera.focusDistance = 6.2;
+	camera.updateLens();
+
+	scene.backgroundNode = clouds;
+	scene.environmentIntensity = 1.18;
+	renderer.toneMapping = THREE.AgXToneMapping;
+	renderer.toneMappingExposure = 1.08;
+
+	if ( pipeline.nodes.cinePost ) {
+
+		pipeline.nodes.cinePost.vignetteIntensity.value = 0.28;
+		pipeline.nodes.cinePost.grainIntensity.value = 0.012;
+		pipeline.nodes.cinePost.halationStrength.value = 0.26;
+		pipeline.nodes.cinePost.splitStrength.value = 0.36;
+
+	}
+
+	// 11. Dynamic Cinema Tracking Camera & Per-Frame Pure-Time Evaluator
+	let cameraMode = CAMERA_MODES.some( ( m ) => m.id === camParam ) ? camParam : 'arc';
+	const vehicleState = {
+		position: new THREE.Vector3(),
+		heading: 0,
+		speed: 0,
+		acceleration: 0,
+		curvature: 0,
+		wheelSpinAngle: 0,
+		steerAngleL: 0,
+		steerAngleR: 0,
+		bodyRoll: 0,
+		bodyPitch: 0,
+		braking: false
+	};
+
+	const camCurvePos = new THREE.Vector3();
+	const camCurveTan = new THREE.Vector3();
+	const camCurveSide = new THREE.Vector3();
+	const camLookTarget = new THREE.Vector3();
+	const carForward = new THREE.Vector3();
+
+	function applyCinemaTrackingCamera( timeSeconds ) {
+
+		const sCar = carDistanceFn( timeSeconds );
+		carForward.set( Math.sin( vehicleState.heading ), 0, Math.cos( vehicleState.heading ) );
+
+		let longOffset;
+		let lateralOffset;
+		let camHeight;
+		let lookLead;
+		let lookHeight;
+		let focalLength = 35;
+		let fStop = 2.0;
+
+		if ( cameraMode === 'front' ) {
+
+			// Low front-3/4 glide over wet rain-rippled puddles facing the oncoming coupe
+			longOffset = 5.45;
+			lateralOffset = 2.72;
+			camHeight = 0.88;
+			lookLead = 0.35;
+			lookHeight = 0.62;
+
+		} else if ( cameraMode === 'wheel' ) {
+
+			// Intimate low tracking angle showcasing spinning Ackermann front wheel + frosted hood/roof + puddles
+			longOffset = 2.65;
+			lateralOffset = 2.58;
+			camHeight = 0.64;
+			lookLead = 0.88;
+			lookHeight = 0.56;
+			focalLength = 42;
+			fStop = 2.0;
+
+		} else if ( cameraMode === 'brake' ) {
+
+			// Low rear-3/4 braking chase showcasing blazing crimson brake lights & red puddle reflections
+			longOffset = - 4.95;
+			lateralOffset = 2.50;
+			camHeight = 0.92;
+			lookLead = - 0.30;
+			lookHeight = 0.66;
+
+		} else {
+
+			// Full Dynamic Cinema Hero Arc:
+			//   0.00..1.95s: glides low ahead-and-side over rippled neon puddles (front 3/4, Ackermann wheels, headlights)
+			//   1.95..2.95s: smooth sweeping low crane arc past the frosted flank as coupe enters Bend 2
+			//   2.95..4.00s: settles low behind-and-side as coupe brakes hard (blazing crimson brake lights in puddles!)
+			const uOrbit = smootherstep01( ( timeSeconds - 1.85 ) / 1.15 );
+			const uIntro = smoothstep01( timeSeconds / 1.85 );
+			const midSweep = Math.sin( uOrbit * Math.PI );
+
+			longOffset = THREE.MathUtils.lerp(
+				THREE.MathUtils.lerp( 5.55, 4.95, uIntro ),
+				- 4.95,
+				uOrbit
+			);
+			lateralOffset = THREE.MathUtils.lerp(
+				THREE.MathUtils.lerp( 2.85, 2.55, uIntro ),
+				2.48,
+				uOrbit
+			) + midSweep * 1.12;
+			camHeight = THREE.MathUtils.lerp( 0.86, 0.96, uOrbit ) + midSweep * 0.14;
+			lookLead = THREE.MathUtils.lerp( 0.42, - 0.28, uOrbit );
+			lookHeight = THREE.MathUtils.lerp( 0.62, 0.66, uOrbit );
+
+		}
+
+		// Anchor camera strictly inside carriageway [-3.6, +3.6] along roadCurve so it ALWAYS glides over wet puddles
+		const sCam = THREE.MathUtils.clamp( sCar + longOffset, 2.0, pathLength - 2.0 );
+		sampleCurveFrame( roadCurve, pathLength, sCam, camCurvePos, camCurveTan, camCurveSide );
+
+		const safeLat = THREE.MathUtils.clamp( lateralOffset, - 3.65, 3.65 );
+		camera.position.set(
+			camCurvePos.x + camCurveSide.x * safeLat,
+			camHeight,
+			camCurvePos.z + camCurveSide.z * safeLat
+		);
+
+		camLookTarget.set(
+			vehicleState.position.x + carForward.x * lookLead,
+			vehicleState.position.y + lookHeight,
+			vehicleState.position.z + carForward.z * lookLead
+		);
+
+		camera.lookAt( camLookTarget );
+		camera.focalLength = focalLength;
+		camera.fStop = fStop;
+		camera.focusDistance = Math.max( 1.5, camera.position.distanceTo( camLookTarget ) );
+		camera.updateLens();
+		camera.updateMatrixWorld( true );
+
+	}
+
+	function evaluateSceneAtTime( timeSeconds ) {
+
+		// 1. Update animated cellular raindrop puddle ripples & drifting volumetric clouds
+		roadMat.setTime( timeSeconds );
+		clouds.setTime( timeSeconds );
+
+		for ( let i = 0; i < foliageWindMaterials.length; i ++ ) {
+
+			foliageWindMaterials[ i ].userData.setTime( timeSeconds );
+
+		}
+
+		// 2. Evaluate deterministic 4-wheel Ackermann vehicle rig
+		vehicleRig.apply( timeSeconds, vehicleState );
+
+		// Dynamic crimson brake glow onto wet rain puddles behind the coupe
+		rearBrakeLight.intensity = vehicleState.braking ? 18.0 : 4.2;
+
+		// Keep twilight shadow frustum centered crisply around the moving coupe
+		twilightDirLight.target.position.copy( vehicleState.position );
+		twilightDirLight.position.set(
+			vehicleState.position.x - 16.0,
+			21.0,
+			vehicleState.position.z - 22.0
+		);
+		twilightDirLight.target.updateMatrixWorld();
+
+		// 3. Position 35mm f/2.0 cinema tracking camera & evaluate deterministic rain streaks
+		applyCinemaTrackingCamera( timeSeconds );
+		rainParticles.evaluate( timeSeconds, camera );
+
+	}
+
+	function renderFrameSync( frameIndex, target = null ) {
+
+		const safeFrame = ( ( Math.floor( frameIndex ) % TOTAL_FRAMES ) + TOTAL_FRAMES ) % TOTAL_FRAMES;
+
+		pipeline.renderFrame(
+			safeFrame,
+			( sampleTime ) => {
+
+				const clamped = THREE.MathUtils.clamp( sampleTime, 0, DURATION_SEC - 0.001 );
+				evaluateSceneAtTime( clamped );
+
+			},
+			target
+		);
+
+		if ( ! hideHud ) {
+
+			updateHudState( safeFrame );
+
+		}
+
+	}
+
+	// 12. HUD Helpers (skipped in headless mode)
+	const scrubberEl = document.getElementById( 'scrubber' );
+	const frameLabelEl = document.getElementById( 'frameLabel' );
+	const camButtonsEl = document.getElementById( 'camButtons' );
+	const camButtonRefs = [];
+
+	function updateHudState( safeFrame ) {
+
+		scrubberEl.value = String( safeFrame );
+		frameLabelEl.textContent = `Frame ${ String( safeFrame ).padStart( 3, '0' ) } / ${ TOTAL_FRAMES } · ${ formatTimecode( safeFrame, fps ) }`;
+
+		const kmh = ( vehicleState.speed * 3.6 ).toFixed( 1 );
+		const steerL = THREE.MathUtils.radToDeg( vehicleState.steerAngleL ).toFixed( 1 );
+		const steerR = THREE.MathUtils.radToDeg( vehicleState.steerAngleR ).toFixed( 1 );
+		const rollDeg = THREE.MathUtils.radToDeg( vehicleState.bodyRoll ).toFixed( 1 );
+		const pitchDeg = THREE.MathUtils.radToDeg( vehicleState.bodyPitch ).toFixed( 1 );
+		const brakeTag = vehicleState.braking ? 'BRAKE ON (CRIMSON)' : 'CRUISE / ACCEL';
+
+		telemetryEl.classList.toggle( 'braking', vehicleState.braking );
+		telemetryEl.textContent =
+			`SPEED   ${ kmh } km/h  (${ vehicleState.acceleration >= 0 ? '+' : '' }${ vehicleState.acceleration.toFixed( 1 ) } m/s²)\n` +
+			`STEER   L ${ steerL }°  R ${ steerR }°  (Ackermann)\n` +
+			`CHASSIS Roll ${ rollDeg }°  Pitch ${ pitchDeg }°\n` +
+			`LIGHTS  ${ brakeTag }`;
+
+		for ( let i = 0; i < camButtonRefs.length; i ++ ) {
+
+			const entry = camButtonRefs[ i ];
+			entry.el.classList.toggle( 'active', entry.id === cameraMode );
+
+		}
+
+	}
+
+	function setCameraMode( nextId ) {
+
+		if ( ! CAMERA_MODES.some( ( m ) => m.id === nextId ) ) return;
+		cameraMode = nextId;
+		pipeline.notifyCameraCut();
+
+	}
+
+	// Hide loading banner & warm up WebGPU shaders before exposing readiness hooks
+	statusEl.style.display = 'none';
+
+	const initialFrame = params.has( 'frame' )
+		? Math.max( 0, Math.min( TOTAL_FRAMES - 1, Math.floor( Number( params.get( 'frame' ) ) || 0 ) ) )
+		: 0;
+
+	renderFrameSync( initialFrame, null );
+	await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	// 13. Expose Deterministic Offline Capture API
+	window.renderFrame = async ( frameIndex ) => {
+
+		renderFrameSync( frameIndex, null );
+		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	};
+
+	window.__rusty3js = {
+		width,
+		height,
+		fps,
+		durationInFrames: TOTAL_FRAMES,
+		canvas: renderer.domElement,
+		pipeline,
+		vehicleRig,
+		roadMaterial: roadMat,
+		sky,
+		clouds,
+		rainParticles,
+		getVehicleState: () => ( { ...vehicleState, position: vehicleState.position.clone() } ),
+		setCameraMode,
+		renderFrameSync: ( frame ) => renderFrameSync( frame, null ),
+		capturePng: async ( frame ) => {
+
+			const rt = new THREE.RenderTarget( width, height );
+			renderFrameSync( frame, rt );
+			const px = await renderer.readRenderTargetPixelsAsync( rt, 0, 0, width, height );
+			const stride = px.length / height;
+			const c2 = Object.assign( document.createElement( 'canvas' ), { width, height } );
+			const ctx = c2.getContext( '2d' );
+			const img = ctx.createImageData( width, height );
+
+			for ( let y = 0; y < height; y ++ ) {
+
+				img.data.set( px.subarray( y * stride, y * stride + width * 4 ), y * width * 4 );
+
+			}
+
+			ctx.putImageData( img, 0, 0 );
+			rt.dispose();
+			return c2.toDataURL( 'image/png' );
+
+		}
+	};
+
+	window.RUSTY3JS_READY = true;
+
+	// 14. Interactive Controls (automatically disabled in headless capture mode)
+	if ( ! hideHud ) {
+
+		let currentFrame = initialFrame;
+		let playing = true;
+		let rainStage = 1;
+		let snowFull = true;
+
+		const rainPresets = [
+			{ label: 'Rain: Calm Puddles', intensity: 0.15, rippleStrength: 0.12, particleOpacity: 0.04 },
+			{ label: 'Rain: Steady', intensity: 1.30, rippleStrength: 0.40, particleOpacity: 0.26 },
+			{ label: 'Rain: Downpour', intensity: 1.95, rippleStrength: 0.56, particleOpacity: 0.42 }
+		];
+
+		const btnPlay = document.getElementById( 'btnPlay' );
+		const btnRain = document.getElementById( 'btnRain' );
+		const btnSnow = document.getElementById( 'btnSnow' );
+
+		function setPlaying( next ) {
+
+			playing = Boolean( next );
+			btnPlay.textContent = playing ? 'Pause' : 'Play';
+
+		}
+
+		function cycleRain() {
+
+			rainStage = ( rainStage + 1 ) % rainPresets.length;
+			const spec = rainPresets[ rainStage ];
+			roadMat.userData.rainUniforms.rainIntensity.value = spec.intensity;
+			roadMat.userData.rainUniforms.rippleStrength.value = spec.rippleStrength;
+			rainParticles.mesh.material.opacity = spec.particleOpacity;
+			btnRain.textContent = spec.label;
+			renderFrameSync( currentFrame, null );
+
+		}
+
+		function toggleSnow() {
+
+			snowFull = ! snowFull;
+			const factor = snowFull ? 1.0 : 0.32;
+
+			for ( let i = 0; i < snowAccumMaterials.length; i ++ ) {
+
+				const entry = snowAccumMaterials[ i ];
+				entry.mat.userData.accumulationUniforms.amount.value = entry.baseAmount * factor;
+
+			}
+
+			btnSnow.textContent = snowFull ? 'Snow: Fresh' : 'Snow: Light Dust';
+			renderFrameSync( currentFrame, null );
+
+		}
+
+		for ( let i = 0; i < CAMERA_MODES.length; i ++ ) {
+
+			const mode = CAMERA_MODES[ i ];
+			const btn = document.createElement( 'button' );
+			btn.textContent = mode.label;
+			btn.onclick = () => {
+
+				setCameraMode( mode.id );
+				renderFrameSync( currentFrame, null );
+
+			};
+
+			camButtonsEl.appendChild( btn );
+			camButtonRefs.push( { id: mode.id, el: btn } );
+
+		}
+
+		btnPlay.onclick = () => setPlaying( ! playing );
+		btnRain.onclick = () => cycleRain();
+		btnSnow.onclick = () => toggleSnow();
+
+		document.getElementById( 'btnPrev' ).onclick = () => {
+
+			setPlaying( false );
+			currentFrame = ( currentFrame - 1 + TOTAL_FRAMES ) % TOTAL_FRAMES;
+			renderFrameSync( currentFrame, null );
+
+		};
+
+		document.getElementById( 'btnNext' ).onclick = () => {
+
+			setPlaying( false );
+			currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+			renderFrameSync( currentFrame, null );
+
+		};
+
+		scrubberEl.addEventListener( 'input', () => {
+
+			setPlaying( false );
+			currentFrame = Number( scrubberEl.value ) || 0;
+			renderFrameSync( currentFrame, null );
+
+		} );
+
+		window.addEventListener( 'keydown', ( event ) => {
+
+			if ( event.code === 'Space' ) {
+
+				event.preventDefault();
+				setPlaying( ! playing );
+
+			} else if ( event.code === 'ArrowLeft' ) {
+
+				event.preventDefault();
+				setPlaying( false );
+				currentFrame = ( currentFrame - 1 + TOTAL_FRAMES ) % TOTAL_FRAMES;
+				renderFrameSync( currentFrame, null );
+
+			} else if ( event.code === 'ArrowRight' ) {
+
+				event.preventDefault();
+				setPlaying( false );
+				currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+				renderFrameSync( currentFrame, null );
+
+			} else if ( event.code === 'KeyR' ) {
+
+				event.preventDefault();
+				cycleRain();
+
+			} else if ( event.code === 'KeyS' ) {
+
+				event.preventDefault();
+				toggleSnow();
+
+			}
+
+		} );
+
+		updateHudState( initialFrame );
+
+		let lastTick = performance.now();
+
+		function animate( now ) {
+
+			requestAnimationFrame( animate );
+
+			if ( playing && now - lastTick >= 1000 / fps ) {
+
+				lastTick = now;
+				currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+				renderFrameSync( currentFrame, null );
+
+			}
+
+		}
+
+		requestAnimationFrame( animate );
+
+	}
+
+}
+
+boot().catch( ( err ) => {
+
+	showFatalError( err );
+
+	if ( hideHud ) {
+
+		throw err;
+
+	}
+
+} );
+</script>
+</body>
+</html>

@@ -1,0 +1,1338 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rusty3JS — Greybox-Three Native Cinema Upgrade Showcase (WebGPU)</title>
+<style>
+	* { box-sizing: border-box; }
+	:root {
+		--bg: #050609;
+		--surface: rgba(11, 14, 21, 0.86);
+		--border: rgba(255, 255, 255, 0.14);
+		--text: #e9eef6;
+		--muted: #98a6be;
+		--accent: #f5b942;
+		--blue: #2f7df6;
+		--blue-border: #5ca0ff;
+		--emerald: #10b981;
+	}
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		background: var(--bg);
+		color: var(--text);
+		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+		overflow: hidden;
+	}
+	#stage {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		background: var(--bg);
+	}
+	canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	#badge {
+		position: fixed;
+		top: 14px;
+		left: 16px;
+		max-width: calc(100vw - 32px);
+		padding: 9px 13px;
+		border-radius: 10px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		backdrop-filter: blur(12px);
+		font-size: 13px;
+		font-weight: 600;
+		letter-spacing: 0.02em;
+		z-index: 20;
+	}
+	#badge .sub {
+		display: block;
+		margin-top: 3px;
+		font-size: 11px;
+		font-weight: 400;
+		color: var(--muted);
+		letter-spacing: 0.01em;
+	}
+	#debugStats {
+		position: fixed;
+		top: 14px;
+		right: 16px;
+		padding: 8px 12px;
+		border-radius: 8px;
+		background: rgba(8, 12, 20, 0.88);
+		border: 1px solid rgba(56, 189, 248, 0.35);
+		backdrop-filter: blur(10px);
+		font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+		font-size: 11px;
+		line-height: 1.45;
+		color: #bae6fd;
+		white-space: pre;
+		z-index: 22;
+		display: none;
+		pointer-events: none;
+	}
+	#subtitle {
+		position: fixed;
+		left: 50%;
+		bottom: 92px;
+		transform: translateX(-50%);
+		max-width: min(820px, calc(100vw - 48px));
+		padding: 8px 16px;
+		border-radius: 8px;
+		background: rgba(7, 9, 14, 0.78);
+		border: 1px solid rgba(255, 255, 255, 0.12);
+		backdrop-filter: blur(8px);
+		font-size: 14px;
+		line-height: 1.4;
+		text-align: center;
+		color: #f3f6fb;
+		z-index: 18;
+		pointer-events: none;
+		display: none;
+	}
+	#subtitle .speaker {
+		color: var(--accent);
+		font-weight: 700;
+		text-transform: uppercase;
+		font-size: 11px;
+		letter-spacing: 0.08em;
+		margin-right: 8px;
+	}
+	#hud {
+		position: fixed;
+		left: 16px;
+		right: 16px;
+		bottom: 16px;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 10px 14px;
+		border-radius: 12px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		backdrop-filter: blur(12px);
+		font-size: 12px;
+		z-index: 20;
+	}
+	#hud .row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		flex-wrap: wrap;
+	}
+	#hud .group {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		flex-wrap: wrap;
+	}
+	#hud button {
+		appearance: none;
+		border: 1px solid rgba(255, 255, 255, 0.16);
+		background: rgba(255, 255, 255, 0.06);
+		color: #dce3ee;
+		padding: 5px 10px;
+		border-radius: 6px;
+		cursor: pointer;
+		font-size: 12px;
+	}
+	#hud button:hover {
+		background: rgba(255, 255, 255, 0.14);
+	}
+	#hud button.active {
+		background: var(--blue);
+		border-color: var(--blue-border);
+		color: #fff;
+	}
+	#hud button.upgrade-on {
+		background: rgba(16, 185, 129, 0.24);
+		border-color: rgba(52, 211, 153, 0.7);
+		color: #ecfdf5;
+		font-weight: 600;
+	}
+	#scrubber {
+		flex: 1 1 220px;
+		accent-color: var(--accent);
+		cursor: pointer;
+		height: 6px;
+	}
+	#frameLabel {
+		font-variant-numeric: tabular-nums;
+		color: #b7c4d8;
+	}
+	#statusBanner {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 24px;
+		text-align: center;
+		font-size: 14px;
+		color: var(--muted);
+		background: var(--bg);
+		z-index: 30;
+	}
+	#statusBanner.error {
+		color: #ff7b89;
+	}
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../src/Three.WebGPU.js",
+    "three/webgpu": "../src/Three.WebGPU.js",
+    "three/tsl": "../src/Three.TSL.js",
+    "three/addons/": "./jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="statusBanner">Initializing Rusty3JS WebGPU Greybox Cinema Upgrade&hellip;</div>
+<div id="stage"></div>
+<div id="badge">
+	<span id="badgeTitle">Greybox-Three Native Upgrade &mdash; Rusty3JS Cinema</span>
+	<span class="sub" id="badgeMeta">1280&times;720 &middot; example_room.json &middot; SVGF GI &middot; Cooke S4 50mm &middot; Kodak 2383</span>
+</div>
+<div id="debugStats"></div>
+<div id="subtitle"></div>
+<div id="hud">
+	<div class="row">
+		<div class="group">
+			<button id="btnPrev" title="Previous frame (Left Arrow)">&lsaquo;</button>
+			<button id="btnPlay" title="Play / Pause (Space)">Pause</button>
+			<button id="btnNext" title="Next frame (Right Arrow)">&rsaquo;</button>
+		</div>
+		<input id="scrubber" type="range" min="0" max="119" value="0" step="1" aria-label="Timeline frame scrubber" />
+		<span id="frameLabel">Frame 000 / 120 &middot; 00:00.00</span>
+	</div>
+	<div class="row">
+		<div class="group" id="shotButtons"></div>
+		<div class="group">
+			<button id="btnCompare" class="upgrade-on" title="Toggle Upgraded Cinema vs Raw Greybox (C)">Upgrade: Rusty3JS Cinema</button>
+			<button id="btnDebug" title="Toggle StudioDebugInspector overlay (H)">Debug Overlay (H)</button>
+		</div>
+	</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import { fromGreyboxJSON } from 'three/addons/scene/GreyboxSetAdapter.js';
+import { buildLamp, buildPlantPot } from 'three/addons/scene/StudioPropKit.js';
+import { createStudioMaterial } from 'three/addons/cine/MaterialLibrary.js';
+import { createCinemaPipeline } from 'three/addons/cine/CinemaPipeline.js';
+import { CameraBlockingRig } from 'three/addons/cine/CameraBlocking.js';
+import { CineCamera } from 'three/addons/cine/CineCamera.js';
+import { StudioLightRig } from 'three/addons/cine/StudioLightRig.js';
+import { StudioDebugInspector, formatSceneStatsText } from 'three/addons/cine/DebugOverlay.js';
+import { createStudioEnvironmentTexture } from 'three/addons/environments/StudioHDRIEnvironment.js';
+import { buildStylizedCharacter } from 'three/addons/animation/StylizedCharacterBuilder.js';
+import { DialogueChoreographer } from 'three/addons/animation/DialogueChoreographer.js';
+import { DeterministicParticles } from 'three/addons/fx/DeterministicParticles.js';
+
+// ---------------------------------------------------------------------------
+// Authentic `greybox-three` example_room.json (7x6m Z-up bottom-centre set)
+// ---------------------------------------------------------------------------
+const EXAMPLE_ROOM_JSON = {
+	name: 'example_room',
+	description: 'A generic living room, 7 x 6 m inside (x -3.5..3.5, y -3..3), walls 2.7 m. The front door is in the right wall (x 3.5, y 0.6..1.6) and stands open into the room; the window is in the front wall (y -3, x -2.2..-1.0). A table at the centre (x -0.7..0.7, y 0.15..1.05) with a stool at each end; a sofa against the back wall, a sideboard with a lamp back right, a shelf on the left wall.',
+	world_color: [ 0.62, 0.64, 0.67 ],
+	ground: { size: [ 30, 30 ], shade: 0.44 },
+	blocks: [
+		{ name: 'WallBack', pos: [ 0, 3.075, 0 ], size: [ 7.3, 0.15, 2.7 ], shade: 0.7 },
+		{ name: 'WallLeft', pos: [ - 3.575, 0, 0 ], size: [ 0.15, 6.3, 2.7 ], shade: 0.68 },
+		{ name: 'WallRightA', pos: [ 3.575, - 1.275, 0 ], size: [ 0.15, 3.75, 2.7 ], shade: 0.68 },
+		{ name: 'WallRightB', pos: [ 3.575, 2.375, 0 ], size: [ 0.15, 1.55, 2.7 ], shade: 0.68 },
+		{ name: 'DoorHeader', pos: [ 3.575, 1.1, 2.1 ], size: [ 0.15, 1.0, 0.6 ], shade: 0.68 },
+		{ name: 'WallFrontA', pos: [ - 2.925, - 3.075, 0 ], size: [ 1.45, 0.15, 2.7 ], shade: 0.7 },
+		{ name: 'WallFrontB', pos: [ 1.325, - 3.075, 0 ], size: [ 4.65, 0.15, 2.7 ], shade: 0.7 },
+		{ name: 'WindowSill', pos: [ - 1.6, - 3.075, 0 ], size: [ 1.2, 0.15, 0.9 ], shade: 0.7 },
+		{ name: 'WindowHeader', pos: [ - 1.6, - 3.075, 2.1 ], size: [ 1.2, 0.15, 0.6 ], shade: 0.7 },
+		{ name: 'WindowGlass', pos: [ - 1.6, - 3.11, 0.9 ], size: [ 1.2, 0.02, 1.2 ], shade: 0.95, emit: 0.55, shadow: false, collide: false },
+		{ name: 'Door', pos: [ 3.05, 1.66, 0 ], size: [ 0.9, 0.05, 2.05 ], rgb: [ 0.45, 0.28, 0.14 ], key: 'brown: the front door Dan comes through (stands open)' },
+		{ name: 'Rug', pos: [ 0, 0.6, 0 ], size: [ 3.0, 2.2, 0.01 ], shade: 0.52, collide: false },
+		{ name: 'Table', pos: [ 0, 0.6, 0 ], size: [ 1.4, 0.9, 0.75 ], shade: 0.8 },
+		{ name: 'StoolMaya', pos: [ - 1.05, 0.6, 0 ], size: [ 0.42, 0.42, 0.46 ], shape: 'cylinder', shade: 0.5 },
+		{ name: 'StoolDan', pos: [ 1.05, 0.6, 0 ], size: [ 0.42, 0.42, 0.46 ], shape: 'cylinder', shade: 0.5 },
+		{ name: 'Sofa', pos: [ - 1.5, 2.5, 0 ], size: [ 2.2, 0.85, 0.45 ], shade: 0.56 },
+		{ name: 'SofaBack', pos: [ - 1.5, 2.85, 0 ], size: [ 2.2, 0.2, 0.9 ], shade: 0.56 },
+		{ name: 'Sideboard', pos: [ 1.8, 2.75, 0 ], size: [ 1.4, 0.45, 0.9 ], shade: 0.5 },
+		{ name: 'LampBase', pos: [ 1.8, 2.75, 0.9 ], size: [ 0.22, 0.22, 0.42 ], shape: 'cylinder', shade: 0.85, collide: false },
+		{ name: 'Shelf', pos: [ - 3.3, 0.4, 0 ], size: [ 0.35, 1.6, 1.9 ], shade: 0.58 }
+	],
+	lights: [
+		{ name: 'KEY', kind: 'key', type: 'spot', pos: [ - 1.6, - 2.6, 2.45 ], aim: [ 0.2, 0.8, 0.7 ], color: [ 1.0, 0.93, 0.82 ], note: 'window light from the front wall, frame left on the -Y side' },
+		{ name: 'LAMP', kind: 'practical', pos: [ 1.8, 2.75, 1.45 ], color: [ 1.0, 0.8, 0.55 ], power: 2.0 }
+	],
+	marks: {
+		MAYA_STOOL: [ - 1.05, 0.6, 0, 90 ],
+		DAN_STOOL: [ 1.05, 0.6, 0, - 90 ],
+		DOOR_OUT: [ 4.3, 1.1, 0, - 90 ]
+	}
+};
+
+// ---------------------------------------------------------------------------
+// Query Parameters & Headless Detection
+// ---------------------------------------------------------------------------
+const params = new URLSearchParams( location.search );
+const hideHud = (
+	params.get( 'headless' ) === '1' ||
+	params.get( 'hud' ) === '0' ||
+	Boolean( params.get( 'chunk' ) ) ||
+	navigator.webdriver === true
+);
+
+const width = Math.max( 160, Math.floor( Number( params.get( 'w' ) || 1280 ) ) );
+const height = Math.max( 90, Math.floor( Number( params.get( 'h' ) || 720 ) ) );
+const fps = 30;
+const SHOT_LEN = 30;
+const TOTAL_FRAMES = 120;
+
+const initialCompare = ( params.get( 'compare' ) || 'cinema' ).trim().toLowerCase() === 'raw'
+	? 'raw'
+	: 'cinema';
+const initialDebug = ! hideHud && params.get( 'debug' ) === '1';
+const shotParam = ( params.get( 'shot' ) || 'all' ).trim().toLowerCase();
+
+const statusEl = document.getElementById( 'statusBanner' );
+const badgeEl = document.getElementById( 'badge' );
+const subtitleEl = document.getElementById( 'subtitle' );
+const hudEl = document.getElementById( 'hud' );
+const debugStatsEl = document.getElementById( 'debugStats' );
+
+if ( hideHud ) {
+
+	badgeEl.style.display = 'none';
+	subtitleEl.style.display = 'none';
+	hudEl.style.display = 'none';
+	debugStatsEl.style.display = 'none';
+
+}
+
+function computeSampleSplit( budget ) {
+
+	const n = Math.max( 1, Math.round( budget ) );
+	if ( n <= 1 ) return { temporalSamples: 1, spatialSamples: 1 };
+	if ( n === 2 ) return { temporalSamples: 2, spatialSamples: 1 };
+	if ( n === 4 ) return { temporalSamples: 2, spatialSamples: 2 };
+
+	const temporalSamples = Math.min( 4, Math.max( 1, Math.round( Math.sqrt( n ) ) ) );
+	const spatialSamples = Math.max( 1, Math.round( n / temporalSamples ) );
+	return { temporalSamples, spatialSamples };
+
+}
+
+function formatTimecode( frameIndex, fpsVal ) {
+
+	const totalSec = frameIndex / Math.max( 1, fpsVal );
+	const mins = Math.floor( totalSec / 60 );
+	const secs = Math.floor( totalSec % 60 );
+	const centis = Math.floor( ( totalSec - Math.floor( totalSec ) ) * 100 );
+	return `${ String( mins ).padStart( 2, '0' ) }:${ String( secs ).padStart( 2, '0' ) }.${ String( centis ).padStart( 2, '0' ) }`;
+
+}
+
+function showFatalError( err ) {
+
+	const message = err && err.message ? err.message : String( err );
+	statusEl.style.display = 'flex';
+	statusEl.classList.add( 'error' );
+	statusEl.textContent = `Greybox Upgrade Error: ${ message }`;
+	console.error( '[Rusty3JS Greybox Upgrade]', err );
+
+}
+
+// ---------------------------------------------------------------------------
+// 4-Shot 180-Degree Film-Grammar Coverage Plan (120 frames = 4.0s @ 30fps)
+// Every camera stays cleanly inside the 7x6m room (X in [-3.5,3.5], Z in [-3,3])
+// ---------------------------------------------------------------------------
+const SHOT_SEQUENCE = [
+	{
+		index: 0,
+		id: 'wide',
+		label: '1: Wide Master',
+		blockingType: 'MASTER_WIDE',
+		startFrame: 0,
+		endFrame: 29,
+		startSec: 0.0,
+		endSec: 1.0,
+		distanceScaleStart: 0.48,
+		distanceScaleEnd: 0.44,
+		focalLength: 26,
+		fStop: 3.2,
+		heightOffset: - 0.04,
+		speaker: 'Maya',
+		text: 'Look at this greybox room, Dan — one click upgrades every surface!'
+	},
+	{
+		index: 1,
+		id: 'ots_maya',
+		label: '2: OTS Maya',
+		blockingType: 'OTS_B_TO_A',
+		startFrame: 30,
+		endFrame: 59,
+		startSec: 1.0,
+		endSec: 2.0,
+		distanceScaleStart: 0.85,
+		distanceScaleEnd: 0.80,
+		focalLength: 50,
+		fStop: 2.4,
+		heightOffset: 0.0,
+		speaker: 'Maya',
+		text: 'Warm gallery plaster, walnut oak, and golden-hour bounce light automatically.'
+	},
+	{
+		index: 2,
+		id: 'ots_dan',
+		label: '3: OTS Dan',
+		blockingType: 'OTS_A_TO_B',
+		startFrame: 60,
+		endFrame: 89,
+		startSec: 2.0,
+		endSec: 3.0,
+		distanceScaleStart: 0.85,
+		distanceScaleEnd: 0.80,
+		focalLength: 50,
+		fStop: 2.4,
+		heightOffset: 0.0,
+		speaker: 'Dan',
+		text: 'Even strict one-eighty camera blocking and Cooke S4 bokeh lock right in!'
+	},
+	{
+		index: 3,
+		id: 'cu_maya',
+		label: '4: Hero CU',
+		blockingType: 'CU_A',
+		startFrame: 90,
+		endFrame: 119,
+		startSec: 3.0,
+		endSec: 4.0,
+		distanceScaleStart: 1.12,
+		distanceScaleEnd: 1.02,
+		focalLength: 68,
+		fStop: 2.0,
+		heightOffset: - 0.04,
+		speaker: 'Maya',
+		text: 'Zero manual relighting — straight from greybox JSON to WebGPU cinema!'
+	}
+];
+
+function resolveShotOverride( paramVal ) {
+
+	if ( ! paramVal || paramVal === 'all' ) return null;
+
+	for ( let i = 0; i < SHOT_SEQUENCE.length; i ++ ) {
+
+		if ( SHOT_SEQUENCE[ i ].id === paramVal || SHOT_SEQUENCE[ i ].blockingType.toLowerCase() === paramVal ) {
+
+			return i;
+
+		}
+
+	}
+
+	const num = Number( paramVal );
+
+	if ( Number.isInteger( num ) && num >= 1 && num <= SHOT_SEQUENCE.length ) {
+
+		return num - 1;
+
+	}
+
+	return null;
+
+}
+
+async function boot() {
+
+	const hasExplicitSamples = params.has( 'samples' );
+	const sampleBudget = hasExplicitSamples
+		? Math.max( 1, Number( params.get( 'samples' ) ) || 1 )
+		: ( hideHud ? 4 : 1 );
+	const { temporalSamples, spatialSamples } = computeSampleSplit( sampleBudget );
+
+	// 1. Initialize WebGPU Renderer
+	const renderer = new THREE.WebGPURenderer( { antialias: false } );
+	await renderer.init();
+	renderer.setPixelRatio( 1 );
+	renderer.setSize( width, height, false );
+	renderer.shadowMap.enabled = true;
+	renderer.toneMapping = THREE.AgXToneMapping;
+	renderer.toneMappingExposure = 1.05;
+	renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+	document.getElementById( 'stage' ).appendChild( renderer.domElement );
+
+	// 2. Build Scene, Camera & GOLDEN_HOUR Studio IBL
+	const scene = new THREE.Scene();
+	const rawBgColor = new THREE.Color().setRGB(
+		EXAMPLE_ROOM_JSON.world_color[ 0 ],
+		EXAMPLE_ROOM_JSON.world_color[ 1 ],
+		EXAMPLE_ROOM_JSON.world_color[ 2 ],
+		THREE.SRGBColorSpace
+	);
+	const cinemaBgColor = new THREE.Color( 0x161922 );
+	scene.background = cinemaBgColor.clone();
+
+	const camera = new CineCamera( {
+		sensorPreset: 'FULL_FRAME',
+		focalLength: 50,
+		fStop: 2.8,
+		focusDistance: 3.2,
+		aspect: width / height,
+		near: 0.12,
+		far: 60
+	} );
+
+	const envHandle = createStudioEnvironmentTexture( renderer, 'GOLDEN_HOUR', {
+		exposure: 0.88,
+		rotationY: 0.65
+	} );
+	scene.environment = envHandle.texture;
+
+	// 3. Load Real `greybox-three` example_room JSON via GreyboxSetAdapter
+	const greybox = fromGreyboxJSON( EXAMPLE_ROOM_JSON, {
+		timeOfDay: 'day',
+		includeAmbientLight: true,
+		includePracticalBulbs: false
+	} );
+	scene.add( greybox.group );
+
+	// Capture original greybox light intensities & raw materials for live Compare Toggle
+	const rawLightIntensities = new Map();
+	const rawMaterialMap = new Map();
+	const cinemaMaterialMap = new Map();
+	const frontWallBlockNames = new Set( [ 'WallFrontA', 'WallFrontB', 'WindowSill', 'WindowHeader' ] );
+
+	// Calibrated Studio PBR Material Palette (MaterialLibrary.js)
+	const matPlasterWall = createStudioMaterial( 'PLASTER_WARM', {
+		color: 0xe4d7c6,
+		roughness: 0.86,
+		scale: 1.15
+	} );
+	const matOakFloor = createStudioMaterial( 'WOOD_OAK', {
+		color: 0x9c724b,
+		roughness: 0.44,
+		scale: 1.05
+	} );
+	const matWalnutWood = createStudioMaterial( 'WOOD_WALNUT', {
+		color: 0x674227,
+		roughness: 0.38,
+		scale: 1.25
+	} );
+	const matOakStool = createStudioMaterial( 'WOOD_OAK', {
+		color: 0xb2875a,
+		roughness: 0.46,
+		scale: 1.45
+	} );
+	const matTealRug = createStudioMaterial( 'FABRIC_VELVET', {
+		color: 0x295962,
+		sheenColor: 0x609ea8,
+		sheen: 0.50,
+		roughness: 0.88,
+		scale: 1.3
+	} );
+	const matCharcoalSofa = createStudioMaterial( 'FABRIC_VELVET', {
+		color: 0x343a44,
+		sheenColor: 0x677282,
+		sheen: 0.62,
+		roughness: 0.86,
+		scale: 1.4
+	} );
+	const matBrassLamp = createStudioMaterial( 'BRUSHED_GOLD', {
+		color: 0xdab25c,
+		roughness: 0.22,
+		metalness: 0.94,
+		scale: 1.2
+	} );
+	const matSunlitWindow = createStudioMaterial( 'NEON_LIGHT_BAR', {
+		color: 0xfff5e0,
+		emissive: 0xffd088,
+		emissiveIntensity: 3.4,
+		roughness: 0.14
+	} );
+
+	let lampBaseBlock = null;
+	let greyboxKeyLight = null;
+	let greyboxLampLight = null;
+	let greyboxAmbientLight = null;
+
+	greybox.group.traverse( ( obj ) => {
+
+		if ( obj.isLight ) {
+
+			rawLightIntensities.set( obj, obj.intensity );
+			if ( obj.name === 'KEY' ) greyboxKeyLight = obj;
+			else if ( obj.name === 'LAMP' ) greyboxLampLight = obj;
+			else if ( obj.name === 'AMBIENT_HEMI' ) greyboxAmbientLight = obj;
+
+		}
+
+		if ( ! obj.isMesh ) return;
+
+		rawMaterialMap.set( obj, obj.material );
+
+		const n = obj.name || '';
+		let upgraded = matPlasterWall;
+
+		if ( n === 'GROUND' ) upgraded = matOakFloor;
+		else if ( /^Wall|^DoorHeader$|^WindowSill$|^WindowHeader$/i.test( n ) ) upgraded = matPlasterWall;
+		else if ( n === 'WindowGlass' ) upgraded = matSunlitWindow;
+		else if ( /^(Table|Door|Sideboard|Shelf)$/i.test( n ) ) upgraded = matWalnutWood;
+		else if ( /^Stool/i.test( n ) ) upgraded = matOakStool;
+		else if ( n === 'Rug' ) upgraded = matTealRug;
+		else if ( /^Sofa/i.test( n ) ) upgraded = matCharcoalSofa;
+		else if ( n === 'LampBase' ) {
+
+			upgraded = matBrassLamp;
+			lampBaseBlock = obj;
+
+		}
+
+		cinemaMaterialMap.set( obj, upgraded );
+
+	} );
+
+	// 4. Subtle Cinema Architectural & StudioPropKit Dressing (toggled with Cinema mode)
+	const cinemaDressGroup = new THREE.Group();
+	cinemaDressGroup.name = 'Rusty3JS_CinemaDressing';
+	scene.add( cinemaDressGroup );
+
+	// Warm architectural ceiling slab (castShadow=false so directional sun illuminates interior cleanly)
+	const ceilingMat = createStudioMaterial( 'PLASTER_WARM', {
+		color: 0xdcd2c4,
+		roughness: 0.90,
+		scale: 1.0
+	} );
+	const ceilingMesh = new THREE.Mesh( new THREE.BoxGeometry( 7.3, 0.12, 6.3 ), ceilingMat );
+	ceilingMesh.name = 'Cinema_Ceiling';
+	ceilingMesh.position.set( 0, 2.76, 0 );
+	ceilingMesh.castShadow = false;
+	ceilingMesh.receiveShadow = true;
+	cinemaDressGroup.add( ceilingMesh );
+
+	// Subtle walnut baseboard molding strips framing the room perimeter
+	const baseboardBack = new THREE.Mesh( new THREE.BoxGeometry( 7.0, 0.11, 0.03 ), matWalnutWood );
+	baseboardBack.name = 'Cinema_BaseboardBack';
+	baseboardBack.position.set( 0, 0.055, - 2.985 );
+	baseboardBack.receiveShadow = true;
+	cinemaDressGroup.add( baseboardBack );
+
+	const baseboardLeft = new THREE.Mesh( new THREE.BoxGeometry( 0.03, 0.11, 6.0 ), matWalnutWood );
+	baseboardLeft.name = 'Cinema_BaseboardLeft';
+	baseboardLeft.position.set( - 3.485, 0.055, 0 );
+	baseboardLeft.receiveShadow = true;
+	cinemaDressGroup.add( baseboardLeft );
+
+	// Sunlit entryway hallway beyond the open front door (prevents pitch-black void in OTS Dan shot)
+	const hallwayBackWall = new THREE.Mesh( new THREE.BoxGeometry( 0.14, 2.8, 3.6 ), matPlasterWall );
+	hallwayBackWall.name = 'Cinema_HallwayWall';
+	hallwayBackWall.position.set( 5.45, 1.4, - 1.1 );
+	hallwayBackWall.receiveShadow = true;
+	cinemaDressGroup.add( hallwayBackWall );
+
+	const hallwayCeiling = new THREE.Mesh( new THREE.BoxGeometry( 2.1, 0.12, 3.6 ), ceilingMat );
+	hallwayCeiling.name = 'Cinema_HallwayCeiling';
+	hallwayCeiling.position.set( 4.5, 2.76, - 1.1 );
+	cinemaDressGroup.add( hallwayCeiling );
+
+	const hallwayBounceLight = new THREE.PointLight( 0xffe2b5, 3.2, 6.0, 1.5 );
+	hallwayBounceLight.name = 'Cinema_HallwaySunBounce';
+	hallwayBounceLight.position.set( 4.55, 2.25, - 1.1 );
+	cinemaDressGroup.add( hallwayBounceLight );
+
+	// StudioPropKit accents: terracotta floor plant beside sofa + sideboard ceramic plant + brass architect lamp
+	const floorPlant = buildPlantPot( {
+		name: 'Cinema_CornerPlant',
+		seed: 14,
+		scale: 1.38
+	} );
+	floorPlant.position.set( - 2.92, 0, - 2.52 );
+	cinemaDressGroup.add( floorPlant );
+
+	const sideboardPlant = buildPlantPot( {
+		name: 'Cinema_SideboardPlant',
+		seed: 29,
+		scale: 0.68
+	} );
+	sideboardPlant.position.set( 1.34, 0.90, - 2.74 );
+	cinemaDressGroup.add( sideboardPlant );
+
+	const sideboardLamp = buildLamp( {
+		name: 'Cinema_SideboardLamp',
+		seed: 7,
+		scale: 1.12,
+		materials: {
+			metal: matBrassLamp
+		}
+	} );
+	sideboardLamp.position.set( 1.88, 0.90, - 2.74 );
+	sideboardLamp.rotation.y = - 2.35;
+	cinemaDressGroup.add( sideboardLamp );
+
+	// Subtle warm golden dust motes floating across the sunlit living room (soft low opacity avoids Bokeh ringing)
+	const dustMotes = new DeterministicParticles( {
+		preset: 'DUST_MOTES',
+		count: 55,
+		bounds: { min: [ - 2.6, 0.55, - 2.4 ], max: [ 2.6, 2.4, 0.8 ] },
+		color: 0xf7d8a8,
+		size: 0.016,
+		opacity: 0.16,
+		seed: 77
+	} );
+	cinemaDressGroup.add( dustMotes.mesh );
+
+	// Calibrated Golden-Hour StudioLightRig (aimed at the dialogue center over the table)
+	const lightRig = new StudioLightRig( {
+		preset: 'THREE_POINT',
+		target: new THREE.Vector3( 0, 1.05, - 0.60 ),
+		subjectRadius: 2.5,
+		distanceFactor: 2.8,
+		shadowMapSize: 2048,
+		eyeCatchLight: true
+	} );
+	lightRig.setKeyAzimuthElevation( - 26, 26 );
+	lightRig.keyLight.color.setHex( 0xffdfb0 );
+	lightRig.keyLight.intensity = 2.6;
+	lightRig.fillLight.color.setHex( 0x9ec4ff );
+	lightRig.fillLight.intensity = 0.85;
+	lightRig.rimLight.color.setHex( 0xffcf8c );
+	lightRig.rimLight.intensity = 1.9;
+	scene.add( lightRig );
+
+	// 5. Spawn Maya & Dan Grounded at y=0 Using MAYA_STOOL / DAN_STOOL Staging Marks
+	const marksGroup = greybox.group.getObjectByName( 'MARKS' );
+	const mayaMark = marksGroup ? marksGroup.getObjectByName( 'MAYA_STOOL' ) : null;
+	const danMark = marksGroup ? marksGroup.getObjectByName( 'DAN_STOOL' ) : null;
+
+	const mayaSkinMat = createStudioMaterial( 'STUDIO_SKIN', { color: 0xf0c19b } );
+	const danSkinMat = createStudioMaterial( 'STUDIO_SKIN', { color: 0xdfa682 } );
+
+	const maya = buildStylizedCharacter( {
+		archetype: 'EXPLAINER_HOST',
+		name: 'Maya',
+		height: 1.68,
+		addScarf: true,
+		colors: {
+			skin: 0xf0c19b,
+			primary: 0xc8553d,
+			secondary: 0x263248,
+			accent: 0xf0d6aa,
+			hair: 0x2e1f1a,
+			shoe: 0x1e242b
+		},
+		materials: {
+			skin: mayaSkinMat
+		}
+	} );
+
+	const dan = buildStylizedCharacter( {
+		archetype: 'HERO_STYLIZED',
+		name: 'Dan',
+		height: 1.78,
+		addScarf: false,
+		colors: {
+			skin: 0xdfa682,
+			primary: 0x2b5a69,
+			secondary: 0x1e2530,
+			accent: 0xd99b43,
+			hair: 0x3b2a20,
+			shoe: 0x1d2028
+		},
+		materials: {
+			skin: danSkinMat
+		}
+	} );
+
+	// Step each standing character 0.33m behind their stool mark so feet stay grounded at y=0 with zero stool clipping
+	const mayaBaseX = ( mayaMark ? mayaMark.position.x : - 1.05 ) - 0.33;
+	const mayaBaseZ = mayaMark ? mayaMark.position.z : - 0.60;
+	maya.root.position.set( mayaBaseX, 0.0, mayaBaseZ );
+	maya.root.rotation.y = ( mayaMark ? mayaMark.rotation.y : Math.PI * 0.5 ) - 0.16;
+
+	const danBaseX = ( danMark ? danMark.position.x : 1.05 ) + 0.33;
+	const danBaseZ = danMark ? danMark.position.z : - 0.60;
+	dan.root.position.set( danBaseX, 0.0, danBaseZ );
+	dan.root.rotation.y = ( danMark ? danMark.rotation.y : - Math.PI * 0.5 ) + 0.16;
+
+	scene.add( maya.root, dan.root );
+	scene.updateMatrixWorld( true );
+
+	// 6. DialogueChoreographer & Strict 180-Degree CameraBlockingRig
+	const choreographer = new DialogueChoreographer(
+		{
+			maya: { character: maya, basePose: 'IDLE_RELAXED' },
+			dan: { character: dan, basePose: 'IDLE_RELAXED' }
+		},
+		[
+			{
+				actor: 'maya',
+				targetActor: 'dan',
+				start: 0.0,
+				duration: 1.0,
+				text: SHOT_SEQUENCE[ 0 ].text,
+				emotion: 'happy',
+				pose: 'PRESENTING_RIGHT',
+				listenerPose: 'IDLE_RELAXED',
+				listenerEmotion: 'confident',
+				emphasisOffset: 0.40
+			},
+			{
+				actor: 'maya',
+				targetActor: 'dan',
+				start: 1.0,
+				duration: 1.0,
+				text: SHOT_SEQUENCE[ 1 ].text,
+				emotion: 'confident',
+				pose: 'PRESENTING_LEFT',
+				listenerPose: 'THINKING',
+				listenerEmotion: 'thinking',
+				emphasisOffset: 0.45
+			},
+			{
+				actor: 'dan',
+				targetActor: 'maya',
+				start: 2.0,
+				duration: 1.0,
+				text: SHOT_SEQUENCE[ 2 ].text,
+				emotion: 'surprised',
+				pose: 'WAVE_HELLO',
+				listenerPose: 'IDLE_RELAXED',
+				listenerEmotion: 'happy',
+				emphasisOffset: 0.35
+			},
+			{
+				actor: 'maya',
+				targetActor: 'dan',
+				start: 3.0,
+				duration: 1.0,
+				text: SHOT_SEQUENCE[ 3 ].text,
+				emotion: 'happy',
+				pose: 'PRESENTING_RIGHT',
+				listenerPose: 'IDLE_RELAXED',
+				listenerEmotion: 'happy',
+				emphasisOffset: 0.42
+			}
+		],
+		{
+			poseTransitionSeconds: 0.28,
+			headTurnStrength: 0.55,
+			seed: 45,
+			blinkEnabled: true,
+			breathingEnabled: true
+		}
+	);
+
+	const cameraBlocking = new CameraBlockingRig( maya, dan, {
+		lineSide: 1,
+		eyeHeightRatio: 0.88,
+		defaultSensor: 'FULL_FRAME'
+	} );
+
+	// 7. Toggleable StudioDebugInspector (hidden by default & hidden in headless mode)
+	const debugInspector = new StudioDebugInspector( scene, {
+		activeCamera: camera,
+		showLights: true,
+		showShadowFrustums: false,
+		showSkeletons: true,
+		showCameraFrustums: false,
+		showBounds: true,
+		showGrid: true,
+		gridSize: 8,
+		gridDivisions: 16
+	} );
+	debugInspector.visible = initialDebug;
+	scene.add( debugInspector );
+
+	// 8. Unified WebGPU Cinema Pipeline (SVGF GI, Cooke S4 50mm, Bokeh DoF, Kodak 2383 LUT)
+	const pipeline = createCinemaPipeline( renderer, scene, camera, {
+		gi: { preset: 'studio', enableVXGI: false, denoiseTemporal: false },
+		bokehDoF: {
+			samples: 16,
+			focusDistance: 3.2,
+			fStop: 2.8,
+			maxBlurRadius: 0.012
+		},
+		anamorphicFlare: false,
+		lensEffects: true,
+		look: 'PIXAR_WARM',
+		lens: 'COOKE_S4_50',
+		lensOverrides: {
+			sensorPreset: 'FULL_FRAME',
+			fStop: 2.8,
+			bokeh: { maxBlurRadius: 0.012 }
+		},
+		lut: 'KODAK_2383',
+		lutIntensity: 0.68,
+		lightRig,
+		accumulator: {
+			fps,
+			temporalSamples,
+			spatialSamples
+		}
+	} );
+
+	// Align StudioLightRig key light with the room's front-left golden-hour window opening
+	lightRig.setKeyAzimuthElevation( - 26, 26 );
+	lightRig.keyLight.color.setHex( 0xffdfb0 );
+	lightRig.keyLight.intensity = 2.8;
+	lightRig.fillLight.color.setHex( 0x9ec4ff );
+	lightRig.fillLight.intensity = 0.90;
+	lightRig.rimLight.color.setHex( 0xffcf8c );
+	lightRig.rimLight.intensity = 1.9;
+
+	// 9. Compare Mode Switcher (`cinema` upgraded vs `raw` greybox)
+	let compareMode = initialCompare;
+
+	function applyCompareMode( nextMode ) {
+
+		compareMode = nextMode === 'raw' ? 'raw' : 'cinema';
+		const isCinema = compareMode === 'cinema';
+
+		for ( const [ mesh, rawMat ] of rawMaterialMap.entries() ) {
+
+			mesh.material = isCinema ? cinemaMaterialMap.get( mesh ) : rawMat;
+
+			if ( frontWallBlockNames.has( mesh.name ) ) {
+
+				// Let directional Golden Hour key light stream cleanly across the room in Cinema mode
+				mesh.castShadow = ! isCinema;
+
+			}
+
+		}
+
+		if ( lampBaseBlock ) {
+
+			lampBaseBlock.visible = ! isCinema;
+
+		}
+
+		cinemaDressGroup.visible = isCinema;
+		lightRig.visible = isCinema;
+		scene.environment = isCinema ? envHandle.texture : null;
+		scene.background = isCinema ? cinemaBgColor : rawBgColor;
+
+		if ( greyboxKeyLight ) {
+
+			greyboxKeyLight.intensity = isCinema
+				? rawLightIntensities.get( greyboxKeyLight ) * 0.45
+				: rawLightIntensities.get( greyboxKeyLight );
+
+		}
+
+		if ( greyboxLampLight ) {
+
+			greyboxLampLight.intensity = isCinema
+				? 4.2
+				: rawLightIntensities.get( greyboxLampLight );
+
+		}
+
+		if ( greyboxAmbientLight ) {
+
+			greyboxAmbientLight.intensity = isCinema
+				? 0.24
+				: rawLightIntensities.get( greyboxAmbientLight );
+
+		}
+
+		pipeline.notifyCameraCut();
+
+		if ( ! hideHud ) {
+
+			const btnCompare = document.getElementById( 'btnCompare' );
+			btnCompare.textContent = isCinema ? 'Upgrade: Rusty3JS Cinema' : 'Mode: Raw Greybox';
+			btnCompare.classList.toggle( 'upgrade-on', isCinema );
+			document.getElementById( 'badgeTitle' ).textContent = isCinema
+				? 'Greybox-Three Native Upgrade — Rusty3JS Cinema'
+				: 'Greybox-Three Source — Raw Greybox Baseline';
+
+		}
+
+	}
+
+	applyCompareMode( initialCompare );
+
+	// 10. Deterministic Frame Evaluator & Renderer
+	let shotOverride = resolveShotOverride( shotParam );
+	let lastShotIndex = - 1;
+
+	function getShotSpecForFrame( safeFrame ) {
+
+		if ( shotOverride !== null ) return SHOT_SEQUENCE[ shotOverride ];
+		const idx = Math.min( SHOT_SEQUENCE.length - 1, Math.floor( safeFrame / SHOT_LEN ) );
+		return SHOT_SEQUENCE[ idx ];
+
+	}
+
+	function evaluateSceneAtTime( timeSeconds, shotSpec ) {
+
+		const shotDur = Math.max( 1e-4, shotSpec.endSec - shotSpec.startSec );
+		const localU = THREE.MathUtils.clamp( ( timeSeconds - shotSpec.startSec ) / shotDur, 0, 1 );
+		const smoothU = localU * localU * ( 3 - 2 * localU );
+		const distScale = THREE.MathUtils.lerp( shotSpec.distanceScaleStart, shotSpec.distanceScaleEnd, smoothU );
+
+		choreographer.evaluate( timeSeconds );
+		maya.root.updateMatrixWorld( true );
+		dan.root.updateMatrixWorld( true );
+
+		cameraBlocking.applyShotToCamera( camera, shotSpec.blockingType, {
+			distanceScale: distScale,
+			focalLength: shotSpec.focalLength,
+			fStop: shotSpec.fStop,
+			heightOffset: shotSpec.heightOffset
+		} );
+
+		if ( compareMode === 'cinema' ) {
+
+			dustMotes.evaluate( timeSeconds, camera );
+
+		}
+
+		if ( debugInspector.visible ) {
+
+			debugInspector.update();
+
+		}
+
+	}
+
+	function renderFrameSync( frameIndex, target = null ) {
+
+		const safeFrame = ( ( Math.floor( frameIndex ) % TOTAL_FRAMES ) + TOTAL_FRAMES ) % TOTAL_FRAMES;
+		const shotSpec = getShotSpecForFrame( safeFrame );
+
+		// When locked to a single shot via ?shot=..., map frame cleanly within that shot's time range
+		const localFrame = shotOverride !== null
+			? ( safeFrame % SHOT_LEN )
+			: ( safeFrame - shotSpec.startFrame );
+		const frameTime = shotSpec.startSec + localFrame / fps;
+
+		if ( shotSpec.index !== lastShotIndex ) {
+
+			pipeline.notifyCameraCut();
+			lastShotIndex = shotSpec.index;
+
+		}
+
+		if ( compareMode === 'raw' ) {
+
+			renderer.toneMapping = THREE.NeutralToneMapping;
+			renderer.toneMappingExposure = 1.0;
+			evaluateSceneAtTime( frameTime, shotSpec );
+
+			const prevTarget = renderer.getRenderTarget();
+			renderer.setRenderTarget( target );
+			renderer.render( scene, camera );
+			renderer.setRenderTarget( prevTarget );
+
+		} else {
+
+			renderer.toneMapping = THREE.AgXToneMapping;
+			renderer.toneMappingExposure = 1.05;
+
+			pipeline.renderFrame(
+				safeFrame,
+				( sampleTime ) => {
+
+					const offset = sampleTime - safeFrame / fps;
+					const clampedTime = THREE.MathUtils.clamp(
+						frameTime + offset,
+						shotSpec.startSec,
+						Math.max( shotSpec.startSec, shotSpec.endSec - 0.001 )
+					);
+					evaluateSceneAtTime( clampedTime, shotSpec );
+
+				},
+				target
+			);
+
+		}
+
+		if ( ! hideHud ) {
+
+			updateHudState( safeFrame, shotSpec );
+
+		}
+
+	}
+
+	// HUD helpers
+	const scrubberEl = document.getElementById( 'scrubber' );
+	const frameLabelEl = document.getElementById( 'frameLabel' );
+	const shotButtonsEl = document.getElementById( 'shotButtons' );
+	const shotButtonRefs = [];
+
+	function updateHudState( safeFrame, shotSpec ) {
+
+		scrubberEl.value = String( safeFrame );
+		frameLabelEl.textContent = `Frame ${ String( safeFrame ).padStart( 3, '0' ) } / ${ TOTAL_FRAMES } · ${ formatTimecode( safeFrame, fps ) }`;
+
+		subtitleEl.style.display = 'block';
+		subtitleEl.textContent = '';
+
+		const speakerSpan = document.createElement( 'span' );
+		speakerSpan.className = 'speaker';
+		speakerSpan.textContent = `${ shotSpec.speaker } · ${ shotSpec.blockingType }`;
+		subtitleEl.appendChild( speakerSpan );
+		subtitleEl.appendChild( document.createTextNode( shotSpec.text ) );
+
+		for ( let i = 0; i < shotButtonRefs.length; i ++ ) {
+
+			const entry = shotButtonRefs[ i ];
+			const isActive = entry.shotIndex === null
+				? shotOverride === null
+				: ( shotOverride === entry.shotIndex || ( shotOverride === null && shotSpec.index === entry.shotIndex ) );
+			entry.el.classList.toggle( 'active', isActive );
+
+		}
+
+		if ( debugInspector.visible ) {
+
+			debugStatsEl.style.display = 'block';
+			debugStatsEl.textContent = formatSceneStatsText( debugInspector.getStats( renderer ) );
+
+		} else {
+
+			debugStatsEl.style.display = 'none';
+
+		}
+
+	}
+
+	// Hide loading banner & warmup WebGPU shaders before exposing readiness hooks
+	statusEl.style.display = 'none';
+
+	const initialFrame = params.has( 'frame' )
+		? Math.max( 0, Math.min( TOTAL_FRAMES - 1, Math.floor( Number( params.get( 'frame' ) ) || 0 ) ) )
+		: ( shotOverride !== null ? SHOT_SEQUENCE[ shotOverride ].startFrame : 0 );
+
+	renderFrameSync( initialFrame, null );
+	await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	// Expose deterministic offline capture API (both window.renderFrame + window.__rusty3js)
+	window.renderFrame = async ( frameIndex ) => {
+
+		renderFrameSync( frameIndex, null );
+		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	};
+
+	window.__rusty3js = {
+		width,
+		height,
+		fps,
+		durationInFrames: TOTAL_FRAMES,
+		canvas: renderer.domElement,
+		pipeline,
+		cameraBlocking,
+		choreographer,
+		debugInspector,
+		setCompareMode: ( mode ) => {
+
+			applyCompareMode( mode );
+
+		},
+		renderFrameSync: ( frame ) => renderFrameSync( frame, null ),
+		capturePng: async ( frame ) => {
+
+			const rt = new THREE.RenderTarget( width, height );
+			renderFrameSync( frame, rt );
+			const px = await renderer.readRenderTargetPixelsAsync( rt, 0, 0, width, height );
+			const stride = px.length / height;
+			const c2 = Object.assign( document.createElement( 'canvas' ), { width, height } );
+			const ctx = c2.getContext( '2d' );
+			const img = ctx.createImageData( width, height );
+
+			for ( let y = 0; y < height; y ++ ) {
+
+				img.data.set( px.subarray( y * stride, y * stride + width * 4 ), y * width * 4 );
+
+			}
+
+			ctx.putImageData( img, 0, 0 );
+			rt.dispose();
+			return c2.toDataURL( 'image/png' );
+
+		}
+	};
+
+	window.RUSTY3JS_READY = true;
+
+	// Interactive HUD controls (disabled automatically in headless capture mode)
+	if ( ! hideHud ) {
+
+		let currentFrame = initialFrame;
+		let playing = true;
+		const btnPlay = document.getElementById( 'btnPlay' );
+		const btnCompare = document.getElementById( 'btnCompare' );
+		const btnDebug = document.getElementById( 'btnDebug' );
+
+		function setPlaying( next ) {
+
+			playing = Boolean( next );
+			btnPlay.textContent = playing ? 'Pause' : 'Play';
+
+		}
+
+		function toggleDebug() {
+
+			debugInspector.visible = ! debugInspector.visible;
+			btnDebug.classList.toggle( 'active', debugInspector.visible );
+			renderFrameSync( currentFrame, null );
+
+		}
+
+		function toggleCompare() {
+
+			applyCompareMode( compareMode === 'cinema' ? 'raw' : 'cinema' );
+			renderFrameSync( currentFrame, null );
+
+		}
+
+		// Shot jump buttons
+		const allBtn = document.createElement( 'button' );
+		allBtn.textContent = 'Full Cut (4 Shots)';
+		allBtn.onclick = () => {
+
+			shotOverride = null;
+			renderFrameSync( currentFrame, null );
+
+		};
+
+		shotButtonsEl.appendChild( allBtn );
+		shotButtonRefs.push( { shotIndex: null, el: allBtn } );
+
+		for ( let i = 0; i < SHOT_SEQUENCE.length; i ++ ) {
+
+			const spec = SHOT_SEQUENCE[ i ];
+			const btn = document.createElement( 'button' );
+			btn.textContent = spec.label;
+			btn.onclick = () => {
+
+				shotOverride = spec.index;
+				currentFrame = spec.startFrame;
+				renderFrameSync( currentFrame, null );
+
+			};
+
+			shotButtonsEl.appendChild( btn );
+			shotButtonRefs.push( { shotIndex: spec.index, el: btn } );
+
+		}
+
+		btnPlay.onclick = () => setPlaying( ! playing );
+		btnCompare.onclick = () => toggleCompare();
+		btnDebug.onclick = () => toggleDebug();
+		btnDebug.classList.toggle( 'active', debugInspector.visible );
+
+		document.getElementById( 'btnPrev' ).onclick = () => {
+
+			setPlaying( false );
+			currentFrame = ( currentFrame - 1 + TOTAL_FRAMES ) % TOTAL_FRAMES;
+			renderFrameSync( currentFrame, null );
+
+		};
+
+		document.getElementById( 'btnNext' ).onclick = () => {
+
+			setPlaying( false );
+			currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+			renderFrameSync( currentFrame, null );
+
+		};
+
+		scrubberEl.addEventListener( 'input', () => {
+
+			setPlaying( false );
+			currentFrame = Number( scrubberEl.value ) || 0;
+			renderFrameSync( currentFrame, null );
+
+		} );
+
+		window.addEventListener( 'keydown', ( event ) => {
+
+			if ( event.code === 'Space' ) {
+
+				event.preventDefault();
+				setPlaying( ! playing );
+
+			} else if ( event.code === 'ArrowLeft' ) {
+
+				event.preventDefault();
+				setPlaying( false );
+				currentFrame = ( currentFrame - 1 + TOTAL_FRAMES ) % TOTAL_FRAMES;
+				renderFrameSync( currentFrame, null );
+
+			} else if ( event.code === 'ArrowRight' ) {
+
+				event.preventDefault();
+				setPlaying( false );
+				currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+				renderFrameSync( currentFrame, null );
+
+			} else if ( event.code === 'KeyH' ) {
+
+				event.preventDefault();
+				toggleDebug();
+
+			} else if ( event.code === 'KeyC' ) {
+
+				event.preventDefault();
+				toggleCompare();
+
+			}
+
+		} );
+
+		updateHudState( initialFrame, getShotSpecForFrame( initialFrame ) );
+
+		let lastTick = performance.now();
+
+		function animate( now ) {
+
+			requestAnimationFrame( animate );
+
+			if ( playing && now - lastTick >= 1000 / fps ) {
+
+				lastTick = now;
+				currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+				renderFrameSync( currentFrame, null );
+
+			}
+
+		}
+
+		requestAnimationFrame( animate );
+
+	}
+
+}
+
+boot().catch( ( err ) => {
+
+	showFatalError( err );
+
+	if ( hideHud ) {
+
+		throw err;
+
+	}
+
+} );
+</script>
+</body>
+</html>

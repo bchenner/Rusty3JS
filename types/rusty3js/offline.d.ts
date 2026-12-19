@@ -1300,3 +1300,107 @@ export declare class RenderProfiler {
 	formatConsoleTable(): string;
 	generateHTMLReport( options?: { title?: string } ): string;
 }
+
+// ---------------------------------------------------------------------------
+// SoundFXSynth (`examples/jsm/offline/SoundFXSynth.js`)
+// ---------------------------------------------------------------------------
+
+export type SFXPresetName =
+	| 'WHOOSH_TRANSITION'
+	| 'UI_POP'
+	| 'SUB_IMPACT'
+	| 'FOOTSTEP_HARD'
+	| 'SHUTTER_CLICK'
+	| 'RISER_TENSION'
+	| 'RAIN_BED'
+	| 'OCEAN_SURF';
+
+export interface SFXPresetMetadata {
+	readonly id: SFXPresetName;
+	readonly category: string;
+	readonly defaultDuration: number;
+	readonly defaultGain: number;
+	readonly loopable: boolean;
+	readonly description: string;
+}
+
+export declare const SFX_PRESETS: Readonly<Record<SFXPresetName, SFXPresetMetadata>>;
+
+export interface SynthesizeSFXOptions {
+	duration?: number;
+	sampleRate?: number;
+	pitch?: number;
+	gain?: number;
+	pan?: number;
+	seed?: number;
+}
+
+export interface SynthesizedSFXResult {
+	left: Float32Array;
+	right: Float32Array;
+	sampleRate: number;
+	duration: number;
+	preset: SFXPresetName;
+	peak: number;
+}
+
+export interface TimedSFXEvent {
+	type: SFXPresetName | string;
+	time: number;
+	duration?: number;
+	gain?: number;
+	pan?: number;
+	pitch?: number;
+	seed?: number;
+}
+
+export interface MixStereoEventsOptions {
+	duration?: number;
+	sampleRate?: number;
+	softLimit?: boolean;
+}
+
+export interface MixStereoEventsResult {
+	left: Float32Array;
+	right: Float32Array;
+	sampleRate: number;
+	duration: number;
+	eventCount: number;
+	peak: number;
+}
+
+export interface RenderSoundscapeOptions {
+	duration?: number;
+	sampleRate?: number;
+	musicStyle?: SynthTrackStyle | null;
+	musicGain?: number;
+	bpm?: number;
+	ambientPreset?: 'RAIN_BED' | 'OCEAN_SURF' | SFXPresetName | null;
+	ambientGain?: number;
+	softLimit?: boolean;
+	seed?: number;
+	outputPath?: string | null;
+}
+
+export interface RenderSoundscapeResult extends MixStereoEventsResult {
+	wav: Uint8Array;
+	outputPath: string | null;
+}
+
+export interface FootstepEventsOptions {
+	gain?: number;
+	panWidth?: number;
+	pitch?: number;
+	pitchJitter?: number;
+	seed?: number;
+}
+
+export declare function synthesizeSFX( presetName: SFXPresetName | string, options?: SynthesizeSFXOptions ): SynthesizedSFXResult;
+export declare function mixStereoEvents( events: readonly TimedSFXEvent[], options?: MixStereoEventsOptions ): MixStereoEventsResult;
+export declare function renderSoundscapeFromEvents( events?: readonly TimedSFXEvent[], options?: RenderSoundscapeOptions ): RenderSoundscapeResult;
+export declare function generateFootstepEvents(
+	startTime: number,
+	endTime: number,
+	cadenceHz?: number,
+	options?: FootstepEventsOptions
+): TimedSFXEvent[];

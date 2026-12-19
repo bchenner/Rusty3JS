@@ -1,0 +1,1098 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rusty3JS — Explainer-Studio 9:16 Audio-Driven Vertical Upgrade (WebGPU)</title>
+<style>
+	* { box-sizing: border-box; }
+	:root {
+		--bg: #05070e;
+		--surface: rgba(10, 14, 24, 0.86);
+		--border: rgba(255, 255, 255, 0.14);
+		--text: #eaf0f8;
+		--muted: #98a8c2;
+		--accent: #38bdf8;
+		--gold: #fbbf24;
+	}
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		background: radial-gradient(circle at 50% 42%, #111829 0%, #05070e 72%);
+		color: var(--text);
+		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+		overflow: hidden;
+	}
+	body {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 58px 16px 76px;
+	}
+	body.headless {
+		display: block;
+		background: #05070e;
+		padding: 0;
+	}
+	#stage {
+		position: relative;
+		height: 100%;
+		max-width: 100%;
+		aspect-ratio: 9 / 16;
+		border-radius: 14px;
+		overflow: hidden;
+		background: #05070e;
+		border: 1px solid rgba(255, 255, 255, 0.14);
+		box-shadow: 0 24px 72px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(56, 189, 248, 0.10);
+	}
+	body.headless #stage {
+		width: 100%;
+		height: 100%;
+		max-width: none;
+		aspect-ratio: auto;
+		border-radius: 0;
+		border: none;
+		box-shadow: none;
+	}
+	canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	#badge {
+		position: fixed;
+		top: 12px;
+		left: 50%;
+		transform: translateX(-50%);
+		padding: 7px 14px;
+		border-radius: 9px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		backdrop-filter: blur(10px);
+		font-size: 12px;
+		font-weight: 600;
+		letter-spacing: 0.03em;
+		text-align: center;
+		white-space: nowrap;
+		z-index: 20;
+	}
+	#badge .sub {
+		display: block;
+		margin-top: 2px;
+		font-size: 11px;
+		font-weight: 400;
+		color: var(--muted);
+		letter-spacing: 0.01em;
+	}
+	#hud {
+		position: fixed;
+		left: 50%;
+		bottom: 12px;
+		transform: translateX(-50%);
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 10px;
+		flex-wrap: wrap;
+		width: min(680px, calc(100vw - 24px));
+		padding: 9px 14px;
+		border-radius: 11px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		backdrop-filter: blur(12px);
+		font-size: 12px;
+		z-index: 20;
+	}
+	#hud .group {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+	#hud button {
+		appearance: none;
+		border: 1px solid rgba(255, 255, 255, 0.16);
+		background: rgba(255, 255, 255, 0.06);
+		color: #dce3ee;
+		padding: 5px 10px;
+		border-radius: 6px;
+		cursor: pointer;
+		font-size: 12px;
+	}
+	#hud button:hover {
+		background: rgba(255, 255, 255, 0.14);
+	}
+	#scrubber {
+		flex: 1 1 200px;
+		accent-color: var(--accent);
+		cursor: pointer;
+		height: 6px;
+	}
+	#frameLabel, #visemeLabel {
+		font-variant-numeric: tabular-nums;
+		color: #b7c4d8;
+	}
+	#visemeLabel {
+		color: var(--gold);
+		min-width: 84px;
+		text-align: right;
+	}
+	#statusBanner {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 24px;
+		text-align: center;
+		font-size: 14px;
+		color: var(--muted);
+		background: var(--bg);
+		z-index: 30;
+	}
+	#statusBanner.error {
+		color: #ff7b89;
+	}
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../src/Three.WebGPU.js",
+    "three/webgpu": "../src/Three.WebGPU.js",
+    "three/tsl": "../src/Three.TSL.js",
+    "three/addons/": "./jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="statusBanner">Synthesizing Voiceover &amp; Initializing Rusty3JS 9:16 Studio&hellip;</div>
+<div id="badge">
+	<span id="badgeTitle">Explainer-Studio 9:16 Upgrade &mdash; Audio-Driven Host &amp; 3D MoGraph</span>
+	<span class="sub" id="badgeMeta">720&times;1280 &middot; AudioLipSyncAnalyzer &middot; SVGF GI &middot; Anamorphic Flare</span>
+</div>
+<div id="stage"></div>
+<div id="hud">
+	<div class="group">
+		<button id="btnPrev" title="Previous frame (Left Arrow)">&lsaquo;</button>
+		<button id="btnPlay" title="Play / Pause (Space)">Pause</button>
+		<button id="btnNext" title="Next frame (Right Arrow)">&rsaquo;</button>
+	</div>
+	<input id="scrubber" type="range" min="0" max="119" value="0" step="1" aria-label="Timeline frame scrubber" />
+	<span id="frameLabel">Frame 000 / 120 &middot; 00:00.00</span>
+	<span id="visemeLabel">vis: sil</span>
+</div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import { createCinemaPipeline } from 'three/addons/cine/CinemaPipeline.js';
+import { CineCamera } from 'three/addons/cine/CineCamera.js';
+import { StudioLightRig } from 'three/addons/cine/StudioLightRig.js';
+import { createStudioMaterial } from 'three/addons/cine/MaterialLibrary.js';
+import { createStudioEnvironmentTexture } from 'three/addons/environments/StudioHDRIEnvironment.js';
+import { buildStylizedCharacter } from 'three/addons/animation/StylizedCharacterBuilder.js';
+import { FacialRig } from 'three/addons/animation/FacialRig.js';
+import { AutoBlink, IdleBreathing } from 'three/addons/animation/LipSync.js';
+import { PoseLibrary, STANDARD_POSES } from 'three/addons/animation/PoseLibrary.js';
+import {
+	analyzeVoiceoverToLipSync,
+	synthesizeFormantSpeech
+} from 'three/addons/animation/AudioLipSyncAnalyzer.js';
+import { TitleCard3D } from 'three/addons/mograph/TitleCard3D.js';
+import { BarChart3D } from 'three/addons/mograph/MotionGraphicPrimitives.js';
+import { KineticText3D } from 'three/addons/mograph/KineticText3D.js';
+import { MotionRibbon } from 'three/addons/fx/MotionRibbon.js';
+import { AudioReactiveDriver } from 'three/addons/fx/AudioReactiveDriver.js';
+import { DeterministicParticles } from 'three/addons/fx/DeterministicParticles.js';
+
+// ---------------------------------------------------------------------------
+// Query Parameters & Headless Detection (720x1280 9:16 Vertical Short)
+// ---------------------------------------------------------------------------
+const params = new URLSearchParams( location.search );
+const hideHud = (
+	params.get( 'headless' ) === '1' ||
+	params.get( 'hud' ) === '0' ||
+	Boolean( params.get( 'chunk' ) ) ||
+	navigator.webdriver === true
+);
+
+const width = Math.max( 160, Math.floor( Number( params.get( 'w' ) || 720 ) ) );
+const height = Math.max( 160, Math.floor( Number( params.get( 'h' ) || 1280 ) ) );
+const fps = 30;
+const TOTAL_FRAMES = 120;
+const VOICEOVER_TEXT = 'Welcome to Rusty Three J S! Real cinema quality at offline render speed.';
+
+const statusEl = document.getElementById( 'statusBanner' );
+const badgeEl = document.getElementById( 'badge' );
+const hudEl = document.getElementById( 'hud' );
+
+if ( hideHud ) {
+
+	document.body.classList.add( 'headless' );
+	badgeEl.style.display = 'none';
+	hudEl.style.display = 'none';
+
+}
+
+function computeSampleSplit( budget ) {
+
+	const n = Math.max( 1, Math.round( budget ) );
+	if ( n <= 1 ) return { temporalSamples: 1, spatialSamples: 1 };
+	if ( n === 2 ) return { temporalSamples: 2, spatialSamples: 1 };
+	if ( n === 4 ) return { temporalSamples: 2, spatialSamples: 2 };
+
+	const temporalSamples = Math.min( 4, Math.max( 1, Math.round( Math.sqrt( n ) ) ) );
+	const spatialSamples = Math.max( 1, Math.round( n / temporalSamples ) );
+	return { temporalSamples, spatialSamples };
+
+}
+
+function formatTimecode( frameIndex, fpsVal ) {
+
+	const totalSec = frameIndex / Math.max( 1, fpsVal );
+	const mins = Math.floor( totalSec / 60 );
+	const secs = Math.floor( totalSec % 60 );
+	const centis = Math.floor( ( totalSec - Math.floor( totalSec ) ) * 100 );
+	return `${ String( mins ).padStart( 2, '0' ) }:${ String( secs ).padStart( 2, '0' ) }.${ String( centis ).padStart( 2, '0' ) }`;
+
+}
+
+function smoothstep01( x ) {
+
+	const t = THREE.MathUtils.clamp( x, 0, 1 );
+	return t * t * ( 3 - 2 * t );
+
+}
+
+function showFatalError( err ) {
+
+	const message = err && err.message ? err.message : String( err );
+	statusEl.style.display = 'flex';
+	statusEl.classList.add( 'error' );
+	statusEl.textContent = `Explainer Upgrade Error: ${ message }`;
+	console.error( '[Rusty3JS Explainer Upgrade]', err );
+
+}
+
+// Custom Neon Explainer Look Preset for CinemaPipeline (crisp dark-slate + luminous cyan/gold accents)
+const NEON_EXPLAINER_LOOK = {
+	name: 'NEON_EXPLAINER',
+	label: 'Neon Explainer Studio',
+	renderer: {
+		toneMapping: THREE.AgXToneMapping,
+		toneMappingExposure: 1.08
+	},
+	scene: {
+		background: 0x070b14,
+		environmentIntensity: 1.05
+	},
+	cinePost: {
+		slope: [ 1.02, 1.02, 1.04 ],
+		offset: [ 0.001, 0.002, 0.005 ],
+		power: [ 0.99, 0.99, 0.98 ],
+		saturation: 1.20,
+		shadowTint: [ 0.008, 0.025, 0.055 ],
+		highlightTint: [ 0.045, 0.032, 0.010 ],
+		splitBalance: 0.48,
+		splitStrength: 0.24,
+		halationStrength: 0.14,
+		halationThreshold: 0.92,
+		halationTint: [ 0.28, 0.72, 1.0 ],
+		grainIntensity: 0.005,
+		vignetteIntensity: 0.18,
+		vignetteRoundness: 0.95,
+		vignetteSmoothness: 0.58
+	}
+};
+
+// High-DPI 3D caption strip texture placed neatly below the BarChart3D plinth
+function createChartLegendTexture() {
+
+	const canvas = document.createElement( 'canvas' );
+	canvas.width = 768;
+	canvas.height = 176;
+	const ctx = canvas.getContext( '2d' );
+
+	ctx.fillStyle = '#0d1628';
+	ctx.fillRect( 0, 0, canvas.width, canvas.height );
+
+	ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+	ctx.fillRect( 0, 0, canvas.width, 5 );
+
+	const cols = [
+		{ x: 132, fps: '6 FPS', label: 'Legacy JPEG', color: '#94a3b8' },
+		{ x: 384, fps: '83 FPS', label: 'WebGPU Capture', color: '#38bdf8' },
+		{ x: 636, fps: '102 FPS', label: 'Greybox HW', color: '#fbbf24' }
+	];
+
+	ctx.textAlign = 'center';
+	ctx.textBaseline = 'middle';
+
+	for ( let i = 0; i < cols.length; i ++ ) {
+
+		const c = cols[ i ];
+		ctx.fillStyle = c.color;
+		ctx.font = '900 44px sans-serif';
+		ctx.fillText( c.fps, c.x, 66 );
+
+		ctx.fillStyle = '#dce6f5';
+		ctx.font = '600 24px sans-serif';
+		ctx.fillText( c.label, c.x, 126 );
+
+	}
+
+	const tex = new THREE.CanvasTexture( canvas );
+	tex.colorSpace = THREE.SRGBColorSpace;
+	tex.needsUpdate = true;
+	return tex;
+
+}
+
+async function boot() {
+
+	const hasExplicitSamples = params.has( 'samples' );
+	const sampleBudget = hasExplicitSamples
+		? Math.max( 1, Number( params.get( 'samples' ) ) || 1 )
+		: ( hideHud ? 4 : 1 );
+	const { temporalSamples, spatialSamples } = computeSampleSplit( sampleBudget );
+
+	// 1. Synthesize Formant Voiceover & Analyze PCM to Audio-Driven LipSyncTrack
+	const speech = synthesizeFormantSpeech( VOICEOVER_TEXT, { sampleRate: 22050 } );
+	const speechSamples = speech && speech.samples ? speech.samples : speech;
+	const speechSampleRate = ( speech && speech.sampleRate ) ? speech.sampleRate : 22050;
+	const lipSyncAnalysis = analyzeVoiceoverToLipSync( speechSamples, {
+		sampleRate: speechSampleRate
+	} );
+	const speechTrack = lipSyncAnalysis.track;
+
+	// Feed the exact same voiceover PCM into AudioReactiveDriver for KineticText3D & pedestal glow sync
+	const audioDriver = new AudioReactiveDriver( {
+		samples: speechSamples,
+		sampleRate: speechSampleRate,
+		fps
+	} );
+
+	// 2. Initialize WebGPU Renderer
+	const renderer = new THREE.WebGPURenderer( { antialias: false } );
+	await renderer.init();
+	renderer.setPixelRatio( 1 );
+	renderer.setSize( width, height, false );
+	renderer.shadowMap.enabled = true;
+	renderer.toneMapping = THREE.AgXToneMapping;
+	renderer.toneMappingExposure = 1.08;
+	renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+	document.getElementById( 'stage' ).appendChild( renderer.domElement );
+
+	// 3. Scene, 9:16 Vertical CineCamera, Softbox IBL & 3-Point Portrait StudioLightRig
+	const scene = new THREE.Scene();
+	scene.background = new THREE.Color( 0x070b14 );
+
+	const camera = new CineCamera( {
+		sensorPreset: 'FULL_FRAME',
+		focalLength: 35,
+		fStop: 2.8,
+		focusDistance: 5.1,
+		aspect: width / height,
+		near: 0.15,
+		far: 80
+	} );
+	camera.position.set( 0, 1.56, 5.25 );
+	camera.lookAt( 0, 1.50, 0 );
+	camera.updateLens();
+
+	const envHandle = createStudioEnvironmentTexture( renderer, 'SOFTBOX_GALLERY', {
+		exposure: 0.92
+	} );
+	scene.environment = envHandle.texture;
+
+	const lightRig = new StudioLightRig( {
+		preset: 'THREE_POINT',
+		target: new THREE.Vector3( 0.0, 1.25, 0.0 ),
+		subjectRadius: 2.0,
+		distanceFactor: 3.2,
+		shadowMapSize: 2048,
+		eyeCatchLight: true
+	} );
+	lightRig.setKeyAzimuthElevation( 34, 30 );
+	lightRig.keyLight.color.setHex( 0xfff1de );
+	lightRig.keyLight.intensity = 3.1;
+	lightRig.fillLight.color.setHex( 0x99c6ff );
+	lightRig.fillLight.intensity = 1.15;
+	lightRig.rimLight.color.setHex( 0x38bdf8 );
+	lightRig.rimLight.intensity = 3.4;
+	scene.add( lightRig );
+
+	// Subtle warm floor bounce light illuminating lower hero silhouette & pedestal reflections
+	const warmBounceLight = new THREE.PointLight( 0xffc684, 2.2, 6.5, 1.8 );
+	warmBounceLight.position.set( - 0.55, 0.55, 1.15 );
+	scene.add( warmBounceLight );
+
+	// 4. Sleek Dark-Slate Neon Studio Backdrop + Warm Specular Reflective Floor
+	const floorMat = createStudioMaterial( 'CONCRETE_STUDIO', {
+		color: 0x111826,
+		roughness: 0.14,
+		metalness: 0.22,
+		clearcoat: 0.25,
+		clearcoatRoughness: 0.14,
+		scale: 1.2
+	} );
+	const floor = new THREE.Mesh( new THREE.PlaneGeometry( 24, 24 ), floorMat );
+	floor.name = 'StudioReflectiveFloor';
+	floor.rotation.x = - Math.PI * 0.5;
+	floor.receiveShadow = true;
+	scene.add( floor );
+
+	const backWallMat = createStudioMaterial( 'CONCRETE_STUDIO', {
+		color: 0x0a101d,
+		roughness: 0.86,
+		metalness: 0.04,
+		scale: 1.0
+	} );
+	const backWall = new THREE.Mesh( new THREE.PlaneGeometry( 18, 16 ), backWallMat );
+	backWall.name = 'StudioCycloramaWall';
+	backWall.position.set( 0, 7.0, - 3.6 );
+	backWall.receiveShadow = true;
+	scene.add( backWall );
+
+	// Architectural vertical neon studio accent bars (drive subtle anamorphic horizontal streaks)
+	const cyanNeonMat = createStudioMaterial( 'NEON_LIGHT_BAR', {
+		color: 0xdff8ff,
+		emissive: 0x38bdf8,
+		emissiveIntensity: 4.0,
+		roughness: 0.14
+	} );
+	const goldNeonMat = createStudioMaterial( 'NEON_LIGHT_BAR', {
+		color: 0xfff5d6,
+		emissive: 0xfbbf24,
+		emissiveIntensity: 3.6,
+		roughness: 0.14
+	} );
+
+	const leftNeonColumn = new THREE.Mesh( new THREE.BoxGeometry( 0.042, 4.4, 0.042 ), cyanNeonMat );
+	leftNeonColumn.position.set( - 1.55, 2.2, - 3.35 );
+	scene.add( leftNeonColumn );
+
+	const rightNeonColumn = new THREE.Mesh( new THREE.BoxGeometry( 0.042, 4.4, 0.042 ), goldNeonMat );
+	rightNeonColumn.position.set( 1.55, 2.2, - 3.35 );
+	scene.add( rightNeonColumn );
+
+	const horizonBar = new THREE.Mesh( new THREE.BoxGeometry( 3.2, 0.024, 0.024 ), cyanNeonMat );
+	horizonBar.position.set( 0, 0.04, - 3.35 );
+	scene.add( horizonBar );
+
+	// Presenter Pedestal (grounded at y = 0, top surface at y = 0.06, shifted left so gestures clear the chart)
+	const pedestalX = - 0.42;
+	const pedestalZ = 0.10;
+	const pedestalH = 0.06;
+
+	const pedestalMat = createStudioMaterial( 'CONCRETE_STUDIO', {
+		color: 0x162033,
+		roughness: 0.26,
+		metalness: 0.34,
+		scale: 1.5
+	} );
+	const pedestal = new THREE.Mesh( new THREE.CylinderGeometry( 0.56, 0.62, pedestalH, 48 ), pedestalMat );
+	pedestal.name = 'HostPedestal';
+	pedestal.position.set( pedestalX, pedestalH * 0.5, pedestalZ );
+	pedestal.castShadow = true;
+	pedestal.receiveShadow = true;
+	scene.add( pedestal );
+
+	const pedestalHaloMat = new THREE.MeshStandardMaterial( {
+		color: 0x99ebff,
+		emissive: 0x38bdf8,
+		emissiveIntensity: 3.2,
+		roughness: 0.18,
+		metalness: 0.1
+	} );
+	const pedestalHalo = new THREE.Mesh( new THREE.TorusGeometry( 0.59, 0.016, 12, 64 ), pedestalHaloMat );
+	pedestalHalo.rotation.x = Math.PI * 0.5;
+	pedestalHalo.position.set( pedestalX, pedestalH + 0.004, pedestalZ );
+	scene.add( pedestalHalo );
+
+	// 5. Stylized 3D Host (`HERO_STYLIZED`, grounded on pedestal left/center-lower)
+	const hostSkinMat = createStudioMaterial( 'STUDIO_SKIN', { color: 0xf1c29d } );
+	const host = buildStylizedCharacter( {
+		archetype: 'HERO_STYLIZED',
+		name: 'ExplainerHost',
+		height: 1.72,
+		addScarf: true,
+		colors: {
+			skin: 0xf1c29d,
+			primary: 0x1e3a5f,
+			secondary: 0x151e2e,
+			accent: 0x38bdf8,
+			hair: 0x221d2b,
+			shoe: 0x171c26
+		},
+		materials: {
+			skin: hostSkinMat
+		}
+	} );
+	host.root.position.set( pedestalX, pedestalH, pedestalZ );
+	host.root.rotation.y = 0.22;
+	scene.add( host.root );
+
+	// Presenter Gestures (PoseLibrary with mirrored PRESENTING_LEFT gesturing toward upper-right charts)
+	const poseLibrary = new PoseLibrary();
+	const presentingLeftPose = PoseLibrary.mirrorPose( STANDARD_POSES.PRESENTING_RIGHT );
+
+	if ( presentingLeftPose ) {
+
+		presentingLeftPose.name = 'PRESENTING_LEFT';
+		poseLibrary.registerPose( 'PRESENTING_LEFT', presentingLeftPose );
+
+	}
+
+	const facialRig = new FacialRig( host, {
+		seed: 45,
+		maxJawAngle: 0.42,
+		saccadeAmplitude: 0.75,
+		headMotionScale: 0.85
+	} );
+	const autoBlink = new AutoBlink( {
+		seed: 45,
+		minInterval: 2.0,
+		maxInterval: 4.2
+	} );
+	const idleBreathing = new IdleBreathing( {
+		seed: 91,
+		rateHz: 0.26,
+		amplitude: 1.1
+	} );
+
+	// 6. Floating 3D Motion Graphics (Upper & Upper-Right Frame — Strictly Zero Face Occlusion!)
+	// 6a. TitleCard3D in upper header band (Y in [2.58, 3.14])
+	const titleCard = new TitleCard3D( {
+		style: 'CHAPTER_CARD',
+		eyebrow: 'EXPLAINER STUDIO UPGRADE',
+		title: 'RUSTY3JS v0.2',
+		subtitle: 'OFFLINE CINEMA ENGINE',
+		width: 1.72,
+		height: 0.56,
+		depth: 0.055,
+		accentColor: 0x38bdf8,
+		backgroundColor: 0x0d172a,
+		textColor: 0xf8fafc,
+		startTime: 0.04,
+		inDuration: 0.55,
+		holdDuration: 10.0,
+		outDuration: 0.45
+	} );
+	titleCard.position.set( 0.0, 2.86, - 0.22 );
+	scene.add( titleCard );
+
+	// 6b. KineticText3D floating callout words synced to timeline & voiceover audio cadence (Y in [2.26, 2.42])
+	const kineticText = new KineticText3D( 'WEBGPU 102 FPS', {
+		layout: 'HORIZONTAL',
+		animation: 'AUDIO_BOUNCE',
+		startTime: 0.85,
+		stagger: 0.22,
+		tileHeight: 0.155,
+		tileDepth: 0.040,
+		gap: 0.042,
+		accentColor: 0xfbbf24,
+		backgroundColor: 0x0f1c32,
+		textColor: 0xf8fafc,
+		highlightTextColor: 0x09111f,
+		highlightWords: [ '102', 'FPS' ],
+		audioDriver,
+		audioBand: 'rms'
+	} );
+	kineticText.position.set( 0.0, 2.34, - 0.12 );
+	scene.add( kineticText );
+
+	// 6c. BarChart3D in upper-right / mid-right (X centered at +0.52, Y = 1.46 — crisp clearance from host hand)
+	const barChartGroup = new THREE.Group();
+	barChartGroup.name = 'SpeedBenchmarkChart';
+	barChartGroup.position.set( 0.52, 1.46, - 0.18 );
+	barChartGroup.rotation.y = - 0.18;
+
+	const barChart = new BarChart3D( {
+		values: [ 6, 83, 102 ],
+		labels: [ 'Legacy JPEG 6 FPS', 'WebGPU Capture 83 FPS', 'Greybox HW 102 FPS' ],
+		colors: [ 0x64748b, 0x38bdf8, 0xfbbf24 ],
+		width: 0.82,
+		depth: 0.20,
+		maxHeight: 0.72,
+		maxValue: 110,
+		barGap: 0.10,
+		basePlate: false,
+		stagger: 0.26,
+		easing: 'backOut',
+		roughness: 0.26,
+		metalness: 0.22
+	} );
+	barChartGroup.add( barChart );
+
+	// Compact tailored glass-slate plinth & cyan neon rim directly under the 3 benchmark bars
+	const chartPlinth = new THREE.Mesh(
+		new THREE.BoxGeometry( 0.94, 0.045, 0.28 ),
+		new THREE.MeshStandardMaterial( {
+			color: 0x16233a,
+			roughness: 0.34,
+			metalness: 0.28
+		} )
+	);
+	chartPlinth.position.set( 0, - 0.0225, 0 );
+	chartPlinth.castShadow = true;
+	chartPlinth.receiveShadow = true;
+	barChartGroup.add( chartPlinth );
+
+	const chartPlinthRim = new THREE.Mesh(
+		new THREE.BoxGeometry( 0.94, 0.012, 0.014 ),
+		cyanNeonMat
+	);
+	chartPlinthRim.position.set( 0, - 0.002, 0.142 );
+	barChartGroup.add( chartPlinthRim );
+
+	// Give the hero 83 FPS and 102 FPS bars subtle HDR emissive glow for crisp neon separation
+	if ( barChart.bars[ 1 ] && barChart.bars[ 1 ].material ) {
+
+		barChart.bars[ 1 ].material.emissive.setHex( 0x0ea5e9 );
+		barChart.bars[ 1 ].material.emissiveIntensity = 0.55;
+
+	}
+
+	if ( barChart.bars[ 2 ] && barChart.bars[ 2 ].material ) {
+
+		barChart.bars[ 2 ].material.emissive.setHex( 0xf59e0b );
+		barChart.bars[ 2 ].material.emissiveIntensity = 0.78;
+
+	}
+
+	// Crisp 3D legend plaque mounted cleanly beneath the bar chart plinth
+	const legendTex = createChartLegendTexture();
+	const legendPlaque = new THREE.Mesh(
+		new THREE.PlaneGeometry( 0.94, 0.215 ),
+		new THREE.MeshStandardMaterial( {
+			map: legendTex,
+			emissive: 0xffffff,
+			emissiveMap: legendTex,
+			emissiveIntensity: 0.34,
+			roughness: 0.30,
+			metalness: 0.08
+		} )
+	);
+	legendPlaque.position.set( 0, - 0.165, 0.142 );
+	barChartGroup.add( legendPlaque );
+	scene.add( barChartGroup );
+
+	// 6d. Glowing MotionRibbon Energy Trails Orbiting the Pedestal
+	const cyanRibbon = new MotionRibbon( {
+		samplePosition: ( t, target ) => {
+
+			const angle = t * 2.5 + 0.4;
+			const radius = 0.74 + 0.04 * Math.sin( t * 3.1 );
+			const y = 0.24 + 0.16 * Math.sin( t * 2.8 );
+			return target.set(
+				pedestalX + Math.cos( angle ) * radius,
+				y,
+				pedestalZ + Math.sin( angle ) * radius
+			);
+
+		},
+		segments: 48,
+		trailDuration: 0.90,
+		minTime: - 1.0,
+		width: 0.075,
+		taperCurve: 'flame',
+		billboard: true,
+		colorStart: 0x38bdf8,
+		colorEnd: 0x071a36,
+		opacity: 0.92,
+		additive: true
+	} );
+	scene.add( cyanRibbon );
+
+	const goldRibbon = new MotionRibbon( {
+		samplePosition: ( t, target ) => {
+
+			const angle = - t * 2.0 + Math.PI * 1.1;
+			const radius = 0.67 + 0.03 * Math.cos( t * 2.4 );
+			const y = 0.14 + 0.12 * Math.cos( t * 2.2 );
+			return target.set(
+				pedestalX + Math.cos( angle ) * radius,
+				y,
+				pedestalZ + Math.sin( angle ) * radius
+			);
+
+		},
+		segments: 40,
+		trailDuration: 0.78,
+		minTime: - 1.0,
+		width: 0.048,
+		taperCurve: 'smooth',
+		billboard: true,
+		colorStart: 0xfbbf24,
+		colorEnd: 0x261204,
+		opacity: 0.85,
+		additive: true
+	} );
+	scene.add( goldRibbon );
+
+	// Subtle ambient studio micro-particles floating in the background
+	const studioParticles = new DeterministicParticles( {
+		preset: 'DUST_MOTES',
+		count: 90,
+		bounds: { min: [ - 1.5, 0.2, - 2.6 ], max: [ 1.5, 3.2, 0.8 ] },
+		palette: [ 0x38bdf8, 0xfbbf24, 0x93c5fd ],
+		size: 0.020,
+		opacity: 0.45,
+		seed: 202
+	} );
+	scene.add( studioParticles.mesh );
+
+	// 7. Unified WebGPU Cinema Pipeline (SVGF GI, Neon Explainer Look, Anamorphic Flare)
+	const pipeline = createCinemaPipeline( renderer, scene, camera, {
+		gi: { preset: 'studio', enableVXGI: false, denoiseTemporal: false },
+		bokehDoF: false,
+		anamorphicFlare: {
+			threshold: 1.15,
+			intensity: 0.35,
+			stretch: 0.20,
+			streakTint: [ 0.36, 0.76, 1.0 ],
+			ghostIntensity: 0.05
+		},
+		lensEffects: {
+			bloomThreshold: 1.15,
+			bloomStrength: 0.16,
+			distortion: - 0.008,
+			chromaticAberration: 0.0012
+		},
+		look: NEON_EXPLAINER_LOOK,
+		lightRig,
+		accumulator: {
+			fps,
+			temporalSamples,
+			spatialSamples
+		}
+	} );
+
+	// 8. Pure-Time Deterministic Frame Evaluator
+	const _audioSample = { rms: 0, peak: 0, bass: 0, mid: 0, treble: 0, onset: 0, speechGate: 0, timeSeconds: 0 };
+	const _poseEntries = [ { pose: 'IDLE_RELAXED', weight: 1 }, { pose: 'PRESENTING_LEFT', weight: 0 } ];
+	let lastViseme = 'sil';
+
+	function evaluateHostPose( t, audioEnergy ) {
+
+		host.resetPose();
+
+		// Smooth presenter gesture choreography across the 4.0s clip
+		if ( t < 0.75 ) {
+
+			const u = smoothstep01( t / 0.75 );
+			_poseEntries[ 0 ].pose = 'IDLE_RELAXED';
+			_poseEntries[ 0 ].weight = 1 - u;
+			_poseEntries[ 1 ].pose = 'PRESENTING_LEFT';
+			_poseEntries[ 1 ].weight = u;
+			poseLibrary.blendPoses( host, _poseEntries );
+			facialRig.setEmotion( 'happy', 0.55 + 0.25 * u );
+
+		} else if ( t < 2.35 ) {
+
+			poseLibrary.applyPose( host, 'PRESENTING_LEFT', 1.0 );
+			facialRig.setEmotion( 'confident', 0.85 );
+
+		} else if ( t < 3.20 ) {
+
+			const u = smoothstep01( ( t - 2.35 ) / 0.55 );
+			_poseEntries[ 0 ].pose = 'PRESENTING_LEFT';
+			_poseEntries[ 0 ].weight = 1 - u;
+			_poseEntries[ 1 ].pose = 'PRESENTING_RIGHT';
+			_poseEntries[ 1 ].weight = u;
+			poseLibrary.blendPoses( host, _poseEntries );
+			facialRig.setEmotion( 'happy', 0.82 );
+
+		} else {
+
+			const u = smoothstep01( ( t - 3.20 ) / 0.50 );
+			_poseEntries[ 0 ].pose = 'PRESENTING_RIGHT';
+			_poseEntries[ 0 ].weight = 1 - u * 0.45;
+			_poseEntries[ 1 ].pose = 'CELEBRATE';
+			_poseEntries[ 1 ].weight = u * 0.45;
+			poseLibrary.blendPoses( host, _poseEntries );
+			facialRig.setEmotion( 'happy', 0.95 );
+
+		}
+
+		// Layer subtle IdleBreathing & voice-driven presenter arm emphasis cleanly onto upper torso
+		const breath = idleBreathing.evaluate( t );
+
+		if ( host.bones.chest ) {
+
+			host.bones.chest.rotation.x += breath.chestRise * 0.8;
+
+		}
+
+		if ( host.bones.shoulderL ) {
+
+			host.bones.shoulderL.rotation.z += breath.shoulderLift * 0.85;
+
+		}
+
+		if ( host.bones.shoulderR ) {
+
+			host.bones.shoulderR.rotation.z -= breath.shoulderLift * 0.85;
+
+		}
+
+		if ( host.bones.forearmL ) {
+
+			host.bones.forearmL.rotation.x += Math.sin( t * 5.2 ) * ( 0.05 + audioEnergy * 0.14 );
+
+		}
+
+		if ( host.bones.forearmR ) {
+
+			host.bones.forearmR.rotation.x += Math.cos( t * 4.4 ) * ( 0.04 + audioEnergy * 0.10 );
+
+		}
+
+		// Audio-driven lip-sync + AutoBlink + IdleBreathing + eye saccades via FacialRig
+		const facialState = facialRig.evaluate( t, {
+			lipSyncTrack: speechTrack,
+			autoBlink,
+			idleBreathing,
+			saccades: true,
+			headMicroMotion: true
+		} );
+
+		if ( typeof speechTrack.applyToCharacter === 'function' && ( ! facialState || ! facialState.lipSync ) ) {
+
+			speechTrack.applyToCharacter( host, t );
+
+		}
+
+		lastViseme = facialState && facialState.lipSync && facialState.lipSync.dominant
+			? facialState.lipSync.dominant
+			: 'sil';
+
+		host.root.updateMatrixWorld( true );
+
+	}
+
+	function evaluateSceneAtTime( t ) {
+
+		const normT = THREE.MathUtils.clamp( t / 4.0, 0, 1 );
+		const dollyEase = smoothstep01( normT );
+
+		// Subtle vertical studio camera push-in preserving generous 9:16 margins
+		camera.position.set(
+			THREE.MathUtils.lerp( - 0.06, 0.05, dollyEase ),
+			THREE.MathUtils.lerp( 1.56, 1.52, dollyEase ),
+			THREE.MathUtils.lerp( 5.34, 4.98, dollyEase )
+		);
+		camera.lookAt( 0.0, 1.50, 0.0 );
+		camera.focusDistance = camera.position.distanceTo( host.root.position );
+		camera.updateLens();
+		camera.updateMatrixWorld( true );
+
+		// Evaluate voiceover audio envelope
+		audioDriver.evaluate( t, _audioSample );
+		const voiceEnergy = THREE.MathUtils.clamp( _audioSample.rms * 2.2, 0, 1 );
+
+		// Pulse pedestal neon halo subtly with voiceover amplitude
+		pedestalHaloMat.emissiveIntensity = 2.6 + voiceEnergy * 2.8;
+
+		// Evaluate 3D Host (audio-driven lip-sync + blink + breathing + gestures)
+		evaluateHostPose( t, voiceEnergy );
+
+		// Evaluate Floating 3D Motion Graphics
+		titleCard.evaluate( t );
+		kineticText.evaluate( t );
+		barChart.evaluate( Math.max( 0, t - 0.35 ), 1.25 );
+		barChartGroup.position.y = 1.38 + Math.sin( t * 2.1 ) * 0.018;
+
+		// Evaluate Orbiting MotionRibbons & studio dust particles
+		cyanRibbon.evaluate( t, camera );
+		goldRibbon.evaluate( t, camera );
+		studioParticles.evaluate( t, camera );
+
+	}
+
+	const scrubberEl = document.getElementById( 'scrubber' );
+	const frameLabelEl = document.getElementById( 'frameLabel' );
+	const visemeLabelEl = document.getElementById( 'visemeLabel' );
+
+	function renderFrameSync( frameIndex, target = null ) {
+
+		const safeFrame = ( ( Math.floor( frameIndex ) % TOTAL_FRAMES ) + TOTAL_FRAMES ) % TOTAL_FRAMES;
+
+		pipeline.renderFrame(
+			safeFrame,
+			( sampleTime ) => {
+
+				const clampedTime = THREE.MathUtils.clamp( sampleTime, 0, TOTAL_FRAMES / fps );
+				evaluateSceneAtTime( clampedTime );
+
+			},
+			target
+		);
+
+		if ( ! hideHud ) {
+
+			scrubberEl.value = String( safeFrame );
+			frameLabelEl.textContent = `Frame ${ String( safeFrame ).padStart( 3, '0' ) } / ${ TOTAL_FRAMES } · ${ formatTimecode( safeFrame, fps ) }`;
+			visemeLabelEl.textContent = `vis: ${ lastViseme }`;
+
+		}
+
+	}
+
+	// Hide loading banner & warm up WebGPU shaders before exposing readiness hooks
+	statusEl.style.display = 'none';
+
+	const initialFrame = params.has( 'frame' )
+		? Math.max( 0, Math.min( TOTAL_FRAMES - 1, Math.floor( Number( params.get( 'frame' ) ) || 0 ) ) )
+		: 0;
+
+	renderFrameSync( initialFrame, null );
+	await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	// Expose deterministic offline capture API (both window.renderFrame + window.__rusty3js)
+	window.renderFrame = async ( frameIndex ) => {
+
+		renderFrameSync( frameIndex, null );
+		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	};
+
+	window.__rusty3js = {
+		width,
+		height,
+		fps,
+		durationInFrames: TOTAL_FRAMES,
+		canvas: renderer.domElement,
+		pipeline,
+		speech,
+		lipSyncAnalysis,
+		renderFrameSync: ( frame ) => renderFrameSync( frame, null ),
+		capturePng: async ( frame ) => {
+
+			const rt = new THREE.RenderTarget( width, height );
+			renderFrameSync( frame, rt );
+			const px = await renderer.readRenderTargetPixelsAsync( rt, 0, 0, width, height );
+			const stride = px.length / height;
+			const c2 = Object.assign( document.createElement( 'canvas' ), { width, height } );
+			const ctx = c2.getContext( '2d' );
+			const img = ctx.createImageData( width, height );
+
+			for ( let y = 0; y < height; y ++ ) {
+
+				img.data.set( px.subarray( y * stride, y * stride + width * 4 ), y * width * 4 );
+
+			}
+
+			ctx.putImageData( img, 0, 0 );
+			rt.dispose();
+			return c2.toDataURL( 'image/png' );
+
+		}
+	};
+
+	window.RUSTY3JS_READY = true;
+
+	// Interactive Play / Pause / Scrub HUD (hidden automatically in headless mode)
+	if ( ! hideHud ) {
+
+		let currentFrame = initialFrame;
+		let playing = true;
+		const btnPlay = document.getElementById( 'btnPlay' );
+
+		function setPlaying( next ) {
+
+			playing = Boolean( next );
+			btnPlay.textContent = playing ? 'Pause' : 'Play';
+
+		}
+
+		btnPlay.onclick = () => setPlaying( ! playing );
+
+		document.getElementById( 'btnPrev' ).onclick = () => {
+
+			setPlaying( false );
+			currentFrame = ( currentFrame - 1 + TOTAL_FRAMES ) % TOTAL_FRAMES;
+			renderFrameSync( currentFrame, null );
+
+		};
+
+		document.getElementById( 'btnNext' ).onclick = () => {
+
+			setPlaying( false );
+			currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+			renderFrameSync( currentFrame, null );
+
+		};
+
+		scrubberEl.addEventListener( 'input', () => {
+
+			setPlaying( false );
+			currentFrame = Number( scrubberEl.value ) || 0;
+			renderFrameSync( currentFrame, null );
+
+		} );
+
+		window.addEventListener( 'keydown', ( event ) => {
+
+			if ( event.code === 'Space' ) {
+
+				event.preventDefault();
+				setPlaying( ! playing );
+
+			} else if ( event.code === 'ArrowLeft' ) {
+
+				event.preventDefault();
+				setPlaying( false );
+				currentFrame = ( currentFrame - 1 + TOTAL_FRAMES ) % TOTAL_FRAMES;
+				renderFrameSync( currentFrame, null );
+
+			} else if ( event.code === 'ArrowRight' ) {
+
+				event.preventDefault();
+				setPlaying( false );
+				currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+				renderFrameSync( currentFrame, null );
+
+			}
+
+		} );
+
+		let lastTick = performance.now();
+
+		function animate( now ) {
+
+			requestAnimationFrame( animate );
+
+			if ( playing && now - lastTick >= 1000 / fps ) {
+
+				lastTick = now;
+				currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+				renderFrameSync( currentFrame, null );
+
+			}
+
+		}
+
+		requestAnimationFrame( animate );
+
+	}
+
+}
+
+boot().catch( ( err ) => {
+
+	showFatalError( err );
+
+	if ( hideHud ) {
+
+		throw err;
+
+	}
+
+} );
+</script>
+</body>
+</html>

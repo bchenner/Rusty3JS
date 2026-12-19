@@ -59,6 +59,7 @@ const NODE_OFFLINE_MODULES = [
 	'examples/jsm/offline/CaptureServer.js',
 	'examples/jsm/offline/HeadlessRunner.js',
 	'examples/jsm/offline/AudioTrackMuxer.js',
+	'examples/jsm/offline/SoundFXSynth.js',
 	'examples/jsm/offline/CaptionBurner.js',
 	'examples/jsm/offline/RenderQueue.js',
 	'examples/jsm/offline/FrameQualityMetrics.js'

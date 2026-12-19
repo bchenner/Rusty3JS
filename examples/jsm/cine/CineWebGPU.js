@@ -79,3 +79,13 @@ export {
 	triplanarFbmNode,
 	createTerrainBiomeMaterial
 } from '../tsl/materials/TriplanarBlendNode.js';
+export {
+	RAIN_SURFACE_PRESETS,
+	rainRipplesNormalNode,
+	createRainPuddleMaterial
+} from '../tsl/materials/RainPuddleRipplesNode.js';
+export {
+	ACCUMULATION_PRESETS,
+	accumulationMaskNode,
+	applyTopAccumulation
+} from '../tsl/materials/SnowAccumulationNode.js';

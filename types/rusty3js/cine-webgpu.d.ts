@@ -1692,3 +1692,137 @@ export declare function createCinemaPipeline(
 	camera: CameraLike,
 	options?: CinemaPipelineOptions
 ): CinemaPipeline;
+
+// ---------------------------------------------------------------------------
+// RainPuddleRipplesNode (`examples/jsm/tsl/materials/RainPuddleRipplesNode.js`)
+// ---------------------------------------------------------------------------
+
+export type RainSurfacePresetName =
+	| 'WET_ASPHALT'
+	| 'RAINY_COBBLESTONE'
+	| 'MONSOON_CONCRETE'
+	| 'NIGHT_NEON_STREET';
+
+export interface RainSurfacePresetConfig {
+	readonly name: RainSurfacePresetName;
+	readonly baseColor: number;
+	readonly puddleTint: number;
+	readonly dryRoughness: number;
+	readonly puddleRoughness: number;
+	readonly wetDarken: number;
+	readonly puddleCoverage: number;
+	readonly puddleScale: number;
+	readonly rainIntensity: number;
+	readonly rippleScale: number;
+	readonly rippleStrength: number;
+	readonly clearcoatStrength: number;
+}
+
+export declare const RAIN_SURFACE_PRESETS: Readonly<Record<RainSurfacePresetName, RainSurfacePresetConfig>>;
+
+export interface RainRipplesOptions {
+	time?: number | TSLNodeLike;
+	rainIntensity?: number | TSLNodeLike;
+	puddleCoverage?: number | TSLNodeLike;
+	rippleScale?: number | TSLNodeLike;
+	rippleStrength?: number | TSLNodeLike;
+	puddleScale?: number | TSLNodeLike;
+}
+
+export interface RainRipplesUniforms {
+	time: TSLUniformNode<number>;
+	rainIntensity: TSLUniformNode<number>;
+	puddleCoverage: TSLUniformNode<number>;
+	rippleScale: TSLUniformNode<number>;
+	rippleStrength: TSLUniformNode<number>;
+	puddleScale: TSLUniformNode<number>;
+}
+
+export interface RainRipplesNodeResult {
+	normalOffset: TSLNodeLike;
+	rippleHeight: TSLNodeLike;
+	puddleMask: TSLNodeLike;
+	uniforms: RainRipplesUniforms;
+}
+
+export interface RainPuddleMaterialOptions extends RainRipplesOptions {
+	preset?: RainSurfacePresetName | string;
+	baseColor?: ColorInput;
+	puddleTint?: ColorInput;
+	dryRoughness?: number | TSLNodeLike;
+	puddleRoughness?: number | TSLNodeLike;
+	wetDarken?: number | TSLNodeLike;
+	clearcoatStrength?: number | TSLNodeLike;
+	metalness?: number;
+	name?: string;
+}
+
+export interface RainPuddleMaterialLike extends MeshPhysicalNodeMaterialLike {
+	setTime( t: number ): RainPuddleMaterialLike;
+}
+
+export declare function rainRipplesNormalNode( options?: RainRipplesOptions ): RainRipplesNodeResult;
+export declare function createRainPuddleMaterial(
+	options?: RainPuddleMaterialOptions | RainSurfacePresetName | string,
+	presetOverrides?: RainPuddleMaterialOptions
+): RainPuddleMaterialLike;
+
+// ---------------------------------------------------------------------------
+// SnowAccumulationNode (`examples/jsm/tsl/materials/SnowAccumulationNode.js`)
+// ---------------------------------------------------------------------------
+
+export type AccumulationPresetName = 'SNOW' | 'MOSS' | 'DUST' | 'FROST';
+
+export interface AccumulationPresetConfig {
+	readonly name: AccumulationPresetName;
+	readonly tintColor: number;
+	readonly sparkleColor: number;
+	readonly roughness: number;
+	readonly threshold: number;
+	readonly softness: number;
+	readonly noiseScale: number;
+	readonly noiseStrength: number;
+	readonly sparkleScale: number;
+	readonly sparkleStrength: number;
+	readonly amount: number;
+}
+
+export declare const ACCUMULATION_PRESETS: Readonly<Record<AccumulationPresetName, AccumulationPresetConfig>>;
+
+export interface AccumulationMaskOptions {
+	preset?: AccumulationPresetName | string;
+	amount?: number | TSLNodeLike;
+	threshold?: number | TSLNodeLike;
+	softness?: number | TSLNodeLike;
+	noiseScale?: number | TSLNodeLike;
+	noiseStrength?: number | TSLNodeLike;
+	sparkleScale?: number | TSLNodeLike;
+	sparkleStrength?: number | TSLNodeLike;
+}
+
+export interface AccumulationMaskResult {
+	mask: TSLNodeLike;
+	sparkle: TSLNodeLike;
+	uniforms: {
+		amount: TSLUniformNode<number>;
+		threshold: TSLUniformNode<number>;
+		softness: TSLUniformNode<number>;
+		noiseScale: TSLUniformNode<number>;
+		noiseStrength: TSLUniformNode<number>;
+		sparkleScale: TSLUniformNode<number>;
+		sparkleStrength: TSLUniformNode<number>;
+	};
+}
+
+export interface TopAccumulationOptions extends AccumulationMaskOptions {
+	tintColor?: ColorInput;
+	sparkleColor?: ColorInput;
+	roughness?: number | TSLNodeLike;
+	targetRoughness?: number | TSLNodeLike;
+}
+
+export declare function accumulationMaskNode( options?: AccumulationMaskOptions ): AccumulationMaskResult;
+export declare function applyTopAccumulation<TMaterial extends MaterialLike = MeshPhysicalNodeMaterialLike>(
+	material?: TMaterial | null,
+	options?: TopAccumulationOptions | AccumulationPresetName | string
+): MeshPhysicalNodeMaterialLike;
