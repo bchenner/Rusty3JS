@@ -31,3 +31,8 @@ export {
 	formatFrameFilename,
 	EXRSequenceWriter
 } from './EXRSequenceWriter.js';
+
+export {
+	RenderProfiler,
+	computePercentiles
+} from './RenderProfiler.js';

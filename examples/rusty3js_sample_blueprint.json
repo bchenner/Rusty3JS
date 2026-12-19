@@ -1,0 +1,72 @@
+{
+	"schemaVersion": 1,
+	"title": "Rusty3JS Blueprint Studio Demo",
+	"fps": 30,
+	"width": 1280,
+	"height": 720,
+	"renderer": "webgpu",
+	"look": "PIXAR_WARM",
+	"lens": "COOKE_S4_50",
+	"lut": "KODAK_2383",
+	"set": {
+		"type": "interior",
+		"preset": "PODCAST_LOUNGE",
+		"seed": 42
+	},
+	"cast": [
+		{
+			"id": "host",
+			"archetype": "EXPLAINER_HOST",
+			"spot": "host",
+			"height": 1.72,
+			"basePose": "IDLE_RELAXED"
+		},
+		{
+			"id": "guest",
+			"archetype": "HERO_STYLIZED",
+			"spot": "guest",
+			"height": 1.80,
+			"basePose": "IDLE_RELAXED"
+		}
+	],
+	"props": [
+		{
+			"name": "stage_plant_accent",
+			"type": "plantPot",
+			"position": [ 0.0, 0.0, -2.05 ],
+			"rotationY": 0.45,
+			"scale": 1.15,
+			"seed": 77
+		}
+	],
+	"dialogue": [
+		{
+			"id": "beat_01_host",
+			"speaker": "host",
+			"start": 0.0,
+			"duration": 2.0,
+			"shot": "OTS_B_TO_A",
+			"text": "One JSON blueprint compiles the furnished studio, rigged cast, dialogue performance, and 180-degree camera blocking.",
+			"emotion": "confident",
+			"pose": "PRESENTING_RIGHT",
+			"listenerPose": "IDLE_RELAXED",
+			"listenerEmotion": "happy",
+			"targetActor": "guest",
+			"emphasisOffset": 0.45
+		},
+		{
+			"id": "beat_02_guest",
+			"speaker": "guest",
+			"start": 2.0,
+			"duration": 2.0,
+			"shot": "OTS_A_TO_B",
+			"text": "And the unified WebGPU cinema pipeline grades every frame through Cooke optics, bokeh depth of field, and Kodak 2383.",
+			"emotion": "happy",
+			"pose": "PRESENTING_LEFT",
+			"listenerPose": "IDLE_RELAXED",
+			"listenerEmotion": "confident",
+			"targetActor": "host",
+			"emphasisOffset": 0.42
+		}
+	]
+}

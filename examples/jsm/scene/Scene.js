@@ -72,3 +72,14 @@ export {
 	STUDIO_SET_PRESETS,
 	buildFurnishedStudio
 } from './InteriorDecorator.js';
+
+export {
+	EXTERIOR_WORLD_PRESETS,
+	buildExteriorWorld
+} from './ExteriorDecorator.js';
+
+export {
+	BLUEPRINT_SCHEMA_VERSION,
+	validateMovieBlueprint,
+	compileMovieBlueprint
+} from './MovieBlueprint.js';

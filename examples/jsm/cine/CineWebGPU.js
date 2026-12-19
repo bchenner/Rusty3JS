@@ -40,6 +40,8 @@ export { lutGrade, LUTPostNode } from '../tsl/display/LUTPostNode.js';
 export { bokehDoF, BokehDoFNode } from '../tsl/display/BokehDoFNode.js';
 export { shotTransition, TransitionNode, TRANSITION_TYPES } from '../tsl/display/TransitionNode.js';
 export { volumetricFog, VolumetricFogNode } from '../tsl/display/VolumetricFogNode.js';
+export { sunShafts, ScreenSpaceSunShaftsNode } from '../tsl/display/ScreenSpaceSunShaftsNode.js';
+export { CinemaPipeline, createCinemaPipeline } from './CinemaPipeline.js';
 export { physicalSky, PhysicalSkyNode, SKY_TIME_PRESETS } from '../tsl/display/PhysicalSkyNode.js';
 export { volumetricClouds, VolumetricCloudsNode, CLOUD_PRESETS } from '../tsl/display/VolumetricCloudsNode.js';
 export { separableSSS, SeparableSSSNode, SSS_PROFILES } from '../tsl/display/SeparableSSSNode.js';

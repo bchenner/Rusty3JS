@@ -1260,3 +1260,92 @@ export declare function buildFurnishedStudio(
 	presetName?: StudioSetPresetName | string,
 	options?: BuildFurnishedStudioOptions
 ): FurnishedStudioHandle;
+
+// ---------------------------------------------------------------------------
+// ExteriorDecorator (`examples/jsm/scene/ExteriorDecorator.js`)
+// ---------------------------------------------------------------------------
+
+export type ExteriorWorldPresetName =
+	| 'COASTAL_SUNSET_BAY'
+	| 'CYBERPUNK_RAIN_AVENUE'
+	| 'ALPINE_OVERLOOK'
+	| 'URBAN_PLAZA_DAWN';
+
+export interface ExteriorWorldPresetConfig {
+	readonly name: ExteriorWorldPresetName;
+	readonly label: string;
+	readonly description: string;
+	readonly [ key: string ]: unknown;
+}
+
+export declare const EXTERIOR_WORLD_PRESETS: Readonly<Record<ExteriorWorldPresetName, ExteriorWorldPresetConfig>>;
+
+export interface BuildExteriorWorldOptions {
+	seed?: number | string;
+	includeCrowd?: boolean;
+	includeLights?: boolean;
+	crowdCount?: number;
+	materialResolver?: ( ( role: string ) => MaterialLike | null | undefined ) | null;
+	skyBuilder?: ( ( info: Record<string, unknown> ) => unknown ) | null;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+	name?: string;
+}
+
+export interface ExteriorWorldHandle {
+	preset: ExteriorWorldPresetName;
+	presetConfig: ExteriorWorldPresetConfig;
+	root: GroupLike;
+	terrain: TerrainHandle | null;
+	crowd: Record<string, unknown> | null;
+	lights: Object3DLike[];
+	props: PropGroup[];
+	propsGroup: GroupLike;
+	fixturesGroup: GroupLike;
+	markersGroup: GroupLike;
+	actorSpots: Record<string, ActorSpot>;
+	cameraAnchors: Record<string, CameraAnchor>;
+	update( time: number, camera?: Object3DLike | null ): void;
+	dispose(): void;
+}
+
+export declare function buildExteriorWorld(
+	presetName?: ExteriorWorldPresetName | string,
+	options?: BuildExteriorWorldOptions
+): ExteriorWorldHandle;
+
+// ---------------------------------------------------------------------------
+// MovieBlueprint (`examples/jsm/scene/MovieBlueprint.js`)
+// ---------------------------------------------------------------------------
+
+export declare const BLUEPRINT_SCHEMA_VERSION: 1;
+
+export interface MovieBlueprintValidationResult {
+	valid: boolean;
+	errors: string[];
+	warnings: string[];
+	normalized: Record<string, unknown> | null;
+}
+
+export interface CompiledMovieBlueprint {
+	blueprint: Record<string, unknown>;
+	scene: Object3DLike;
+	camera: Object3DLike;
+	set: FurnishedStudioHandle | ExteriorWorldHandle;
+	cast: Record<string, Record<string, unknown>>;
+	props: PropGroup[];
+	choreographer: Record<string, unknown> | null;
+	blockingRig: Record<string, unknown> | null;
+	manifest: Record<string, unknown>;
+	duration: number;
+	totalFrames: number;
+	evaluateFrame( frameIndex: number ): { shot: Record<string, unknown> | null; shotIndex: number; isShotCut: boolean; time: number };
+	evaluateTime( time: number ): { shot: Record<string, unknown> | null; shotIndex: number; isShotCut: boolean; time: number };
+	dispose(): void;
+}
+
+export declare function validateMovieBlueprint( json: Record<string, unknown> ): MovieBlueprintValidationResult;
+export declare function compileMovieBlueprint(
+	json: Record<string, unknown>,
+	options?: Record<string, unknown>
+): CompiledMovieBlueprint;

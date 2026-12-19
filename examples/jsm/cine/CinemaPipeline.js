@@ -1,0 +1,1136 @@
+import {
+	ColorManagement,
+	NoBlending,
+	NoToneMapping,
+	NodeMaterial,
+	QuadMesh,
+	RectAreaLightNode,
+	RenderPipeline
+} from 'three/webgpu';
+import { pass, renderOutput, texture } from 'three/tsl';
+
+import { RectAreaLightTexturesLib } from '../lights/RectAreaLightTexturesLib.js';
+import { CinematicGI } from '../lighting/CinematicGI.js';
+import { volumetricFog } from '../tsl/display/VolumetricFogNode.js';
+import { sunShafts } from '../tsl/display/ScreenSpaceSunShaftsNode.js';
+import { bokehDoF } from '../tsl/display/BokehDoFNode.js';
+import { anamorphicFlare } from '../tsl/display/AnamorphicFlareNode.js';
+import { lensEffects } from '../tsl/display/LensEffectsNode.js';
+import { cinePost } from '../tsl/display/CinePostNode.js';
+import { lutGrade } from '../tsl/display/LUTPostNode.js';
+import { createFilmLUT } from './CubeLUTLoader.js';
+import { applyLookPreset } from './LookPresets.js';
+import { applyCinemaLens } from './LensPresetLibrary.js';
+import { OfflineAccumulatorWebGPU } from '../offline/OfflineAccumulatorWebGPU.js';
+
+let _ltcInitialized = false;
+
+/**
+ * Idempotently initializes the Linearly Transformed Cosines (LTC) lookup tables required
+ * for `RectAreaLight`, `StudioLightRig`, and `AreaLightShadowRig` under `WebGPURenderer`.
+ *
+ * @private
+ */
+function _initWebGPURectAreaLights() {
+
+	if ( ! _ltcInitialized ) {
+
+		RectAreaLightNode.setLTC( RectAreaLightTexturesLib.init() );
+		_ltcInitialized = true;
+
+	}
+
+}
+
+/**
+ * Normalizes a boolean-or-options feature flag into `null` (disabled) or an options object.
+ *
+ * @private
+ * @param {any} value - Feature flag (`false`, `true`, or configuration object).
+ * @param {boolean} [defaultEnabled=false] - Whether `undefined` enables the feature.
+ * @return {?Object} Normalized configuration object or `null` when disabled.
+ */
+function _resolveFeatureOptions( value, defaultEnabled = false ) {
+
+	if ( value === undefined ) return defaultEnabled ? {} : null;
+	if ( value === false || value === null ) return null;
+	if ( value === true ) return {};
+	if ( typeof value === 'object' ) return value;
+
+	return defaultEnabled ? {} : null;
+
+}
+
+/**
+ * Normalizes the `gi` option into `null` (disabled) or a `CinematicGI` options object.
+ *
+ * @private
+ * @param {any} value - `'none' | 'preview' | 'studio' | 'ultra' | boolean | Object`.
+ * @param {?Object} passOptions - Optional render target options forwarded to `pass()`.
+ * @return {?Object} Resolved `CinematicGI` constructor options or `null`.
+ */
+function _resolveGIOptions( value, passOptions ) {
+
+	if ( value === undefined || value === null || value === false ) return null;
+
+	let opts = null;
+
+	if ( typeof value === 'string' ) {
+
+		const trimmed = value.trim().toLowerCase();
+		if ( trimmed === '' || trimmed === 'none' ) return null;
+		opts = { preset: trimmed };
+
+	} else if ( value === true ) {
+
+		opts = { preset: 'studio' };
+
+	} else if ( typeof value === 'object' ) {
+
+		if ( typeof value.preset === 'string' && value.preset.trim().toLowerCase() === 'none' ) {
+
+			return null;
+
+		}
+
+		opts = { ...value };
+
+	}
+
+	if ( opts !== null && passOptions !== null && opts.passOptions === undefined ) {
+
+		opts.passOptions = passOptions;
+
+	}
+
+	return opts;
+
+}
+
+/**
+ * Builds a resolve-stage `CinePostNode` sharing the exact live `UniformNode`s of `master`,
+ * so runtime grading updates, `setLook()`, `setLens()`, and `syncFrame()` stay synchronized
+ * between interactive `RenderPipeline` and offline `OfflineAccumulatorWebGPU` resolves.
+ *
+ * @private
+ * @param {Node<vec4>} inputNode - Accumulated linear-HDR texture node.
+ * @param {CinePostNode} master - Primary `CinePostNode` whose live uniforms are shared.
+ * @return {CinePostNode} Shared-uniform resolve-stage `CinePostNode`.
+ */
+function _createSharedCinePost( inputNode, master ) {
+
+	return cinePost( inputNode, {
+		slope: master.slope,
+		offset: master.offset,
+		power: master.power,
+		saturation: master.saturation,
+		shadowTint: master.shadowTint,
+		highlightTint: master.highlightTint,
+		splitBalance: master.splitBalance,
+		splitStrength: master.splitStrength,
+		halationStrength: master.halationStrength,
+		halationThreshold: master.halationThreshold,
+		halationTint: master.halationTint,
+		halationNode: master.halationNode,
+		grainIntensity: master.grainIntensity,
+		frameSeed: master.frameSeed,
+		vignetteIntensity: master.vignetteIntensity,
+		vignetteRoundness: master.vignetteRoundness,
+		vignetteSmoothness: master.vignetteSmoothness
+	} );
+
+}
+
+/**
+ * Rusty3JS Unified One-Call Studio WebGPU Render Pipeline Composer.
+ *
+ * Automatically initializes WebGPU `RectAreaLight` LTC lookup tables and assembles the
+ * complete linear-HDR to display-referred studio post-processing chain:
+ *
+ * 1. Base pass (`CinematicGI` MRT hybrid GI or `pass( scene, camera )`)
+ * 2. Optional `VolumetricFogNode` (linear HDR, depth-aware)
+ * 3. Optional `ScreenSpaceSunShaftsNode` (linear HDR, depth-occluded crepuscular rays)
+ * 4. Optional `BokehDoFNode` (linear HDR, physical CoC Vogel-spiral bokeh)
+ * 5. Optional `AnamorphicFlareNode` (linear HDR, cascaded horizontal streaks + ghosts)
+ * 6. Optional `LensEffectsNode` (Brown-Conrady distortion, lateral CA, veiling bloom)
+ * 7. Optional `CinePostNode` (ASC CDL v1.2, split toning, halation, grain, vignette)
+ * 8. Optional `LUTPostNode` (applied after `renderOutput(...)` for display-referred 3D LUTs)
+ *
+ * Optionally wraps `RenderPipeline` inside `OfflineAccumulatorWebGPU` with automatic
+ * per-subsample seed rotation and camera synchronization for Movie Render Queue output.
+ *
+ * @three_import import { CinemaPipeline, createCinemaPipeline } from 'three/addons/cine/CinemaPipeline.js';
+ */
+class CinemaPipeline {
+
+	/**
+	 * Constructs and wires a unified WebGPU studio cinema pipeline.
+	 *
+	 * @param {WebGPURenderer} renderer - Active `WebGPURenderer` instance.
+	 * @param {Scene} scene - Target Three.js `Scene`.
+	 * @param {Camera} camera - Active `CineCamera` or `PerspectiveCamera`.
+	 * @param {Object} [options={}] - Pipeline feature toggles, presets, and node options.
+	 * @param {('none'|'preview'|'studio'|'ultra'|boolean|Object)} [options.gi='none'] - Hybrid GI preset or `CinematicGI` config object.
+	 * @param {(boolean|Object)} [options.volumetricFog=false] - Enable `VolumetricFogNode` or pass its options.
+	 * @param {(boolean|Object)} [options.sunShafts=false] - Enable `ScreenSpaceSunShaftsNode` or pass its options.
+	 * @param {(boolean|Object)} [options.bokehDoF=false] - Enable `BokehDoFNode` or pass its options.
+	 * @param {(boolean|Object)} [options.anamorphicFlare=false] - Enable `AnamorphicFlareNode` or pass its options.
+	 * @param {(boolean|Object)} [options.lensEffects=false] - Enable `LensEffectsNode` or pass its options.
+	 * @param {(boolean|Object)} [options.cinePost=true] - Enable `CinePostNode` (default `true`) or pass its options.
+	 * @param {?(string|Data3DTexture|Texture3DNode|Object)} [options.lut=null] - Film LUT preset name (e.g. `'KODAK_2383'`), `Data3DTexture`, `{ texture }` bundle, or parsed `.cube` LUT.
+	 * @param {number} [options.lutIntensity=0.75] - Display 3D LUT blend intensity in `[ 0, 1 ]`.
+	 * @param {number} [options.lutSize=17] - Procedural 3D LUT cube resolution when creating a preset LUT by name.
+	 * @param {?Object} [options.lutOptions=null] - Optional extra options forwarded to `LUTPostNode` (e.g. `{ encodeLog, inputGain }`).
+	 * @param {?(string|Object)} [options.look=null] - `LOOK_PRESETS` key applied via `applyLookPreset`.
+	 * @param {?(string|Object)} [options.lens=null] - `CINEMA_LENS_PROFILES` key applied via `applyCinemaLens`.
+	 * @param {?Object} [options.lensOverrides=null] - Optional overrides forwarded to `applyCinemaLens`.
+	 * @param {?Object} [options.lightRig=null] - Optional `StudioLightRig` updated by `setLook()`.
+	 * @param {(boolean|Object)} [options.accumulator=false] - Enable `OfflineAccumulatorWebGPU` or pass its options.
+	 * @param {?(Vector3|Array<number>|Object)} [options.sunDirection=null] - Optional initial world-space sun direction for `sunShafts`.
+	 * @param {number} [options.fps=30] - Sequence framerate for single-pass `renderFrame()` time computation.
+	 * @param {?Object} [options.passOptions=null] - Optional render target options forwarded to `pass()`.
+	 */
+	constructor( renderer, scene, camera, options = {} ) {
+
+		if ( ! renderer ) throw new Error( 'CinemaPipeline: renderer is required.' );
+		if ( ! scene ) throw new Error( 'CinemaPipeline: scene is required.' );
+		if ( ! camera ) throw new Error( 'CinemaPipeline: camera is required.' );
+
+		_initWebGPURectAreaLights();
+
+		const opts = options || {};
+
+		/**
+		 * This flag can be used for type testing.
+		 *
+		 * @type {boolean}
+		 * @readonly
+		 * @default true
+		 */
+		this.isCinemaPipeline = true;
+
+		/**
+		 * Active renderer.
+		 *
+		 * @type {WebGPURenderer}
+		 */
+		this.renderer = renderer;
+
+		/**
+		 * Target scene.
+		 *
+		 * @type {Scene}
+		 */
+		this.scene = scene;
+
+		/**
+		 * Active camera.
+		 *
+		 * @type {Camera}
+		 */
+		this.camera = camera;
+
+		/**
+		 * Optional studio light rig controlled by `setLook()`.
+		 *
+		 * @type {?Object}
+		 */
+		this.lightRig = opts.lightRig || null;
+
+		/**
+		 * Active look preset name (when applied).
+		 *
+		 * @type {?string}
+		 */
+		this.currentLook = null;
+
+		/**
+		 * Active cinema lens profile name (when applied).
+		 *
+		 * @type {?string}
+		 */
+		this.currentLens = null;
+
+		/**
+		 * Active 3D LUT identifier (when applied).
+		 *
+		 * @type {?string}
+		 */
+		this.currentLUT = null;
+
+		this._lutIntensity = opts.lutIntensity !== undefined ? opts.lutIntensity : 0.75;
+		this._lutSize = opts.lutSize !== undefined ? opts.lutSize : 17;
+		this._lutOptions = opts.lutOptions || {};
+		this._ownedTextures = new Set();
+		this._currentFrameIndex = 0;
+		this._fps = opts.fps !== undefined ? opts.fps : 30;
+		this._disposed = false;
+
+		const passOptions = opts.passOptions !== undefined ? opts.passOptions : null;
+
+		// 1. Base pass: CinematicGI (MRT) or standard scene pass
+		const giOpts = _resolveGIOptions( opts.gi, passOptions );
+		let giInstance = null;
+		let scenePass = null;
+		let chain = null;
+
+		if ( giOpts !== null ) {
+
+			giInstance = new CinematicGI( scene, camera, giOpts );
+			const giGraph = giInstance.buildOutputNode();
+			scenePass = giGraph.scenePass;
+			chain = giGraph.outputNode;
+
+		} else {
+
+			scenePass = passOptions !== null
+				? pass( scene, camera, passOptions )
+				: pass( scene, camera );
+			chain = scenePass.getTextureNode( 'output' );
+
+		}
+
+		const depthNode = scenePass.getTextureNode( 'depth' );
+
+		// 2. Optional VolumetricFogNode (linear HDR, uses pass depth)
+		const fogOpts = _resolveFeatureOptions( opts.volumetricFog, false );
+		let volumetricFogNode = null;
+
+		if ( fogOpts !== null ) {
+
+			volumetricFogNode = volumetricFog( chain, depthNode, camera, fogOpts );
+			chain = volumetricFogNode;
+
+		}
+
+		// 3. Optional ScreenSpaceSunShaftsNode (linear HDR, uses pass depth)
+		const sunShaftsOpts = _resolveFeatureOptions( opts.sunShafts, false );
+		let sunShaftsNode = null;
+
+		if ( sunShaftsOpts !== null ) {
+
+			sunShaftsNode = sunShafts( chain, depthNode, sunShaftsOpts );
+			chain = sunShaftsNode;
+
+		}
+
+		// 4. Optional BokehDoFNode (linear HDR, uses pass depth)
+		const bokehOpts = _resolveFeatureOptions( opts.bokehDoF, false );
+		let bokehDoFNode = null;
+
+		if ( bokehOpts !== null ) {
+
+			bokehDoFNode = bokehDoF( chain, depthNode, camera, bokehOpts );
+			chain = bokehDoFNode;
+
+		}
+
+		// 5. Optional AnamorphicFlareNode (linear HDR)
+		const flareOpts = _resolveFeatureOptions( opts.anamorphicFlare, false );
+		let anamorphicFlareNode = null;
+
+		if ( flareOpts !== null ) {
+
+			anamorphicFlareNode = anamorphicFlare( chain, flareOpts );
+			chain = anamorphicFlareNode;
+
+		}
+
+		// 6. Optional LensEffectsNode (optical radial distortion, lateral CA, veiling bloom)
+		const lensEffectsOpts = _resolveFeatureOptions( opts.lensEffects, false );
+		let lensEffectsNode = null;
+
+		if ( lensEffectsOpts !== null ) {
+
+			lensEffectsNode = lensEffects( chain, lensEffectsOpts );
+			chain = lensEffectsNode;
+
+		}
+
+		// Linear HDR pre-grading boundary (used per-sample when OfflineAccumulatorWebGPU is enabled)
+		this._preDisplayLinearNode = chain;
+
+		// 7. Optional CinePostNode (default enabled: ASC CDL + split toning + halation + grain + vignette)
+		const cinePostOpts = _resolveFeatureOptions( opts.cinePost, true );
+		let cinePostNode = null;
+
+		if ( cinePostOpts !== null ) {
+
+			cinePostNode = cinePost( chain, cinePostOpts );
+			chain = cinePostNode;
+
+		}
+
+		this._linearChainNode = chain;
+
+		// 8. Optional display-referred LUTPostNode (applied after renderOutput(...))
+		let lutPostNode = null;
+		let outputNode = chain;
+
+		if ( opts.lut !== undefined && opts.lut !== null && opts.lut !== false ) {
+
+			const resolved = this._resolveLUTInput( opts.lut );
+			const displayNode = renderOutput( chain );
+			const mergedLutOpts = {
+				...this._lutOptions,
+				...resolved.extraOptions,
+				intensity: resolved.intensity !== undefined ? resolved.intensity : this._lutIntensity
+			};
+
+			lutPostNode = lutGrade( displayNode, resolved.source, mergedLutOpts );
+
+			if ( resolved.createdTextureByNode && lutPostNode.lutTexture ) {
+
+				this._ownedTextures.add( lutPostNode.lutTexture );
+
+			}
+
+			this.currentLUT = resolved.label;
+			outputNode = lutPostNode;
+
+		}
+
+		/**
+		 * Exposed stage handles for live runtime uniform manipulation.
+		 *
+		 * @type {{
+		 *   scenePass: PassNode,
+		 *   gi: ?CinematicGI,
+		 *   volumetricFog: ?VolumetricFogNode,
+		 *   sunShafts: ?ScreenSpaceSunShaftsNode,
+		 *   bokehDoF: ?BokehDoFNode,
+		 *   anamorphicFlare: ?AnamorphicFlareNode,
+		 *   lensEffects: ?LensEffectsNode,
+		 *   cinePost: ?CinePostNode,
+		 *   lutPost: ?LUTPostNode
+		 * }}
+		 */
+		this.nodes = {
+			scenePass,
+			gi: giInstance,
+			volumetricFog: volumetricFogNode,
+			sunShafts: sunShaftsNode,
+			bokehDoF: bokehDoFNode,
+			anamorphicFlare: anamorphicFlareNode,
+			lensEffects: lensEffectsNode,
+			cinePost: cinePostNode,
+			lutPost: lutPostNode
+		};
+
+		/**
+		 * Final composed TSL output node for the active pipeline chain.
+		 *
+		 * @type {Node<vec4>}
+		 */
+		this.outputNode = outputNode;
+
+		/**
+		 * Managed WebGPU `RenderPipeline` driving single-pass interactive rendering.
+		 *
+		 * @type {RenderPipeline}
+		 */
+		this.renderPipeline = new RenderPipeline( renderer, this.outputNode );
+		this.renderPipeline.outputColorTransform = ( lutPostNode === null );
+
+		// Optional OfflineAccumulatorWebGPU wrapper with synchronized sub-sample hooks
+		const accumOpts = _resolveFeatureOptions( opts.accumulator, false );
+
+		/**
+		 * Optional WebGPU offline multi-sample accumulator when `options.accumulator` is enabled.
+		 *
+		 * @type {?OfflineAccumulatorWebGPU}
+		 */
+		this.accumulator = null;
+		this._samplePipeline = null;
+		this._lutResolveQuad = null;
+		this._lutResolveToneMapping = null;
+		this._lutResolveColorSpace = null;
+		this._lutResolveDithering = null;
+		this._lutResolveAccumTex = null;
+
+		if ( accumOpts !== null ) {
+
+			const userOnSubSample = typeof accumOpts.onSubSample === 'function' ? accumOpts.onSubSample : null;
+			const userPostNode = typeof accumOpts.postNode === 'function' ? accumOpts.postNode : null;
+
+			const accumConfig = {
+				...accumOpts,
+				onSubSample: ( sample ) => {
+
+					const sampleIdx = sample && sample.sampleIndex !== undefined ? sample.sampleIndex : 0;
+					const frameIdx = this._currentFrameIndex;
+
+					if ( this.nodes.gi !== null ) {
+
+						this.nodes.gi.applySubSampleSeed( sampleIdx, frameIdx );
+
+					}
+
+					if ( this.nodes.volumetricFog !== null ) {
+
+						this.nodes.volumetricFog.applySubSampleSeed( sampleIdx, frameIdx );
+						this.nodes.volumetricFog.syncCamera( this.camera );
+
+					}
+
+					if ( this.nodes.sunShafts !== null ) {
+
+						this.nodes.sunShafts.applySubSampleSeed( sampleIdx, frameIdx );
+
+					}
+
+					if ( this.nodes.bokehDoF !== null ) {
+
+						this.nodes.bokehDoF.syncCamera( this.camera );
+
+					}
+
+					if ( userOnSubSample !== null ) {
+
+						userOnSubSample( sample );
+
+					}
+
+				}
+			};
+
+			if ( userPostNode === null && cinePostNode !== null ) {
+
+				accumConfig.postNode = ( linearHdrTexNode ) => _createSharedCinePost( linearHdrTexNode, cinePostNode );
+
+			}
+
+			this.accumulator = new OfflineAccumulatorWebGPU( renderer, accumConfig );
+			this._fps = this.accumulator.fps;
+
+			// Pure linear-HDR per-sample pipeline (no per-sample tone mapping or sRGB transform)
+			this._samplePipeline = new RenderPipeline( renderer, this._preDisplayLinearNode );
+			this._samplePipeline.outputColorTransform = false;
+
+		}
+
+		// Apply initial Look preset (before Lens profile so specific cinema lens overrides camera optics)
+		if ( opts.look !== undefined && opts.look !== null && opts.look !== false ) {
+
+			this.setLook( opts.look );
+
+		}
+
+		// Apply initial Hollywood Cinema Lens profile
+		if ( opts.lens !== undefined && opts.lens !== null && opts.lens !== false ) {
+
+			this.setLens( opts.lens, opts.lensOverrides || {} );
+
+		}
+
+		// Optional initial sun direction sync for ScreenSpaceSunShaftsNode
+		const initialSunDir = opts.sunDirection !== undefined && opts.sunDirection !== null
+			? opts.sunDirection
+			: ( sunShaftsOpts && sunShaftsOpts.sunDirection !== undefined ? sunShaftsOpts.sunDirection : null );
+
+		if ( this.nodes.sunShafts !== null && initialSunDir !== null ) {
+
+			this.nodes.sunShafts.syncSunFromWorld( initialSunDir, this.camera, true );
+
+		}
+
+	}
+
+	/**
+	 * Resolves a preset name, `{ preset }` descriptor, `Data3DTexture`, `Texture3DNode`,
+	 * `{ texture }` bundle, or parsed `.cube` LUT into a `LUTPostNode`-ready input descriptor.
+	 *
+	 * @private
+	 * @param {(string|Data3DTexture|Texture3DNode|Object)} input - Caller LUT specification.
+	 * @return {{ source: any, label: string, intensity: (number|undefined), extraOptions: Object, createdTextureByNode: boolean }} Resolved LUT metadata.
+	 */
+	_resolveLUTInput( input ) {
+
+		if ( typeof input === 'string' ) {
+
+			const bundle = createFilmLUT( input, this._lutSize );
+			this._ownedTextures.add( bundle.texture );
+
+			return {
+				source: bundle,
+				label: input.trim().toUpperCase(),
+				intensity: undefined,
+				extraOptions: {},
+				createdTextureByNode: false
+			};
+
+		}
+
+		if ( input && typeof input === 'object' && typeof input.preset === 'string' && ! input.texture && ! input.data ) {
+
+			const size = input.size !== undefined ? input.size : this._lutSize;
+			const bundle = createFilmLUT( input.preset, size );
+			this._ownedTextures.add( bundle.texture );
+
+			const extraOptions = {};
+			if ( input.encodeLog !== undefined ) extraOptions.encodeLog = input.encodeLog;
+			if ( input.inputGain !== undefined ) extraOptions.inputGain = input.inputGain;
+
+			return {
+				source: bundle,
+				label: input.preset.trim().toUpperCase(),
+				intensity: input.intensity,
+				extraOptions,
+				createdTextureByNode: false
+			};
+
+		}
+
+		const isParsedCube = Boolean(
+			input &&
+			typeof input === 'object' &&
+			typeof input.size === 'number' &&
+			input.data &&
+			! input.texture &&
+			! input.isData3DTexture &&
+			! input.isTexture &&
+			! input.isTexture3DNode &&
+			! input.isTextureNode
+		);
+
+		const label = input && typeof input === 'object'
+			? ( input.title || ( input.lut && input.lut.title ) || input.name || 'CUSTOM' )
+			: 'CUSTOM';
+
+		return {
+			source: input,
+			label,
+			intensity: undefined,
+			extraOptions: {},
+			createdTextureByNode: isParsedCube
+		};
+
+	}
+
+	/**
+	 * Applies a calibrated studio look preset (`LOOK_PRESETS` key or custom preset object)
+	 * across renderer, scene, camera, optional light rig, `CinePostNode`, `VolumetricFogNode`,
+	 * and `ScreenSpaceSunShaftsNode` live without rebuilding the shader graph.
+	 *
+	 * @param {(string|Object)} presetName - Look preset key (e.g. `'PIXAR_WARM'`, `'BLADE_RUNNER_NOIR'`) or custom preset object.
+	 * @return {CinemaPipeline} A reference to this pipeline.
+	 */
+	setLook( presetName ) {
+
+		const prevToneMapping = this.renderer.toneMapping;
+
+		const applied = applyLookPreset( presetName, {
+			renderer: this.renderer,
+			scene: this.scene,
+			camera: this.camera,
+			lightRig: this.lightRig,
+			cinePost: this.nodes.cinePost,
+			volumetricFog: this.nodes.volumetricFog
+		} );
+
+		if ( this.nodes.bokehDoF !== null ) {
+
+			this.nodes.bokehDoF.syncCamera( this.camera );
+
+		}
+
+		if ( this.nodes.volumetricFog !== null ) {
+
+			this.nodes.volumetricFog.syncCamera( this.camera );
+
+		}
+
+		if ( this.nodes.sunShafts !== null && applied && applied.volumetricFog && applied.volumetricFog.sunDirection ) {
+
+			this.nodes.sunShafts.syncSunFromWorld( applied.volumetricFog.sunDirection, this.camera, true );
+
+		}
+
+		if ( this.renderPipeline !== null && this.renderer.toneMapping !== prevToneMapping ) {
+
+			this.renderPipeline.needsUpdate = true;
+
+		}
+
+		this.currentLook = ( applied && applied.name ) || ( typeof presetName === 'string' ? presetName.trim().toUpperCase() : 'CUSTOM' );
+
+		return this;
+
+	}
+
+	/**
+	 * Applies a Hollywood cinema lens profile (`CINEMA_LENS_PROFILES` key or custom profile)
+	 * across `camera`, `LensEffectsNode`, `AnamorphicFlareNode`, `BokehDoFNode`, `CinePostNode`,
+	 * and `OfflineAccumulatorWebGPU` live without shader recompilation.
+	 *
+	 * @param {(string|Object)} profileName - Cinema lens key (e.g. `'PANAVISION_C_SERIES_40'`, `'COOKE_S4_50'`) or custom profile object.
+	 * @param {Object} [overrides={}] - Optional per-call parameter overrides forwarded to `applyCinemaLens`.
+	 * @return {CinemaPipeline} A reference to this pipeline.
+	 */
+	setLens( profileName, overrides = {} ) {
+
+		const applied = applyCinemaLens(
+			profileName,
+			{
+				camera: this.camera,
+				lensEffects: this.nodes.lensEffects,
+				anamorphicFlare: this.nodes.anamorphicFlare,
+				bokehDoF: this.nodes.bokehDoF,
+				cinePost: this.nodes.cinePost,
+				accumulator: this.accumulator
+			},
+			overrides
+		);
+
+		if ( this.nodes.volumetricFog !== null ) {
+
+			this.nodes.volumetricFog.syncCamera( this.camera );
+
+		}
+
+		this.currentLens = ( applied && applied.name ) || ( typeof profileName === 'string' ? profileName.trim().toUpperCase() : 'CUSTOM' );
+
+		return this;
+
+	}
+
+	/**
+	 * Hot-swaps the active display-referred 3D LUT (film stock preset name, `Data3DTexture`,
+	 * `Texture3DNode`, `{ texture }` bundle, or parsed `.cube` LUT) and optional blend intensity.
+	 * Passing `null` or `false` cleanly disables LUT grading by dialing intensity to `0`.
+	 *
+	 * @param {?(string|Data3DTexture|Texture3DNode|Object|boolean)} presetOrTexture - Film LUT preset name, texture/descriptor, or `null` to bypass.
+	 * @param {number} [intensity] - Optional LUT blend intensity in `[ 0, 1 ]`.
+	 * @return {CinemaPipeline} A reference to this pipeline.
+	 */
+	setLUT( presetOrTexture, intensity ) {
+
+		if ( presetOrTexture === null || presetOrTexture === false ) {
+
+			if ( this.nodes.lutPost !== null && this.nodes.lutPost.intensity.isUniformNode ) {
+
+				this.nodes.lutPost.intensity.value = 0.0;
+
+			}
+
+			this.currentLUT = null;
+			return this;
+
+		}
+
+		const resolved = this._resolveLUTInput( presetOrTexture );
+		const targetIntensity = intensity !== undefined
+			? intensity
+			: ( resolved.intensity !== undefined ? resolved.intensity : undefined );
+
+		if ( this.nodes.lutPost !== null ) {
+
+			this.nodes.lutPost.setLUT( resolved.source );
+
+			if ( resolved.createdTextureByNode && this.nodes.lutPost.lutTexture ) {
+
+				this._ownedTextures.add( this.nodes.lutPost.lutTexture );
+
+			}
+
+			if ( targetIntensity !== undefined && this.nodes.lutPost.intensity.isUniformNode ) {
+
+				this.nodes.lutPost.intensity.value = targetIntensity;
+
+			}
+
+		} else {
+
+			const displayNode = renderOutput( this._linearChainNode );
+			const lutNode = lutGrade( displayNode, resolved.source, {
+				...this._lutOptions,
+				...resolved.extraOptions,
+				intensity: targetIntensity !== undefined ? targetIntensity : this._lutIntensity
+			} );
+
+			if ( resolved.createdTextureByNode && lutNode.lutTexture ) {
+
+				this._ownedTextures.add( lutNode.lutTexture );
+
+			}
+
+			this.nodes.lutPost = lutNode;
+			this.outputNode = lutNode;
+
+			if ( this.renderPipeline !== null ) {
+
+				this.renderPipeline.outputColorTransform = false;
+				this.renderPipeline.outputNode = this.outputNode;
+				this.renderPipeline.needsUpdate = true;
+
+			}
+
+		}
+
+		if ( targetIntensity !== undefined ) {
+
+			this._lutIntensity = targetIntensity;
+
+		}
+
+		this.currentLUT = resolved.label;
+
+		return this;
+
+	}
+
+	/**
+	 * Flushes temporal GI / SVGF denoiser history buffers across camera cuts or shot transitions.
+	 *
+	 * @return {CinemaPipeline} A reference to this pipeline.
+	 */
+	notifyCameraCut() {
+
+		if ( this.nodes.gi !== null ) {
+
+			this.nodes.gi.notifyCameraCut();
+
+		}
+
+		return this;
+
+	}
+
+	/**
+	 * Synchronizes per-frame dynamic uniforms (`cinePost.frameSeed`, `bokehDoF.syncCamera`,
+	 * `volumetricFog.syncCamera`, and `sunShafts.syncSunFromWorld` when `sunDirection` or
+	 * `sunPosition` is supplied).
+	 *
+	 * @param {number} frameIndex - Current integer or floating frame index.
+	 * @param {Object} [options={}] - Optional per-frame synchronization hints.
+	 * @param {(Vector3|Array<number>|Object)} [options.sunDirection] - World-space direction toward the sun for `sunShafts`.
+	 * @param {(Vector3|Array<number>|Object)} [options.sunPosition] - 3D world position of a window/emitter light for `sunShafts`.
+	 * @param {boolean} [options.isSunDirection=true] - Override `isDirection` flag when `sunDirection` is supplied.
+	 * @return {CinemaPipeline} A reference to this pipeline.
+	 */
+	syncFrame( frameIndex, options = {} ) {
+
+		const opts = options || {};
+		this._currentFrameIndex = frameIndex | 0;
+
+		if ( this.nodes.cinePost !== null && this.nodes.cinePost.frameSeed && this.nodes.cinePost.frameSeed.isUniformNode ) {
+
+			this.nodes.cinePost.frameSeed.value = frameIndex;
+
+		}
+
+		if ( this.nodes.bokehDoF !== null ) {
+
+			this.nodes.bokehDoF.syncCamera( this.camera );
+
+		}
+
+		if ( this.nodes.volumetricFog !== null ) {
+
+			this.nodes.volumetricFog.syncCamera( this.camera );
+
+		}
+
+		if ( this.nodes.sunShafts !== null ) {
+
+			if ( opts.sunDirection !== undefined && opts.sunDirection !== null ) {
+
+				const isDir = opts.isSunDirection !== undefined ? Boolean( opts.isSunDirection ) : true;
+				this.nodes.sunShafts.syncSunFromWorld( opts.sunDirection, this.camera, isDir );
+
+			} else if ( opts.sunPosition !== undefined && opts.sunPosition !== null ) {
+
+				this.nodes.sunShafts.syncSunFromWorld( opts.sunPosition, this.camera, false );
+
+			}
+
+		}
+
+		return this;
+
+	}
+
+	/**
+	 * Resolves `accumulator.accumulationTarget` through shared `CinePostNode` -> `renderOutput`
+	 * -> shared `LUTPostNode` when both `OfflineAccumulatorWebGPU` and a display-referred 3D LUT
+	 * are enabled, ensuring zero double tone-mapping or double sRGB encoding.
+	 *
+	 * @private
+	 * @param {?RenderTarget} outputTarget - Destination render target (`null` = canvas).
+	 */
+	_renderAccumulatedLUTResolve( outputTarget ) {
+
+		const renderer = this.renderer;
+		const accumTarget = this.accumulator.accumulationTarget;
+		const lutMaster = this.nodes.lutPost;
+
+		if ( ! accumTarget || ! lutMaster ) return;
+
+		const needsBuild =
+			this._lutResolveQuad === null ||
+			this._lutResolveToneMapping !== renderer.toneMapping ||
+			this._lutResolveColorSpace !== renderer.outputColorSpace ||
+			this._lutResolveDithering !== renderer.dithering ||
+			this._lutResolveAccumTex !== accumTarget.texture;
+
+		if ( needsBuild ) {
+
+			this._lutResolveToneMapping = renderer.toneMapping;
+			this._lutResolveColorSpace = renderer.outputColorSpace;
+			this._lutResolveDithering = renderer.dithering;
+			this._lutResolveAccumTex = accumTarget.texture;
+
+			const accumTexNode = texture( accumTarget.texture );
+			const resolvedLinear = this.accumulator.postNode
+				? this.accumulator.postNode( accumTexNode )
+				: accumTexNode;
+			const displayNode = renderOutput(
+				resolvedLinear,
+				this._lutResolveToneMapping,
+				this._lutResolveColorSpace,
+				this._lutResolveDithering
+			);
+			const gradedNode = lutGrade( displayNode, lutMaster.lutNode, {
+				intensity: lutMaster.intensity,
+				lutSize: lutMaster.lutSize,
+				domainMin: lutMaster.domainMin,
+				domainMax: lutMaster.domainMax,
+				inputGain: lutMaster.inputGain,
+				encodeLog: lutMaster.encodeLog
+			} );
+
+			if ( this._lutResolveQuad === null ) {
+
+				this._lutResolveQuad = new QuadMesh();
+
+			}
+
+			if ( this._lutResolveQuad.material ) {
+
+				this._lutResolveQuad.material.dispose();
+
+			}
+
+			const mat = new NodeMaterial();
+			mat.name = 'Rusty3JS_CinemaPipeline_LUTResolve';
+			mat.fragmentNode = gradedNode;
+			mat.depthTest = false;
+			mat.depthWrite = false;
+			mat.blending = NoBlending;
+			this._lutResolveQuad.material = mat;
+
+		}
+
+		const prevTarget = renderer.getRenderTarget();
+		const prevTM = renderer.toneMapping;
+		const prevCS = renderer.outputColorSpace;
+		const prevDith = renderer.dithering;
+
+		renderer.toneMapping = NoToneMapping;
+		renderer.outputColorSpace = ColorManagement.workingColorSpace;
+		renderer.dithering = false;
+
+		renderer.setRenderTarget( outputTarget );
+		this._lutResolveQuad.render( renderer );
+
+		renderer.toneMapping = prevTM;
+		renderer.outputColorSpace = prevCS;
+		renderer.dithering = prevDith;
+		renderer.setRenderTarget( prevTarget );
+
+	}
+
+	/**
+	 * Renders a single studio frame synchronously.
+	 *
+	 * When `options.accumulator` is enabled, executes `OfflineAccumulatorWebGPU.renderFrameSync()`
+	 * with per-subsample seed rotation, camera jitter sync, and linear-HDR accumulation followed
+	 * by a single final display resolve (including optional display-referred 3D LUT).
+	 * Otherwise evaluates `updateSceneFn`, syncs per-frame uniforms, and renders `RenderPipeline`.
+	 *
+	 * @param {number} frameIndex - Integer output frame index.
+	 * @param {?function(number, number, ?Object): void} [updateSceneFn=null] - Optional per-sample / per-frame scene update callback `( timeSeconds, frameFloat, sample )`.
+	 * @param {?RenderTarget} [outputTarget=null] - Optional destination `RenderTarget` (`null` draws to the WebGPU canvas).
+	 * @return {Object} Frame render statistics.
+	 */
+	renderFrame( frameIndex, updateSceneFn = null, outputTarget = null ) {
+
+		this._currentFrameIndex = frameIndex | 0;
+
+		if ( this.nodes.cinePost !== null && this.nodes.cinePost.frameSeed && this.nodes.cinePost.frameSeed.isUniformNode ) {
+
+			this.nodes.cinePost.frameSeed.value = frameIndex;
+
+		}
+
+		if ( this.accumulator !== null ) {
+
+			const hasLUT = this.nodes.lutPost !== null;
+
+			const stats = this.accumulator.renderFrameSync( {
+				scene: this.scene,
+				camera: this.camera,
+				frameIndex,
+				updateScene: typeof updateSceneFn === 'function' ? updateSceneFn : undefined,
+				renderSample: () => {
+
+					if ( this.nodes.volumetricFog !== null ) {
+
+						this.nodes.volumetricFog.syncCamera( this.camera );
+
+					}
+
+					if ( this.nodes.bokehDoF !== null ) {
+
+						this.nodes.bokehDoF.syncCamera( this.camera );
+
+					}
+
+					this._samplePipeline.render();
+
+				},
+				outputTarget,
+				resolveToOutput: ! hasLUT
+			} );
+
+			if ( hasLUT ) {
+
+				this._renderAccumulatedLUTResolve( outputTarget );
+
+			}
+
+			return stats;
+
+		}
+
+		const timeSeconds = frameIndex / Math.max( 1e-4, this._fps );
+
+		if ( typeof updateSceneFn === 'function' ) {
+
+			updateSceneFn( timeSeconds, frameIndex, null );
+
+		}
+
+		this.syncFrame( frameIndex );
+
+		if ( outputTarget !== null ) {
+
+			const prevTarget = this.renderer.getRenderTarget();
+			this.renderer.setRenderTarget( outputTarget );
+			this.renderPipeline.render();
+			this.renderer.setRenderTarget( prevTarget );
+
+		} else {
+
+			this.renderPipeline.render();
+
+		}
+
+		return {
+			samples: 1,
+			frameIndex
+		};
+
+	}
+
+	/**
+	 * Cleanly disposes all internal render pipelines, GI passes, offline accumulator targets,
+	 * resolve quads, and internally created 3D LUT textures. Safe to call multiple times.
+	 */
+	dispose() {
+
+		if ( this._disposed ) return;
+		this._disposed = true;
+
+		if ( this.accumulator !== null ) {
+
+			this.accumulator.dispose();
+			this.accumulator = null;
+
+		}
+
+		if ( this._samplePipeline !== null ) {
+
+			this._samplePipeline.dispose();
+			this._samplePipeline = null;
+
+		}
+
+		if ( this._lutResolveQuad !== null ) {
+
+			if ( this._lutResolveQuad.material ) {
+
+				this._lutResolveQuad.material.dispose();
+
+			}
+
+			this._lutResolveQuad.dispose();
+			this._lutResolveQuad = null;
+
+		}
+
+		if ( this.renderPipeline !== null ) {
+
+			this.renderPipeline.dispose();
+			this.renderPipeline = null;
+
+		}
+
+		if ( this.nodes.gi !== null ) {
+
+			this.nodes.gi.dispose();
+
+		} else if ( this.nodes.scenePass !== null && typeof this.nodes.scenePass.dispose === 'function' ) {
+
+			this.nodes.scenePass.dispose();
+
+		}
+
+		for ( const tex of this._ownedTextures ) {
+
+			if ( tex && typeof tex.dispose === 'function' ) {
+
+				tex.dispose();
+
+			}
+
+		}
+
+		this._ownedTextures.clear();
+
+		this.nodes.scenePass = null;
+		this.nodes.gi = null;
+		this.nodes.volumetricFog = null;
+		this.nodes.sunShafts = null;
+		this.nodes.bokehDoF = null;
+		this.nodes.anamorphicFlare = null;
+		this.nodes.lensEffects = null;
+		this.nodes.cinePost = null;
+		this.nodes.lutPost = null;
+
+		this.outputNode = null;
+		this._linearChainNode = null;
+		this._preDisplayLinearNode = null;
+		this._lutResolveAccumTex = null;
+
+	}
+
+}
+
+/**
+ * Factory helper creating a configured {@link CinemaPipeline} WebGPU studio composer.
+ *
+ * @param {WebGPURenderer} renderer - Active `WebGPURenderer` instance.
+ * @param {Scene} scene - Target Three.js `Scene`.
+ * @param {Camera} camera - Active `CineCamera` or `PerspectiveCamera`.
+ * @param {Object} [options={}] - Pipeline feature toggles, presets, and node options.
+ * @return {CinemaPipeline} Configured studio cinema pipeline.
+ */
+function createCinemaPipeline( renderer, scene, camera, options = {} ) {
+
+	return new CinemaPipeline( renderer, scene, camera, options );
+
+}
+
+export { CinemaPipeline, createCinemaPipeline };
+export default CinemaPipeline;

@@ -1,0 +1,775 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rusty3JS — WebGPU JSON Movie Blueprint Player</title>
+<style>
+	* { box-sizing: border-box; }
+	:root {
+		--bg: #050609;
+		--surface: rgba(11, 14, 21, 0.86);
+		--border: rgba(255, 255, 255, 0.14);
+		--text: #e9eef6;
+		--muted: #98a6be;
+		--accent: #f5b942;
+		--blue: #2f7df6;
+		--blue-border: #5ca0ff;
+	}
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		background: var(--bg);
+		color: var(--text);
+		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+		overflow: hidden;
+	}
+	#stage {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		background: var(--bg);
+	}
+	canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	#badge {
+		position: fixed;
+		top: 14px;
+		left: 16px;
+		max-width: calc(100vw - 32px);
+		padding: 9px 13px;
+		border-radius: 10px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		backdrop-filter: blur(12px);
+		font-size: 13px;
+		font-weight: 600;
+		letter-spacing: 0.02em;
+		z-index: 20;
+	}
+	#badge .sub {
+		display: block;
+		margin-top: 3px;
+		font-size: 11px;
+		font-weight: 400;
+		color: var(--muted);
+		letter-spacing: 0.01em;
+	}
+	#subtitle {
+		position: fixed;
+		left: 50%;
+		bottom: 88px;
+		transform: translateX(-50%);
+		max-width: min(820px, calc(100vw - 48px));
+		padding: 8px 16px;
+		border-radius: 8px;
+		background: rgba(7, 9, 14, 0.78);
+		border: 1px solid rgba(255, 255, 255, 0.12);
+		backdrop-filter: blur(8px);
+		font-size: 14px;
+		line-height: 1.4;
+		text-align: center;
+		color: #f3f6fb;
+		z-index: 18;
+		pointer-events: none;
+		display: none;
+	}
+	#subtitle .speaker {
+		color: var(--accent);
+		font-weight: 700;
+		text-transform: uppercase;
+		font-size: 11px;
+		letter-spacing: 0.08em;
+		margin-right: 8px;
+	}
+	#hud {
+		position: fixed;
+		left: 16px;
+		right: 16px;
+		bottom: 16px;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 10px 14px;
+		border-radius: 12px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		backdrop-filter: blur(12px);
+		font-size: 12px;
+		z-index: 20;
+	}
+	#hud .row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		flex-wrap: wrap;
+	}
+	#hud .group {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		flex-wrap: wrap;
+	}
+	#hud button {
+		appearance: none;
+		border: 1px solid rgba(255, 255, 255, 0.16);
+		background: rgba(255, 255, 255, 0.06);
+		color: #dce3ee;
+		padding: 5px 10px;
+		border-radius: 6px;
+		cursor: pointer;
+		font-size: 12px;
+	}
+	#hud button:hover {
+		background: rgba(255, 255, 255, 0.14);
+	}
+	#hud button.active {
+		background: var(--blue);
+		border-color: var(--blue-border);
+		color: #fff;
+	}
+	#scrubber {
+		flex: 1 1 220px;
+		accent-color: var(--accent);
+		cursor: pointer;
+		height: 6px;
+	}
+	#frameLabel, #perfLabel {
+		font-variant-numeric: tabular-nums;
+		color: #b7c4d8;
+	}
+	#perfLabel {
+		color: var(--accent);
+		margin-left: 6px;
+	}
+	#statusBanner {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 24px;
+		text-align: center;
+		font-size: 14px;
+		color: var(--muted);
+		background: var(--bg);
+		z-index: 30;
+	}
+	#statusBanner.error {
+		color: #ff7b89;
+	}
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../src/Three.WebGPU.js",
+    "three/webgpu": "../src/Three.WebGPU.js",
+    "three/tsl": "../src/Three.TSL.js",
+    "three/addons/": "./jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="statusBanner">Loading Rusty3JS Movie Blueprint&hellip;</div>
+<div id="stage"></div>
+<div id="badge">
+	<span id="badgeTitle">Rusty3JS Movie Blueprint Player</span>
+	<span class="sub" id="badgeMeta">WebGPU Cinema Pipeline</span>
+</div>
+<div id="subtitle"></div>
+<div id="hud">
+	<div class="row">
+		<div class="group">
+			<button id="btnPrev" title="Previous frame (Left Arrow)">&lsaquo;</button>
+			<button id="btnPlay" title="Play / Pause (Space)">Pause</button>
+			<button id="btnNext" title="Next frame (Right Arrow)">&rsaquo;</button>
+		</div>
+		<input id="scrubber" type="range" min="0" max="119" value="0" step="1" aria-label="Timeline frame scrubber" />
+		<div class="group">
+			<span id="frameLabel">Frame 000 / 120 &middot; 00:00.00</span>
+			<span id="perfLabel"></span>
+		</div>
+	</div>
+	<div class="row">
+		<div class="group" id="beatButtons"></div>
+		<div class="group">
+			<button id="btnReport" title="Open RenderProfiler HTML telemetry report">Telemetry Report</button>
+		</div>
+	</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import { compileMovieBlueprint } from '/examples/jsm/scene/MovieBlueprint.js';
+import { createCinemaPipeline } from '/examples/jsm/cine/CinemaPipeline.js';
+import {
+	applyStudioMaterialsByRole,
+	createStudioEnvironmentTexture,
+	initWebGPURectAreaLights
+} from 'three/addons/cine/CineWebGPU.js';
+import { RenderProfiler } from 'three/addons/offline/RenderProfiler.js';
+
+// ---------------------------------------------------------------------------
+// Query Parameters & Headless Detection
+// ---------------------------------------------------------------------------
+const params = new URLSearchParams( location.search );
+const blueprintUrl = ( params.get( 'blueprint' ) || '/examples/rusty3js_sample_blueprint.json' ).trim();
+const hideHud = (
+	params.get( 'headless' ) === '1' ||
+	params.get( 'hud' ) === '0' ||
+	Boolean( params.get( 'chunk' ) ) ||
+	navigator.webdriver === true
+);
+
+const statusEl = document.getElementById( 'statusBanner' );
+const badgeEl = document.getElementById( 'badge' );
+const subtitleEl = document.getElementById( 'subtitle' );
+const hudEl = document.getElementById( 'hud' );
+
+if ( hideHud ) {
+
+	badgeEl.style.display = 'none';
+	subtitleEl.style.display = 'none';
+	hudEl.style.display = 'none';
+
+}
+
+function computeSampleSplit( budget ) {
+
+	const n = Math.max( 1, Math.round( budget ) );
+
+	if ( n <= 1 ) return { temporalSamples: 1, spatialSamples: 1 };
+	if ( n === 2 ) return { temporalSamples: 2, spatialSamples: 1 };
+	if ( n === 4 ) return { temporalSamples: 2, spatialSamples: 2 };
+	if ( n === 8 ) return { temporalSamples: 2, spatialSamples: 4 };
+	if ( n === 16 ) return { temporalSamples: 4, spatialSamples: 4 };
+	if ( n === 32 ) return { temporalSamples: 4, spatialSamples: 8 };
+
+	const temporalSamples = Math.min( 4, Math.max( 1, Math.round( Math.sqrt( n ) ) ) );
+	const spatialSamples = Math.max( 1, Math.round( n / temporalSamples ) );
+	return { temporalSamples, spatialSamples };
+
+}
+
+function formatTimecode( frameIndex, fpsVal ) {
+
+	const totalSec = frameIndex / Math.max( 1, fpsVal );
+	const mins = Math.floor( totalSec / 60 );
+	const secs = Math.floor( totalSec % 60 );
+	const centis = Math.floor( ( totalSec - Math.floor( totalSec ) ) * 100 );
+	return `${ String( mins ).padStart( 2, '0' ) }:${ String( secs ).padStart( 2, '0' ) }.${ String( centis ).padStart( 2, '0' ) }`;
+
+}
+
+function showFatalError( err ) {
+
+	const message = err && err.message ? err.message : String( err );
+	statusEl.style.display = 'flex';
+	statusEl.classList.add( 'error' );
+	statusEl.textContent = `Blueprint Player Error: ${ message }`;
+	console.error( '[Rusty3JS Blueprint Player]', err );
+
+}
+
+// ---------------------------------------------------------------------------
+// Studio Procedural WebGPU Material Role Map
+// ---------------------------------------------------------------------------
+const STUDIO_ROLE_RULES = [
+	{ match: /^floor$/i, preset: 'WOOD_WALNUT', overrides: { scale: 1.0 } },
+	{ match: /^wall$/i, preset: 'PLASTER_COOL', overrides: { color: 0x2e3440, scale: 1.1 } },
+	{ match: /^ceiling$/i, preset: 'PLASTER_COOL', overrides: { color: 0x242932, scale: 1.0 } },
+	{ match: /rug/i, preset: 'FABRIC_VELVET', overrides: { color: 0x62473c, sheenColor: 0x916e5e, sheen: 0.42 } },
+	{ match: /acousticbacking/i, preset: 'FABRIC_VELVET', overrides: { color: 0x22262e, sheenColor: 0x3b4250, sheen: 0.25 } },
+	{ match: /^(wood|door|trim)$/i, preset: 'WOOD_WALNUT', overrides: { color: 0x6e492e, scale: 1.25 } },
+	{ match: /^metal$/i, preset: 'BRUSHED_GOLD', overrides: { scale: 1.0 } },
+	{ match: /^fabric$/i, preset: 'FABRIC_VELVET', overrides: { color: 0x5c2c38, sheenColor: 0xa45d6d } },
+	{ match: /^neon$/i, preset: 'NEON_LIGHT_BAR', overrides: { color: 0xffe4bd, emissive: 0xffb35c, emissiveIntensity: 4.4 } }
+];
+
+// ---------------------------------------------------------------------------
+// Load Blueprint, Compile Scene, Build Unified WebGPU Cinema Pipeline
+// ---------------------------------------------------------------------------
+async function boot() {
+
+	const response = await fetch( blueprintUrl );
+
+	if ( ! response.ok ) {
+
+		throw new Error( `Failed to fetch blueprint "${ blueprintUrl }" (HTTP ${ response.status }).` );
+
+	}
+
+	const rawBlueprint = await response.json();
+	const requestedWidth = params.has( 'w' ) ? Math.max( 160, Math.floor( Number( params.get( 'w' ) ) ) || 1280 ) : null;
+	const requestedHeight = params.has( 'h' ) ? Math.max( 90, Math.floor( Number( params.get( 'h' ) ) ) || 720 ) : null;
+	const blueprintInput = ( requestedWidth !== null || requestedHeight !== null )
+		? {
+			...rawBlueprint,
+			width: requestedWidth !== null ? requestedWidth : rawBlueprint.width,
+			height: requestedHeight !== null ? requestedHeight : rawBlueprint.height
+		}
+		: rawBlueprint;
+
+	const movie = compileMovieBlueprint( blueprintInput );
+	const blueprint = movie.blueprint || blueprintInput;
+
+	const fps = Math.max( 1, Number( blueprint.fps || 30 ) );
+	const width = Math.max( 160, Number( blueprint.width || 1280 ) );
+	const height = Math.max( 90, Number( blueprint.height || 720 ) );
+	const durationInFrames = Math.max( 1, Number( movie.totalFrames || Math.round( ( movie.duration || 4 ) * fps ) ) );
+
+	const hasExplicitSamples = params.has( 'samples' );
+	const sampleBudget = hasExplicitSamples
+		? Math.max( 1, Number( params.get( 'samples' ) ) || 1 )
+		: ( hideHud ? 4 : 1 );
+	const { temporalSamples, spatialSamples } = computeSampleSplit( sampleBudget );
+
+	const giParam = ( params.get( 'gi' ) || 'studio' ).trim().toLowerCase();
+	const giOption = giParam === 'off' || giParam === 'false' || giParam === 'none'
+		? 'none'
+		: ( giParam === 'studio' ? { preset: 'studio', enableVXGI: false, denoiseTemporal: false } : giParam );
+
+	// Initialize WebGPU renderer
+	initWebGPURectAreaLights();
+	const renderer = new THREE.WebGPURenderer( { antialias: false } );
+	await renderer.init();
+	renderer.setPixelRatio( 1 );
+	renderer.setSize( width, height, false );
+	renderer.shadowMap.enabled = true;
+	renderer.toneMapping = THREE.AgXToneMapping;
+	renderer.toneMappingExposure = 1.06;
+
+	const stage = document.getElementById( 'stage' );
+	stage.appendChild( renderer.domElement );
+
+	if ( movie.camera ) {
+
+		movie.camera.aspect = width / height;
+
+		if ( typeof movie.camera.updateLens === 'function' ) {
+
+			movie.camera.updateLens();
+
+		} else if ( typeof movie.camera.updateProjectionMatrix === 'function' ) {
+
+			movie.camera.updateProjectionMatrix();
+
+		}
+
+	}
+
+	// Studio IBL environment when the compiled scene does not supply one
+	if ( movie.scene && ! movie.scene.environment ) {
+
+		const envHandle = createStudioEnvironmentTexture( renderer, 'WARM_STUDIO', { exposure: 0.78 } );
+		movie.scene.environment = envHandle.texture;
+
+	}
+
+	// Upgrade interior studio set surfaces to procedural WebGPU PBR materials by role
+	const setRoot = movie.set && movie.set.root
+		? movie.set.root
+		: ( movie.set && movie.set.isObject3D ? movie.set : movie.scene );
+
+	if ( ( ! blueprint.set || blueprint.set.type === 'interior' ) && setRoot && typeof setRoot.traverse === 'function' ) {
+
+		applyStudioMaterialsByRole( setRoot, STUDIO_ROLE_RULES, { rendererType: 'webgpu' } );
+
+	}
+
+	// Build unified WebGPU cinema post & accumulation stack
+	const pipeline = createCinemaPipeline( renderer, movie.scene, movie.camera, {
+		gi: giOption,
+		bokehDoF: { samples: 16 },
+		anamorphicFlare: true,
+		lensEffects: true,
+		look: blueprint.look,
+		lens: blueprint.lens,
+		lut: blueprint.lut,
+		lightRig: movie.set && movie.set.lightRig ? movie.set.lightRig : null,
+		accumulator: {
+			fps,
+			temporalSamples,
+			spatialSamples
+		}
+	} );
+
+	const profiler = new RenderProfiler( {
+		name: blueprint.title || 'Rusty3JS Blueprint Render',
+		width,
+		height,
+		fps,
+		renderer: blueprint.renderer || 'webgpu',
+		warmupFrames: 2
+	} );
+
+	// Normalize dialogue beat ranges for HUD beat buttons & cut detection
+	const dialogueBeats = Array.isArray( blueprint.dialogue ) ? blueprint.dialogue : [];
+	const beatRanges = [];
+	let beatCursor = 0;
+
+	for ( let i = 0; i < dialogueBeats.length; i ++ ) {
+
+		const b = dialogueBeats[ i ];
+		const startSec = typeof b.start === 'number' && Number.isFinite( b.start ) ? b.start : beatCursor;
+		const durSec = typeof b.duration === 'number' && Number.isFinite( b.duration ) && b.duration > 0 ? b.duration : 2.0;
+		const startFrame = Math.max( 0, Math.min( durationInFrames - 1, Math.round( startSec * fps ) ) );
+		const endFrame = Math.max( startFrame, Math.min( durationInFrames - 1, Math.round( ( startSec + durSec ) * fps ) - 1 ) );
+
+		beatRanges.push( {
+			index: i,
+			id: b.id || `beat_${ i + 1 }`,
+			actor: b.speaker || b.actor || 'actor',
+			shot: b.shot || 'AUTO',
+			text: b.text || b.line || '',
+			startSec,
+			endSec: startSec + durSec,
+			startFrame,
+			endFrame
+		} );
+		beatCursor = startSec + durSec;
+
+	}
+
+	function findBeatAtTime( timeSeconds ) {
+
+		for ( let i = 0; i < beatRanges.length; i ++ ) {
+
+			const br = beatRanges[ i ];
+
+			if ( timeSeconds >= br.startSec && timeSeconds < br.endSec ) {
+
+				return br;
+
+			}
+
+		}
+
+		return beatRanges.length > 0 ? beatRanges[ beatRanges.length - 1 ] : null;
+
+	}
+
+	let lastShotId = null;
+
+	function evaluateMovieAtTime( timeSeconds, frameIndex ) {
+
+		if ( typeof movie.evaluateTime === 'function' ) {
+
+			return movie.evaluateTime( timeSeconds );
+
+		} else if ( typeof movie.evaluateFrame === 'function' ) {
+
+			return movie.evaluateFrame( frameIndex );
+
+		}
+
+		return null;
+
+	}
+
+	function renderFrame( frameIndex, target = null ) {
+
+		const safeFrame = ( ( Math.floor( frameIndex ) % durationInFrames ) + durationInFrames ) % durationInFrames;
+		const frameTime = safeFrame / fps;
+		const activeBeat = findBeatAtTime( frameTime );
+
+		profiler.beginFrame( safeFrame );
+		profiler.beginPhase( 'update' );
+		const frameEval = evaluateMovieAtTime( frameTime, safeFrame );
+		profiler.endPhase( 'update' );
+
+		const currentShotId = frameEval && frameEval.shot ? frameEval.shot.id : ( activeBeat ? activeBeat.id : 'default' );
+
+		if ( ( frameEval && frameEval.isShotCut ) || currentShotId !== lastShotId ) {
+
+			if ( pipeline && typeof pipeline.notifyCameraCut === 'function' ) {
+
+				pipeline.notifyCameraCut();
+
+			}
+
+			lastShotId = currentShotId;
+
+		}
+
+		profiler.beginPhase( 'render' );
+
+		pipeline.renderFrame(
+			safeFrame,
+			( sampleTime ) => {
+
+				// Clamp temporal shutter samples inside the active beat so motion blur never crosses a hard cut
+				const clampedTime = activeBeat
+					? THREE.MathUtils.clamp( sampleTime, activeBeat.startSec, Math.max( activeBeat.startSec, activeBeat.endSec - 0.001 ) )
+					: sampleTime;
+
+				profiler.endPhase( 'render' );
+				profiler.beginPhase( 'update' );
+				evaluateMovieAtTime( clampedTime, safeFrame );
+				profiler.endPhase( 'update' );
+				profiler.beginPhase( 'render' );
+
+			},
+			target
+		);
+
+		profiler.endPhase( 'render' );
+		profiler.endFrame( { shot: currentShotId } );
+
+		if ( ! hideHud ) {
+
+			updateHudState( safeFrame, activeBeat );
+
+		}
+
+	}
+
+	// HUD helpers (only active when !hideHud)
+	const scrubberEl = document.getElementById( 'scrubber' );
+	const frameLabelEl = document.getElementById( 'frameLabel' );
+	const perfLabelEl = document.getElementById( 'perfLabel' );
+	const beatButtonsEl = document.getElementById( 'beatButtons' );
+	const beatButtons = [];
+
+	function updateHudState( safeFrame, activeBeat ) {
+
+		scrubberEl.value = String( safeFrame );
+		frameLabelEl.textContent = `Frame ${ String( safeFrame ).padStart( 3, '0' ) } / ${ durationInFrames } · ${ formatTimecode( safeFrame, fps ) }`;
+
+		const summary = profiler.getSummary();
+
+		if ( summary.steadyFrames > 0 ) {
+
+			perfLabelEl.textContent = `${ summary.steadyFps.toFixed( 1 ) } fps (${ summary.meanFrameMs.toFixed( 1 ) } ms/f)`;
+
+		}
+
+		if ( activeBeat && activeBeat.text ) {
+
+			subtitleEl.style.display = 'block';
+			subtitleEl.textContent = '';
+
+			const speakerSpan = document.createElement( 'span' );
+			speakerSpan.className = 'speaker';
+			speakerSpan.textContent = `${ activeBeat.actor } · ${ activeBeat.shot }`;
+
+			subtitleEl.appendChild( speakerSpan );
+			subtitleEl.appendChild( document.createTextNode( activeBeat.text ) );
+
+		} else {
+
+			subtitleEl.style.display = 'none';
+
+		}
+
+		for ( let i = 0; i < beatButtons.length; i ++ ) {
+
+			beatButtons[ i ].classList.toggle( 'active', Boolean( activeBeat && activeBeat.index === i ) );
+
+		}
+
+	}
+
+	// Hide loading banner & populate metadata badge
+	statusEl.style.display = 'none';
+
+	if ( ! hideHud ) {
+
+		document.getElementById( 'badgeTitle' ).textContent = blueprint.title || 'Rusty3JS Movie Blueprint';
+
+		const metaParts = [
+			`${ width }×${ height }`,
+			`${ fps }fps`,
+			`${ durationInFrames }f`,
+			blueprint.look || null,
+			blueprint.lens || null,
+			blueprint.lut || null,
+			blueprint.set && blueprint.set.preset ? blueprint.set.preset : null,
+			`${ temporalSamples * spatialSamples }x MRQ`
+		].filter( Boolean );
+
+		document.getElementById( 'badgeMeta' ).textContent = metaParts.join( ' · ' );
+		scrubberEl.max = String( Math.max( 0, durationInFrames - 1 ) );
+
+	}
+
+	// Warmup frame & wait for WebGPU shader compilation before exposing window.__rusty3js
+	const initialFrame = Math.max( 0, Math.min( durationInFrames - 1, Math.floor( Number( params.get( 'frame' ) || 0 ) ) ) );
+	renderFrame( initialFrame, null );
+	await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	// Expose deterministic offline capture API for rusty3js-render (video/stills/manifest/storyboard)
+	window.__rusty3js = {
+		width,
+		height,
+		fps,
+		durationInFrames,
+		canvas: renderer.domElement,
+		blueprint,
+		movie,
+		pipeline,
+		profiler,
+		renderFrameSync: ( frame ) => renderFrame( frame, null ),
+		capturePng: async ( frame ) => {
+
+			const rt = new THREE.RenderTarget( width, height );
+			renderFrame( frame, rt );
+			const px = await renderer.readRenderTargetPixelsAsync( rt, 0, 0, width, height );
+			const stride = px.length / height;
+			const c2 = Object.assign( document.createElement( 'canvas' ), { width, height } );
+			const ctx = c2.getContext( '2d' );
+			const img = ctx.createImageData( width, height );
+
+			for ( let y = 0; y < height; y ++ ) {
+
+				img.data.set( px.subarray( y * stride, y * stride + width * 4 ), y * width * 4 );
+
+			}
+
+			ctx.putImageData( img, 0, 0 );
+			rt.dispose();
+			return c2.toDataURL( 'image/png' );
+
+		}
+	};
+
+	// Interactive Play / Pause / Scrub / Beat-Jump HUD
+	if ( ! hideHud ) {
+
+		let currentFrame = initialFrame;
+		let playing = true;
+		const btnPlay = document.getElementById( 'btnPlay' );
+
+		function setPlaying( next ) {
+
+			playing = Boolean( next );
+			btnPlay.textContent = playing ? 'Pause' : 'Play';
+
+		}
+
+		for ( let i = 0; i < beatRanges.length; i ++ ) {
+
+			const br = beatRanges[ i ];
+			const btn = document.createElement( 'button' );
+			btn.textContent = `${ i + 1 }: ${ br.actor } (${ br.shot })`;
+			btn.onclick = () => {
+
+				currentFrame = br.startFrame;
+				renderFrame( currentFrame, null );
+
+			};
+
+			beatButtonsEl.appendChild( btn );
+			beatButtons.push( btn );
+
+		}
+
+		btnPlay.onclick = () => setPlaying( ! playing );
+
+		document.getElementById( 'btnPrev' ).onclick = () => {
+
+			setPlaying( false );
+			currentFrame = ( currentFrame - 1 + durationInFrames ) % durationInFrames;
+			renderFrame( currentFrame, null );
+
+		};
+
+		document.getElementById( 'btnNext' ).onclick = () => {
+
+			setPlaying( false );
+			currentFrame = ( currentFrame + 1 ) % durationInFrames;
+			renderFrame( currentFrame, null );
+
+		};
+
+		scrubberEl.addEventListener( 'input', () => {
+
+			setPlaying( false );
+			currentFrame = Number( scrubberEl.value ) || 0;
+			renderFrame( currentFrame, null );
+
+		} );
+
+		document.getElementById( 'btnReport' ).onclick = () => {
+
+			const html = profiler.generateHTMLReport( {
+				title: `${ blueprint.title || 'Blueprint' } — Live Telemetry`
+			} );
+			const blob = new Blob( [ html ], { type: 'text/html;charset=utf-8' } );
+			const url = URL.createObjectURL( blob );
+			window.open( url, '_blank', 'noopener' );
+
+		};
+
+		window.addEventListener( 'keydown', ( event ) => {
+
+			if ( event.code === 'Space' ) {
+
+				event.preventDefault();
+				setPlaying( ! playing );
+
+			} else if ( event.code === 'ArrowLeft' ) {
+
+				event.preventDefault();
+				setPlaying( false );
+				currentFrame = ( currentFrame - 1 + durationInFrames ) % durationInFrames;
+				renderFrame( currentFrame, null );
+
+			} else if ( event.code === 'ArrowRight' ) {
+
+				event.preventDefault();
+				setPlaying( false );
+				currentFrame = ( currentFrame + 1 ) % durationInFrames;
+				renderFrame( currentFrame, null );
+
+			}
+
+		} );
+
+		updateHudState( initialFrame, findBeatAtTime( initialFrame / fps ) );
+
+		let lastTick = performance.now();
+
+		function animate( now ) {
+
+			requestAnimationFrame( animate );
+
+			if ( playing && now - lastTick >= 1000 / fps ) {
+
+				lastTick = now;
+				currentFrame = ( currentFrame + 1 ) % durationInFrames;
+				renderFrame( currentFrame, null );
+
+			}
+
+		}
+
+		requestAnimationFrame( animate );
+
+	}
+
+}
+
+boot().catch( ( err ) => {
+
+	showFatalError( err );
+
+	if ( hideHud ) {
+
+		throw err;
+
+	}
+
+} );
+</script>
+</body>
+</html>

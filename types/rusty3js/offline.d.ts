@@ -1220,3 +1220,83 @@ export declare function computeSSIM( rgbaA: FrameRGBABuffer, rgbaB: FrameRGBABuf
 export declare function computeDiffHeatmapRGBA( rgbaA: FrameRGBABuffer, rgbaB: FrameRGBABuffer, width: number, height: number, options?: { gain?: number } ): Uint8ClampedArray;
 export declare function detectBlankOrCorruptFrame( rgba: FrameRGBABuffer, width: number, height: number, options?: { blackThreshold?: number; whiteThreshold?: number; flatStdThreshold?: number; stride?: number; isLinear?: boolean } ): BlankFrameCheckResult;
 export declare function evaluateShotQA( rgba: FrameRGBABuffer, width: number, height: number, options?: { referenceRGBA?: FrameRGBABuffer | null; minPSNR?: number; minSSIM?: number; maxClippedHigh?: number; maxCrushedLow?: number; stride?: number; isLinear?: boolean } ): ShotQAReport;
+
+// ---------------------------------------------------------------------------
+// RenderProfiler (`examples/jsm/offline/RenderProfiler.js`)
+// ---------------------------------------------------------------------------
+
+export interface PercentileStats {
+	count: number;
+	min: number;
+	max: number;
+	mean: number;
+	median: number;
+	p95: number;
+	p99: number;
+	stdDev: number;
+	sum: number;
+}
+
+export interface PhaseProfileSummary {
+	meanMs: number;
+	medianMs: number;
+	p95Ms: number;
+	p99Ms: number;
+	maxMs: number;
+	sharePercent: number;
+}
+
+export interface RenderProfilerSummary {
+	name: string;
+	width: number;
+	height: number;
+	fps: number;
+	renderer: string;
+	totalFrames: number;
+	steadyFrames: number;
+	warmupFrames: number;
+	steadyFps: number;
+	meanFrameMs: number;
+	medianFrameMs: number;
+	p95FrameMs: number;
+	p99FrameMs: number;
+	totalWallMs: number;
+	bottleneckPhase: string | null;
+	spikeFrames: number[];
+	phases: Record<string, PhaseProfileSummary>;
+}
+
+export interface RenderProfilerOptions {
+	name?: string;
+	width?: number;
+	height?: number;
+	fps?: number;
+	renderer?: string;
+	warmupFrames?: number;
+}
+
+export declare function computePercentiles( values: ArrayLike<number> ): PercentileStats;
+
+export declare class RenderProfiler {
+	readonly isRenderProfiler: true;
+	name: string;
+	width: number;
+	height: number;
+	fps: number;
+	renderer: string;
+	warmupFrames: number;
+
+	constructor( options?: RenderProfilerOptions );
+
+	static fromJSON( data: Record<string, unknown> ): RenderProfiler;
+
+	beginFrame( frameIndex?: number ): this;
+	beginPhase( phaseName: string ): this;
+	endPhase( phaseName: string ): number;
+	recordPhase( phaseName: string, durationMs: number ): this;
+	endFrame( meta?: Record<string, unknown> ): number;
+	getSummary(): RenderProfilerSummary;
+	toJSON(): Record<string, unknown>;
+	formatConsoleTable(): string;
+	generateHTMLReport( options?: { title?: string } ): string;
+}

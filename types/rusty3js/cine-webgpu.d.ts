@@ -1576,3 +1576,119 @@ export declare function createTerrainBiomeMaterial(
 	presetName: BiomeMaterialPresetName | string,
 	presetOverrides?: Omit<TerrainBiomeMaterialOptions, 'preset'>
 ): MeshStandardNodeMaterialLike;
+
+// ---------------------------------------------------------------------------
+// ScreenSpaceSunShaftsNode (`examples/jsm/tsl/display/ScreenSpaceSunShaftsNode.js`)
+// ---------------------------------------------------------------------------
+
+export interface ScreenSpaceSunShaftsOptions {
+	lightScreenPos?: Vec2Input | TSLNodeLike;
+	density?: number | TSLNodeLike;
+	decay?: number | TSLNodeLike;
+	weight?: number | TSLNodeLike;
+	exposure?: number | TSLNodeLike;
+	depthThreshold?: number | TSLNodeLike;
+	shaftTint?: Vec3Input | TSLNodeLike;
+	visibility?: number | TSLNodeLike;
+	jitterSeed?: number | TSLNodeLike;
+	samples?: number;
+	reversedDepth?: boolean;
+}
+
+export declare class ScreenSpaceSunShaftsNode implements TSLNodeLike {
+	static readonly type: 'ScreenSpaceSunShaftsNode';
+
+	readonly isNode: true;
+	readonly isScreenSpaceSunShaftsNode: true;
+	colorNode: TSLNodeLike;
+	depthNode: TSLNodeLike | null;
+	samples: number;
+	lightScreenPos: TSLUniformNode<Vector2Like> | TSLNodeLike;
+	density: TSLUniformNode<number> | TSLNodeLike;
+	decay: TSLUniformNode<number> | TSLNodeLike;
+	weight: TSLUniformNode<number> | TSLNodeLike;
+	exposure: TSLUniformNode<number> | TSLNodeLike;
+	depthThreshold: TSLUniformNode<number> | TSLNodeLike;
+	shaftTint: TSLUniformNode<Vector3Like> | TSLNodeLike;
+	visibility: TSLUniformNode<number> | TSLNodeLike;
+	jitterSeed: TSLUniformNode<number> | TSLNodeLike;
+
+	constructor( colorNode: TSLNodeLike, depthNode?: TSLNodeLike | null, options?: ScreenSpaceSunShaftsOptions );
+
+	syncSunFromWorld( sunWorldDirOrPos: Vec3Input, camera: CameraLike, isDirection?: boolean ): this;
+	applySubSampleSeed( sampleIndex: number, frameIndex?: number ): number;
+	setup( builder?: NodeBuilderLike ): TSLNodeLike;
+	[ key: string ]: unknown;
+}
+
+export declare function sunShafts(
+	colorNode: TSLNodeLike,
+	depthNode?: TSLNodeLike | null,
+	options?: ScreenSpaceSunShaftsOptions
+): ScreenSpaceSunShaftsNode;
+
+// ---------------------------------------------------------------------------
+// CinemaPipeline (`examples/jsm/cine/CinemaPipeline.js`)
+// ---------------------------------------------------------------------------
+
+export interface CinemaPipelineOptions {
+	gi?: 'none' | 'preview' | 'studio' | 'ultra' | Record<string, unknown> | boolean;
+	volumetricFog?: boolean | VolumetricFogOptions;
+	sunShafts?: boolean | ScreenSpaceSunShaftsOptions;
+	bokehDoF?: boolean | BokehDoFOptions;
+	anamorphicFlare?: boolean | AnamorphicFlareOptions;
+	lensEffects?: boolean | LensEffectsOptions;
+	cinePost?: boolean | CinePostOptions;
+	lut?: string | Data3DTextureLike | { texture: Data3DTextureLike } | null;
+	lutIntensity?: number;
+	look?: string | null;
+	lens?: string | null;
+	accumulator?: boolean | Record<string, unknown>;
+}
+
+export interface CinemaPipelineNodes {
+	scenePass: TSLNodeLike | null;
+	gi: CinematicGI | null;
+	volumetricFog: VolumetricFogNode | null;
+	sunShafts: ScreenSpaceSunShaftsNode | null;
+	bokehDoF: BokehDoFNode | null;
+	anamorphicFlare: AnamorphicFlareNode | null;
+	lensEffects: LensEffectsNode | null;
+	cinePost: CinePostNode | null;
+	lutPost: LUTPostNode | null;
+}
+
+export interface WebGPURendererLike {
+	toneMapping?: number;
+	toneMappingExposure?: number;
+	render?( scene: SceneLike, camera: CameraLike ): void;
+	[ key: string ]: unknown;
+}
+
+export declare class CinemaPipeline {
+	readonly isCinemaPipeline: true;
+	renderer: WebGPURendererLike;
+	scene: SceneLike;
+	camera: CameraLike;
+	nodes: CinemaPipelineNodes;
+	renderPipeline: Record<string, unknown>;
+	accumulator: Record<string, unknown> | null;
+	outputNode: TSLNodeLike;
+
+	constructor( renderer: WebGPURendererLike, scene: SceneLike, camera: CameraLike, options?: CinemaPipelineOptions );
+
+	setLook( presetName: string ): this;
+	setLens( profileName: string, overrides?: Record<string, unknown> ): this;
+	setLUT( presetOrTexture: string | Data3DTextureLike | { texture: Data3DTextureLike } | null, intensity?: number ): this;
+	notifyCameraCut(): this;
+	syncFrame( frameIndex: number, options?: { sunDirection?: Vec3Input; sunPosition?: Vec3Input } ): this;
+	renderFrame( frameIndex: number, updateSceneFn?: ( time: number ) => void, outputTarget?: unknown ): void;
+	dispose(): void;
+}
+
+export declare function createCinemaPipeline(
+	renderer: WebGPURendererLike,
+	scene: SceneLike,
+	camera: CameraLike,
+	options?: CinemaPipelineOptions
+): CinemaPipeline;
