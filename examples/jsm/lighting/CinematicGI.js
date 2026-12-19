@@ -1,0 +1,882 @@
+import { HalfFloatType, RedFormat, RGFormat, UnsignedByteType } from 'three/webgpu';
+import {
+	diffuseColor,
+	float,
+	metalness,
+	min,
+	mrt,
+	normalView,
+	output,
+	packNormalToRGB,
+	pass,
+	pow,
+	roughness,
+	sample,
+	uniform,
+	unpackRGBToNormal,
+	vec3,
+	vec4,
+	velocity
+} from 'three/tsl';
+
+import { ao } from '../tsl/display/GTAONode.js';
+import { ssgi } from '../tsl/display/SSGINode.js';
+import { ssr } from '../tsl/display/SSRNode.js';
+import { denoise, temporalDenoise } from '../tsl/display/DenoiseNode.js';
+import { vxgi } from './vxgi/VXGINode.js';
+
+const GOLDEN_RATIO_CONJUGATE = 0.6180339887498949;
+const PLASTIC_CONSTANT_INV = 0.7548776662466927;
+const VXGI_TEMPORAL_CYCLE = 64;
+
+/**
+ * Standardized WebGPU hybrid global illumination presets for interactive preview,
+ * studio offline rendering, and maximum-fidelity production passes.
+ *
+ * @type {Object<string, Object>}
+ */
+export const GI_PRESETS = /*@__PURE__*/ Object.freeze( {
+
+	PREVIEW: Object.freeze( {
+		name: 'preview',
+		enableGTAO: true,
+		gtaoResolutionScale: 0.5,
+		gtaoSamples: 8,
+		gtaoRadius: 0.25,
+		enableSSGI: true,
+		ssgiResolutionScale: 0.5,
+		ssgiSliceCount: 1,
+		ssgiStepCount: 6,
+		ssgiRadius: 10,
+		ssgiUseTemporalFiltering: true,
+		enableSSR: false,
+		ssrResolutionScale: 0.5,
+		ssrStochastic: false,
+		ssrBinaryRefine: false,
+		ssrQuality: 0.5,
+		ssrMaxDistance: 4,
+		enableDenoise: false,
+		denoiseQuality: 'fast',
+		denoiseTemporal: false,
+		enableVXGI: false,
+		vxgiResolution: 64,
+		vxgiConeCount: 2,
+		vxgiConeAngle: 50
+	} ),
+
+	STUDIO: Object.freeze( {
+		name: 'studio',
+		enableGTAO: true,
+		gtaoResolutionScale: 1,
+		gtaoSamples: 16,
+		gtaoRadius: 0.3,
+		enableSSGI: true,
+		ssgiResolutionScale: 1,
+		ssgiSliceCount: 2,
+		ssgiStepCount: 12,
+		ssgiRadius: 12,
+		ssgiUseTemporalFiltering: true,
+		enableSSR: true,
+		ssrResolutionScale: 1,
+		ssrStochastic: true,
+		ssrBinaryRefine: false,
+		ssrQuality: 0.75,
+		ssrMaxDistance: 8,
+		enableDenoise: true,
+		denoiseQuality: 'quality',
+		denoiseTemporal: true,
+		enableVXGI: false,
+		vxgiResolution: 128,
+		vxgiConeCount: 3,
+		vxgiConeAngle: 40
+	} ),
+
+	ULTRA: Object.freeze( {
+		name: 'ultra',
+		enableGTAO: true,
+		gtaoResolutionScale: 1,
+		gtaoSamples: 24,
+		gtaoRadius: 0.35,
+		enableSSGI: true,
+		ssgiResolutionScale: 1,
+		ssgiSliceCount: 4,
+		ssgiStepCount: 16,
+		ssgiRadius: 16,
+		ssgiUseTemporalFiltering: true,
+		enableSSR: true,
+		ssrResolutionScale: 1,
+		ssrStochastic: true,
+		ssrBinaryRefine: true,
+		ssrQuality: 1.0,
+		ssrMaxDistance: 12,
+		enableDenoise: true,
+		denoiseQuality: 'quality',
+		denoiseTemporal: true,
+		enableVXGI: true,
+		vxgiResolution: 128,
+		vxgiConeCount: 4,
+		vxgiConeAngle: 35
+	} )
+
+} );
+
+/**
+ * Resolves a preset identifier or object against `GI_PRESETS`.
+ *
+ * @private
+ * @param {(string|Object)} [preset='studio'] - Preset name (`'preview'`, `'studio'`, `'ultra'`) or preset config object.
+ * @return {Object} Resolved preset configuration.
+ */
+function _resolvePreset( preset = 'studio' ) {
+
+	if ( typeof preset === 'string' ) {
+
+		const key = preset.toUpperCase();
+		const resolved = GI_PRESETS[ key ];
+
+		if ( resolved === undefined ) {
+
+			throw new Error( `CinematicGI: Unknown preset "${ preset }". Expected one of: preview, studio, ultra.` );
+
+		}
+
+		return resolved;
+
+	}
+
+	if ( preset && typeof preset === 'object' ) {
+
+		return { ...GI_PRESETS.STUDIO, ...preset };
+
+	}
+
+	throw new Error( 'CinematicGI: Invalid preset option. Expected a preset name string or configuration object.' );
+
+}
+
+/**
+ * WebGPU TSL hybrid global illumination orchestrator combining MRT scene capture,
+ * Ground Truth Ambient Occlusion (`GTAONode`), Screen-Space Global Illumination (`SSGINode`),
+ * stochastic Screen-Space Reflections (`SSRNode`), SVGF spatiotemporal denoising (`DenoiseNode`),
+ * and optional Voxel Cone Tracing (`VXGINode`).
+ *
+ * Designed for both interactive WebGPU look-dev and deterministic offline multi-sample
+ * accumulation (`OfflineAccumulatorWebGPU`) via camera-cut history flushes and sub-sample
+ * seed rotation.
+ *
+ * @three_import import { CinematicGI, GI_PRESETS } from 'three/addons/lighting/CinematicGI.js';
+ */
+class CinematicGI {
+
+	/**
+	 * Constructs a new hybrid GI orchestrator.
+	 *
+	 * @param {Scene} scene - The scene to render.
+	 * @param {Camera} camera - The active camera.
+	 * @param {Object} [options] - Configuration options overriding preset defaults.
+	 * @param {(string|Object)} [options.preset='studio'] - Base preset (`'preview'`, `'studio'`, `'ultra'`, or custom object).
+	 * @param {boolean} [options.enableGTAO] - Enable Ground Truth Ambient Occlusion (`GTAONode`).
+	 * @param {boolean} [options.enableSSGI] - Enable Screen-Space Global Illumination (`SSGINode`).
+	 * @param {boolean} [options.enableSSR] - Enable Screen-Space Reflections (`SSRNode`).
+	 * @param {boolean} [options.enableDenoise] - Enable SVGF edge-aware denoising (`DenoiseNode`).
+	 * @param {boolean} [options.enableVXGI] - Enable Voxel Cone Tracing (`VXGINode`).
+	 * @param {number} [options.giIntensity=1.0] - Global multiplier for indirect diffuse GI bounce.
+	 * @param {number} [options.ssrIntensity=1.0] - Global multiplier for screen-space reflections.
+	 * @param {number} [options.aoIntensity=1.0] - Exponent/strength multiplier for ambient occlusion.
+	 * @param {number} [options.gtaoResolutionScale] - Resolution scale for GTAO pass.
+	 * @param {number} [options.gtaoSamples] - Sample count for GTAO pass.
+	 * @param {number} [options.gtaoRadius] - Sampling radius for GTAO pass.
+	 * @param {number} [options.ssgiResolutionScale] - Resolution scale for SSGI pass.
+	 * @param {number} [options.ssgiSliceCount] - Per-pixel hemisphere slice count for SSGI.
+	 * @param {number} [options.ssgiStepCount] - Ray-march step count per slice for SSGI.
+	 * @param {number} [options.ssgiRadius] - Effective radius for SSGI.
+	 * @param {boolean} [options.ssgiUseTemporalFiltering] - Whether SSGI rotates temporal directions.
+	 * @param {number} [options.ssrResolutionScale] - Resolution scale for SSR pass.
+	 * @param {boolean} [options.ssrStochastic] - Whether SSR uses stochastic GGX ray sampling.
+	 * @param {boolean} [options.ssrBinaryRefine] - Whether SSR runs binary-search hit refinement.
+	 * @param {number} [options.ssrQuality] - Ray-march quality in `[0, 1]` for SSR.
+	 * @param {number} [options.ssrMaxDistance] - Maximum reflection distance for SSR.
+	 * @param {('fast'|'quality')} [options.denoiseQuality] - SVGF filter quality preset.
+	 * @param {boolean} [options.denoiseTemporal] - Whether `DenoiseNode` uses temporal accumulation.
+	 * @param {number} [options.vxgiResolution] - Voxel grid resolution along the longest axis (e.g. `128`).
+	 * @param {number} [options.vxgiConeCount] - Number of diffuse cones per pixel for VXGI.
+	 * @param {number} [options.vxgiConeAngle] - Diffuse cone aperture in degrees for VXGI.
+	 * @param {Object} [options.passOptions] - Optional render target options forwarded to `pass()`.
+	 */
+	constructor( scene, camera, options = {} ) {
+
+		const preset = _resolvePreset( options.preset !== undefined ? options.preset : 'studio' );
+
+		/**
+		 * This flag can be used for type testing.
+		 *
+		 * @type {boolean}
+		 * @readonly
+		 * @default true
+		 */
+		this.isCinematicGI = true;
+
+		/**
+		 * Target Three.js scene.
+		 *
+		 * @type {Scene}
+		 */
+		this.scene = scene;
+
+		/**
+		 * Active camera.
+		 *
+		 * @type {Camera}
+		 */
+		this.camera = camera;
+
+		/**
+		 * Resolved preset name.
+		 *
+		 * @type {string}
+		 */
+		this.presetName = preset.name || 'custom';
+
+		/**
+		 * Resolved preset baseline parameters.
+		 *
+		 * @type {Object}
+		 */
+		this.preset = preset;
+
+		/**
+		 * Feature toggles.
+		 */
+		this.enableGTAO = options.enableGTAO !== undefined ? options.enableGTAO : preset.enableGTAO;
+		this.enableSSGI = options.enableSSGI !== undefined ? options.enableSSGI : preset.enableSSGI;
+		this.enableSSR = options.enableSSR !== undefined ? options.enableSSR : preset.enableSSR;
+		this.enableDenoise = options.enableDenoise !== undefined ? options.enableDenoise : preset.enableDenoise;
+		this.enableVXGI = options.enableVXGI !== undefined ? options.enableVXGI : preset.enableVXGI;
+
+		/**
+		 * Per-pass quality parameters.
+		 */
+		this.gtaoResolutionScale = options.gtaoResolutionScale !== undefined ? options.gtaoResolutionScale : preset.gtaoResolutionScale;
+		this.gtaoSamples = options.gtaoSamples !== undefined ? options.gtaoSamples : preset.gtaoSamples;
+		this.gtaoRadius = options.gtaoRadius !== undefined ? options.gtaoRadius : preset.gtaoRadius;
+
+		this.ssgiResolutionScale = options.ssgiResolutionScale !== undefined ? options.ssgiResolutionScale : preset.ssgiResolutionScale;
+		this.ssgiSliceCount = options.ssgiSliceCount !== undefined ? options.ssgiSliceCount : preset.ssgiSliceCount;
+		this.ssgiStepCount = options.ssgiStepCount !== undefined ? options.ssgiStepCount : preset.ssgiStepCount;
+		this.ssgiRadius = options.ssgiRadius !== undefined ? options.ssgiRadius : preset.ssgiRadius;
+		this.ssgiUseTemporalFiltering = options.ssgiUseTemporalFiltering !== undefined ? options.ssgiUseTemporalFiltering : preset.ssgiUseTemporalFiltering;
+
+		this.ssrResolutionScale = options.ssrResolutionScale !== undefined ? options.ssrResolutionScale : preset.ssrResolutionScale;
+		this.ssrStochastic = options.ssrStochastic !== undefined ? options.ssrStochastic : preset.ssrStochastic;
+		this.ssrBinaryRefine = options.ssrBinaryRefine !== undefined ? options.ssrBinaryRefine : preset.ssrBinaryRefine;
+		this.ssrQuality = options.ssrQuality !== undefined ? options.ssrQuality : preset.ssrQuality;
+		this.ssrMaxDistance = options.ssrMaxDistance !== undefined ? options.ssrMaxDistance : preset.ssrMaxDistance;
+
+		this.denoiseQuality = options.denoiseQuality !== undefined ? options.denoiseQuality : preset.denoiseQuality;
+		this.denoiseTemporal = options.denoiseTemporal !== undefined ? options.denoiseTemporal : preset.denoiseTemporal;
+
+		this.vxgiResolution = options.vxgiResolution !== undefined ? options.vxgiResolution : preset.vxgiResolution;
+		this.vxgiConeCount = options.vxgiConeCount !== undefined ? options.vxgiConeCount : preset.vxgiConeCount;
+		this.vxgiConeAngle = options.vxgiConeAngle !== undefined ? options.vxgiConeAngle : preset.vxgiConeAngle;
+
+		this._passOptions = options.passOptions !== undefined ? options.passOptions : null;
+
+		/**
+		 * Live intensity uniforms & backing scalars.
+		 */
+		this._giIntensity = options.giIntensity !== undefined ? options.giIntensity : 1.0;
+		this._ssrIntensity = options.ssrIntensity !== undefined ? options.ssrIntensity : 1.0;
+		this._aoIntensity = options.aoIntensity !== undefined ? options.aoIntensity : 1.0;
+
+		this._giIntensityUniform = uniform( this._giIntensity );
+		this._ssrIntensityUniform = uniform( this._ssrIntensity );
+		this._aoIntensityUniform = uniform( this._aoIntensity );
+		this._subSampleSeedUniform = uniform( 0 );
+
+		/**
+		 * Built TSL graph handles (populated by `buildOutputNode()`).
+		 */
+		this.scenePass = null;
+		this.aoNode = null;
+		this.giNode = null;
+		this.ssrNode = null;
+		this.denoiseNode = null;
+		this.ssrDenoiseNode = null;
+		this.vxgiNode = null;
+		this.outputNode = null;
+
+		/**
+		 * Offline sub-sample & camera-cut telemetry.
+		 */
+		this._lastSampleIndex = - 1;
+		this._lastSeed = 0;
+		this._cutCount = 0;
+
+	}
+
+	/**
+	 * Indirect diffuse GI multiplier.
+	 *
+	 * @type {number}
+	 */
+	get giIntensity() {
+
+		return this._giIntensity;
+
+	}
+
+	set giIntensity( value ) {
+
+		this._giIntensity = value;
+		this._giIntensityUniform.value = value;
+
+		if ( this.vxgiNode !== null ) {
+
+			this.vxgiNode.giIntensity.value = value;
+
+		}
+
+	}
+
+	/**
+	 * Screen-space reflections multiplier.
+	 *
+	 * @type {number}
+	 */
+	get ssrIntensity() {
+
+		return this._ssrIntensity;
+
+	}
+
+	set ssrIntensity( value ) {
+
+		this._ssrIntensity = value;
+		this._ssrIntensityUniform.value = value;
+
+		if ( this.ssrNode !== null ) {
+
+			this.ssrNode.intensity.value = value;
+
+		}
+
+	}
+
+	/**
+	 * Ambient occlusion strength exponent.
+	 *
+	 * @type {number}
+	 */
+	get aoIntensity() {
+
+		return this._aoIntensity;
+
+	}
+
+	set aoIntensity( value ) {
+
+		this._aoIntensity = value;
+		this._aoIntensityUniform.value = value;
+
+		if ( this.aoNode !== null ) {
+
+			this.aoNode.scale.value = value;
+
+		}
+
+		if ( this.giNode !== null ) {
+
+			this.giNode.aoIntensity.value = value;
+
+		}
+
+		if ( this.vxgiNode !== null ) {
+
+			this.vxgiNode.aoIntensity.value = value;
+
+		}
+
+	}
+
+	/**
+	 * Live TSL uniform node tracking the current offline sub-sample rotation seed.
+	 * Can be wired into `createPCSSFilter( { seedNode: gi.subSampleSeedNode } )` for
+	 * synchronized multi-sample noise rotation across GI, SSR, and soft shadows.
+	 *
+	 * @type {UniformNode<float>}
+	 * @readonly
+	 */
+	get subSampleSeedNode() {
+
+		return this._subSampleSeedUniform;
+
+	}
+
+	/**
+	 * Builds and composes the WebGPU MRT scene pass, GTAO, SSGI, VXGI, SSR, and SVGF
+	 * denoiser TSL node graph into a linear-HDR output node.
+	 *
+	 * Calling `buildOutputNode()` again cleanly disposes any previously constructed passes.
+	 *
+	 * @return {{
+	 *   outputNode: Node<vec4>,
+	 *   scenePass: PassNode,
+	 *   aoNode: ?GTAONode,
+	 *   giNode: ?SSGINode,
+	 *   ssrNode: ?SSRNode,
+	 *   denoiseNode: ?DenoiseNode,
+	 *   ssrDenoiseNode: ?DenoiseNode,
+	 *   vxgiNode: ?VXGINode
+	 * }} The composed output node and all active pass handles.
+	 */
+	buildOutputNode() {
+
+		if ( this.scenePass !== null ) {
+
+			this.dispose();
+
+		}
+
+		// 1. Unified MRT scene pass (stays within WebGPU's 32-byte/sample attachment limit)
+
+		const scenePass = this._passOptions !== null
+			? pass( this.scene, this.camera, this._passOptions )
+			: pass( this.scene, this.camera );
+
+		scenePass.setMRT( mrt( {
+			output: output,
+			diffuseColor: diffuseColor,
+			normal: packNormalToRGB( normalView ),
+			metalness: metalness,
+			roughness: roughness,
+			velocity: velocity
+		} ) );
+
+		// Compact MRT texture formats:
+		// output (rgba16f: 8B) + diffuseColor (rgba16f: 8B) + normal (rgba8: 4B)
+		// + metalness (r8: 1B) + roughness (r8: 1B) + velocity (rg16f: 4B) = 26B <= 32B.
+
+		const normalTexture = scenePass.getTexture( 'normal' );
+		normalTexture.type = UnsignedByteType;
+
+		const metalnessTexture = scenePass.getTexture( 'metalness' );
+		metalnessTexture.format = RedFormat;
+		metalnessTexture.type = UnsignedByteType;
+
+		const roughnessTexture = scenePass.getTexture( 'roughness' );
+		roughnessTexture.format = RedFormat;
+		roughnessTexture.type = UnsignedByteType;
+
+		const velocityTexture = scenePass.getTexture( 'velocity' );
+		velocityTexture.format = RGFormat;
+		velocityTexture.type = HalfFloatType;
+
+		const beautyNode = scenePass.getTextureNode( 'output' );
+		const albedoNode = scenePass.getTextureNode( 'diffuseColor' );
+		const depthNode = scenePass.getTextureNode( 'depth' );
+		const packedNormalNode = scenePass.getTextureNode( 'normal' );
+		const metalnessNode = scenePass.getTextureNode( 'metalness' );
+		const roughnessNode = scenePass.getTextureNode( 'roughness' );
+		const velocityNode = scenePass.getTextureNode( 'velocity' );
+
+		const normalNode = sample( ( uvNode ) => {
+
+			return unpackRGBToNormal( packedNormalNode.sample( uvNode ) );
+
+		} );
+
+		// 2. Ground Truth Ambient Occlusion (GTAO)
+
+		let aoNode = null;
+
+		if ( this.enableGTAO === true ) {
+
+			aoNode = ao( depthNode, normalNode, this.camera );
+			aoNode.resolutionScale = this.gtaoResolutionScale;
+			aoNode.samples.value = this.gtaoSamples;
+			aoNode.radius.value = this.gtaoRadius;
+			aoNode.scale.value = this._aoIntensity;
+			aoNode.useTemporalFiltering = this.denoiseTemporal;
+
+		}
+
+		// 3. Screen-Space Global Illumination (SSGI)
+
+		let giNode = null;
+
+		if ( this.enableSSGI === true ) {
+
+			giNode = ssgi( beautyNode, depthNode, normalNode, this.camera );
+			giNode.resolutionScale = this.ssgiResolutionScale;
+			giNode.sliceCount.value = this.ssgiSliceCount;
+			giNode.stepCount.value = this.ssgiStepCount;
+			giNode.radius.value = this.ssgiRadius;
+			giNode.aoIntensity.value = this._aoIntensity;
+			giNode.useTemporalFiltering = this.ssgiUseTemporalFiltering;
+
+		}
+
+		// 4. Optional Voxel Cone Tracing (VXGI) for off-screen / multi-bounce diffuse GI
+
+		let vxgiNode = null;
+
+		if ( this.enableVXGI === true ) {
+
+			vxgiNode = vxgi( depthNode, normalNode, this.scene, this.camera, this.vxgiResolution );
+			vxgiNode.coneCount.value = this.vxgiConeCount;
+			vxgiNode.coneAngle.value = this.vxgiConeAngle;
+			vxgiNode.giIntensity.value = this._giIntensity;
+			vxgiNode.aoIntensity.value = this._aoIntensity;
+			vxgiNode.useTemporalFiltering = this.denoiseTemporal;
+
+		}
+
+		// 5. Screen-Space Reflections (SSR)
+
+		let ssrNode = null;
+
+		if ( this.enableSSR === true ) {
+
+			ssrNode = ssr( beautyNode, depthNode, normalNode, {
+				camera: this.camera,
+				stochastic: this.ssrStochastic,
+				metalnessNode: metalnessNode.r,
+				roughnessNode: roughnessNode.r,
+				reflectNonMetals: true,
+				binaryRefine: this.ssrBinaryRefine
+			} );
+
+			ssrNode.resolutionScale = this.ssrResolutionScale;
+			ssrNode.quality.value = this.ssrQuality;
+			ssrNode.maxDistance.value = this.ssrMaxDistance;
+			ssrNode.intensity.value = this._ssrIntensity;
+
+		}
+
+		// 6. Combine raw diffuse GI & AO signals prior to optional SVGF denoising
+
+		let rawDiffuseGI = null;
+		let rawDiffuseAO = null;
+
+		if ( giNode !== null ) {
+
+			rawDiffuseGI = giNode.getGINode().rgb;
+			rawDiffuseAO = giNode.getAONode().r;
+
+		}
+
+		if ( vxgiNode !== null ) {
+
+			const vxgiColor = vxgiNode.getGINode().rgb;
+			const vxgiAO = vxgiNode.getAONode().r;
+
+			rawDiffuseGI = rawDiffuseGI !== null ? rawDiffuseGI.add( vxgiColor ) : vxgiColor;
+			rawDiffuseAO = rawDiffuseAO !== null ? min( rawDiffuseAO, vxgiAO ) : vxgiAO;
+
+		}
+
+		if ( aoNode !== null ) {
+
+			const gtaoVal = aoNode.getTextureNode().r;
+			rawDiffuseAO = rawDiffuseAO !== null ? min( rawDiffuseAO, gtaoVal ) : gtaoVal;
+
+		}
+
+		// 7. SVGF Denoising (DenoiseNode)
+
+		let denoiseNode = null;
+		let ssrDenoiseNode = null;
+
+		let finalGI = rawDiffuseGI;
+		let finalAO = rawDiffuseAO;
+		let finalSSR = ssrNode !== null ? ssrNode.getTextureNode() : null;
+
+		const denoiseFactory = this.denoiseTemporal === true ? temporalDenoise : denoise;
+
+		if ( this.enableDenoise === true ) {
+
+			const baseDenoiseOptions = {
+				depth: depthNode,
+				normal: normalNode,
+				camera: this.camera,
+				quality: this.denoiseQuality
+			};
+
+			if ( this.denoiseTemporal === true ) {
+
+				baseDenoiseOptions.velocity = velocityNode;
+
+			}
+
+			if ( rawDiffuseGI !== null ) {
+
+				const packedGIAO = vec4( rawDiffuseGI, rawDiffuseAO !== null ? rawDiffuseAO : float( 1 ) );
+
+				denoiseNode = denoiseFactory( packedGIAO, {
+					...baseDenoiseOptions,
+					alpha: rawDiffuseAO !== null
+				} );
+
+				const denoisedTex = denoiseNode.getTextureNode();
+				finalGI = denoisedTex.rgb;
+
+				if ( rawDiffuseAO !== null ) {
+
+					finalAO = denoisedTex.a;
+
+				}
+
+			} else if ( rawDiffuseAO !== null ) {
+
+				const packedAO = vec4( rawDiffuseAO, rawDiffuseAO, rawDiffuseAO, float( 1 ) );
+
+				denoiseNode = denoiseFactory( packedAO, baseDenoiseOptions );
+				finalAO = denoiseNode.getTextureNode().r;
+
+			}
+
+			if ( ssrNode !== null ) {
+
+				const ssrDenoiseOptions = {
+					...baseDenoiseOptions,
+					roughness: roughnessNode,
+					coverage: true
+				};
+
+				const hitDistanceNode = ssrNode.getHitDistanceNode();
+
+				if ( hitDistanceNode !== null ) {
+
+					ssrDenoiseOptions.hitDistance = hitDistanceNode;
+
+				}
+
+				ssrDenoiseNode = denoiseFactory( ssrNode.getTextureNode(), ssrDenoiseOptions );
+				finalSSR = ssrDenoiseNode.getTextureNode();
+
+				if ( denoiseNode === null ) {
+
+					denoiseNode = ssrDenoiseNode;
+
+				}
+
+			}
+
+		}
+
+		// 8. Final linear-HDR composition: beauty * AO + diffuse GI * albedo * (1 - metalness) + SSR
+
+		let composedRGB = beautyNode.rgb;
+
+		if ( finalAO !== null ) {
+
+			const shapedAO = pow( finalAO.clamp(), this._aoIntensityUniform ).clamp();
+			composedRGB = composedRGB.mul( shapedAO );
+
+		}
+
+		if ( finalGI !== null ) {
+
+			const diffuseWeight = albedoNode.rgb.mul( metalnessNode.r.oneMinus() );
+			composedRGB = composedRGB.add( finalGI.mul( diffuseWeight ).mul( this._giIntensityUniform ) );
+
+		}
+
+		if ( finalSSR !== null ) {
+
+			// SSR outputs reflected radiance premultiplied by coverage; scale by coverage-aware intensity.
+			composedRGB = composedRGB.add( vec3( finalSSR.rgb ) );
+
+		}
+
+		const outputNode = vec4( composedRGB, beautyNode.a );
+
+		this.scenePass = scenePass;
+		this.aoNode = aoNode;
+		this.giNode = giNode;
+		this.ssrNode = ssrNode;
+		this.denoiseNode = denoiseNode;
+		this.ssrDenoiseNode = ssrDenoiseNode;
+		this.vxgiNode = vxgiNode;
+		this.outputNode = outputNode;
+
+		return {
+			outputNode,
+			scenePass,
+			aoNode,
+			giNode,
+			ssrNode,
+			denoiseNode,
+			ssrDenoiseNode,
+			vxgiNode
+		};
+
+	}
+
+	/**
+	 * Flushes temporal history buffers on active GI, SSR, AO, VXGI, and SVGF denoiser
+	 * nodes so sudden camera cuts or shot transitions never ghost across frames.
+	 *
+	 * @return {CinematicGI} A reference to this orchestrator.
+	 */
+	notifyCameraCut() {
+
+		this._cutCount ++;
+
+		if ( this.denoiseNode !== null && typeof this.denoiseNode.reset === 'function' ) {
+
+			this.denoiseNode.reset();
+
+		}
+
+		if ( this.ssrDenoiseNode !== null && this.ssrDenoiseNode !== this.denoiseNode && typeof this.ssrDenoiseNode.reset === 'function' ) {
+
+			this.ssrDenoiseNode.reset();
+
+		}
+
+		if ( this.giNode !== null ) {
+
+			if ( this.giNode._temporalDirection !== undefined ) this.giNode._temporalDirection.value = 0;
+			if ( this.giNode._temporalOffset !== undefined ) this.giNode._temporalOffset.value = 0;
+
+		}
+
+		if ( this.aoNode !== null ) {
+
+			if ( this.aoNode._temporalDirection !== undefined ) this.aoNode._temporalDirection.value = 0;
+			if ( this.aoNode._temporalOffset !== undefined ) this.aoNode._temporalOffset.value = 0;
+
+		}
+
+		if ( this.ssrNode !== null && this.ssrNode._noiseIndex !== undefined ) {
+
+			this.ssrNode._noiseIndex.value = 0;
+
+		}
+
+		if ( this.vxgiNode !== null && this.vxgiNode._frame !== undefined ) {
+
+			this.vxgiNode._frame.value = 0;
+
+		}
+
+		return this;
+
+	}
+
+	/**
+	 * Rotates deterministic low-discrepancy noise and temporal frame counters across all
+	 * active passes for offline multi-sample convergence in `OfflineAccumulatorWebGPU`.
+	 *
+	 * @param {number} sampleIndex - Zero-based sub-sample index within the frame accumulation schedule.
+	 * @param {number} [seed=0] - Frame or shot seed for decorrelating noise across frames.
+	 * @return {CinematicGI} A reference to this orchestrator.
+	 */
+	applySubSampleSeed( sampleIndex, seed = 0 ) {
+
+		const sIdx = sampleIndex | 0;
+		const sVal = seed | 0;
+
+		this._lastSampleIndex = sIdx;
+		this._lastSeed = sVal;
+
+		// Deterministic 32-bit hash combining sample index and frame seed
+		const combined = ( sIdx + Math.imul( sVal, 2654435761 ) ) >>> 0;
+		const direction = ( combined * GOLDEN_RATIO_CONJUGATE ) % 1;
+		const offset = ( combined * PLASTIC_CONSTANT_INV ) % 1;
+
+		this._subSampleSeedUniform.value = ( combined % 65536 ) + direction;
+
+		if ( this.giNode !== null ) {
+
+			if ( this.giNode._temporalDirection !== undefined ) this.giNode._temporalDirection.value = direction;
+			if ( this.giNode._temporalOffset !== undefined ) this.giNode._temporalOffset.value = offset;
+
+		}
+
+		if ( this.aoNode !== null ) {
+
+			if ( this.aoNode._temporalDirection !== undefined ) this.aoNode._temporalDirection.value = direction;
+			if ( this.aoNode._temporalOffset !== undefined ) this.aoNode._temporalOffset.value = offset;
+
+		}
+
+		if ( this.ssrNode !== null && this.ssrNode._noiseIndex !== undefined ) {
+
+			this.ssrNode._noiseIndex.value = combined % 0x7fffffff;
+
+		}
+
+		if ( this.vxgiNode !== null && this.vxgiNode._frame !== undefined ) {
+
+			this.vxgiNode._frame.value = combined % VXGI_TEMPORAL_CYCLE;
+
+		}
+
+		return this;
+
+	}
+
+	/**
+	 * Disposes all internal render targets, passes, and shader materials cleanly.
+	 */
+	dispose() {
+
+		if ( this.denoiseNode !== null ) {
+
+			this.denoiseNode.dispose();
+
+		}
+
+		if ( this.ssrDenoiseNode !== null && this.ssrDenoiseNode !== this.denoiseNode ) {
+
+			this.ssrDenoiseNode.dispose();
+
+		}
+
+		if ( this.ssrNode !== null ) {
+
+			this.ssrNode.dispose();
+
+		}
+
+		if ( this.vxgiNode !== null ) {
+
+			this.vxgiNode.dispose();
+
+		}
+
+		if ( this.giNode !== null ) {
+
+			this.giNode.dispose();
+
+		}
+
+		if ( this.aoNode !== null ) {
+
+			this.aoNode.dispose();
+
+		}
+
+		if ( this.scenePass !== null ) {
+
+			this.scenePass.dispose();
+
+		}
+
+		this.scenePass = null;
+		this.aoNode = null;
+		this.giNode = null;
+		this.ssrNode = null;
+		this.denoiseNode = null;
+		this.ssrDenoiseNode = null;
+		this.vxgiNode = null;
+		this.outputNode = null;
+
+	}
+
+}
+
+export { CinematicGI };
+export default CinematicGI;
