@@ -1936,3 +1936,96 @@ export interface SlateMetadata {
 export declare function formatSlateMetadata( options?: SlateMetadataOptions | SlateMetadata ): SlateMetadata;
 export declare function generateSlateSVG( options?: SlateMetadataOptions | SlateMetadata ): string;
 export declare function generateSlateHTML( options?: SlateMetadataOptions | SlateMetadata ): string;
+
+// ---------------------------------------------------------------------------
+// DebugOverlay (`examples/jsm/cine/DebugOverlay.js`)
+// ---------------------------------------------------------------------------
+
+export interface SceneRendererInfoSnapshot {
+	calls: number;
+	triangles: number;
+	geometries: number;
+	textures: number;
+}
+
+export interface SceneStatsSnapshot {
+	nodes: number;
+	meshes: number;
+	instancedMeshes: number;
+	skinnedMeshes: number;
+	lights: number;
+	shadowLights: number;
+	shadowCasters: number;
+	shadowReceivers: number;
+	cameras: number;
+	bones: number;
+	geometries: number;
+	materials: number;
+	textures: number;
+	triangles: number;
+	vertices: number;
+	drawCallEstimate: number;
+	rendererInfo: SceneRendererInfoSnapshot | null;
+}
+
+export interface StudioDebugInspectorOptions {
+	showLights?: boolean;
+	showShadowFrustums?: boolean;
+	showSkeletons?: boolean;
+	showCameraFrustums?: boolean;
+	showBounds?: boolean;
+	showGrid?: boolean;
+	gridSize?: number;
+	gridDivisions?: number;
+	activeCamera?: CameraLike | null;
+	lightHelperSize?: number;
+}
+
+export interface StudioDebugLayerVisibility {
+	lights?: boolean;
+	shadowFrustums?: boolean;
+	skeletons?: boolean;
+	cameraFrustums?: boolean;
+	bounds?: boolean;
+	grid?: boolean;
+	ik?: boolean;
+}
+
+export declare function collectSceneStats(
+	scene: Object3DLike | null | undefined,
+	renderer?: Record<string, unknown> | null
+): SceneStatsSnapshot;
+
+export declare function formatSceneStatsText( stats: SceneStatsSnapshot ): string;
+
+export declare class StudioDebugInspector implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isStudioDebugInspector: true;
+	name: string;
+	type: string;
+	position: Vector3Like;
+	rotation: EulerLike;
+	quaternion: QuaternionLike;
+	scale: Vector3Like;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	targetScene: Object3DLike | null;
+	lightHelpersGroup: GroupLike;
+	shadowFrustumsGroup: GroupLike;
+	skeletonHelpersGroup: GroupLike;
+	ikHelpersGroup: GroupLike;
+	cameraHelpersGroup: GroupLike;
+	boundsHelpersGroup: GroupLike;
+	gridHelper: GroupLike;
+
+	constructor( scene?: Object3DLike | null, options?: StudioDebugInspectorOptions );
+
+	rebuild( activeCamera?: CameraLike | null ): this;
+	setLayerVisibility( visibility?: StudioDebugLayerVisibility ): this;
+	update(): this;
+	getStats( renderer?: Record<string, unknown> | null ): SceneStatsSnapshot;
+	dispose(): void;
+}

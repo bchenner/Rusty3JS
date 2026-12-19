@@ -70,3 +70,8 @@ export {
 	generateSlateSVG,
 	generateSlateHTML
 } from './CinemaSlateGenerator.js';
+export {
+	StudioDebugInspector,
+	collectSceneStats,
+	formatSceneStatsText
+} from './DebugOverlay.js';

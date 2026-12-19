@@ -1,37 +1,44 @@
-# Rusty3JS
+# Rusty3JS (`v0.2.0`)
 
 **Offline cinematic 3D animation and video rendering engine built on Three.js (WebGPU & WebGL).**
 
 > Forked from [mrdoob/three.js](https://github.com/mrdoob/three.js) (`r188dev`, commit `2d050a4b7`) under the MIT License. All upstream Three.js imports and APIs remain 100% drop-in compatible.
 
+📖 **Deep-Dive Documentation:** [ENGINE_INTERNALS.md](./ENGINE_INTERNALS.md) (Three.js WebGL/WebGPU frame trace, TSL->WGSL compilation, capture bottleneck analysis & recipes) · [ROADMAP.md](./ROADMAP.md) (Acts I–X completed architecture & transparent ceilings)
+
 ---
 
 ## Why Rusty3JS?
 
-Three.js is engineered for real-time 60 fps browser games. **Rusty3JS** preserves Three.js's speed, portability, and WebGPU/TSL ecosystem while adding UE5 Movie Render Queue–style visual fidelity, deterministic studio animation tooling, procedural PBR set dressing, and hardware-accelerated video capture tailored specifically for **offline animated films and video pipelines**.
+Three.js is engineered for real-time 60 fps browser games. **Rusty3JS** preserves Three.js's speed, portability, and WebGPU/TSL ecosystem while adding UE5 Movie Render Queue–style visual fidelity, deterministic studio animation & film-grammar direction, zero-asset procedural worlds/sets/materials, Cinema 4D–style MoGraph, strict TypeScript `.d.ts` declarations, and GPU-direct hardware video capture tailored specifically for **offline animated films, explainers, and video pipelines**.
 
-### Six Production Pillars
+### Architecture Across 9 Typed Subpaths
+
+Every subpath ships matching TypeScript `.d.ts` declarations in `types/rusty3js/` (validated under strict TypeScript).
 
 | Subsystem | Import Subpath | Key Capabilities |
 |---|---|---|
-| **Offline Capture & MRQ** | `rusty3js/offline`<br>`rusty3js/offline/webgpu` | GPU-direct WebCodecs HW H.264/HEVC capture (`WebCodecsRecorder`), `TCP_NODELAY` binary ingest + lossless `ffmpeg -c:v copy` remux (`CaptureServer`), `N_temporal × N_spatial` linear-HDR accumulation (`OfflineAccumulator`, `OfflineAccumulatorWebGPU`) with curved shutter motion blur & bladed aperture DoF, declarative `ShotManifest`, `EXRSequenceWriter`, and zero-dependency CDP CLI (`rusty3js-render`). |
-| **Cinema Optics, GI & Materials** | `rusty3js/cine`<br>`rusty3js/cine/webgpu` | `CineCamera` (6 physical sensor gates, focus breathing, Frostbite EV100), `CameraRig` (spline rail, crane, rack focus, deterministic handheld), `StudioLightRig`, `AreaLightShadowRig`, `LightBlocker`, `CinematicGI` (MRT `GTAO` + `SSGI` + Fresnel `SSR` + `SVGF` + `VXGI`), `PCSSShadowNode`, `LightLinkingManager` (32-bit light/shadow channels), `AOVPipeline` (Cryptomatte MurmurHash3 + OpenEXR), `CinePostNode`, `AnamorphicFlareNode`, `VolumetricFogNode`, 6 calibrated `LOOK_PRESETS`, and 14 zero-asset procedural TSL PBR `STUDIO_MATERIAL_PRESETS`. |
-| **Deterministic Animation & Rigging** | `rusty3js/animation` | Pure-time `Sequencer` (camera cuts with temporal reset callbacks, weighted `BezierInterpolant` tracks, `BoneMask` additive layers, per-character stepped "on 2s/3s" timing), analytical 2-Bone & FABRIK `IKRig`, `Aim`/`Parent`/`FootLock` constraints, 240 Hz fixed-substep pre-rolled `SpringChain`, 15-viseme `LipSyncTrack`, `AutoBlink`, `IdleBreathing`, volume-preserving `SquashStretchModifier`, and seeded `CrowdInstancer`. |
+| **Offline Capture, MRQ & QA** | `rusty3js/offline`<br>`rusty3js/offline/webgpu` | GPU-direct `WebCodecsRecorder` (HW H.264/HEVC), `CaptureServer` (`TCP_NODELAY` binary ingest + lossless `ffmpeg -c:v copy` BT.709 remux), `OfflineAccumulator` & `OfflineAccumulatorWebGPU` (`N_temporal × N_spatial` linear-HDR Halton/R2 MRQ accumulation with curved shutter motion blur & bladed aperture DoF), `ShotManifest`, `RenderQueue`, `EXRSequenceWriter`, `AudioTrackMuxer`, `CaptionBurner` (SRT/VTT/ASS karaoke), `FrameQualityMetrics` (PSNR/SSIM/MSE/MAE/heatmap), `RenderProfiler` (SVG/HTML flame timeline), and `HeadlessRunner`. |
+| **Cinema Optics, Blocking & Lookdev** | `rusty3js/cine` | `CineCamera` (6 physical sensor gates, focus breathing, Frostbite EV100), `CameraRig`, `DirectorPresets` (7 cinema moves), `CameraBlockingRig` (180-degree line-of-action solver + 10 standard dialogue shots), `LensPresetLibrary` (8 Hollywood cinema lenses), `CameraShakeController` (trauma/handheld/vehicular), `StudioLightRig`, `StudioHDRIEnvironment`, `AreaLightShadowRig`, `LightBlocker`, 32-bit `LightLinkingManager`, `AutoExposureController`, `Storyboarder` (HTML/SVG contact sheets), `CubeLUTLoader` (`.cube` + 6 procedural film stocks), `ColorGradingScopes` (Histogram/Waveform/Parade/Vectorscope), `CinemaSlateGenerator`, and 6 `LOOK_PRESETS`. |
+| **WebGPU GI, Post, Sky & Materials** | `rusty3js/cine/webgpu` | One-call `CinemaPipeline` / `createCinemaPipeline`, `initWebGPURectAreaLights()`, `CinematicGI` (26-byte MRT `GTAO` + `SSGI` + Lagarde Fresnel `SSR` + `SVGF` + `VXGI`), `PCSSShadowNode`, `AOVPipeline` (Cryptomatte MurmurHash3 + OpenEXR), `PhysicalSkyNode`, `VolumetricCloudsNode`, `VolumetricFogNode`, `ScreenSpaceSunShaftsNode`, `BokehDoFNode`, `AnamorphicFlareNode`, `LensEffectsNode`, `CinePostNode`, `LUTPostNode`, `TransitionNode`, 14 zero-asset procedural TSL PBR `STUDIO_MATERIAL_PRESETS`, plus `WaterSurfaceNode`, `ClothFlutterNode`, `FoliageWindNode`, `GlassRefractionNode`, `HologramShaderNode`, and `TriplanarBlendNode`. |
+| **Deterministic Animation & Characters** | `rusty3js/animation` | Pure-time `Sequencer` (camera cuts + stepped "on 2s/3s" `quantizeTime`), `BoneMask`, 2-Bone & FABRIK `IKRig`, `Constraints` (`Aim`/`Parent`/`FootLock`), 240 Hz pre-rolled `SpringChain`, `StylizedCharacterBuilder` (4 archetypes), `WalkCycleGenerator` (5 gaits), `PoseLibrary` (8 poses), `RigRetargeter`, `FacialRig` (ARKit 52-blendshape + 8 emotions), `LipSyncTrack` + `AutoBlink` + `IdleBreathing`, `DialogueChoreographer`, `SquashStretchModifier`, `MotionCurves` (easings, analytical springs, `KeyframeTrackBuilder`), `TimeRemapper` (speed ramps & freeze frames), `CrowdInstancer`, and `CrowdDirector` (4 formations). |
+| **Procedural Sets, Worlds & Blueprints** | `rusty3js/scene` | Declarative JSON-to-Cinema `MovieBlueprint` compiler (`validateMovieBlueprint`, `compileMovieBlueprint`), one-call `InteriorDecorator` (5 studio sets) & `ExteriorDecorator` (4 outdoor worlds), `ArchitecturalKit` (rooms, corridors, staircases, city blocks), `TerrainGenerator` (5 presets), `StudioPropKit` (10 studio props), `SceneLayer` / `SceneLayerStack`, Bridson Poisson-disk `ProceduralScatter`, socket-snapping `KitPlacement` & `ProxyHeroManager`, `AssetInspector`, and Z-up ↔ Y-up `GreyboxSetAdapter`. |
 | **Skin SSS & Stylized NPR** | `rusty3js/stylized` | Jimenez 2-pass `SeparableSSSNode` (`SKIN`, `MARBLE`, `WAX`, `JADE`, `FOLIAGE`), `StylizedToonNodeMaterial`, screen-space `halftoneShadow` & `crossHatchShadow`, depth/normal/objectId `inkOutline` with organic wobble, `comicChromaticPrint`, and geometric `CurvatureMask` edge-wear/cavity/dust generator. |
-| **Set Building & Editor** | `rusty3js/scene`<br>`editor/index.html` | USD-inspired non-destructive `SceneLayer` / `SceneLayerStack` with shot overrides & variants, Bridson Poisson-disk `ProceduralScatter`, named-socket `KitPlacement` & `ProxyHeroManager`, Z-up ↔ Y-up `GreyboxSetAdapter`, and upgraded **Rusty3JS Set Editor** with cinema aspect-ratio viewfinder guides (`9:16`, `16:9`, `2.39:1`, `4:5`, `1:1`) + Greybox/SceneLayer JSON I/O. |
+| **Deterministic FX & Audio Reactive** | `rusty3js/fx` | Pure-time `DeterministicParticles` (6 presets: dust motes, rain, snow, embers, fireflies, comic speed lines), `AudioReactiveDriver` (WAV parser + FFT/RMS envelope driver), and `MotionRibbon` trails. |
+| **3D Motion Graphics (MoGraph)** | `rusty3js/mograph` | Cinema 4D–style `Cloner` (5 modes: `LINEAR`, `RADIAL`, `GRID`, `SPLINE`, `HONEYCOMB`) with `FalloffField`, `PlainEffector`, `StepEffector`, `NoiseEffector`, `AudioEffector`, `AnimatedSplineTube`, `ProgressArc3D`, `Callout3D`, `BarChart3D`, `TitleCard3D` (5 broadcast styles), and `KineticText3D` (3 layouts × 5 animations). |
 
 ---
 
-## Measured Benchmarks (Intel Core i5-12450H · Intel UHD Graphics)
+## Measured Benchmarks — Suite v2 (Intel Core i5-12450H · Intel UHD Graphics)
 
-All benchmarks were executed on real headless Chrome WebGPU / WebGL hardware using `examples/rusty3js_benchmark_suite.mjs` and real-world animation pipelines (`1080×1920` and `720×1280` @ 30 fps).
+All benchmarks were executed strictly one GPU instance at a time on real headless Chrome WebGPU / WebGL hardware (`examples/rusty3js_benchmark_suite.mjs`, Node `v24.20.0`, Windows x64) and real-world animation pipelines.
 
 ### 1. Capture Throughput (`WebCodecs HW H.264` vs `toDataURL` JPEG + CDP + `libx264`)
 
 | Workload | Baseline (`JPEG + CDP + x264`) | Rusty3JS WebCodecs HW + `-c:v copy` | Speedup | Measured Fidelity |
 |---|---:|---:|---:|---|
-| WebGPU `1280×720` (benchmark suite) | — | **87.0 fps steady** (`11.5 ms/f`) | — | `yuv420p`, `tv`, `bt709`, `30/1` |
-| WebGPU `1080×1920` (benchmark suite) | — | **53.5 fps steady** (`18.7 ms/f`) | — | `yuv420p`, `tv`, `bt709`, `30/1` |
+| Benchmark v2 WebGPU `1280×720` (`1×`, 45f) | — | **83.2 fps steady** (`12.02 ms/f` · `1.94 s` wall) | — | `yuv420p`, `tv`, `bt709`, `30/1` |
+| Benchmark v2 WebGPU `1080×1920` (`1×`, 45f) | — | **59.2 fps steady** (`16.90 ms/f` · `1.99 s` wall) | — | `yuv420p`, `tv`, `bt709`, `30/1` |
 | Real-world WebGL `1080×1920` (`explainer-studio`) | 7.4 fps steady | **47.1 fps steady** (`2.5 s` / 120f) | **6.4×** | `41.82 dB` PSNR · `0.979` SSIM |
 | Real-world WebGPU `1080×1920` (`explainer-studio`) | 3.5 fps steady | **10.3 fps steady** | **3.0×** | `42.80 dB` PSNR · `0.974` SSIM |
 | Real-world WebGL `720×1280` (`greybox-three`, 720f) | 11.9 s wall (5 pages) | **102.1 fps steady · 10.9 s wall (1 page)** | **5× less RAM** | `42.77 dB` PSNR · `0.995` SSIM |
@@ -40,69 +47,94 @@ All benchmarks were executed on real headless Chrome WebGPU / WebGL hardware usi
 
 | Configuration (`temporal × spatial`) | Samples/Frame | Steady FPS | Total ms/Frame | Amortized ms/Sample |
 |---|---:|---:|---:|---:|
-| `1×` (raw direct render) | 1 | 49.2 fps | 20.34 ms | 20.34 ms |
-| `4×` (`2t × 2s` + DoF + MB + `CinePostNode`) | 4 | 31.7 fps | 31.55 ms | 7.89 ms |
-| `8×` (`2t × 4s` + DoF + MB + `CinePostNode`) | 8 | 26.1 fps | 38.32 ms | 4.79 ms |
-| `16×` (`4t × 4s` + DoF + MB + `CinePostNode`) | 16 | 9.7 fps | 102.93 ms | 6.43 ms |
-| `32×` (`4t × 8s` + DoF + MB + `CinePostNode`) | 32 | 12.9 fps | 77.47 ms | **2.42 ms** |
+| `1×` (raw direct render) | 1 | **56.3 fps** | 17.76 ms | 17.76 ms |
+| `4×` (`2t × 2s` + DoF + MB + `CinePostNode`) | 4 | **55.2 fps** | 18.10 ms | 4.53 ms |
+| `8×` (`2t × 4s` + DoF + MB + `CinePostNode`) | 8 | **40.3 fps** | 24.82 ms | 3.10 ms |
+| `16×` (`4t × 4s` + DoF + MB + `CinePostNode`) | 16 | **25.7 fps** | 38.86 ms | 2.43 ms |
+| `32×` (`4t × 8s` + DoF + MB + `CinePostNode`) | 32 | **15.0 fps** | 66.88 ms | **2.09 ms** |
 
-### 3. WebGPU Hybrid GI & Volumetrics (`960×540`)
+### 3. WebGPU Hybrid GI, Volumetrics & Engine Systems (`960×540`)
 
-| Pipeline Mode | Steady FPS | ms/Frame |
+| Pipeline / System Workload | Steady FPS | ms/Frame |
 |---|---:|---:|
-| Direct PBR (no GI) | 79.0 fps | 12.66 ms |
-| `CinematicGI` `PREVIEW` (half-res GTAO + SSGI) | 61.9 fps | 16.16 ms |
-| `VolumetricFogNode` (24 steps, 3D fBm + Mie scattering) | 24.4 fps | 41.00 ms |
-| `CinematicGI` `STUDIO` (full-res GTAO + SSGI + Fresnel SSR + SVGF) | 13.9 fps | 71.75 ms |
+| Direct PBR (`RAW`, no GI) | **81.3 fps** | 12.29 ms |
+| `MoGraph Cloner` (64 GRID + Effectors) + `CinematicGI` `PREVIEW` | **65.5 fps** | 15.27 ms |
+| `CinematicGI` `PREVIEW` (half-res GTAO + SSGI) | **62.9 fps** | 15.90 ms |
+| `BokehDoF` (16 samples) + 3D LUT (`KODAK_2383`) + `CinePost` | **58.3 fps** | 17.17 ms |
+| `Gerstner Water` + Voronoi Caustics Seabed | **51.0 fps** | 19.60 ms |
+| `VolumetricFogNode` (24 steps, 3D fBm + Mie scattering) | **31.0 fps** | 32.28 ms |
+| `PhysicalSky` + `VolumetricClouds` (16 steps) | **23.2 fps** | 43.20 ms |
+| `CinematicGI` `STUDIO` (full-res GTAO + SSGI + Fresnel SSR + SVGF) | **15.2 fps** | 65.82 ms |
 
 ---
 
 ## Quickstart
 
-### Package Exports
+### Package Exports (All 9 Subpaths + Upstream Three.js)
 
 ```javascript
 import * as THREE from 'rusty3js';
 import * as THREE_GPU from 'rusty3js/webgpu';
 import * as TSL from 'rusty3js/tsl';
 
-import { OfflineAccumulator, WebCodecsRecorder, validateShotManifest } from 'rusty3js/offline';
+import { OfflineAccumulator, WebCodecsRecorder, validateShotManifest, RenderProfiler } from 'rusty3js/offline';
 import { OfflineAccumulatorWebGPU } from 'rusty3js/offline/webgpu';
-import { CineCamera, CameraRig, StudioLightRig, applyLookPreset } from 'rusty3js/cine';
+import { CineCamera, CameraRig, CameraBlockingRig, StudioLightRig, applyLookPreset, applyCinemaLens } from 'rusty3js/cine';
 import {
+	createCinemaPipeline,
 	CinematicGI,
 	createPCSSFilter,
-	anamorphicFlare,
-	cinePost,
+	physicalSky,
+	volumetricClouds,
 	volumetricFog,
+	sunShafts,
+	bokehDoF,
+	anamorphicFlare,
+	lensEffects,
+	cinePost,
+	lutGrade,
 	createStudioMaterial,
+	createWaterMaterial,
 	initWebGPURectAreaLights
 } from 'rusty3js/cine/webgpu';
-import { Sequencer, IKRig, SpringChain, LipSyncTrack, CrowdInstancer } from 'rusty3js/animation';
-import { SceneLayerStack, ProceduralScatter, KitPlacement, fromGreyboxJSON } from 'rusty3js/scene';
-import { separableSSS, createStylizedToonMaterial, halftoneShadow, inkOutline } from 'rusty3js/stylized';
+import { Sequencer, DialogueChoreographer, buildStylizedCharacter, WalkCycleGenerator, FacialRig, IKRig, SpringChain, CrowdDirector } from 'rusty3js/animation';
+import { compileMovieBlueprint, buildFurnishedStudio, buildExteriorWorld, buildRoom, buildTerrain, SceneLayerStack, ProceduralScatter } from 'rusty3js/scene';
+import { separableSSS, createStylizedToonMaterial, halftoneShadow, inkOutline, curvatureWearNode } from 'rusty3js/stylized';
+import { DeterministicParticles, AudioReactiveDriver, MotionRibbon } from 'rusty3js/fx';
+import { Cloner, StepEffector, BarChart3D, TitleCard3D, KineticText3D } from 'rusty3js/mograph';
 ```
 
-### Offline Headless Render CLI (`rusty3js-render`)
+### Three Studio CLIs (`rusty3js-render`, `rusty3js-init`, `rusty3js-qa`)
 
 ```sh
-# Render a single WebGPU video range directly via GPU WebCodecs H.264 + lossless FFmpeg remux
-node bin/rusty3js-render.mjs video /examples/rusty3js_showcase.html out/reel.mp4 --from=0 --to=239 --root=.
+# 1. rusty3js-render — Headless WebGPU/WebGL capture CLI (video | stills | manifest | storyboard | blueprint)
+node bin/rusty3js-render.mjs video /examples/rusty3js_showcase.html out/reel.mp4 --from 0 --to 239 --root .
+node bin/rusty3js-render.mjs stills "/examples/rusty3js_directors_cut.html?shot=1&samples=8" out/stills --frames 28 --root .
+node bin/rusty3js-render.mjs manifest examples/rusty3js_directors_cut_manifest.json out/directors_cut.mp4 --page /examples/rusty3js_directors_cut.html --root .
+node bin/rusty3js-render.mjs storyboard examples/rusty3js_directors_cut_manifest.json out/storyboard.html --page /examples/rusty3js_directors_cut.html --frames-per-shot 3 --root .
+node bin/rusty3js-render.mjs blueprint examples/rusty3js_sample_blueprint.json out/blueprint.mp4 --samples 4 --with-audio --audio-style CINEMA_PULSE --with-captions --caption-style STUDIO_CLEAN --root .
 
-# Render deterministic PNG stills at specific frames
-node bin/rusty3js-render.mjs stills "/examples/rusty3js_showcase.html?shot=1&samples=8" out/stills --frames=28 --root=.
+# 2. rusty3js-init — Zero-dependency film project scaffolder (explainer | short-film | comic-action | product-hero)
+node bin/rusty3js-init.mjs ./my-film --template explainer --name MyStudioFilm --width 1280 --height 720 --fps 30
 
-# Render a complete multi-shot film from a declarative ShotManifest JSON (auto-chunked + lossless concat)
-node bin/rusty3js-render.mjs manifest examples/rusty3js_showcase_manifest.json out/showcase.mp4 --page=/examples/rusty3js_showcase.html --root=.
+# 3. rusty3js-qa — Video stream/BT.709/exposure audit & PSNR/SSIM visual regression diff CLI
+node bin/rusty3js-qa.mjs check out/directors_cut.mp4 --min-fps 30 --require-bt709 --sample-frames 5
+node bin/rusty3js-qa.mjs compare out/ref.png out/candidate.png --min-psnr 38 --min-ssim 0.96 --diff out/heatmap.png
 
-# Run the reproducible GPU & capture benchmark suite
-node examples/rusty3js_benchmark_suite.mjs --frames=90 --out=benchmark_results.json
+# Reproducible GPU & Capture Benchmark Suite v2
+node examples/rusty3js_benchmark_suite.mjs --frames 45 --out benchmark_results_v2.json
 ```
 
-### Interactive Showcase & Set Editor
+### Interactive Showcases & Set Editor v2
 
-- **4-Shot Flagship Showcase:** Open `examples/rusty3js_showcase.html` (supports interactive Shot 1–4 tabs, Vanilla Three.js comparison toggle, and `?aov=normal|depth|objectId` AOV passes).
-- **Rusty3JS Set Editor:** Open `editor/index.html` — includes cinema frame guide overlays (`9:16`, `16:9`, `2.39:1`, `4:5`, `1:1`, Rule-of-Thirds, Action/Title Safe) plus File menu **Import/Export Greybox Set (`.json`)** and **Export SceneLayer (`.json`)**.
+Launch a local dev server (`npm run preview` or any static server from repo root) and open:
+
+- **`examples/rusty3js_studio_hub.html`** — **Studio Hub & WebGPU Lookdev Playground:** Interactive browser hub linking every showcase plus live WebGPU lookdev preview across presets, lenses, LUTs, and studio materials.
+- **`examples/rusty3js_directors_cut.html`** — **Director's Cut v0.2 (6-Shot WebGPU Flagship):** Coastal sunset bay (`PhysicalSky` + `VolumetricClouds` + Gerstner Water + Caustics), sunlit studio explainer host, nocturnal Hitchcock dolly-zoom neon boulevard, Cinema 4D MoGraph stage, Spider-Verse stepped-on-2s rooftop action, and live 4-way AOV split screen (`examples/rusty3js_directors_cut_manifest.json`).
+- **`examples/rusty3js_vertical_explainer.html`** — **Vertical 9:16 Explainer Short Showcase:** Three vertical shots tailored for Reels/Shorts/TikTok (`EXPLAINER_DESK_STUDIO`, 9:16 MoGraph data stage, and `PODCAST_LOUNGE` two-hander with 180-degree OTS blocking & Kodak 2383; `examples/rusty3js_vertical_explainer_manifest.json`).
+- **`examples/rusty3js_blueprint_player.html`** — **WebGPU JSON Movie Blueprint Player:** Loads any `MovieBlueprint` JSON (`?blueprint=/examples/rusty3js_sample_blueprint.json`), compiles the set, cast, dialogue, and 180-degree camera blocking live, and grades through `createCinemaPipeline`.
+- **`examples/rusty3js_showcase.html`** — **4-Shot Flagship Showcase:** Interactive Shot 1–4 tabs, Vanilla Three.js comparison toggle, and `?aov=normal|depth|objectId` AOV passes (`examples/rusty3js_showcase_manifest.json`).
+- **`editor/index.html`** — **Rusty3JS Set Editor v2:** Cinema frame guide overlays (`9:16`, `16:9`, `2.39:1`, `4:5`, `1:1`, Rule of Thirds, Action/Title Safe), **Add -> Rusty3JS Studio** menu (Studio Rooms, Corridors, Staircases, City Blocks, Three-Point/Rembrandt Light Rigs, Stylized Characters, Radial MoGraph Cloner, 35mm `CineCamera`), **View -> Look Preset** switcher, and **File** import/export for Greybox Sets, `SceneLayer`, `ShotManifest`, and HTML Storyboards.
 
 ---
 
@@ -112,14 +144,14 @@ node examples/rusty3js_benchmark_suite.mjs --frames=90 --out=benchmark_results.j
 # Install devDependencies (set PUPPETEER_SKIP_DOWNLOAD=1 to use system Chrome)
 npm install
 
-# Run all 124 Rusty3JS unit & WGSL compilation tests (no build/ required)
+# Run all 385+ Rusty3JS Node unit, WGSL shader compilation, and strict TypeScript 6 declaration tests
 node --import ./test/rusty3js/loader.mjs --test test/rusty3js/*.test.mjs
 
-# Lint core, addons, editor, CLI, and tests
+# Lint core, addons, editor, CLIs, showcases, and tests
 npm run lint-core
 npm run lint-addons
 npm run lint-editor
-npx eslint bin test/rusty3js examples/rusty3js_showcase.html examples/rusty3js_benchmark_suite.mjs
+npx eslint bin test/rusty3js examples/rusty3js_benchmark_suite.mjs examples/rusty3js_*.html
 
 # Verify production bundle build and tree-shaking (revert build/ afterward; never commit build/)
 npm run build && npm run test-treeshake
