@@ -1,0 +1,253 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { PerspectiveCamera, Vector3 } from '../../src/Three.js';
+import {
+	mulberry32,
+	halton,
+	r2Sequence,
+	blackmanHarris1D,
+	reconstructionWeight,
+	sampleDiskConcentric,
+	sampleAperture,
+	shutterWeight,
+	buildSampleSchedule
+} from '../../examples/jsm/offline/Sampling.js';
+import {
+	OfflineAccumulatorBase,
+	applyCameraJitter,
+	restoreCameraJitter
+} from '../../examples/jsm/offline/OfflineAccumulator.js';
+import { CaptureServer } from '../../examples/jsm/offline/CaptureServer.js';
+
+describe( 'Rusty3JS Offline Sampling', () => {
+
+	it( 'mulberry32 is deterministic and stays in [0, 1)', () => {
+
+		const r1 = mulberry32( 42 );
+		const r2 = mulberry32( 42 );
+
+		for ( let i = 0; i < 100; i ++ ) {
+
+			const a = r1();
+			const b = r2();
+			assert.equal( a, b );
+			assert.ok( a >= 0 && a < 1 );
+
+		}
+
+	} );
+
+	it( 'halton and r2Sequence produce valid low-discrepancy values', () => {
+
+		assert.equal( halton( 1, 2 ), 0.5 );
+		assert.equal( halton( 2, 2 ), 0.25 );
+		assert.equal( halton( 3, 2 ), 0.75 );
+
+		const out = [ 0, 0 ];
+
+		for ( let i = 1; i <= 64; i ++ ) {
+
+			r2Sequence( i, out );
+			assert.ok( out[ 0 ] >= 0 && out[ 0 ] < 1 );
+			assert.ok( out[ 1 ] >= 0 && out[ 1 ] < 1 );
+
+		}
+
+	} );
+
+	it( 'Blackman-Harris and reconstruction weights are symmetric and peak at center', () => {
+
+		const center = blackmanHarris1D( 0 );
+		const mid = blackmanHarris1D( 0.5 );
+		const edge = blackmanHarris1D( 1.0 );
+
+		assert.ok( center > mid );
+		assert.ok( mid > edge );
+		assert.equal( edge, 0 );
+		assert.equal( reconstructionWeight( 0.2, - 0.3, 'box' ), 1 );
+		assert.ok( reconstructionWeight( 0, 0, 'gaussian', 0.75 ) > reconstructionWeight( 0.4, 0.4, 'gaussian', 0.75 ) );
+
+	} );
+
+	it( 'sampleDiskConcentric and sampleAperture stay inside unit bounds and respect anamorphic squeeze', () => {
+
+		const pt = [ 0, 0 ];
+
+		for ( let i = 1; i <= 128; i ++ ) {
+
+			const u = halton( i, 2 );
+			const v = halton( i, 3 );
+			sampleDiskConcentric( u, v, pt );
+			assert.ok( Math.hypot( pt[ 0 ], pt[ 1 ] ) <= 1 + 1e-9 );
+
+			// 6-bladed hexagon
+			sampleAperture( u, v, { blades: 6, rotation: 0.3, anamorphicSqueeze: 2.0 }, pt );
+			assert.ok( Math.abs( pt[ 0 ] ) <= 0.5 + 1e-9 );
+			assert.ok( Math.abs( pt[ 1 ] ) <= 1 + 1e-9 );
+
+		}
+
+	} );
+
+	it( 'shutterWeight curves behave properly', () => {
+
+		assert.equal( shutterWeight( 0.5, 'uniform' ), 1 );
+		assert.ok( shutterWeight( 0.5, 'triangle' ) > shutterWeight( 0.05, 'triangle' ) );
+		assert.ok( shutterWeight( 0.5, 'trapezoid' ) > shutterWeight( 0.01, 'trapezoid' ) );
+		assert.ok( shutterWeight( 0.5, 'gaussian' ) > shutterWeight( 0.0, 'gaussian' ) );
+
+	} );
+
+	it( 'buildSampleSchedule produces N_temporal x N_spatial samples with weights summing to 1', () => {
+
+		const s1 = buildSampleSchedule( {
+			temporalSamples: 4,
+			spatialSamples: 4,
+			shutterAngle: 180,
+			shutterTiming: 'center',
+			frameIndex: 12,
+			seed: 99
+		} );
+		const s2 = buildSampleSchedule( {
+			temporalSamples: 4,
+			spatialSamples: 4,
+			shutterAngle: 180,
+			shutterTiming: 'center',
+			frameIndex: 12,
+			seed: 99
+		} );
+
+		assert.equal( s1.length, 16 );
+		assert.deepEqual( s1, s2 );
+
+		const sum = s1.reduce( ( acc, s ) => acc + s.weight, 0 );
+		assert.ok( Math.abs( sum - 1 ) < 1e-12, `expected weight sum 1, got ${ sum }` );
+
+		// Centered 180-deg shutter spans [-0.25, +0.25] frame
+		for ( const s of s1 ) {
+
+			assert.ok( s.frameOffset >= - 0.25 && s.frameOffset <= 0.25 );
+
+		}
+
+	} );
+
+} );
+
+describe( 'Rusty3JS Thin-Lens Optical Aperture Jitter', () => {
+
+	it( 'keeps points on the focal plane pixel-invariant while blurring out-of-focus planes', () => {
+
+		const cam = new PerspectiveCamera( 45, 16 / 9, 0.1, 100 );
+		cam.position.set( 1, 2, 10 );
+		cam.lookAt( 1, 2, 0 );
+		cam.focus = 6;
+		cam.updateMatrixWorld( true );
+		cam.updateProjectionMatrix();
+
+		// Point directly on focal plane (z = 10 - 6 = 4, offset slightly in X/Y)
+		const onFocus = new Vector3( 2.3, 1.4, 4.0 );
+		// Point in front of focal plane (z = 7, distance 3)
+		const nearObj = new Vector3( 2.3, 1.4, 7.0 );
+		// Point behind focal plane (z = -2, distance 12)
+		const farObj = new Vector3( 2.3, 1.4, - 2.0 );
+
+		const baseFocusNdc = onFocus.clone().project( cam );
+		const baseNearNdc = nearObj.clone().project( cam );
+		const baseFarNdc = farObj.clone().project( cam );
+
+		const state = applyCameraJitter( cam, 1920, 1080, 0, 0, 0.8, - 0.6, 0.05, 6.0 );
+
+		const jitFocusNdc = onFocus.clone().project( cam );
+		const jitNearNdc = nearObj.clone().project( cam );
+		const jitFarNdc = farObj.clone().project( cam );
+
+		// Focal plane point MUST remain stationary (< 1e-5 NDC!)
+		assert.ok( Math.abs( jitFocusNdc.x - baseFocusNdc.x ) < 1e-5, `focal plane X drifted: ${ Math.abs( jitFocusNdc.x - baseFocusNdc.x ) }` );
+		assert.ok( Math.abs( jitFocusNdc.y - baseFocusNdc.y ) < 1e-5, `focal plane Y drifted: ${ Math.abs( jitFocusNdc.y - baseFocusNdc.y ) }` );
+
+		// Near and far points MUST shift in opposite directions (optical circle of confusion!)
+		const nearDx = jitNearNdc.x - baseNearNdc.x;
+		const farDx = jitFarNdc.x - baseFarNdc.x;
+		assert.ok( Math.abs( nearDx ) > 1e-3, 'expected near plane optical DoF shift' );
+		assert.ok( Math.abs( farDx ) > 1e-3, 'expected far plane optical DoF shift' );
+		assert.ok( Math.sign( nearDx ) === - Math.sign( farDx ), 'near and far bokeh shifts must oppose' );
+
+		restoreCameraJitter( cam, state );
+
+		assert.ok( cam.position.distanceTo( new Vector3( 1, 2, 10 ) ) < 1e-12 );
+		assert.equal( cam.view.enabled, false );
+
+		const restoredNdc = onFocus.clone().project( cam );
+		assert.ok( Math.abs( restoredNdc.x - baseFocusNdc.x ) < 1e-12 );
+
+	} );
+
+	it( 'OfflineAccumulatorBase resolves CineCamera aperture & warm-up frames cleanly', async () => {
+
+		const acc = new OfflineAccumulatorBase( { temporalSamples: 2, spatialSamples: 3, fps: 30, warmUpFrames: 5 } );
+		assert.equal( acc.totalSamples, 6 );
+
+		const visited = [];
+		await acc.runWarmUp( 10, ( t, f ) => visited.push( f ) );
+		assert.deepEqual( visited, [ 5, 6, 7, 8, 9 ] );
+
+		const fakeCineCam = {
+			isCineCamera: true,
+			focusDistance: 4.5,
+			apertureBlades: 7,
+			apertureRotation: 0.2,
+			anamorphicSqueeze: 1.5,
+			getApertureRadius: () => 0.0125
+		};
+
+		const plan = acc.getFramePlan( 10, fakeCineCam );
+		assert.equal( plan.samples.length, 6 );
+		assert.equal( plan.apertureRadius, 0.0125 );
+		assert.equal( plan.focusDistance, 4.5 );
+
+	} );
+
+} );
+
+describe( 'Rusty3JS CaptureServer Ordered Ingest', () => {
+
+	it( 'reorders out-of-order concurrent binary HTTP POSTs strictly by x-seq', async () => {
+
+		const tmp = mkdtempSync( path.join( os.tmpdir(), 'rusty3js-capture-' ) );
+		const fakeMp4 = path.join( tmp, 'out.mp4' );
+		const server = new CaptureServer( { outputPath: fakeMp4 } );
+
+		try {
+
+			const url = await server.start();
+			// Intentionally send seq 2, then seq 0, then seq 1 concurrently
+			const p2 = fetch( url, { method: 'POST', headers: { 'x-seq': '2' }, body: Buffer.from( 'CCC' ) } );
+			await new Promise( ( r ) => setTimeout( r, 15 ) );
+			const p0 = fetch( url, { method: 'POST', headers: { 'x-seq': '0' }, body: Buffer.from( 'AAA' ) } );
+			const p1 = fetch( url, { method: 'POST', headers: { 'x-seq': '1' }, body: Buffer.from( 'BBB' ) } );
+
+			const responses = await Promise.all( [ p0, p1, p2 ] );
+			for ( const r of responses ) assert.equal( r.status, 200 );
+
+			const stats = await server._ingest.close();
+			await server.close();
+
+			assert.equal( stats.chunks, 3 );
+			assert.equal( stats.totalBytes, 9 );
+			assert.equal( readFileSync( server.h264Path, 'utf8' ), 'AAABBBCCC' );
+
+		} finally {
+
+			await server.close();
+			rmSync( tmp, { recursive: true, force: true } );
+
+		}
+
+	} );
+
+} );

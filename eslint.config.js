@@ -40,7 +40,7 @@ export default [
 	// base rules
 	{
 		name: 'base rules',
-		files: [ '**/*.js', '**/*.html' ],
+		files: [ '**/*.js', '**/*.mjs', '**/*.html' ],
 		plugins: {
 			html,
 			compat,

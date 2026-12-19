@@ -5,6 +5,9 @@
   "type": "module",
   "main": "./build/three.cjs",
   "module": "./build/three.module.js",
+  "bin": {
+    "rusty3js-render": "./bin/rusty3js-render.mjs"
+  },
   "exports": {
     ".": {
       "import": "./build/three.module.js",
@@ -18,9 +21,12 @@
     "./webgpu": "./build/three.webgpu.js",
     "./tsl": "./build/three.tsl.js",
     "./offline": "./examples/jsm/offline/Offline.js",
+    "./offline/webgpu": "./examples/jsm/offline/OfflineWebGPU.js",
     "./offline/*": "./examples/jsm/offline/*",
     "./cine": "./examples/jsm/cine/Cine.js",
     "./cine/*": "./examples/jsm/cine/*",
+    "./scene": "./examples/jsm/scene/Scene.js",
+    "./scene/*": "./examples/jsm/scene/*",
     "./stylized": "./examples/jsm/tsl/stylized/Stylized.js",
     "./stylized/*": "./examples/jsm/tsl/stylized/*"
   },
@@ -32,11 +38,13 @@
     "./src/nodes/**/*"
   ],
   "files": [
+    "bin",
     "build",
     "examples/jsm",
     "LICENSE",
     "package.json",
     "README.md",
+    "ROADMAP.md",
     "src"
   ],
   "directories": {
