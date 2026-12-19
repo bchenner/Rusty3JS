@@ -22,6 +22,8 @@ const EXACT = {
 	'rusty3js/tsl': pathToFileURL( path.join( ROOT, 'src/Three.TSL.js' ) ).href,
 	'rusty3js/offline': pathToFileURL( path.join( ROOT, 'examples/jsm/offline/Offline.js' ) ).href,
 	'rusty3js/cine': pathToFileURL( path.join( ROOT, 'examples/jsm/cine/Cine.js' ) ).href,
+	'rusty3js/animation': pathToFileURL( path.join( ROOT, 'examples/jsm/animation/Animation.js' ) ).href,
+	'rusty3js/scene': pathToFileURL( path.join( ROOT, 'examples/jsm/scene/Scene.js' ) ).href,
 	'rusty3js/stylized': pathToFileURL( path.join( ROOT, 'examples/jsm/tsl/stylized/Stylized.js' ) ).href
 };
 

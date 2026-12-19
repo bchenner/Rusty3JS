@@ -25,6 +25,8 @@
     "./offline/*": "./examples/jsm/offline/*",
     "./cine": "./examples/jsm/cine/Cine.js",
     "./cine/*": "./examples/jsm/cine/*",
+    "./animation": "./examples/jsm/animation/Animation.js",
+    "./animation/*": "./examples/jsm/animation/*",
     "./scene": "./examples/jsm/scene/Scene.js",
     "./scene/*": "./examples/jsm/scene/*",
     "./stylized": "./examples/jsm/tsl/stylized/Stylized.js",
