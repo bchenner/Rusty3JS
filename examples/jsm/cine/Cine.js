@@ -59,3 +59,14 @@ export {
 	analyzeColorScopes,
 	generateScopesSVG
 } from './ColorGradingScopes.js';
+export {
+	CINEMA_LENS_PROFILES,
+	listCinemaLenses,
+	getCinemaLensProfile,
+	applyCinemaLens
+} from './LensPresetLibrary.js';
+export {
+	formatSlateMetadata,
+	generateSlateSVG,
+	generateSlateHTML
+} from './CinemaSlateGenerator.js';

@@ -38,3 +38,16 @@ export {
 } from './FacialRig.js';
 export { TimeRemapper } from './TimeRemapper.js';
 export { DialogueChoreographer } from './DialogueChoreographer.js';
+export {
+	EASINGS,
+	evaluateEasing,
+	createSteppedEasing,
+	springEvaluate,
+	springVelocity,
+	springSettleTime,
+	KeyframeTrackBuilder
+} from './MotionCurves.js';
+export {
+	CROWD_FORMATIONS,
+	CrowdDirector
+} from './CrowdDirector.js';

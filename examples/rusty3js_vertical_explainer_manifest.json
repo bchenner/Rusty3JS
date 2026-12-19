@@ -1,0 +1,104 @@
+{
+	"schemaVersion": 1,
+	"name": "Rusty3JS Vertical 9:16 Explainer Short",
+	"width": 720,
+	"height": 1280,
+	"fps": 30,
+	"renderer": "webgpu",
+	"bitrate": 20000000,
+	"sets": [
+		{
+			"id": "explainer_desk_studio",
+			"description": "One-call EXPLAINER_DESK_STUDIO upgraded with procedural WebGPU PBR (WOOD_OAK, PLASTER_WARM, WOOD_WALNUT, BRUSHED_GOLD), sunlit west window with PCSS soft shadows, floating dust motes, and talking EXPLAINER_HOST driven by DialogueChoreographer"
+		},
+		{
+			"id": "mograph_vertical_stage",
+			"description": "Vertical 9:16 dark glossy slate Cinema 4D MoGraph stage with upper-third Callout3D + emerald ProgressArc3D, center-stage rising BarChart3D (7.4 vs 102.1 FPS) + golden AnimatedSplineTube arrow, 18-column audio-reactive Radial Cloner, cyan MotionRibbon, CinematicGI reflections, and AnamorphicFlareNode"
+		},
+		{
+			"id": "podcast_lounge_two_hander",
+			"description": "One-call PODCAST_LOUNGE broadcast set with walnut acoustic slats, twin practical studio lamps, two StylizedCharacterBuilder actors (EXPLAINER_HOST + HERO_STYLIZED) in DialogueChoreographer conversation, 180-degree CameraBlockingRig OTS cut, BokehDoF, and KODAK_2383 LUT"
+		}
+	],
+	"quality": {
+		"temporalSamples": 2,
+		"spatialSamples": 2,
+		"shutterAngle": 180,
+		"bitrate": 20000000
+	},
+	"shots": [
+		{
+			"id": "v01_hook_host",
+			"durationFrames": 60,
+			"look": "PIXAR_WARM",
+			"set": "explainer_desk_studio",
+			"camera": {
+				"preset": "FULL_FRAME",
+				"focalLength": 35,
+				"fStop": 2.0,
+				"focusDistance": 2.45,
+				"rail": {
+					"points": [
+						[ 0.66, 1.38, 2.98 ],
+						[ 0.56, 1.38, 2.82 ],
+						[ 0.44, 1.39, 2.66 ]
+					]
+				}
+			},
+			"layers": [ "explainer_desk_studio", "explainer_host", "dust_motes" ],
+			"variants": {
+				"studioSet": "EXPLAINER_DESK_STUDIO",
+				"lut": "KODAK_2383",
+				"aspect": "9:16"
+			},
+			"notes": "9:16 Hook — One-Call EXPLAINER_DESK_STUDIO + Talking Host + DialogueChoreographer + BokehDoF + KODAK_2383 LUT"
+		},
+		{
+			"id": "v02_mograph_speed",
+			"durationFrames": 60,
+			"look": "STUDIO_PRODUCT",
+			"set": "mograph_vertical_stage",
+			"camera": {
+				"preset": "FULL_FRAME",
+				"focalLength": 38,
+				"fStop": 2.8,
+				"focusDistance": 9.15,
+				"rail": {
+					"points": [
+						[ -0.72, 2.38, 9.40 ],
+						[ 0.0, 2.28, 9.15 ],
+						[ 0.72, 2.42, 8.90 ]
+					]
+				}
+			},
+			"layers": [ "callout_3d", "progress_arc", "bar_chart_3d", "spline_arrow", "radial_cloner", "motion_ribbon" ],
+			"variants": {
+				"audio": "synthetic_128bpm",
+				"gi": "glossy_slate",
+				"aspect": "9:16"
+			},
+			"notes": "9:16 Data Breakdown — BarChart3D (7.4 vs 102.1 FPS), AnimatedSplineTube, ProgressArc3D, Callout3D, Radial Cloner, MotionRibbon + CinematicGI"
+		},
+		{
+			"id": "v03_two_hander_ots",
+			"durationFrames": 60,
+			"look": "PIXAR_WARM",
+			"set": "podcast_lounge_two_hander",
+			"camera": {
+				"preset": "FULL_FRAME",
+				"focalLength": 50,
+				"fStop": 1.8,
+				"focusDistance": 3.34
+			},
+			"layers": [ "podcast_lounge", "actor_a_host", "actor_b_hero" ],
+			"variants": {
+				"studioSet": "PODCAST_LOUNGE",
+				"blockingCut": "OTS_B_TO_A_to_OTS_A_TO_B",
+				"lineSide": 1,
+				"lut": "KODAK_2383",
+				"aspect": "9:16"
+			},
+			"notes": "9:16 Two-Hander Coverage — PODCAST_LOUNGE + DialogueChoreographer + 180-Degree CameraBlockingRig Cut (OTS_A_TO_B -> OTS_B_TO_A) + BokehDoF + KODAK_2383 LUT"
+		}
+	]
+}

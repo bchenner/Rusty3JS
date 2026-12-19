@@ -64,3 +64,16 @@ export {
 	foliageWindNode,
 	applyFoliageWind
 } from '../tsl/materials/FoliageWindNode.js';
+export {
+	GLASS_PRESETS,
+	createCrystalGlassMaterial
+} from '../tsl/materials/GlassRefractionNode.js';
+export {
+	HOLOGRAM_PRESETS,
+	createHologramMaterial
+} from '../tsl/materials/HologramShaderNode.js';
+export {
+	BIOME_MATERIAL_PRESETS,
+	triplanarFbmNode,
+	createTerrainBiomeMaterial
+} from '../tsl/materials/TriplanarBlendNode.js';

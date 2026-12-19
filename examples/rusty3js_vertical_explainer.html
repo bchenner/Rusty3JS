@@ -1,0 +1,1668 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rusty3JS — Vertical 9:16 Explainer Short Showcase (WebGPU)</title>
+<style>
+	* { box-sizing: border-box; }
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		background: radial-gradient(circle at 50% 42%, #111623 0%, #050609 72%);
+		color: #e6ebf2;
+		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+		overflow: hidden;
+	}
+	body {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 58px 16px 68px;
+	}
+	body.headless {
+		display: block;
+		background: #050609;
+		padding: 0;
+	}
+	#stage {
+		position: relative;
+		height: 100%;
+		max-width: 100%;
+		aspect-ratio: 9 / 16;
+		border-radius: 14px;
+		overflow: hidden;
+		background: #050609;
+		border: 1px solid rgba(255, 255, 255, 0.14);
+		box-shadow: 0 24px 72px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(56, 189, 248, 0.08);
+	}
+	body.headless #stage {
+		width: 100%;
+		height: 100%;
+		max-width: none;
+		aspect-ratio: auto;
+		border-radius: 0;
+		border: none;
+		box-shadow: none;
+	}
+	canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	#badge {
+		position: fixed;
+		top: 12px;
+		left: 50%;
+		transform: translateX(-50%);
+		padding: 7px 14px;
+		border-radius: 8px;
+		background: rgba(10, 12, 18, 0.84);
+		border: 1px solid rgba(255, 255, 255, 0.14);
+		backdrop-filter: blur(10px);
+		font-size: 12px;
+		letter-spacing: 0.03em;
+		text-align: center;
+		white-space: nowrap;
+		z-index: 20;
+	}
+	#badge .sub {
+		display: block;
+		margin-top: 2px;
+		font-size: 11px;
+		color: #9aa7bd;
+		letter-spacing: 0.01em;
+	}
+	#hud {
+		position: fixed;
+		left: 50%;
+		bottom: 12px;
+		transform: translateX(-50%);
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 10px;
+		flex-wrap: wrap;
+		max-width: calc(100vw - 24px);
+		padding: 8px 12px;
+		border-radius: 10px;
+		background: rgba(10, 12, 18, 0.86);
+		border: 1px solid rgba(255, 255, 255, 0.13);
+		backdrop-filter: blur(10px);
+		font-size: 12px;
+		z-index: 20;
+	}
+	#hud .group {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		flex-wrap: wrap;
+	}
+	#hud button {
+		appearance: none;
+		border: 1px solid rgba(255, 255, 255, 0.16);
+		background: rgba(255, 255, 255, 0.06);
+		color: #dce3ee;
+		padding: 5px 10px;
+		border-radius: 6px;
+		cursor: pointer;
+		font-size: 12px;
+	}
+	#hud button:hover {
+		background: rgba(255, 255, 255, 0.13);
+	}
+	#hud button.active {
+		background: #2f7df6;
+		border-color: #5ca0ff;
+		color: #fff;
+	}
+	#frameLabel {
+		font-variant-numeric: tabular-nums;
+		color: #b7c4d8;
+		margin-left: 4px;
+	}
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../src/Three.WebGPU.js",
+    "three/webgpu": "../src/Three.WebGPU.js",
+    "three/tsl": "../src/Three.TSL.js",
+    "three/addons/": "./jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="badge">
+	<span id="badgeTitle">Rusty3JS Vertical 9:16 Explainer Short</span>
+	<span class="sub" id="badgeMeta">720&times;1280 WebGPU Flagship Short</span>
+</div>
+<div id="stage"></div>
+<div id="hud">
+	<div class="group" id="shotButtons"></div>
+	<div class="group">
+		<button id="btnPrev" title="Previous frame">&lsaquo;</button>
+		<button id="btnPlay">Pause</button>
+		<button id="btnNext" title="Next frame">&rsaquo;</button>
+		<span id="frameLabel">Frame 000 / 180</span>
+	</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+
+import { OfflineAccumulatorWebGPU } from 'three/addons/offline/OfflineAccumulatorWebGPU.js';
+import {
+	CameraBlockingRig,
+	CameraRig,
+	CineCamera,
+	CinematicGI,
+	StudioLightRig,
+	anamorphicFlare,
+	applyLookPreset,
+	applyStudioMaterialsByRole,
+	bokehDoF,
+	cinePost,
+	createFilmLUT,
+	createPCSSFilter,
+	createStudioEnvironmentTexture,
+	createStudioMaterial,
+	initWebGPURectAreaLights,
+	lensEffects,
+	lutGrade
+} from 'three/addons/cine/CineWebGPU.js';
+import {
+	DialogueChoreographer,
+	buildStylizedCharacter
+} from 'three/addons/animation/Animation.js';
+import {
+	buildFurnishedStudio
+} from 'three/addons/scene/Scene.js';
+import {
+	AnimatedSplineTube,
+	AudioEffector,
+	BarChart3D,
+	Callout3D,
+	Cloner,
+	NoiseEffector,
+	ProgressArc3D,
+	StepEffector
+} from 'three/addons/mograph/MoGraph.js';
+import {
+	AudioReactiveDriver,
+	DeterministicParticles,
+	MotionRibbon
+} from 'three/addons/fx/FX.js';
+
+// ---------------------------------------------------------------------------
+// Configuration & Query Parameters (9:16 Vertical Shorts / Reels / TikTok)
+// ---------------------------------------------------------------------------
+const params = new URLSearchParams( location.search );
+const shotParam = ( params.get( 'shot' ) || 'all' ).trim();
+const hideHud = (
+	params.get( 'headless' ) === '1' ||
+	params.get( 'hud' ) === '0' ||
+	Boolean( params.get( 'chunk' ) ) ||
+	navigator.webdriver === true
+);
+
+const width = Math.max( 160, Number( params.get( 'w' ) || 720 ) );
+const height = Math.max( 160, Number( params.get( 'h' ) || 1280 ) );
+const fps = 30;
+const SHOT_LEN = 60;
+const SHOT_COUNT = 3;
+const TOTAL_FRAMES = SHOT_LEN * SHOT_COUNT;
+const sampleBudget = Math.max( 1, Number( params.get( 'samples' ) || ( hideHud ? 4 : 1 ) ) );
+
+const SHOTS = [
+	{
+		id: 'v01_hook_host',
+		shortLabel: '1: Hook Host',
+		title: 'Shot 1 — 9:16 Studio Hook Host',
+		meta: '35mm f/2.0 · PIXAR_WARM · EXPLAINER_DESK_STUDIO + DialogueChoreographer + BokehDoF + KODAK_2383'
+	},
+	{
+		id: 'v02_mograph_speed',
+		shortLabel: '2: MoGraph 102 FPS',
+		title: 'Shot 2 — 9:16 Data Breakdown (102.1 FPS)',
+		meta: '38mm f/2.8 · STUDIO_PRODUCT · BarChart3D + SplineArrow + ProgressArc3D + Callout3D + Cloner + MotionRibbon'
+	},
+	{
+		id: 'v03_two_hander_ots',
+		shortLabel: '3: Two-Hander OTS',
+		title: 'Shot 3 — 9:16 Two-Hander OTS Cut',
+		meta: '50mm f/1.8 · PIXAR_WARM · PODCAST_LOUNGE + DialogueChoreographer + 180° CameraBlockingRig + BokehDoF + KODAK_2383'
+	}
+];
+
+if ( hideHud ) {
+
+	document.body.classList.add( 'headless' );
+	document.getElementById( 'hud' ).style.display = 'none';
+	document.getElementById( 'badge' ).style.display = 'none';
+
+}
+
+function resolveShotParamIndex( paramValue ) {
+
+	if ( ! paramValue || paramValue === 'all' ) return null;
+
+	for ( let i = 0; i < SHOTS.length; i ++ ) {
+
+		if ( SHOTS[ i ].id === paramValue ) return i;
+
+	}
+
+	const numeric = Number( paramValue );
+
+	if ( Number.isInteger( numeric ) && numeric >= 1 && numeric <= SHOT_COUNT ) {
+
+		return numeric - 1;
+
+	}
+
+	return null;
+
+}
+
+function resolveShotIndexForFrame( globalFrame ) {
+
+	const clamped = Math.max( 0, Math.min( TOTAL_FRAMES - 1, Math.floor( globalFrame ) ) );
+	return Math.floor( clamped / SHOT_LEN );
+
+}
+
+function computeSampleSplit( budget ) {
+
+	if ( budget >= 4 ) {
+
+		const temporalSamples = 2;
+		const spatialSamples = Math.max( 1, Math.round( budget / temporalSamples ) );
+		return { temporalSamples, spatialSamples };
+
+	}
+
+	return { temporalSamples: 1, spatialSamples: Math.max( 1, budget ) };
+
+}
+
+function disposeSceneResources( scene, extraDisposables = [] ) {
+
+	for ( let i = 0; i < extraDisposables.length; i ++ ) {
+
+		const item = extraDisposables[ i ];
+
+		if ( item && typeof item.dispose === 'function' ) {
+
+			item.dispose();
+
+		}
+
+	}
+
+	const geometries = new Set();
+	const materials = new Set();
+
+	scene.traverse( ( obj ) => {
+
+		if ( obj.isMesh ) {
+
+			if ( obj.geometry ) geometries.add( obj.geometry );
+
+			if ( Array.isArray( obj.material ) ) {
+
+				for ( let i = 0; i < obj.material.length; i ++ ) {
+
+					if ( obj.material[ i ] ) materials.add( obj.material[ i ] );
+
+				}
+
+			} else if ( obj.material ) {
+
+				materials.add( obj.material );
+
+			}
+
+		}
+
+	} );
+
+	for ( const geo of geometries ) geo.dispose();
+	for ( const mat of materials ) mat.dispose();
+	scene.clear();
+
+}
+
+function synthesizeBeatPCM( durationSeconds = 2.6, sampleRate = 22050, bpm = 128 ) {
+
+	const count = Math.ceil( durationSeconds * sampleRate );
+	const samples = new Float32Array( count );
+	const beatDur = 60 / bpm;
+
+	for ( let i = 0; i < count; i ++ ) {
+
+		const t = i / sampleRate;
+		const beatPos = t % beatDur;
+		const halfBeatPos = ( t + beatDur * 0.5 ) % beatDur;
+
+		// Punchy 128 BPM sub-bass kick sweep (122 Hz -> 48 Hz)
+		const kickEnv = Math.exp( - beatPos * 14.5 );
+		const kickFreq = 48 + 74 * Math.exp( - beatPos * 28.0 );
+		const kick = Math.sin( 2 * Math.PI * kickFreq * beatPos ) * kickEnv * 0.70;
+
+		// Crisp harmonic synth chord pulsing on each beat
+		const padEnv = 0.24 + 0.76 * Math.exp( - beatPos * 4.0 );
+		const pad = (
+			Math.sin( 2 * Math.PI * 330 * t ) * 0.45 +
+			Math.sin( 2 * Math.PI * 495 * t ) * 0.32 +
+			Math.sin( 2 * Math.PI * 660 * t ) * 0.23
+		) * padEnv * 0.22;
+
+		// Tight off-beat hi-hat shimmer
+		const hatEnv = Math.exp( - halfBeatPos * 44.0 );
+		const hatTone = (
+			Math.sin( 2 * Math.PI * 3420 * t ) +
+			Math.sin( 2 * Math.PI * 5180 * t ) +
+			Math.sin( 2 * Math.PI * 6890 * t )
+		) * 0.33 * hatEnv * 0.18;
+
+		samples[ i ] = Math.max( - 1, Math.min( 1, kick + pad + hatTone ) );
+
+	}
+
+	return { samples, sampleRate };
+
+}
+
+// ---------------------------------------------------------------------------
+// Initialize WebGPU Renderer & LTC Area Lights (called once at startup)
+// ---------------------------------------------------------------------------
+initWebGPURectAreaLights();
+
+const renderer = new THREE.WebGPURenderer( { antialias: false } );
+await renderer.init();
+renderer.setPixelRatio( 1 );
+renderer.setSize( width, height, false );
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 1.06;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+document.getElementById( 'stage' ).appendChild( renderer.domElement );
+
+// ===========================================================================
+// SHOT 1 (v01_hook_host): 9:16 Studio Hook
+// One-Call EXPLAINER_DESK_STUDIO + applyStudioMaterialsByRole + EXPLAINER_HOST
+// + DialogueChoreographer (PRESENTING_RIGHT -> WAVE_HELLO) + BokehDoF + KODAK_2383
+// ===========================================================================
+function buildShot1() {
+
+	const scene = new THREE.Scene();
+	scene.background = new THREE.Color( 0x1a1d24 );
+	const disposables = [];
+
+	const camera = new CineCamera( {
+		focalLength: 35,
+		sensorPreset: 'FULL_FRAME',
+		fStop: 2.0,
+		focusDistance: 2.45,
+		aspect: width / height,
+		near: 0.15,
+		far: 60
+	} );
+
+	const envHandle = createStudioEnvironmentTexture( renderer, 'WARM_STUDIO', { exposure: 0.86 } );
+	disposables.push( envHandle );
+	scene.environment = envHandle.texture;
+
+	// One-call furnished EXPLAINER_DESK_STUDIO upgraded with procedural WebGPU PBR
+	const studio = buildFurnishedStudio( 'EXPLAINER_DESK_STUDIO', {
+		seed: 42,
+		includeLightRig: true
+	} );
+	disposables.push( studio );
+
+	const roleMaterials = applyStudioMaterialsByRole( studio.root, [
+		{ match: /^floor$/i, preset: 'WOOD_OAK', overrides: { scale: 1.05 } },
+		{ match: /^wall$/i, preset: 'PLASTER_WARM', overrides: { scale: 1.1 } },
+		{ match: /^ceiling$/i, preset: 'PLASTER_COOL', overrides: { color: 0xf4f0e8, scale: 1.0 } },
+		{ match: /rug/i, preset: 'FABRIC_VELVET', overrides: { color: 0xbfb29f, sheenColor: 0xdfd4c4, sheen: 0.32 } },
+		{ match: /^(wood|door|trim)$/i, preset: 'WOOD_WALNUT', overrides: { scale: 1.25 } },
+		{ match: /^metal$/i, preset: 'BRUSHED_GOLD', overrides: { scale: 1.0 } },
+		{ match: /^fabric$/i, preset: 'FABRIC_VELVET', overrides: { color: 0x264b68, sheenColor: 0x5c86a8 } }
+	] );
+
+	for ( const mat of roleMaterials.materials.values() ) {
+
+		disposables.push( mat );
+
+	}
+
+	// Stage background bookshelf and botanical greenery cleanly inside our narrow 9:16 35mm bokeh field
+	const bgBookshelf = studio.propsGroup.getObjectByName( 'Explainer_Bookshelf' );
+	if ( bgBookshelf ) bgBookshelf.position.set( - 1.38, 0, - 2.74 );
+
+	const bgPlant = studio.propsGroup.getObjectByName( 'Explainer_PlantRight' );
+	if ( bgPlant ) {
+
+		bgPlant.position.set( 0.14, 0, - 2.25 );
+		bgPlant.scale.setScalar( 1.08 );
+
+	}
+
+	scene.add( studio.root );
+
+	// Sunlit west-window daylight panel + warm practical bookshelf bokeh accents
+	const windowBackdrop = new THREE.Mesh(
+		new THREE.PlaneGeometry( 3.6, 2.8 ),
+		new THREE.MeshBasicMaterial( { color: 0xffe4b8, toneMapped: false } )
+	);
+	windowBackdrop.name = 'WestWindowDaylightPanel';
+	windowBackdrop.position.set( - 4.25, 1.75, - 0.20 );
+	windowBackdrop.rotation.y = Math.PI * 0.5;
+	scene.add( windowBackdrop );
+
+	const bokehOrbGeo = new THREE.SphereGeometry( 0.048, 16, 12 );
+	const bokehOrbMat = createStudioMaterial( 'NEON_LIGHT_BAR', {
+		color: 0xfff3d8,
+		emissive: 0xffc66e,
+		emissiveIntensity: 5.5
+	} );
+	const bokehOrbCoords = [
+		[ - 1.42, 1.88, - 2.52 ],
+		[ - 1.02, 1.36, - 2.52 ],
+		[ 0.12, 2.08, - 2.68 ]
+	];
+
+	for ( let i = 0; i < bokehOrbCoords.length; i ++ ) {
+
+		const c = bokehOrbCoords[ i ];
+		const orb = new THREE.Mesh( bokehOrbGeo, bokehOrbMat );
+		orb.name = `PracticalBokehAccent_${ i }`;
+		orb.position.set( c[ 0 ], c[ 1 ], c[ 2 ] );
+		scene.add( orb );
+
+	}
+
+	// Practical warm desk lamp glow
+	const deskLamp = studio.propsGroup.getObjectByName( 'Explainer_DeskLamp' );
+	const lampGlow = new THREE.PointLight( 0xffbc78, 3.8, 5.8, 2 );
+	lampGlow.position.set(
+		deskLamp ? deskLamp.position.x + 0.08 : - 0.52,
+		deskLamp ? deskLamp.position.y + 0.44 : 1.22,
+		deskLamp ? deskLamp.position.z + 0.08 : - 0.68
+	);
+	scene.add( lampGlow );
+
+	// Talking EXPLAINER_HOST grounded in the 9:16 vertical safe zone in front of the desk
+	const hostSkinMat = createStudioMaterial( 'STUDIO_SKIN', { color: 0xf4c7a1 } );
+	disposables.push( hostSkinMat );
+
+	const host = buildStylizedCharacter( {
+		archetype: 'EXPLAINER_HOST',
+		name: 'VerticalExplainerHost',
+		height: 1.72,
+		addScarf: true,
+		materials: {
+			skin: hostSkinMat
+		}
+	} );
+	disposables.push( host );
+	host.root.position.set( 0.08, 0.0, 0.55 );
+	host.root.rotation.y = 0.14;
+	scene.add( host.root );
+
+	// DialogueChoreographer: PRESENTING_RIGHT -> WAVE_HELLO, confident/happy emotions, lip-sync & auto-blink
+	const choreographer = new DialogueChoreographer(
+		{
+			host: {
+				character: host,
+				basePose: 'PRESENTING_RIGHT'
+			}
+		},
+		[
+			{
+				actor: 'host',
+				start: 0.0,
+				duration: 1.02,
+				text: 'Stop rendering Three JS at seven frames per second!',
+				emotion: 'confident',
+				pose: 'PRESENTING_RIGHT',
+				gazeTarget: [ 0.56, 1.38, 2.82 ],
+				emphasisOffset: 0.42
+			},
+			{
+				actor: 'host',
+				start: 1.02,
+				duration: 0.98,
+				text: 'Meet Rusty3JS WebGPU Cinema, over one hundred FPS!',
+				emotion: 'happy',
+				pose: 'WAVE_HELLO',
+				gazeTarget: [ 0.44, 1.39, 2.66 ],
+				emphasisOffset: 0.36
+			}
+		],
+		{
+			poseTransitionSeconds: 0.26,
+			headTurnStrength: 0.48,
+			seed: 101,
+			blinkEnabled: true,
+			breathingEnabled: true
+		}
+	);
+
+	// Soft golden dust motes drifting across the sunlit studio
+	const dustMotes = new DeterministicParticles( {
+		preset: 'DUST_MOTES',
+		count: 140,
+		bounds: { min: [ - 2.6, 0.40, - 2.4 ], max: [ 2.4, 3.0, 2.0 ] },
+		color: 0xffe6bd,
+		size: 0.026,
+		opacity: 0.48,
+		seed: 108
+	} );
+	disposables.push( dustMotes );
+	scene.add( dustMotes.mesh );
+
+	// Warm sunlit west-window directional key light with PCSS soft shadows
+	const windowSun = new THREE.DirectionalLight( 0xffe2b8, 3.2 );
+	windowSun.position.set( - 5.8, 3.1, 0.65 );
+	windowSun.target.position.set( 0.15, 1.15, 0.25 );
+	windowSun.castShadow = true;
+	windowSun.shadow.mapSize.set( 2048, 2048 );
+	windowSun.shadow.camera.left = - 4.2;
+	windowSun.shadow.camera.right = 4.2;
+	windowSun.shadow.camera.top = 4.2;
+	windowSun.shadow.camera.bottom = - 4.2;
+	windowSun.shadow.camera.near = 1.0;
+	windowSun.shadow.camera.far = 16.0;
+	windowSun.shadow.bias = - 0.0004;
+	windowSun.shadow.normalBias = 0.02;
+	scene.add( windowSun, windowSun.target );
+	scene.add( new THREE.HemisphereLight( 0xffe8cf, 0x3b2c22, 0.44 ) );
+
+	// CinematicGI + Physical Vogel-Spiral BokehDoFNode (f/2.0 soft background blur on bookshelf & plant)
+	const gi = new CinematicGI( scene, camera, {
+		preset: 'studio',
+		enableVXGI: false,
+		denoiseTemporal: false,
+		giIntensity: 1.25,
+		ssrIntensity: 0.80,
+		aoIntensity: 0.95
+	} );
+	disposables.push( gi );
+
+	windowSun.shadow.radius = 2.0;
+	windowSun.shadow.filterNode = createPCSSFilter( {
+		lightSize: 0.028,
+		blockerSamples: 10,
+		pcfSamples: 14,
+		blockerBias: 0.002,
+		seedNode: gi.subSampleSeedNode
+	} );
+
+	const { outputNode: giLinear, scenePass } = gi.buildOutputNode();
+	const depthNode = scenePass.getTextureNode( 'depth' );
+	const dofNode = bokehDoF( giLinear, depthNode, camera, {
+		fStop: 2.0,
+		samples: 16,
+		maxBlurRadius: 0.026,
+		bokehGain: 1.80,
+		bokehThreshold: 0.72
+	} );
+
+	const pipe = new THREE.RenderPipeline( renderer );
+	pipe.outputColorTransform = false;
+	pipe.outputNode = dofNode;
+
+	// Vertical 9:16 gentle studio push-in framing host safely inside the middle 55% zone
+	// (leaving bottom 22% open for viral karaoke captions and top 15% clean headroom!)
+	const dollyCurve = new THREE.CatmullRomCurve3( [
+		new THREE.Vector3( 0.66, 1.38, 2.98 ),
+		new THREE.Vector3( 0.56, 1.38, 2.82 ),
+		new THREE.Vector3( 0.44, 1.39, 2.66 )
+	] );
+	const rig = new CameraRig( camera, {
+		mode: 'spline',
+		positionCurve: dollyCurve,
+		targetPosition: new THREE.Vector3( 0.06, 1.24, 0.55 ),
+		duration: 2.0
+	} );
+
+	// KODAK_2383 3D Film Print LUT (intensity 0.72)
+	const kodakLUT = createFilmLUT( 'KODAK_2383', 17 );
+	disposables.push( kodakLUT.texture );
+
+	let cineNode = null;
+	const { temporalSamples, spatialSamples } = computeSampleSplit( sampleBudget );
+	const accum = new OfflineAccumulatorWebGPU( renderer, {
+		fps,
+		temporalSamples,
+		spatialSamples,
+		shutterAngle: 180,
+		useCameraAperture: false,
+		onSubSample: ( sample ) => {
+
+			gi.applySubSampleSeed( sample.index, 0 );
+
+		},
+		postNode: ( hdrTex ) => {
+
+			const lensed = lensEffects( hdrTex, {
+				bloomThreshold: 1.35,
+				bloomStrength: 0.14,
+				distortion: - 0.012,
+				chromaticAberration: 0.0012
+			} );
+			cineNode = cinePost( lensed, {} );
+			applyLookPreset( 'PIXAR_WARM', { renderer, cinePost: cineNode } );
+			return lutGrade( cineNode, kodakLUT, { intensity: 0.72 } );
+
+		}
+	} );
+	disposables.push( accum );
+
+	const _faceFocus = new THREE.Vector3( 0.08, 1.50, 0.58 );
+
+	function update( localTime ) {
+
+		rig.evaluate( localTime );
+		camera.focusDistance = camera.position.distanceTo( _faceFocus );
+		camera.updateLens();
+		camera.updateMatrixWorld( true );
+		dofNode.syncCamera( camera );
+
+		choreographer.evaluate( localTime );
+		host.root.updateMatrixWorld( true );
+		dustMotes.evaluate( localTime, camera );
+
+		if ( cineNode ) cineNode.frameSeed.value = Math.floor( localTime * fps );
+
+	}
+
+	function render( target, globalFrame ) {
+
+		const localFrame = ( ( globalFrame % SHOT_LEN ) + SHOT_LEN ) % SHOT_LEN;
+		renderer.toneMapping = THREE.AgXToneMapping;
+		renderer.toneMappingExposure = 1.08;
+		update( localFrame / fps );
+		accum.renderFrameSync( {
+			scene,
+			camera,
+			frameIndex: localFrame,
+			updateScene: ( t ) => update( t ),
+			renderSample: () => pipe.render(),
+			outputTarget: target
+		} );
+
+	}
+
+	return {
+		scene,
+		camera,
+		render,
+		onCut: () => gi.notifyCameraCut(),
+		dispose: () => disposeSceneResources( scene, disposables )
+	};
+
+}
+
+// ===========================================================================
+// SHOT 2 (v02_mograph_speed): 9:16 Stacked Vertical MoGraph Data Breakdown
+// Upper third: Callout3D ("102.1 FPS" / "WEBCODECS HW (+11.7x)") + ProgressArc3D
+// Center stage: BarChart3D [7.4, 24.0, 47.1, 87.0, 102.1] + golden AnimatedSplineTube
+// Background: 18-col RADIAL Cloner (Step+Noise+Audio) + cyan MotionRibbon + CinematicGI + AnamorphicFlare
+// ===========================================================================
+function buildShot2() {
+
+	const scene = new THREE.Scene();
+	scene.background = new THREE.Color( 0x090e18 );
+	const disposables = [];
+
+	const camera = new CineCamera( {
+		focalLength: 38,
+		sensorPreset: 'FULL_FRAME',
+		fStop: 2.8,
+		focusDistance: 9.15,
+		aspect: width / height,
+		near: 0.2,
+		far: 80
+	} );
+
+	const envHandle = createStudioEnvironmentTexture( renderer, 'COOL_PRODUCT', { exposure: 0.90 } );
+	disposables.push( envHandle );
+	scene.environment = envHandle.texture;
+
+	// Dark Glossy Slate Studio Floor + Matte Cyclorama Wall for rich CinematicGI SSR
+	const floorMat = createStudioMaterial( 'CONCRETE_STUDIO', {
+		color: 0x131a27,
+		roughness: 0.13,
+		metalness: 0.20
+	} );
+	const floor = new THREE.Mesh( new THREE.PlaneGeometry( 32, 32 ), floorMat );
+	floor.name = 'VerticalMoGraphFloor';
+	floor.rotation.x = - Math.PI * 0.5;
+	floor.receiveShadow = true;
+	scene.add( floor );
+
+	const backWall = new THREE.Mesh(
+		new THREE.PlaneGeometry( 26, 22 ),
+		createStudioMaterial( 'CONCRETE_STUDIO', { color: 0x0b111d, roughness: 0.86, metalness: 0.02 } )
+	);
+	backWall.position.set( 0, 9.0, - 8.2 );
+	scene.add( backWall );
+
+	// Glowing studio floor halo ring framing the center plinth
+	const floorRing = new THREE.Mesh(
+		new THREE.TorusGeometry( 2.35, 0.024, 12, 96 ),
+		createStudioMaterial( 'NEON_LIGHT_BAR', { emissive: 0x38bdf8, emissiveIntensity: 3.4 } )
+	);
+	floorRing.rotation.x = Math.PI * 0.5;
+	floorRing.position.set( 0, 0.018, 0.05 );
+	scene.add( floorRing );
+
+	// Dark glowing tiered hero plinth supporting the vertical BarChart3D
+	const plinthMat = createStudioMaterial( 'CONCRETE_STUDIO', {
+		color: 0x161f30,
+		roughness: 0.28,
+		metalness: 0.32
+	} );
+	const plinthBase = new THREE.Mesh( new THREE.BoxGeometry( 2.68, 0.38, 1.32 ), plinthMat );
+	plinthBase.name = 'MoGraphDarkPlinth';
+	plinthBase.position.set( 0, 0.19, 0.12 );
+	plinthBase.castShadow = true;
+	plinthBase.receiveShadow = true;
+	scene.add( plinthBase );
+
+	const plinthNeonMat = createStudioMaterial( 'NEON_LIGHT_BAR', {
+		color: 0x9ef4ff,
+		emissive: 0x38bdf8,
+		emissiveIntensity: 4.2
+	} );
+	const plinthRimFront = new THREE.Mesh( new THREE.BoxGeometry( 2.70, 0.024, 0.028 ), plinthNeonMat );
+	plinthRimFront.position.set( 0, 0.37, 0.785 );
+	scene.add( plinthRimFront );
+
+	const plinthRimLeft = new THREE.Mesh( new THREE.BoxGeometry( 0.028, 0.024, 1.34 ), plinthNeonMat );
+	plinthRimLeft.position.set( - 1.345, 0.37, 0.12 );
+	scene.add( plinthRimLeft );
+
+	const plinthRimRight = new THREE.Mesh( new THREE.BoxGeometry( 0.028, 0.024, 1.34 ), plinthNeonMat );
+	plinthRimRight.position.set( 1.345, 0.37, 0.12 );
+	scene.add( plinthRimRight );
+
+	// Synthetic 128 BPM Beat PCM -> AudioReactiveDriver
+	const { samples, sampleRate } = synthesizeBeatPCM( 2.6, 22050, 128 );
+	const audioDriver = new AudioReactiveDriver( {
+		samples,
+		sampleRate,
+		hopFps: 60,
+		fftSize: 512
+	} );
+
+	// Orbiting Background: 18-Column RADIAL Cloner (StepEffector + NoiseEffector + AudioEffector)
+	const cloneGeo = new THREE.BoxGeometry( 0.18, 0.56, 0.18 );
+	const cloneMat = new THREE.MeshStandardMaterial( {
+		color: 0xffffff,
+		roughness: 0.22,
+		metalness: 0.58
+	} );
+	const cloner = new Cloner( cloneGeo, cloneMat, {
+		mode: 'RADIAL',
+		count: 18,
+		radius: 2.15,
+		alignToCircle: true,
+		baseColor: 0x38bdf8,
+		castShadow: true,
+		receiveShadow: true
+	} );
+	cloner.position.set( 0, 1.85, - 1.55 );
+	cloner.rotation.x = 0.30;
+
+	const stepEffector = new StepEffector( {
+		position: [ 0, 0.45, 0 ],
+		rotation: [ 0, 0.50, 0.32 ],
+		scale: [ 0.14, 0.62, 0.14 ],
+		timeOffset: 0.0,
+		duration: 0.70,
+		stagger: 0.032,
+		easing: 'backOut',
+		colorStart: 0x38bdf8,
+		colorEnd: 0xa855f7
+	} );
+	const noiseEffector = new NoiseEffector( {
+		positionAmp: [ 0.07, 0.18, 0.07 ],
+		rotationAmp: [ 0.24, 0.32, 0.18 ],
+		frequency: 0.64,
+		speed: 1.45,
+		seed: 512
+	} );
+	const audioEffector = new AudioEffector( {
+		driver: audioDriver,
+		band: 'bass',
+		positionAmp: [ 0, 0.36, 0 ],
+		scaleAmp: [ 0.16, 0.68, 0.16 ],
+		colorTarget: 0xfbbf24,
+		colorBlend: 0.85,
+		sensitivity: 1.48
+	} );
+	cloner.addEffector( stepEffector );
+	cloner.addEffector( noiseEffector );
+	cloner.addEffector( audioEffector );
+	disposables.push( cloner );
+	scene.add( cloner );
+
+	// Center Stage: Dramatic BarChart3D (7.4 vs 102.1 FPS) rising from the glowing plinth
+	const barChart = new BarChart3D( {
+		values: [ 7.4, 24.0, 47.1, 87.0, 102.1 ],
+		labels: [ '7.4', '24.0', '47.1', '87.0', '102.1' ],
+		colors: [ 0x64748b, 0x3b82f6, 0x6366f1, 0x10b981, 0xfbbf24 ],
+		width: 2.22,
+		depth: 0.46,
+		maxHeight: 2.15,
+		barGap: 0.12,
+		basePlate: true,
+		basePlateHeight: 0.10,
+		basePlateColor: 0x162033,
+		stagger: 0.09,
+		easing: 'backOut',
+		roughness: 0.20,
+		metalness: 0.32
+	} );
+	barChart.position.set( 0.0, 0.48, 0.12 );
+	disposables.push( barChart );
+	scene.add( barChart );
+
+	// Sweeping Golden AnimatedSplineTube Arrow arching upward across the rising bars
+	const splineArrow = new AnimatedSplineTube( [
+		new THREE.Vector3( - 1.06, 0.74, 0.48 ),
+		new THREE.Vector3( - 0.36, 1.18, 0.58 ),
+		new THREE.Vector3( 0.36, 1.94, 0.54 ),
+		new THREE.Vector3( 0.98, 2.74, 0.42 )
+	], {
+		tubularSegments: 72,
+		radius: 0.048,
+		color: 0xffd147,
+		emissive: 0xffa61c,
+		emissiveIntensity: 1.65,
+		roughness: 0.16,
+		metalness: 0.85,
+		arrowhead: true,
+		progress: 0.20
+	} );
+	disposables.push( splineArrow );
+	scene.add( splineArrow );
+
+	// Upper Third (Left): Glowing Emerald ProgressArc3D Radial Gauge
+	const progressArc = new ProgressArc3D( {
+		innerRadius: 0.23,
+		outerRadius: 0.36,
+		depth: 0.12,
+		bevelSize: 0.018,
+		startAngle: Math.PI * 0.5,
+		maxAngle: - Math.PI * 2,
+		color: 0x34d399,
+		emissive: 0x10b981,
+		emissiveIntensity: 1.15,
+		trackColor: 0x1e293b,
+		trackOpacity: 0.65,
+		roughness: 0.20,
+		metalness: 0.30,
+		progress: 0.25
+	} );
+	progressArc.position.set( - 0.96, 3.52, 0.24 );
+	progressArc.rotation.y = 0.16;
+	disposables.push( progressArc );
+	scene.add( progressArc );
+
+	// Upper Third (Right beside gauge): Crisp Floating Callout3D ("102.1 FPS" / "WEBCODECS HW (+11.7x)")
+	const callout = new Callout3D( {
+		anchorPoint: [ 0.94, 2.66, 0.28 ],
+		elbowPoint: [ 1.28, 3.52, 0.30 ],
+		cardPoint: [ 1.22, 3.52, 0.30 ],
+		title: '102.1 FPS',
+		subtitle: 'WEBCODECS HW (+11.7x)',
+		cardWidth: 1.66,
+		cardHeight: 0.72,
+		accentColor: 0x38bdf8,
+		cardColor: 0x0f172a,
+		textColor: '#f8fafc',
+		reveal: 0.38
+	} );
+	disposables.push( callout );
+	scene.add( callout );
+
+	// Glowing Cyan MotionRibbon swooping smoothly in an ascending 3D helix around the bars
+	function sampleCyanOrbit( t, target ) {
+
+		const angle = t * 3.1 - 0.85;
+		const rx = 1.46;
+		const rz = 0.92;
+		const y = 0.68 + t * 1.14 + Math.sin( t * 4.2 ) * 0.15;
+		return target.set( Math.cos( angle ) * rx, y, Math.sin( angle ) * rz + 0.14 );
+
+	}
+
+	const motionRibbon = new MotionRibbon( {
+		samplePosition: sampleCyanOrbit,
+		segments: 48,
+		trailDuration: 0.75,
+		minTime: - 0.45,
+		width: 0.16,
+		taperCurve: 'flame',
+		billboard: true,
+		colorStart: 0x8ef9ff,
+		colorEnd: 0x064e78,
+		opacity: 0.92,
+		additive: true
+	} );
+	disposables.push( motionRibbon );
+	scene.add( motionRibbon );
+
+	// Bright cyan kinetic spark core riding at the MotionRibbon head (triggers AnamorphicFlare streaks!)
+	const ribbonHead = new THREE.Mesh(
+		new THREE.SphereGeometry( 0.062, 16, 12 ),
+		createStudioMaterial( 'NEON_LIGHT_BAR', {
+			color: 0xeaffff,
+			emissive: 0x38e8ff,
+			emissiveIntensity: 7.5
+		} )
+	);
+	ribbonHead.name = 'MotionRibbonSparkHead';
+	scene.add( ribbonHead );
+
+	// Studio Product Lighting + Glossy Floor CinematicGI
+	const lightRig = new StudioLightRig( {
+		preset: 'SOFT_COMMERCIAL',
+		target: new THREE.Vector3( 0, 1.8, 0 ),
+		subjectRadius: 3.8,
+		distanceFactor: 2.2,
+		shadowMapSize: 2048,
+		eyeCatchLight: true
+	} );
+	disposables.push( lightRig );
+	scene.add( lightRig );
+	scene.add( new THREE.HemisphereLight( 0x8cc8ff, 0x0e1624, 0.46 ) );
+
+	const gi = new CinematicGI( scene, camera, {
+		preset: 'studio',
+		enableVXGI: false,
+		denoiseTemporal: false,
+		giIntensity: 1.15,
+		ssrIntensity: 1.35,
+		ssrMaxRoughness: 0.55,
+		aoIntensity: 1.0
+	} );
+	disposables.push( gi );
+
+	const { outputNode: giLinear } = gi.buildOutputNode();
+	const pipe = new THREE.RenderPipeline( renderer );
+	pipe.outputColorTransform = false;
+	pipe.outputNode = giLinear;
+
+	// Vertical 9:16 smooth rail glide framing upper Callout+Gauge, center Bars+Arrow, and glossy floor reflections
+	const rail = new THREE.CatmullRomCurve3( [
+		new THREE.Vector3( - 0.72, 2.38, 9.40 ),
+		new THREE.Vector3( 0.0, 2.28, 9.15 ),
+		new THREE.Vector3( 0.72, 2.42, 8.90 )
+	] );
+	const rig = new CameraRig( camera, {
+		mode: 'spline',
+		positionCurve: rail,
+		targetPosition: new THREE.Vector3( 0.0, 2.05, 0.05 ),
+		duration: 2.0
+	} );
+
+	let cineNode = null;
+	const { temporalSamples, spatialSamples } = computeSampleSplit( sampleBudget );
+	const accum = new OfflineAccumulatorWebGPU( renderer, {
+		fps,
+		temporalSamples,
+		spatialSamples,
+		shutterAngle: 180,
+		useCameraAperture: false,
+		onSubSample: ( sample ) => {
+
+			gi.applySubSampleSeed( sample.index, 0 );
+
+		},
+		postNode: ( hdrTex ) => {
+
+			const flared = anamorphicFlare( hdrTex, {
+				threshold: 1.25,
+				knee: 0.45,
+				intensity: 0.38,
+				stretch: 0.24,
+				streakTint: [ 0.48, 0.85, 1.0 ],
+				ghostIntensity: 0.04
+			} );
+			const lensed = lensEffects( flared, {
+				bloomThreshold: 1.30,
+				bloomStrength: 0.15,
+				distortion: - 0.012,
+				chromaticAberration: 0.0014
+			} );
+			cineNode = cinePost( lensed, {} );
+			applyLookPreset( 'STUDIO_PRODUCT', { renderer, cinePost: cineNode } );
+			return cineNode;
+
+		}
+	} );
+	disposables.push( accum );
+
+	const _ribbonPos = new THREE.Vector3();
+
+	function update( localTime ) {
+
+		rig.evaluate( localTime );
+		camera.focusDistance = camera.position.distanceTo( barChart.position );
+		camera.updateLens();
+		camera.updateMatrixWorld( true );
+
+		cloner.evaluate( localTime );
+		cloner.rotation.y = localTime * 0.30;
+
+		barChart.evaluate( localTime + 0.16, 0.92 );
+		splineArrow.setProgress( THREE.MathUtils.clamp( 0.18 + ( localTime / 1.55 ) * 0.82, 0.18, 1.0 ) );
+		progressArc.setProgress( THREE.MathUtils.clamp( 0.22 + ( localTime / 1.68 ) * 0.72, 0.22, 0.94 ) );
+		callout.setReveal( THREE.MathUtils.clamp( 0.36 + ( localTime / 1.05 ) * 0.64, 0.36, 1.0 ) );
+
+		motionRibbon.evaluate( localTime, camera );
+		sampleCyanOrbit( localTime, _ribbonPos );
+		ribbonHead.position.copy( _ribbonPos );
+
+		if ( cineNode ) cineNode.frameSeed.value = Math.floor( localTime * fps );
+
+	}
+
+	function render( target, globalFrame ) {
+
+		const localFrame = ( ( globalFrame % SHOT_LEN ) + SHOT_LEN ) % SHOT_LEN;
+		renderer.toneMapping = THREE.AgXToneMapping;
+		renderer.toneMappingExposure = 1.05;
+		update( localFrame / fps );
+		accum.renderFrameSync( {
+			scene,
+			camera,
+			frameIndex: localFrame,
+			updateScene: ( t ) => update( t ),
+			renderSample: () => pipe.render(),
+			outputTarget: target
+		} );
+
+	}
+
+	return {
+		scene,
+		camera,
+		render,
+		onCut: () => gi.notifyCameraCut(),
+		dispose: () => disposeSceneResources( scene, disposables )
+	};
+
+}
+
+// ===========================================================================
+// SHOT 3 (v03_two_hander_ots): 9:16 Two-Hander OTS Dialogue Coverage
+// PODCAST_LOUNGE + Two StylizedCharacterBuilder Actors (EXPLAINER_HOST + HERO_STYLIZED)
+// + DialogueChoreographer + 180-Degree CameraBlockingRig Cut at frame 30
+// (OTS_B_TO_A -> OTS_A_TO_B) + BokehDoFNode (f/1.8) + KODAK_2383 LUT
+// ===========================================================================
+function buildShot3() {
+
+	const scene = new THREE.Scene();
+	scene.background = new THREE.Color( 0x161922 );
+	const disposables = [];
+
+	const camera = new CineCamera( {
+		focalLength: 50,
+		sensorPreset: 'FULL_FRAME',
+		fStop: 1.8,
+		focusDistance: 3.34,
+		aspect: width / height,
+		near: 0.15,
+		far: 60
+	} );
+
+	const envHandle = createStudioEnvironmentTexture( renderer, 'WARM_STUDIO', { exposure: 0.78 } );
+	disposables.push( envHandle );
+	scene.environment = envHandle.texture;
+
+	// One-call furnished PODCAST_LOUNGE upgraded with procedural WebGPU PBR
+	const studio = buildFurnishedStudio( 'PODCAST_LOUNGE', {
+		seed: 77,
+		includeLightRig: true
+	} );
+	disposables.push( studio );
+
+	const roleMaterials = applyStudioMaterialsByRole( studio.root, [
+		{ match: /^floor$/i, preset: 'WOOD_WALNUT', overrides: { scale: 1.0 } },
+		{ match: /^wall$/i, preset: 'PLASTER_COOL', overrides: { color: 0x2e3440, scale: 1.1 } },
+		{ match: /^ceiling$/i, preset: 'PLASTER_COOL', overrides: { color: 0x242932, scale: 1.0 } },
+		{ match: /rug/i, preset: 'FABRIC_VELVET', overrides: { color: 0x62473c, sheenColor: 0x916e5e, sheen: 0.42 } },
+		{ match: /acousticbacking/i, preset: 'FABRIC_VELVET', overrides: { color: 0x22262e, sheenColor: 0x3b4250, sheen: 0.25 } },
+		{ match: /^(wood|door|trim)$/i, preset: 'WOOD_WALNUT', overrides: { color: 0x6e492e, scale: 1.25 } },
+		{ match: /^metal$/i, preset: 'BRUSHED_GOLD', overrides: { scale: 1.0 } },
+		{ match: /^fabric$/i, preset: 'FABRIC_VELVET', overrides: { color: 0x5c2c38, sheenColor: 0xa45d6d } },
+		{ match: /^neon$/i, preset: 'NEON_LIGHT_BAR', overrides: { color: 0xffe4bd, emissive: 0xffb35c, emissiveIntensity: 4.6 } }
+	] );
+
+	for ( const mat of roleMaterials.materials.values() ) {
+
+		disposables.push( mat );
+
+	}
+
+	scene.add( studio.root );
+
+	// Warm practical studio lamp point lights + subtle overhead broadcast bokeh bulbs
+	for ( const side of [ - 1, 1 ] ) {
+
+		const lampLight = new THREE.PointLight( 0xffb66b, 4.2, 6.2, 2 );
+		lampLight.position.set( side * 2.25, 1.08, - 1.35 );
+		scene.add( lampLight );
+
+	}
+
+	const keyFill = new THREE.DirectionalLight( 0xffe0b8, 2.2 );
+	keyFill.position.set( 0.4, 2.95, 3.6 );
+	keyFill.target.position.set( 0.0, 1.25, 0.4 );
+	keyFill.castShadow = true;
+	keyFill.shadow.mapSize.set( 2048, 2048 );
+	keyFill.shadow.camera.left = - 4.0;
+	keyFill.shadow.camera.right = 4.0;
+	keyFill.shadow.camera.top = 4.0;
+	keyFill.shadow.camera.bottom = - 4.0;
+	keyFill.shadow.camera.near = 0.8;
+	keyFill.shadow.camera.far = 14.0;
+	keyFill.shadow.bias = - 0.0004;
+	keyFill.shadow.normalBias = 0.02;
+	scene.add( keyFill, keyFill.target );
+	scene.add( new THREE.HemisphereLight( 0xffdfbd, 0x1e222e, 0.48 ) );
+
+	// Two StylizedCharacterBuilder Actors facing each other across the broadcast lounge
+	const hostSkin = createStudioMaterial( 'STUDIO_SKIN', { color: 0xf4c7a1 } );
+	const heroSkin = createStudioMaterial( 'STUDIO_SKIN', { color: 0xe6b58f } );
+	disposables.push( hostSkin, heroSkin );
+
+	const actorA = buildStylizedCharacter( {
+		archetype: 'EXPLAINER_HOST',
+		name: 'PodcastHostA',
+		height: 1.72,
+		addScarf: true,
+		materials: {
+			skin: hostSkin
+		}
+	} );
+	disposables.push( actorA );
+	actorA.root.position.set( - 1.10, 0.0, 0.65 );
+	actorA.root.rotation.y = Math.PI * 0.34;
+	scene.add( actorA.root );
+
+	const actorB = buildStylizedCharacter( {
+		archetype: 'HERO_STYLIZED',
+		name: 'PodcastGuestB',
+		height: 1.80,
+		addScarf: true,
+		materials: {
+			skin: heroSkin
+		}
+	} );
+	disposables.push( actorB );
+	actorB.root.position.set( 1.10, 0.0, 0.65 );
+	actorB.root.rotation.y = - Math.PI * 0.34;
+	scene.add( actorB.root );
+
+	// DialogueChoreographer: 2-beat conversation (Actor A 0.0..1.0s, Actor B 1.0..2.0s)
+	// with automatic listener head-turn gaze and attentive nods
+	const choreographer = new DialogueChoreographer(
+		{
+			host: {
+				character: actorA,
+				basePose: 'IDLE_RELAXED'
+			},
+			guest: {
+				character: actorB,
+				basePose: 'IDLE_RELAXED'
+			}
+		},
+		[
+			{
+				actor: 'host',
+				start: 0.0,
+				duration: 1.0,
+				text: 'One call builds the lounge and locks the 180 degree line!',
+				emotion: 'confident',
+				pose: 'PRESENTING_RIGHT',
+				listenerPose: 'IDLE_RELAXED',
+				listenerEmotion: 'happy',
+				targetActor: 'guest',
+				emphasisOffset: 0.44
+			},
+			{
+				actor: 'guest',
+				start: 1.0,
+				duration: 1.0,
+				text: 'And Kodak film stock plus bokeh run live in WebGPU!',
+				emotion: 'happy',
+				pose: 'PRESENTING_LEFT',
+				listenerPose: 'IDLE_RELAXED',
+				listenerEmotion: 'confident',
+				targetActor: 'host',
+				emphasisOffset: 0.42
+			}
+		],
+		{
+			poseTransitionSeconds: 0.24,
+			headTurnStrength: 0.62,
+			seed: 303,
+			blinkEnabled: true,
+			breathingEnabled: true
+		}
+	);
+
+	// 180-Degree Line-of-Action CameraBlockingRig (lineSide: +1 locks all shots to the open +Z south hemisphere)
+	const blockingRig = new CameraBlockingRig( actorA, actorB, { lineSide: 1 } );
+	const lineOfAction = blockingRig.getLineOfAction();
+
+	// CinematicGI + Physical BokehDoFNode (f/1.8 shallow OTS portrait separation)
+	const gi = new CinematicGI( scene, camera, {
+		preset: 'studio',
+		enableVXGI: false,
+		denoiseTemporal: false,
+		giIntensity: 1.20,
+		ssrIntensity: 0.78,
+		aoIntensity: 1.0
+	} );
+	disposables.push( gi );
+
+	keyFill.shadow.radius = 2.0;
+	keyFill.shadow.filterNode = createPCSSFilter( {
+		lightSize: 0.026,
+		blockerSamples: 10,
+		pcfSamples: 14,
+		blockerBias: 0.002,
+		seedNode: gi.subSampleSeedNode
+	} );
+
+	const { outputNode: giLinear, scenePass } = gi.buildOutputNode();
+	const depthNode = scenePass.getTextureNode( 'depth' );
+	const dofNode = bokehDoF( giLinear, depthNode, camera, {
+		fStop: 1.8,
+		samples: 16,
+		maxBlurRadius: 0.028,
+		bokehGain: 1.85,
+		bokehThreshold: 0.72
+	} );
+
+	const pipe = new THREE.RenderPipeline( renderer );
+	pipe.outputColorTransform = false;
+	pipe.outputNode = dofNode;
+
+	// KODAK_2383 3D Film Print LUT
+	const kodakLUT = createFilmLUT( 'KODAK_2383', 17 );
+	disposables.push( kodakLUT.texture );
+
+	let cineNode = null;
+	const { temporalSamples, spatialSamples } = computeSampleSplit( sampleBudget );
+	const accum = new OfflineAccumulatorWebGPU( renderer, {
+		fps,
+		temporalSamples,
+		spatialSamples,
+		shutterAngle: 180,
+		useCameraAperture: false,
+		onSubSample: ( sample ) => {
+
+			gi.applySubSampleSeed( sample.index, 0 );
+
+		},
+		postNode: ( hdrTex ) => {
+
+			const lensed = lensEffects( hdrTex, {
+				bloomThreshold: 1.35,
+				bloomStrength: 0.14,
+				distortion: - 0.010,
+				chromaticAberration: 0.0012
+			} );
+			cineNode = cinePost( lensed, {} );
+			applyLookPreset( 'PIXAR_WARM', { renderer, cinePost: cineNode } );
+			return lutGrade( cineNode, kodakLUT, { intensity: 0.74 } );
+
+		}
+	} );
+	disposables.push( accum );
+
+	let activeCutType = null;
+	const _otsTarget = new THREE.Vector3();
+	const _otsFocus = new THREE.Vector3();
+
+	function applyVerticalOTSCoverage( shotType, localTime ) {
+
+		// Solve strict 180-degree OTS blocking via CameraBlockingRig, then refine lateral clearance
+		// along lineOfAction.cameraSideNormal (keeping sideDot > +0.36 strictly in the legal +Z hemisphere!)
+		// so the foreground listener's blurred shoulder frames the outer 22% edge of our narrow 9:16 50mm lens.
+		const shot = blockingRig.applyShotToCamera( camera, shotType, {
+			focalLength: 50,
+			fStop: 1.8
+		} );
+
+		const beatT = shotType === 'OTS_B_TO_A' ? localTime : ( localTime - 1.0 );
+		const microDrift = ( THREE.MathUtils.clamp( beatT, 0, 1 ) - 0.5 ) * 0.08;
+		const verticalSideClearance = 0.37;
+		const deltaLateral = verticalSideClearance - shot.sideDot;
+
+		camera.position.addScaledVector( lineOfAction.cameraSideNormal, deltaLateral );
+		camera.position.addScaledVector( lineOfAction.axis, shotType === 'OTS_B_TO_A' ? ( 0.14 - microDrift ) : ( - 0.14 + microDrift ) );
+		camera.position.y -= 0.12;
+
+		// Aim slightly below eye-line so head/face/gestures sit centered in the middle 55% safe zone
+		// above the bottom 22% viral caption band while locking optical focus directly on the speaker's eyes
+		_otsFocus.copy( shot.target );
+		_otsTarget.copy( shot.target );
+		_otsTarget.y -= 0.18;
+
+		camera.lookAt( _otsTarget );
+		camera.focusDistance = camera.position.distanceTo( _otsFocus );
+		camera.updateLens();
+		camera.updateMatrixWorld( true );
+		dofNode.syncCamera( camera );
+
+	}
+
+	function update( localTime, cutShotType ) {
+
+		// Clamp sub-frame timestamps strictly to the active beat side so temporal shutter samples
+		// never bleed across the hard editorial cut at frame 30 (t = 1.0s)
+		const clampedTime = cutShotType === 'OTS_B_TO_A'
+			? THREE.MathUtils.clamp( localTime, 0.0, 0.998 )
+			: THREE.MathUtils.clamp( localTime, 1.0, 1.999 );
+
+		choreographer.evaluate( clampedTime );
+		actorA.root.updateMatrixWorld( true );
+		actorB.root.updateMatrixWorld( true );
+
+		applyVerticalOTSCoverage( cutShotType, clampedTime );
+
+		if ( cineNode ) cineNode.frameSeed.value = Math.floor( clampedTime * fps );
+
+	}
+
+	function render( target, globalFrame ) {
+
+		const localFrame = ( ( globalFrame % SHOT_LEN ) + SHOT_LEN ) % SHOT_LEN;
+		const cutShotType = localFrame < 30 ? 'OTS_B_TO_A' : 'OTS_A_TO_B';
+
+		if ( cutShotType !== activeCutType ) {
+
+			gi.notifyCameraCut();
+			activeCutType = cutShotType;
+
+		}
+
+		renderer.toneMapping = THREE.AgXToneMapping;
+		renderer.toneMappingExposure = 1.08;
+		update( localFrame / fps, cutShotType );
+		accum.renderFrameSync( {
+			scene,
+			camera,
+			frameIndex: localFrame,
+			updateScene: ( t ) => update( t, cutShotType ),
+			renderSample: () => pipe.render(),
+			outputTarget: target
+		} );
+
+	}
+
+	return {
+		scene,
+		camera,
+		render,
+		onCut: () => {
+
+			activeCutType = null;
+			gi.notifyCameraCut();
+
+		},
+		dispose: () => disposeSceneResources( scene, disposables )
+	};
+
+}
+
+// ---------------------------------------------------------------------------
+// Lazy Per-Shot WebGPU Lifecycle & Headless Capture Contract
+// ---------------------------------------------------------------------------
+const SHOT_BUILDERS = [
+	buildShot1,
+	buildShot2,
+	buildShot3
+];
+
+const shotCache = new Map();
+let activeShotIdx = - 1;
+
+function scheduleSafeDispose( shotObj ) {
+
+	if ( ! shotObj || typeof shotObj.dispose !== 'function' ) return;
+
+	const workDone = renderer.backend?.device?.queue?.onSubmittedWorkDone?.();
+
+	if ( workDone && typeof workDone.then === 'function' ) {
+
+		workDone.then( () => shotObj.dispose() ).catch( () => {} );
+
+	} else {
+
+		shotObj.dispose();
+
+	}
+
+}
+
+function getShot( shotIdx ) {
+
+	if ( shotCache.has( shotIdx ) ) return shotCache.get( shotIdx );
+
+	// In headless multi-shot captures, safely evict the previous shot so peak VRAM stays tiny
+	if ( hideHud && shotCache.size > 0 ) {
+
+		for ( const [ cachedIdx, cachedShot ] of shotCache.entries() ) {
+
+			if ( cachedIdx !== shotIdx ) {
+
+				shotCache.delete( cachedIdx );
+				scheduleSafeDispose( cachedShot );
+
+			}
+
+		}
+
+	}
+
+	const built = SHOT_BUILDERS[ shotIdx ]();
+	shotCache.set( shotIdx, built );
+	return built;
+
+}
+
+let currentFrame = 0;
+let playing = ! hideHud;
+let interactiveShotOverride = resolveShotParamIndex( shotParam );
+
+function renderGlobalFrame( frameIndex, target = null ) {
+
+	const safeFrame = ( ( Math.floor( frameIndex ) % TOTAL_FRAMES ) + TOTAL_FRAMES ) % TOTAL_FRAMES;
+	const shotIdx = interactiveShotOverride !== null
+		? interactiveShotOverride
+		: resolveShotIndexForFrame( safeFrame );
+
+	const shot = getShot( shotIdx );
+
+	if ( shotIdx !== activeShotIdx ) {
+
+		shot.onCut();
+		activeShotIdx = shotIdx;
+
+	}
+
+	shot.render( target, safeFrame );
+
+	if ( ! hideHud ) {
+
+		const info = SHOTS[ shotIdx ];
+		document.getElementById( 'badgeTitle' ).textContent = info.title;
+		document.getElementById( 'badgeMeta' ).textContent = info.meta;
+		document.getElementById( 'frameLabel' ).textContent =
+			`Frame ${ String( safeFrame ).padStart( 3, '0' ) } / ${ TOTAL_FRAMES }`;
+
+	}
+
+}
+
+// Warmup initial shot shader pipelines before signalling headless readiness
+const initialShotIdx = interactiveShotOverride !== null ? interactiveShotOverride : 0;
+const initialFrame = initialShotIdx * SHOT_LEN;
+currentFrame = initialFrame;
+renderGlobalFrame( initialFrame, null );
+await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+// Expose deterministic offline capture API for HeadlessRunner / rusty3js-render CLI
+window.__rusty3js = {
+	width,
+	height,
+	fps,
+	durationInFrames: TOTAL_FRAMES,
+	canvas: renderer.domElement,
+	renderFrameSync: ( frame ) => renderGlobalFrame( frame, null ),
+	capturePng: async ( frame ) => {
+
+		const rt = new THREE.RenderTarget( width, height );
+		renderGlobalFrame( frame, rt );
+		const px = await renderer.readRenderTargetPixelsAsync( rt, 0, 0, width, height );
+		const stride = px.length / height;
+		const c2 = Object.assign( document.createElement( 'canvas' ), { width, height } );
+		const ctx = c2.getContext( '2d' );
+		const img = ctx.createImageData( width, height );
+
+		for ( let y = 0; y < height; y ++ ) {
+
+			img.data.set( px.subarray( y * stride, y * stride + width * 4 ), y * width * 4 );
+
+		}
+
+		ctx.putImageData( img, 0, 0 );
+		rt.dispose();
+		return c2.toDataURL( 'image/png' );
+
+	}
+};
+
+// Interactive Director HUD (auto-hidden when headless=1, hud=0, chunk=..., or navigator.webdriver)
+if ( ! hideHud ) {
+
+	const btns = document.getElementById( 'shotButtons' );
+	const allBtn = document.createElement( 'button' );
+	allBtn.textContent = 'Full Short (3 Shots)';
+	allBtn.className = interactiveShotOverride === null ? 'active' : '';
+	allBtn.onclick = () => {
+
+		interactiveShotOverride = null;
+		updateButtons();
+
+	};
+
+	btns.appendChild( allBtn );
+
+	const shotBtns = [ allBtn ];
+
+	for ( let i = 0; i < SHOT_COUNT; i ++ ) {
+
+		const b = document.createElement( 'button' );
+		b.textContent = SHOTS[ i ].shortLabel;
+		b.onclick = () => {
+
+			interactiveShotOverride = i;
+			currentFrame = i * SHOT_LEN;
+			renderGlobalFrame( currentFrame, null );
+			updateButtons();
+
+		};
+
+		btns.appendChild( b );
+		shotBtns.push( b );
+
+	}
+
+	function updateButtons() {
+
+		allBtn.className = interactiveShotOverride === null ? 'active' : '';
+
+		for ( let i = 0; i < SHOT_COUNT; i ++ ) {
+
+			shotBtns[ i + 1 ].className = interactiveShotOverride === i ? 'active' : '';
+
+		}
+
+	}
+
+	updateButtons();
+
+	const btnPlay = document.getElementById( 'btnPlay' );
+	btnPlay.onclick = () => {
+
+		playing = ! playing;
+		btnPlay.textContent = playing ? 'Pause' : 'Play';
+
+	};
+
+	document.getElementById( 'btnPrev' ).onclick = () => {
+
+		playing = false;
+		btnPlay.textContent = 'Play';
+		currentFrame = ( currentFrame - 1 + TOTAL_FRAMES ) % TOTAL_FRAMES;
+		renderGlobalFrame( currentFrame, null );
+
+	};
+
+	document.getElementById( 'btnNext' ).onclick = () => {
+
+		playing = false;
+		btnPlay.textContent = 'Play';
+		currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+		renderGlobalFrame( currentFrame, null );
+
+	};
+
+	let lastTick = performance.now();
+
+	function animate( now ) {
+
+		requestAnimationFrame( animate );
+
+		if ( playing && now - lastTick >= 1000 / fps ) {
+
+			lastTick = now;
+			renderGlobalFrame( currentFrame, null );
+
+			if ( interactiveShotOverride !== null ) {
+
+				const base = interactiveShotOverride * SHOT_LEN;
+				currentFrame = base + ( ( currentFrame - base + 1 ) % SHOT_LEN );
+
+			} else {
+
+				currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+
+			}
+
+		}
+
+	}
+
+	requestAnimationFrame( animate );
+
+}
+</script>
+</body>
+</html>
