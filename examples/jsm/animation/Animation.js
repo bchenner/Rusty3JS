@@ -24,3 +24,10 @@ export {
 	STANDARD_POSES,
 	PoseLibrary
 } from './PoseLibrary.js';
+export {
+	CANONICAL_HUMANOID_BONES,
+	HUMANOID_BONE_ALIASES,
+	detectHumanoidBoneMap,
+	retargetClip,
+	createHumanoidBoneMasks
+} from './RigRetargeter.js';

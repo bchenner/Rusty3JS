@@ -24,3 +24,12 @@ export {
 	matchesLightChannel,
 	matchesShadowChannel
 } from '../lights/LightLinking.js';
+export {
+	AutoExposureController,
+	computeFrameLuminance,
+	METERING_MODES
+} from './AutoExposureController.js';
+export {
+	Storyboarder,
+	formatTimecode
+} from './Storyboarder.js';

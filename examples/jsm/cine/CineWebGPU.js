@@ -46,3 +46,18 @@ export {
 	createStudioMaterial,
 	applyStudioMaterialsByRole
 } from './MaterialLibrary.js';
+export {
+	WATER_PRESETS,
+	gerstnerWavesNode,
+	causticsPatternNode,
+	createWaterMaterial
+} from '../tsl/materials/WaterSurfaceNode.js';
+export {
+	CLOTH_PIN_MODES,
+	clothFlutterNode,
+	applyClothFlutter
+} from '../tsl/materials/ClothFlutterNode.js';
+export {
+	foliageWindNode,
+	applyFoliageWind
+} from '../tsl/materials/FoliageWindNode.js';

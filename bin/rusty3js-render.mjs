@@ -3,19 +3,76 @@
  * Rusty3JS headless offline render CLI.
  *
  * Usage:
- *   rusty3js-render video    <pagePath> <out.mp4> --from 0 --to 119 [--root .] [--webgl] [--bitrate 25000000]
- *   rusty3js-render stills   <pagePath> <outDir>  --frames 0,30,60 [--root .] [--webgl]
- *   rusty3js-render manifest <film.json> <out.mp4> --page <pagePath> [--root .] [--max-chunk-frames 300] [--keep-chunks] [--verbose]
+ *   rusty3js-render video      <pagePath> <out.mp4>          --from 0 --to 119 [--root .] [--webgl] [--bitrate 25000000]
+ *   rusty3js-render stills     <pagePath> <outDir>           --frames 0,30,60 [--root .] [--webgl]
+ *   rusty3js-render manifest   <film.json> <out.mp4>         --page <pagePath> [--root .] [--max-chunk-frames 300] [--keep-chunks] [--verbose]
+ *   rusty3js-render storyboard <film.json> <out.html|out.svg> --page <pagePath> [--frames-per-shot 3] [--root .] [--webgl]
  */
 
+import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { renderManifest, renderStills, renderVideo } from '../examples/jsm/offline/HeadlessRunner.js';
+
+async function loadStoryboarder() {
+
+	try {
+
+		return await import( '../examples/jsm/cine/Storyboarder.js' );
+
+	} catch ( err ) {
+
+		if ( err && err.code === 'ERR_MODULE_NOT_FOUND' ) {
+
+			const repoRoot = path.resolve( path.dirname( fileURLToPath( import.meta.url ) ), '..' );
+			const threeEntry = path.join( repoRoot, 'src', 'Three.js' );
+
+			if ( existsSync( threeEntry ) ) {
+
+				const mod = await import( 'node:module' );
+
+				if ( typeof mod.registerHooks === 'function' ) {
+
+					const threeUrl = pathToFileURL( threeEntry ).href;
+
+					mod.registerHooks( {
+
+						resolve( specifier, context, nextResolve ) {
+
+							if ( specifier === 'three' ) {
+
+								return { url: threeUrl, shortCircuit: true };
+
+							}
+
+							return nextResolve( specifier, context );
+
+						}
+
+					} );
+
+					return await import( '../examples/jsm/cine/Storyboarder.js' );
+
+				}
+
+			}
+
+		}
+
+		throw err;
+
+	}
+
+}
 
 const USAGE = [
 	'Usage:',
-	'  rusty3js-render video    <pagePath> <out.mp4> --from 0 --to 119 [--root .] [--webgl] [--bitrate 25000000]',
-	'  rusty3js-render stills   <pagePath> <outDir>  --frames 0,30,60 [--root .] [--webgl]',
-	'  rusty3js-render manifest <film.json> <out.mp4> --page <pagePath> [--root .] [--max-chunk-frames 300] [--keep-chunks] [--verbose]'
+	'  rusty3js-render video <pagePath> <out.mp4> --from 0 --to 119 [--root .] [--webgl] [--bitrate 25000000]',
+	'  rusty3js-render stills <pagePath> <outDir> --frames 0,30,60 [--root .] [--webgl]',
+	'  rusty3js-render manifest <film.json> <out.mp4> --page <pagePath> [--root .] [--max-chunk-frames 300] [--keep-chunks] [--verbose]',
+	'  rusty3js-render storyboard <film.json> <out.html|out.svg> --page <pagePath> [--frames-per-shot 3] [--root .] [--webgl]'
 ].join( '\n' );
 
 const argv = process.argv.slice( 2 );
@@ -84,7 +141,7 @@ function hasFlag( flag ) {
 
 }
 
-if ( ! [ 'video', 'stills', 'manifest' ].includes( mode ) || ! argv[ 1 ] || ! argv[ 2 ] || argv[ 1 ].startsWith( '--' ) || argv[ 2 ].startsWith( '--' ) ) {
+if ( ! [ 'video', 'stills', 'manifest', 'storyboard' ].includes( mode ) || ! argv[ 1 ] || ! argv[ 2 ] || argv[ 1 ].startsWith( '--' ) || argv[ 2 ].startsWith( '--' ) ) {
 
 	console.error( USAGE );
 	process.exit( 2 );
@@ -135,6 +192,75 @@ try {
 		} );
 
 		console.log( `Rendered ${ files.length } stills -> ${ path.resolve( outTarget ) }` );
+
+	} else if ( mode === 'storyboard' ) {
+
+		const manifestPath = path.resolve( argv[ 1 ] );
+		const outputPath = path.resolve( argv[ 2 ] );
+		const pagePath = getOpt( '--page', '' );
+
+		if ( ! pagePath ) {
+
+			console.error( 'Error: "storyboard" subcommand requires --page <pagePath>.\n\n' + USAGE );
+			process.exit( 2 );
+
+		}
+
+		const framesPerShot = Math.max( 1, Math.floor( Number( getOpt( '--frames-per-shot', '3' ) ) || 3 ) );
+		const columns = Math.max( 1, Math.floor( Number( getOpt( '--columns', String( Math.min( framesPerShot, 3 ) ) ) ) || 3 ) );
+		const rawManifest = JSON.parse( await fs.readFile( manifestPath, 'utf8' ) );
+		const { Storyboarder } = await loadStoryboarder();
+		const board = new Storyboarder( rawManifest, { framesPerShot, columns } );
+		const panels = board.planKeyframes();
+		const uniqueFrames = Array.from( new Set( panels.map( ( p ) => p.frame ) ) ).sort( ( a, b ) => a - b );
+
+		const tmpDir = await fs.mkdtemp( path.join( os.tmpdir(), 'rusty3js-sb-' ) );
+
+		try {
+
+			const renderedFiles = await renderStills( {
+				rootDir,
+				pagePath,
+				outDir: tmpDir,
+				frames: uniqueFrames,
+				webgpu,
+				chromePath,
+				verbose
+			} );
+
+			const frameDataMap = new Map();
+
+			for ( let i = 0; i < uniqueFrames.length; i ++ ) {
+
+				const buf = await fs.readFile( renderedFiles[ i ] );
+				frameDataMap.set( uniqueFrames[ i ], `data:image/png;base64,${ buf.toString( 'base64' ) }` );
+
+			}
+
+			const attachMap = {};
+
+			for ( let i = 0; i < panels.length; i ++ ) {
+
+				const panel = panels[ i ];
+				const dataUri = frameDataMap.get( panel.frame );
+				if ( dataUri ) attachMap[ `${ panel.shotId }:${ panel.frame }` ] = dataUri;
+
+			}
+
+			board.attachFrames( attachMap );
+
+			await fs.mkdir( path.dirname( outputPath ), { recursive: true } );
+			const isSvg = outputPath.toLowerCase().endsWith( '.svg' );
+			const content = isSvg ? board.generateSVGContactSheet() : board.generateHTML();
+			await fs.writeFile( outputPath, content, 'utf8' );
+
+			console.log( `Rendered ${ uniqueFrames.length } storyboard keyframes across ${ panels.length } panels -> ${ outputPath }` );
+
+		} finally {
+
+			await fs.rm( tmpDir, { recursive: true, force: true } );
+
+		}
 
 	} else {
 

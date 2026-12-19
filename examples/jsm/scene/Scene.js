@@ -38,3 +38,10 @@ export {
 	buildStaircase,
 	buildCityBlock
 } from './ArchitecturalKit.js';
+
+export {
+	INSPECT_SEVERITY,
+	inspectAsset,
+	prepareAssetForStudio,
+	formatInspectReport
+} from './AssetInspector.js';

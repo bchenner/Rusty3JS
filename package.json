@@ -33,7 +33,9 @@
     "./stylized": "./examples/jsm/tsl/stylized/Stylized.js",
     "./stylized/*": "./examples/jsm/tsl/stylized/*",
     "./fx": "./examples/jsm/fx/FX.js",
-    "./fx/*": "./examples/jsm/fx/*"
+    "./fx/*": "./examples/jsm/fx/*",
+    "./mograph": "./examples/jsm/mograph/MoGraph.js",
+    "./mograph/*": "./examples/jsm/mograph/*"
   },
   "repository": {
     "type": "git",
