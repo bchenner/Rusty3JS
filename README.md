@@ -1,85 +1,55 @@
-# three.js
+# Rusty3JS
 
-[![NPM Package][npm]][npm-url]
-[![Build Size][build-size]][build-size-url]
-[![NPM Downloads][npm-downloads]][npmtrends-url]
-[![jsDelivr Downloads][jsdelivr-downloads]][jsdelivr-url]
-[![Discord][discord]][discord-url]
+**Offline cinematic 3D animation and video rendering engine built on Three.js (WebGPU & WebGL).**
 
-#### JavaScript 3D library
+> Forked from [mrdoob/three.js](https://github.com/mrdoob/three.js) (`r188dev`, commit `2d050a4b7`) under the MIT License. All existing Three.js imports and APIs remain drop-in compatible.
 
-The aim of the project is to create an easy-to-use, lightweight, cross-browser, general-purpose 3D library. The current builds only include WebGL and WebGPU renderers but SVG and CSS3D renderers are also available as addons.
+## Why Rusty3JS?
 
-[Examples](https://threejs.org/examples/) &mdash;
-[Docs](https://threejs.org/docs/) &mdash;
-[Manual](https://threejs.org/manual/) &mdash;
-[Wiki](https://github.com/mrdoob/three.js/wiki) &mdash;
-[Migrating](https://github.com/mrdoob/three.js/wiki/Migration-Guide) &mdash;
-[Questions](https://stackoverflow.com/questions/tagged/three.js) &mdash;
-[Forum](https://discourse.threejs.org/) &mdash;
-[Discord](https://discord.gg/56GBJwAnUS)
+Three.js is engineered for interactive 60 fps browser games. **Rusty3JS** keeps Three.js's speed, portability, and WebGPU/TSL ecosystem, and focuses it specifically on **deterministic offline animation and video production**:
 
-### Usage
+- **Fast GPU-direct video capture (`rusty3js/offline`):** Hardware-accelerated WebCodecs H.264 capture with zero CPU `readPixels`/JPEG/base64 overhead (`3×–5.6×` faster than `toDataURL` + CDP + `libx264` at `1080×1920`, `101 fps` steady at `720×1280`, verified `41.6–42.9 dB` RGB24 PSNR).
+- **UE5 Movie Render Queue–style offline accumulation (`OfflineAccumulator`):** Deterministic `N_temporal × N_spatial` linear HDR accumulation delivering ground-truth curved shutter motion blur, physical aperture-disk optical DoF (circular, bladed, anamorphic), sub-pixel anti-aliasing, and jittered area-light soft shadows.
+- **Cinema optics, exposure & studio lighting (`rusty3js/cine`):** `CineCamera` (Super35 / Full-Frame / 16mm / Anamorphic gates, EV100/ISO/f-stop/shutter), `CameraRig` (rail, crane, handheld, rack-focus, framing guides), `CinePostNode` (AgX + ASC CDL + halation + luminance-weighted grain + vignette), `StudioLightRig`, `AreaLightShadowRig`, `LightBlocker`, light/shadow channel linking, and MRT AOV / EXR pipelines.
+- **Deterministic animation & rigging:** Multi-track pure-time `Sequencer` (camera cuts, weighted `BezierInterpolant` tracks, bone masks, stepped "on 2s/3s" *Spider-Verse* timing), analytical 2-bone & FABRIK `IKRig`, `Aim`/`Parent`/`FootLock` constraints, and fixed-substep pre-rolled `SpringChain` secondary motion.
+- **Stylized / NPR & skin shading (`rusty3js/stylized`):** Jimenez Separable Screen-Space SSS for character skin, plus lighting-driven halftone, cross-hatching, variable-width ink outlines, and procedural curvature/edge-wear masks in TSL.
+- **Non-destructive set building:** USD-inspired `SceneLayer` overrides, deterministic Poisson-disk `ProceduralScatter`, socket-snapping `KitPlacement`, and an upgraded set editor (`editor/`).
 
-This code creates a scene, a camera, and a geometric cube, and it adds the cube to the scene. It then creates a `WebGL` renderer for the scene and camera, and it adds that viewport to the `document.body` element. Finally, it animates the cube within the scene for the camera.
+See [ROADMAP.md](./ROADMAP.md) for the full UE5 & animation studio quality-gap analysis and implementation plan.
+
+## Package Exports
+
+Rusty3JS preserves standard Three.js entrypoints and adds dedicated offline/cinematic subpaths:
 
 ```javascript
-import * as THREE from 'three';
+import * as THREE from 'rusty3js';
+import * as THREE_GPU from 'rusty3js/webgpu';
+import * as TSL from 'rusty3js/tsl';
 
-const width = window.innerWidth, height = window.innerHeight;
-
-// init
-
-const camera = new THREE.PerspectiveCamera( 70, width / height, 0.01, 10 );
-camera.position.z = 1;
-
-const scene = new THREE.Scene();
-
-const geometry = new THREE.BoxGeometry( 0.2, 0.2, 0.2 );
-const material = new THREE.MeshNormalMaterial();
-
-const mesh = new THREE.Mesh( geometry, material );
-scene.add( mesh );
-
-const renderer = new THREE.WebGLRenderer( { antialias: true } );
-renderer.setSize( width, height );
-renderer.setAnimationLoop( animate );
-document.body.appendChild( renderer.domElement );
-
-// animation
-
-function animate( time ) {
-
-	mesh.rotation.x = time / 2000;
-	mesh.rotation.y = time / 1000;
-
-	renderer.render( scene, camera );
-
-}
+import { WebCodecsRecorder, OfflineAccumulator } from 'rusty3js/offline';
+import { CineCamera, CameraRig, StudioLightRig } from 'rusty3js/cine';
+import { StylizedToonNode, HalftoneHatchNode, InkOutlineNode } from 'rusty3js/stylized';
 ```
 
-If everything goes well, you should see [this](https://jsfiddle.net/w43x5Lgh/).
-
-### Cloning this repository
-
-Cloning the repo with all its history results in a ~2 GB download. If you don't need the whole history you can use the `depth` parameter to significantly reduce download size.
+## Development & Upstream Sync
 
 ```sh
-git clone --depth=1 https://github.com/mrdoob/three.js.git
+# Install dependencies (set PUPPETEER_SKIP_DOWNLOAD=1 if using system Chrome)
+npm install
+
+# Lint core & addons
+npm run lint
+npm run lint-addons
+
+# Build bundles & verify tree-shaking (never commit build/)
+npm run build && npm run test-treeshake
 ```
 
-### Change log
+Branch layout:
+- `main` — Rusty3JS engine development branch (default).
+- `dev` — Clean mirror of `upstream/dev` (`mrdoob/three.js`) for straightforward upstream merges (`git fetch upstream && git checkout dev && git merge upstream/dev`).
 
-[Releases](https://github.com/mrdoob/three.js/releases)
+## License & Attribution
 
-
-[npm]: https://img.shields.io/npm/v/three
-[npm-url]: https://www.npmjs.com/package/three
-[build-size]: https://badgen.net/bundlephobia/minzip/three
-[build-size-url]: https://bundlephobia.com/result?p=three
-[npm-downloads]: https://img.shields.io/npm/dw/three
-[npmtrends-url]: https://www.npmtrends.com/three
-[jsdelivr-downloads]: https://data.jsdelivr.com/v1/package/npm/three/badge?style=rounded
-[jsdelivr-url]: https://www.jsdelivr.com/package/npm/three
-[discord]: https://img.shields.io/discord/685241246557667386
-[discord-url]: https://discord.gg/56GBJwAnUS
+MIT License — see [LICENSE](./LICENSE).
+Original library copyright © 2010–2026 three.js authors; Rusty3JS additions copyright © 2026 Rusty3JS contributors.

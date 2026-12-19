@@ -1,7 +1,7 @@
 {
-  "name": "three",
-  "version": "0.187.0",
-  "description": "JavaScript 3D library",
+  "name": "rusty3js",
+  "version": "0.1.0",
+  "description": "Offline cinematic 3D animation and video rendering engine built on Three.js (WebGPU / WebGL)",
   "type": "module",
   "main": "./build/three.cjs",
   "module": "./build/three.module.js",
@@ -16,11 +16,17 @@
     "./addons/*": "./examples/jsm/*",
     "./src/*": "./src/*",
     "./webgpu": "./build/three.webgpu.js",
-    "./tsl": "./build/three.tsl.js"
+    "./tsl": "./build/three.tsl.js",
+    "./offline": "./examples/jsm/offline/Offline.js",
+    "./offline/*": "./examples/jsm/offline/*",
+    "./cine": "./examples/jsm/cine/Cine.js",
+    "./cine/*": "./examples/jsm/cine/*",
+    "./stylized": "./examples/jsm/tsl/stylized/Stylized.js",
+    "./stylized/*": "./examples/jsm/tsl/stylized/*"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/mrdoob/three.js"
+    "url": "https://github.com/bchenner/Rusty3JS"
   },
   "sideEffects": [
     "./src/nodes/**/*"
@@ -72,27 +78,27 @@
     "make-tsl-reference": "node test/unit/tsl/make.js"
   },
   "keywords": [
+    "rusty3js",
+    "offline-rendering",
+    "animation",
+    "video-rendering",
+    "cinematic",
     "three",
     "three.js",
     "javascript",
     "3d",
-    "virtual-reality",
-    "augmented-reality",
     "webgl",
     "webgl2",
-    "webaudio",
     "webgpu",
-    "webxr",
-    "canvas",
-    "svg",
-    "html5"
+    "tsl",
+    "webcodecs"
   ],
-  "author": "mrdoob",
+  "author": "bchenner (forked from three.js by mrdoob and contributors)",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/mrdoob/three.js/issues"
+    "url": "https://github.com/bchenner/Rusty3JS/issues"
   },
-  "homepage": "https://threejs.org/",
+  "homepage": "https://github.com/bchenner/Rusty3JS#readme",
   "devDependencies": {
     "@eslint/js": "^9.0.0",
     "@rollup/plugin-node-resolve": "^16.0.0",

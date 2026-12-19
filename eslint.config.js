@@ -73,6 +73,7 @@ export default [
 				jsonlint: 'readonly',
 				VideoFrame: 'readonly',
 				VideoDecoder: 'readonly',
+				VideoEncoder: 'readonly',
 				Float16Array: 'readonly',
 				BigInt: 'readonly',
 				BigUint64Array: 'readonly'
