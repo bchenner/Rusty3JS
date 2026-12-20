@@ -245,3 +245,30 @@ export {
 	createDecalTexture,
 	StudioDecalProjector
 } from './StudioDecalProjector.js';
+
+export {
+	MICRO_PBR_PRESETS,
+	setMicroPBRWasmBridge,
+	getMicroPBRWasmBridge,
+	synthesizeMicroPBRMaps,
+	createMicroPBRMaterial
+} from './MicroDetailPBR.js';
+
+export {
+	MODERN_ARCH_CATALOG,
+	buildBrutalistGalleryPavilion,
+	buildOpticalCrystalStillLife,
+	buildKineticStudioSculpture,
+	buildIndustrialForgeHearth
+} from './ModernArchitectureKit.js';
+
+export {
+	DIAGNOSTIC_SEVERITY,
+	trianglesIntersect3D,
+	detectCameraBlockage,
+	auditCameraTrackBlockage,
+	detectMeshPhasing,
+	auditAnimationPhasing,
+	diagnoseSceneIntegrity,
+	SceneDiagnosticsOverlay
+} from './SceneDiagnostics.js';

@@ -43,6 +43,8 @@ import { FluidSmokeGrid } from '../../examples/jsm/fx/FluidSmokeGrid.js';
 import { computeColorStats, matchFrameColor } from '../../examples/jsm/scene/ColorMatcher.js';
 import { sortSplatsByDepth } from '../../examples/jsm/scene/GaussianSplatCloud.js';
 import { bakeSmartMaterialMaps } from '../../examples/jsm/scene/SmartMaterialBaker.js';
+import { buildBVH_SAH, intersectBVHRay } from '../../examples/jsm/cine/WebGPUPathTracer.js';
+import { synthesizeMicroPBRMaps } from '../../examples/jsm/scene/MicroDetailPBR.js';
 import { Box3, BoxGeometry, DirectionalLight, Mesh, MeshStandardMaterial, Scene, SphereGeometry, Vector3 } from 'three';
 
 function makeTestFrame( width, height, seedOffset = 0 ) {
@@ -71,7 +73,7 @@ function makeTestFrame( width, height, seedOffset = 0 ) {
 
 describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 
-	it( 'loads rusty3js_core.wasm automatically in Node.js and reports all 34 kernels', async () => {
+	it( 'loads rusty3js_core.wasm automatically in Node.js and reports all 36 kernels', async () => {
 
 		const ok = await initRustyWasm();
 		assert.equal( ok, true );
@@ -80,9 +82,9 @@ describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 		const info = getRustyWasmInfo();
 		assert.equal( info.ready, true );
 		assert.equal( info.enabled, true );
-		assert.equal( info.version, 800 );
+		assert.equal( info.version, 900 );
 		assert.ok( info.memoryBytes > 0 );
-		assert.equal( info.kernels.length, 34 );
+		assert.equal( info.kernels.length, 36 );
 		assert.deepEqual( info.kernels, KERNEL_NAMES );
 
 	} );
@@ -875,6 +877,66 @@ describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 		assert.ok( totalDensity > 0.1, 'FluidSmokeGrid should accumulate visible smoke density' );
 		flJS.dispose();
 		flW.dispose();
+
+		// 35. WebGPUPathTracer 12-bin SAH-BVH builder parity
+		const sphereGeo = new SphereGeometry( 1.2, 16, 12 ).toNonIndexed();
+		const posAttr = sphereGeo.getAttribute( 'position' );
+		const triCount = Math.floor( posAttr.count / 3 );
+		const triVerts = new Float32Array( posAttr.array );
+
+		setRustyWasmEnabled( false );
+		const bvhJS = buildBVH_SAH( triVerts, triCount, 4 );
+		setRustyWasmEnabled( true );
+		const bvhW = buildBVH_SAH( triVerts, triCount, 4 );
+
+		assert.equal( bvhJS.backend, 'js' );
+		assert.equal( bvhW.backend, 'wasm' );
+		assert.equal( bvhW.nodeCount, bvhJS.nodeCount );
+
+		for ( let r = 0; r < 64; r ++ ) {
+
+			const ang = ( r / 64 ) * Math.PI * 2;
+			const orig = [ Math.cos( ang ) * 3.5, Math.sin( ang * 0.7 ) * 0.9, Math.sin( ang ) * 3.5 ];
+			const dir = [ - orig[ 0 ], - orig[ 1 ], - orig[ 2 ] ];
+			const hJS = intersectBVHRay( bvhJS, triVerts, orig, dir );
+			const hW = intersectBVHRay( bvhW, triVerts, orig, dir );
+			assert.ok( Boolean( hJS ) === Boolean( hW ) );
+			if ( hJS && hW ) {
+
+				assert.ok( Math.abs( hJS.t - hW.t ) < 1e-5 );
+
+			}
+
+		}
+
+		sphereGeo.dispose();
+
+		// 36. Micro-Detail PBR 4-map seamless synthesizer parity
+		setRustyWasmEnabled( false );
+		const mpJS = synthesizeMicroPBRMaps( 'TRAVERTINE_ASHLAR', { width: 64, height: 64, seed: 42 } );
+		setRustyWasmEnabled( true );
+		const mpW = synthesizeMicroPBRMaps( 'TRAVERTINE_ASHLAR', { width: 64, height: 64, seed: 42 } );
+
+		assert.equal( mpJS.backend, 'js' );
+		assert.equal( mpW.backend, 'wasm' );
+
+		let maxMpDiff = 0;
+
+		for ( let i = 0; i < mpJS.buffers.albedoRGBA.length; i ++ ) {
+
+			maxMpDiff = Math.max(
+				maxMpDiff,
+				Math.abs( mpW.buffers.albedoRGBA[ i ] - mpJS.buffers.albedoRGBA[ i ] ),
+				Math.abs( mpW.buffers.normalRGBA[ i ] - mpJS.buffers.normalRGBA[ i ] ),
+				Math.abs( mpW.buffers.roughnessRGBA[ i ] - mpJS.buffers.roughnessRGBA[ i ] ),
+				Math.abs( mpW.buffers.aoRGBA[ i ] - mpJS.buffers.aoRGBA[ i ] )
+			);
+
+		}
+
+		assert.ok( maxMpDiff <= 1, `MicroDetailPBR WASM vs JS maxDiff ${ maxMpDiff } exceeded 1` );
+		mpJS.dispose();
+		mpW.dispose();
 
 	} );
 

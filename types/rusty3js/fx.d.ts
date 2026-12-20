@@ -1029,3 +1029,175 @@ export declare class FluidSmokeGrid implements Object3DLike {
 	updateTexture(): this;
 	dispose(): void;
 }
+
+// ---------------------------------------------------------------------------
+// SceneCollisionSystem (Toggleable 3D Collision Physics & Camera Clearance)
+// ---------------------------------------------------------------------------
+
+export type CollisionMode = 'STATIC' | 'DYNAMIC' | 'KINEMATIC';
+export type CollisionShape = 'AUTO' | 'BOX' | 'SPHERE' | 'CAPSULE';
+export type CollisionVec3Input = Vector3Like | readonly [ number, number, number ];
+
+export declare const COLLISION_MODES: Readonly<{
+	STATIC: 'STATIC';
+	DYNAMIC: 'DYNAMIC';
+	KINEMATIC: 'KINEMATIC';
+}>;
+
+export declare const COLLISION_SHAPES: Readonly<{
+	AUTO: 'AUTO';
+	BOX: 'BOX';
+	SPHERE: 'SPHERE';
+	CAPSULE: 'CAPSULE';
+}>;
+
+export declare const COLLISION_LAYERS: Readonly<{
+	NONE: number;
+	DEFAULT: number;
+	ENVIRONMENT: number;
+	CHARACTER: number;
+	PROP: number;
+	CAMERA: number;
+	VFX: number;
+	ALL: number;
+}>;
+
+export interface CollisionContact {
+	bodyA: CollisionBody;
+	bodyB: CollisionBody | null;
+	normal: Vector3ObjectLike;
+	penetration: number;
+	point: Vector3ObjectLike;
+	relativeSpeed: number;
+}
+
+export interface SceneCollisionSystemOptions {
+	enabled?: boolean;
+	gravity?: CollisionVec3Input;
+	floorY?: number | null;
+	floorRestitution?: number;
+	floorFriction?: number;
+	substeps?: number;
+	solverIterations?: number;
+	onCollision?: ( ( contact: CollisionContact ) => void ) | null;
+	snapshotInterval?: number;
+}
+
+export interface CollisionBodyOptions {
+	mode?: CollisionMode;
+	shape?: CollisionShape;
+	collisionEnabled?: boolean;
+	layer?: number;
+	mask?: number;
+	mass?: number;
+	restitution?: number;
+	friction?: number;
+	linearDamping?: number;
+	velocity?: CollisionVec3Input;
+	preventPhasing?: boolean;
+	radius?: number;
+	halfHeight?: number;
+	height?: number;
+	halfExtents?: CollisionVec3Input;
+	size?: CollisionVec3Input;
+	centerOffset?: CollisionVec3Input;
+	userData?: Record<string, unknown>;
+}
+
+export interface RegisterSceneStaticOptions {
+	shape?: CollisionShape;
+	layer?: number;
+	mask?: number;
+	restitution?: number;
+	friction?: number;
+	includeHidden?: boolean;
+	skipRegistered?: boolean;
+	filter?: ( ( mesh: Object3DLike ) => boolean ) | null;
+}
+
+export interface ResolveCameraCollisionOptions {
+	enabled?: boolean;
+	cameraRadius?: number;
+	radius?: number;
+	mask?: number;
+	minDistance?: number;
+}
+
+export interface CameraCollisionResult {
+	adjusted: boolean;
+	distance: number;
+	position: Vector3ObjectLike;
+	hitBody: CollisionBody | null;
+	hitNormal: Vector3ObjectLike | null;
+}
+
+export declare class CollisionBody {
+	readonly id: number;
+	readonly object: Object3DLike;
+	readonly object3D: Object3DLike;
+	mode: CollisionMode;
+	shape: CollisionShape;
+	requestedShape: CollisionShape;
+	collisionEnabled: boolean;
+	layer: number;
+	mask: number;
+	mass: number;
+	invMass: number;
+	restitution: number;
+	friction: number;
+	linearDamping: number;
+	preventPhasing: boolean;
+	userData: Record<string, unknown>;
+	position: Vector3ObjectLike;
+	quaternion: QuaternionLike;
+	velocity: Vector3ObjectLike;
+	centerOffset: Vector3ObjectLike;
+	halfExtents: Vector3ObjectLike;
+	radius: number;
+	halfHeight: number;
+	isAxisAligned: boolean;
+
+	constructor( system: SceneCollisionSystem, id: number, object3D: Object3DLike, config: Record<string, unknown> );
+
+	setCollisionEnabled( enabled: boolean ): this;
+	isCollisionEnabled(): boolean;
+	setVelocity( x: number | CollisionVec3Input, y?: number, z?: number ): this;
+	applyImpulse( x: number | CollisionVec3Input, y?: number, z?: number ): this;
+	setMode( mode: CollisionMode ): this;
+	setLayer( layer: number ): this;
+	setMask( mask: number ): this;
+	unregister(): boolean;
+}
+
+export declare class SceneCollisionSystem {
+	enabled: boolean;
+	gravity: Vector3ObjectLike;
+	floorY: number | null;
+	floorRestitution: number;
+	floorFriction: number;
+	substeps: number;
+	solverIterations: number;
+	onCollision: ( ( contact: CollisionContact ) => void ) | null;
+	snapshotInterval: number;
+	time: number;
+
+	constructor( options?: SceneCollisionSystemOptions );
+
+	setEnabled( enabled: boolean ): this;
+	isEnabled(): boolean;
+	toggle(): boolean;
+	registerObject( object3D: Object3DLike, options?: CollisionBodyOptions ): CollisionBody;
+	registerSceneStatic( scene: Object3DLike, options?: RegisterSceneStaticOptions ): CollisionBody[];
+	getBody( objectOrHandle: Object3DLike | CollisionBody ): CollisionBody | null;
+	getBodies(): CollisionBody[];
+	setObjectCollisionEnabled( objectOrHandle: Object3DLike | CollisionBody, enabled: boolean ): boolean;
+	unregisterObject( objectOrHandle: Object3DLike | CollisionBody ): boolean;
+	resolveCameraCollision( camera: Object3DLike, targetPos: CollisionVec3Input, options?: ResolveCameraCollisionOptions ): CameraCollisionResult;
+	resolveCamera( camera: Object3DLike, targetPos: CollisionVec3Input, options?: ResolveCameraCollisionOptions ): CameraCollisionResult;
+	getContacts(): CollisionContact[];
+	step( dt: number ): this;
+	evaluate( timeSeconds: number, fixedDt?: number ): this;
+	reset(): this;
+	clear(): this;
+	dispose(): this;
+}

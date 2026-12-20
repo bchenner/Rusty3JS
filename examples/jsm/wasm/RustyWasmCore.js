@@ -49,7 +49,9 @@ const KERNEL_NAMES = Object.freeze( [
 	'match_frame_color_rgba',
 	'sort_splats_by_depth',
 	'bake_smart_material_maps',
-	'step_fluid_smoke_2d'
+	'step_fluid_smoke_2d',
+	'build_bvh_sah',
+	'synthesize_micro_pbr'
 ] );
 
 /**
@@ -2491,6 +2493,127 @@ function wasmStepFluidSmoke2D( state ) {
 
 }
 
+/**
+ * Rust/WASM SIMD128 12-bin Surface Area Heuristic (SAH) binary BVH builder (`pathtrace.rs`).
+ *
+ * @param {Float32Array} triVerts - Flat world-space triangle vertices (`triCount * 9` floats).
+ * @param {number} [triCount] - Number of triangles (defaults to `Math.floor( triVerts.length / 9 )`).
+ * @param {number} [maxLeafTris=4] - Maximum triangles per leaf (`1..8`).
+ * @return {?{ nodes: Float32Array, nodesU32: Uint32Array, triOrder: Uint32Array, nodeCount: number }} Built BVH or `null` when WASM unavailable.
+ */
+function wasmBuildBVHSah( triVerts, triCount, maxLeafTris = 4 ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.build_bvh_sah !== 'function' || ! triVerts ) return null;
+
+	const verts = triVerts instanceof Float32Array ? triVerts : new Float32Array( triVerts );
+	const count = triCount !== undefined ? ( triCount >>> 0 ) : Math.floor( verts.length / 9 );
+	if ( count === 0 || verts.length < count * 9 ) return null;
+
+	const leafLimit = Math.max( 1, Math.min( 8, Math.floor( maxLeafTris || 4 ) ) ) >>> 0;
+	const maxNodes = Math.max( 1, count * 2 );
+
+	const vertsBytes = count * 9 * 4;
+	const nodesBytes = maxNodes * 8 * 4;
+	const orderBytes = count * 4;
+
+	const pVerts = _alloc( exp, vertsBytes );
+	const pNodes = _alloc( exp, nodesBytes );
+	const pOrder = _alloc( exp, orderBytes );
+
+	try {
+
+		new Float32Array( exp.memory.buffer, pVerts, count * 9 ).set( verts.subarray( 0, count * 9 ) );
+
+		const nodeCount = exp.build_bvh_sah( pVerts, count, leafLimit, pNodes, pOrder ) >>> 0;
+		if ( nodeCount === 0 || nodeCount > maxNodes ) return null;
+
+		const nodesLen = nodeCount * 8;
+		const outBuf = new ArrayBuffer( nodesLen * 4 );
+		const nodes = new Float32Array( outBuf );
+		const nodesU32 = new Uint32Array( outBuf );
+		nodes.set( new Float32Array( exp.memory.buffer, pNodes, nodesLen ) );
+
+		const triOrder = new Uint32Array( count );
+		triOrder.set( new Uint32Array( exp.memory.buffer, pOrder, count ) );
+
+		return { nodes, nodesU32, triOrder, nodeCount };
+
+	} finally {
+
+		_dealloc( exp, pOrder, orderBytes );
+		_dealloc( exp, pNodes, nodesBytes );
+		_dealloc( exp, pVerts, vertsBytes );
+
+	}
+
+}
+
+/**
+ * Rust/WASM SIMD128 seamless micro-detail 4-map PBR texture synthesizer (`micropbr.rs`).
+ *
+ * @param {number} presetId - Preset ID (`0..5`: TRAVERTINE_ASHLAR..HAMMERED_ANTIQUE_BRONZE).
+ * @param {number} width - Texture width in pixels (`>= 4`).
+ * @param {number} height - Texture height in pixels (`>= 4`).
+ * @param {number} [seed=1337] - Deterministic PRNG seed.
+ * @param {number} [detailScale=1.0] - Seamless tile frequency multiplier.
+ * @param {number} [normalStrength=1.8] - Tangent-space Sobel normal relief strength.
+ * @return {?{ albedoRGBA: Uint8Array, normalRGBA: Uint8Array, roughnessRGBA: Uint8Array, aoRGBA: Uint8Array }} Synthesized RGBA8 maps or `null`.
+ */
+function wasmSynthesizeMicroPBR( presetId, width, height, seed = 1337, detailScale = 1.0, normalStrength = 1.8 ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.synthesize_micro_pbr !== 'function' ) return null;
+
+	const w = width >>> 0;
+	const h = height >>> 0;
+	if ( w < 4 || h < 4 ) return null;
+
+	const bytes = w * h * 4;
+	const pAlb = _alloc( exp, bytes );
+	const pNorm = _alloc( exp, bytes );
+	const pRough = _alloc( exp, bytes );
+	const pAo = _alloc( exp, bytes );
+
+	try {
+
+		const ok = exp.synthesize_micro_pbr(
+			presetId >>> 0,
+			w,
+			h,
+			seed >>> 0,
+			Number.isFinite( detailScale ) ? detailScale : 1.0,
+			Number.isFinite( normalStrength ) ? normalStrength : 1.8,
+			pAlb,
+			pNorm,
+			pRough,
+			pAo
+		);
+		if ( ! ok ) return null;
+
+		const albedoRGBA = new Uint8Array( bytes );
+		const normalRGBA = new Uint8Array( bytes );
+		const roughnessRGBA = new Uint8Array( bytes );
+		const aoRGBA = new Uint8Array( bytes );
+
+		albedoRGBA.set( new Uint8Array( exp.memory.buffer, pAlb, bytes ) );
+		normalRGBA.set( new Uint8Array( exp.memory.buffer, pNorm, bytes ) );
+		roughnessRGBA.set( new Uint8Array( exp.memory.buffer, pRough, bytes ) );
+		aoRGBA.set( new Uint8Array( exp.memory.buffer, pAo, bytes ) );
+
+		return { albedoRGBA, normalRGBA, roughnessRGBA, aoRGBA };
+
+	} finally {
+
+		_dealloc( exp, pAo, bytes );
+		_dealloc( exp, pRough, bytes );
+		_dealloc( exp, pNorm, bytes );
+		_dealloc( exp, pAlb, bytes );
+
+	}
+
+}
+
 export {
 	KERNEL_NAMES,
 	initRustyWasm,
@@ -2529,5 +2652,7 @@ export {
 	wasmMatchFrameColor,
 	wasmSortSplatsByDepth,
 	wasmBakeSmartMaterialMaps,
-	wasmStepFluidSmoke2D
+	wasmStepFluidSmoke2D,
+	wasmBuildBVHSah,
+	wasmSynthesizeMicroPBR
 };

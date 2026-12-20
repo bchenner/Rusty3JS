@@ -485,3 +485,32 @@ export interface WasmFluidSmokeState {
 }
 
 export declare function wasmStepFluidSmoke2D( state: WasmFluidSmokeState ): boolean;
+
+export interface WasmBVHSahResult {
+	nodes: Float32Array;
+	nodesU32: Uint32Array;
+	triOrder: Uint32Array;
+	nodeCount: number;
+}
+
+export declare function wasmBuildBVHSah(
+	triVerts: Float32Array | ArrayLike<number>,
+	triCount?: number,
+	maxLeafTris?: number
+): WasmBVHSahResult | null;
+
+export interface WasmMicroPBRResult {
+	albedoRGBA: Uint8Array;
+	normalRGBA: Uint8Array;
+	roughnessRGBA: Uint8Array;
+	aoRGBA: Uint8Array;
+}
+
+export declare function wasmSynthesizeMicroPBR(
+	presetId: number,
+	width: number,
+	height: number,
+	seed?: number,
+	detailScale?: number,
+	normalStrength?: number
+): WasmMicroPBRResult | null;

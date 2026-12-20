@@ -2596,3 +2596,114 @@ export declare function applyLightingAdjustments(
 export declare function autoTuneSceneLighting(
 	options: AutoTuneSceneLightingOptions
 ): Promise<AutoTuneSceneLightingResult>;
+
+// ---------------------------------------------------------------------------
+// WebGPUPathTracer (`examples/jsm/cine/WebGPUPathTracer.js`)
+// ---------------------------------------------------------------------------
+
+export type PathTracerEnvName =
+	| 'GALLERY_STUDIO'
+	| 'GOLDEN_DAYLIGHT'
+	| 'DARK_DRAMATIC'
+	| 'OVERCAST_SOFT'
+	| 'NIGHT_ARCHITECTURAL';
+
+export type PathTracerMaterialId = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
+
+export type AgXPathTracerLookName =
+	| 'BASE'
+	| 'MEDIUM_HIGH_CONTRAST'
+	| 'PUNCHY'
+	| 'HIGH_CONTRAST'
+	| 'LOW_CONTRAST'
+	| 'GOLDEN'
+	| 'GREYSCALE';
+
+export declare const PATH_TRACER_ENVS: Readonly<Record<PathTracerEnvName, { readonly id: number; readonly name: PathTracerEnvName; readonly [ key: string ]: unknown }>>;
+export declare const PATH_TRACER_MATERIALS: Readonly<{
+	STANDARD: 0;
+	TRAVERTINE_ASHLAR: 1;
+	BOARD_CONCRETE: 2;
+	BRUSHED_METAL: 3;
+	DARK_WALNUT: 4;
+	HAMMERED_BRONZE: 5;
+	CARBON_TWILL: 6;
+	CHECKER_MARBLE: 7;
+}>;
+export declare const AGX_PATH_TRACER_LOOKS: Readonly<Record<AgXPathTracerLookName, { readonly name: AgXPathTracerLookName; readonly slope: readonly [ number, number, number ]; readonly offset: readonly [ number, number, number ]; readonly power: readonly [ number, number, number ]; readonly saturation: number }>>;
+
+export interface PathTracerBVHResult {
+	nodes: Float32Array;
+	nodesU32: Uint32Array;
+	triOrder: Uint32Array;
+	nodeCount: number;
+	triCount: number;
+	backend: 'wasm' | 'js' | string;
+	reordered?: boolean;
+}
+
+export interface PathTracerRayHit {
+	hit: boolean;
+	t: number;
+	u: number;
+	v: number;
+	triIndex: number;
+	bvhTriIndex: number;
+}
+
+export type PathTracerWasmBridge =
+	| ( ( triVerts: Float32Array, triCount: number, maxLeafTris: number ) => { nodes: Float32Array; triOrder: Uint32Array; nodeCount: number } | null )
+	| { buildBVHSah?: ( triVerts: Float32Array, triCount: number, maxLeafTris: number ) => { nodes: Float32Array; triOrder: Uint32Array; nodeCount: number } | null; build_bvh_sah?: ( ...args: unknown[] ) => unknown };
+
+export declare function setPathTracerWasmBridge( bridge: PathTracerWasmBridge | null | undefined ): void;
+export declare function getPathTracerWasmBridge(): PathTracerWasmBridge | null;
+export declare function buildBVH_SAH( triVerts: Float32Array | ArrayLike<number>, triCount?: number, maxLeafTris?: number ): PathTracerBVHResult;
+export declare function intersectBVHRay( bvh: PathTracerBVHResult, triVerts: Float32Array, rayOrigin: Vector3Like | readonly [ number, number, number ], rayDir: Vector3Like | readonly [ number, number, number ], tMin?: number, tMax?: number ): PathTracerRayHit | null;
+export declare function extractSceneForPathTracing( scene: Object3DLike, options?: { maxLeafTris?: number; emissiveLightThreshold?: number } ): Record<string, unknown>;
+export declare function traceReferenceCPU( extractedScene: Record<string, unknown>, camera: CameraLike, options?: { width?: number; height?: number; samples?: number; maxBounces?: number; environment?: PathTracerEnvName | string } ): { rgba: Uint8Array; width: number; height: number; samples: number };
+export declare function generatePathTracerWGSL( options?: Record<string, unknown> ): string;
+export declare function generateDenoiserWGSL( options?: Record<string, unknown> ): string;
+export declare function generateDisplayWGSL( options?: Record<string, unknown> ): string;
+
+export interface WebGPUPathTracerOptions {
+	width?: number;
+	height?: number;
+	maxBounces?: number;
+	samplesPerDispatch?: number;
+	indirectClamp?: number;
+	denoise?: boolean;
+	denoisePasses?: number;
+	agxLook?: AgXPathTracerLookName | string;
+	exposure?: number;
+	aperture?: number;
+	focusDistance?: number;
+	environment?: PathTracerEnvName | string | number;
+	sunDirection?: Vector3Like | readonly [ number, number, number ];
+	sunIntensity?: number;
+	sunAngularRadius?: number;
+	sunColor?: ColorRepresentation | readonly [ number, number, number ];
+}
+
+export declare class WebGPUPathTracer {
+	readonly isWebGPUPathTracer: true;
+	width: number;
+	height: number;
+	sampleCount: number;
+	maxBounces: number;
+	denoise: boolean;
+	denoisePasses: number;
+
+	constructor( renderer: unknown, scene: Object3DLike, camera: CameraLike, options?: WebGPUPathTracerOptions );
+
+	syncScene( scene?: Object3DLike ): Record<string, unknown>;
+	resetAccumulation(): this;
+	setSize( width: number, height: number ): this;
+	setEnvironment( env: PathTracerEnvName | string | number, options?: Record<string, unknown> ): this;
+	dispatchBatch( samples?: number ): Promise<number>;
+	runDenoiser( passes?: number ): Promise<void>;
+	present(): void;
+	renderSamples( totalSamples?: number, options?: { denoise?: boolean; present?: boolean } ): Promise<number>;
+	renderToCanvas( totalSamples?: number, options?: { denoise?: boolean } ): Promise<number>;
+	renderToRGBA( totalSamples?: number, options?: { denoise?: boolean } ): Promise<{ rgba: Uint8Array; width: number; height: number; samples: number }>;
+	dispose(): void;
+}

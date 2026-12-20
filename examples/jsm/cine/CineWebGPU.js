@@ -156,3 +156,17 @@ export {
 	createExpressiveEyeMaterial,
 	buildExpressiveEyePair
 } from '../tsl/materials/HeroCharacterShaders.js';
+export {
+	RAYMARCHED_FIRE_PRESETS,
+	RaymarchedFireVolumeNode,
+	raymarchedFireVolume,
+	createRaymarchedFireVolumeMaterial,
+	RaymarchedFireVolume
+} from '../tsl/display/RaymarchedFireVolumeNode.js';
+export {
+	GPU_EMITTER_TYPES,
+	GPU_PARTICLE_PRESETS,
+	evaluateAnalyticCurlNoise3D,
+	GPUParticleSystem,
+	createGPUParticleSystem
+} from '../fx/GPUParticleSystem.js';

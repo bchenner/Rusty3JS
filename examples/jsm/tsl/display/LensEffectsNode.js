@@ -67,9 +67,11 @@ class LensEffectsNode extends Node {
 	 * @param {(number|Node<float>)} [options.distortionScale=1.0] - Zoom compensation factor (`> 1` crops inward to hide barrel pullback).
 	 * @param {boolean} [options.autoScale] - Automatically zoom inward to keep negative barrel distortion full-bleed with zero black corner borders (defaults to `true` when `distortionScale` is omitted).
 	 * @param {(number|Node<float>)} [options.chromaticAberration=0.004] - Radial R/G/B lateral wavelength shift scaling with `r^2` toward corners.
-	 * @param {(number|Node<float>)} [options.bloomStrength=0.15] - Subtle optical veiling glare intensity from bright highlights.
-	 * @param {(number|Node<float>)} [options.bloomThreshold=1.1] - Soft luminance threshold for optical bloom veil extraction.
+	 * @param {(number|Node<float>)} [options.bloomStrength=0.15] - Subtle optical veiling glare intensity from bright highlights (defaults to `0.0` when `glareFree` is `true`).
+	 * @param {(number|Node<float>)} [options.bloomThreshold=1.1] - Soft luminance threshold for optical bloom veil extraction (defaults to `2.2` when `glareFree` is `true`).
+	 * @param {(number|Node<float>)} [options.bloomKnee=0.12] - Tight soft-knee width around `bloomThreshold` so normal lit diffuse surfaces stay glare-free.
 	 * @param {(number|Node<float>)} [options.bloomRadius=0.012] - Spatial UV radius of the separable optical veil blur.
+	 * @param {boolean} [options.glareFree=false] - When `true`, disables default veiling bloom (`bloomStrength = 0.0`, `bloomThreshold = 2.2`) unless explicitly overridden.
 	 * @param {(number|Node<float>)} [options.edgeMask=1.0] - Strength `[0, 1]` of smooth black optical border masking when distorted UV leaves `[0, 1]`.
 	 * @param {(number|Node<float>)} [options.edgeFeather=0.012] - Smooth rolloff width in UV units for the optical border mask.
 	 * @param {?Node<vec2>} [options.uvNode=null] - Optional custom UV node (defaults to `screenUV`).
@@ -96,13 +98,16 @@ class LensEffectsNode extends Node {
 		 */
 		this.inputNode = nodeObject( inputNode );
 
+		const isGlareFree = opts.glareFree === true;
+
 		// Live optical uniforms
 		this.distortion = _toUniformFloat( opts.distortion, - 0.04 );
 		this.distortionCubic = _toUniformFloat( opts.distortionCubic, 0.0 );
 		this.distortionScale = _toUniformFloat( opts.distortionScale, 1.0 );
 		this.chromaticAberration = _toUniformFloat( opts.chromaticAberration, 0.004 );
-		this.bloomStrength = _toUniformFloat( opts.bloomStrength, 0.15 );
-		this.bloomThreshold = _toUniformFloat( opts.bloomThreshold, 1.1 );
+		this.bloomStrength = _toUniformFloat( opts.bloomStrength, isGlareFree ? 0.0 : 0.15 );
+		this.bloomThreshold = _toUniformFloat( opts.bloomThreshold, isGlareFree ? 2.2 : 1.1 );
+		this.bloomKnee = _toUniformFloat( opts.bloomKnee, 0.12 );
 		this.bloomRadius = _toUniformFloat( opts.bloomRadius, 0.012 );
 		this.edgeMask = _toUniformFloat( opts.edgeMask, 1.0 );
 		this.edgeFeather = _toUniformFloat( opts.edgeFeather, 0.012 );
@@ -137,6 +142,7 @@ class LensEffectsNode extends Node {
 		const sourceTex = convertToTexture( this.inputNode );
 		const uvNode = this.uvNode !== null ? this.uvNode : screenUV;
 		const bloomThreshold = this.bloomThreshold;
+		const bloomKnee = this.bloomKnee;
 		const bloomRadius = this.bloomRadius;
 		const bloomStrength = this.bloomStrength;
 		const distortion = this.distortion;
@@ -150,11 +156,12 @@ class LensEffectsNode extends Node {
 
 			const safeRgb = max( rgb, vec3( 0.0 ) );
 			const luma = max( dot( safeRgb, _LUMA_WEIGHTS ), float( 1e-4 ) );
-			const knee = float( 0.35 );
+			const knee = max( bloomKnee, float( 0.001 ) );
 			const rq = clamp( luma.sub( bloomThreshold ).add( knee ), 0.0, knee.mul( 2.0 ) );
 			const softTerm = rq.mul( rq ).div( knee.mul( 4.0 ) );
 			const contrib = max( softTerm, luma.sub( bloomThreshold ) );
-			const weight = contrib.div( luma );
+			const compressedContrib = contrib.div( float( 1.0 ).add( contrib.mul( 0.35 ) ) );
+			const weight = compressedContrib.div( luma );
 
 			return safeRgb.mul( max( weight, 0.0 ) );
 

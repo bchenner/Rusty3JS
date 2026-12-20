@@ -108,3 +108,18 @@ export {
 	applyLightingAdjustments,
 	autoTuneSceneLighting
 } from './AutoLightingTuner.js';
+export {
+	PATH_TRACER_ENVS,
+	PATH_TRACER_MATERIALS,
+	AGX_PATH_TRACER_LOOKS,
+	setPathTracerWasmBridge,
+	getPathTracerWasmBridge,
+	buildBVH_SAH,
+	intersectBVHRay,
+	extractSceneForPathTracing,
+	traceReferenceCPU,
+	generatePathTracerWGSL,
+	generateDenoiserWGSL,
+	generateDisplayWGSL,
+	WebGPUPathTracer
+} from './WebGPUPathTracer.js';

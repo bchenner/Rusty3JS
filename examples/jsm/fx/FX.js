@@ -52,3 +52,11 @@ export {
 	getFluidWasmBridge,
 	FluidSmokeGrid
 } from './FluidSmokeGrid.js';
+
+export {
+	COLLISION_MODES,
+	COLLISION_SHAPES,
+	COLLISION_LAYERS,
+	CollisionBody,
+	SceneCollisionSystem
+} from './SceneCollisionSystem.js';

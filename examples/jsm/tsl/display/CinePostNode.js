@@ -117,7 +117,7 @@ class CinePostNode extends Node {
 	 * @param {(number|Node<float>)} [options.splitBalance=0.5] - Split-tone luminance pivot in `(0, 1)`.
 	 * @param {(number|Node<float>)} [options.splitStrength=0.0] - Split-tone blend strength.
 	 * @param {(number|Node<float>)} [options.halationStrength=0.0] - Film halation intensity.
-	 * @param {(number|Node<float>)} [options.halationThreshold=0.85] - Highlight luma threshold for inline halation fallback.
+	 * @param {(number|Node<float>)} [options.halationThreshold=1.8] - Linear HDR highlight luma threshold for inline halation fallback.
 	 * @param {(Vector3|Color|Array<number>|Node<vec3>)} [options.halationTint] - Film halation RGB tint `(1.0, 0.22, 0.08)`.
 	 * @param {?Node<vec4>} [options.halationNode=null] - Optional externally blurred bright-pass node.
 	 * @param {(number|Node<float>)} [options.grainIntensity=0.0] - Film grain amplitude.
@@ -164,9 +164,9 @@ class CinePostNode extends Node {
 		this.splitBalance = _toUniformFloat( opts.splitBalance, 0.5 );
 		this.splitStrength = _toUniformFloat( opts.splitStrength, 0.0 );
 
-		// Red film halation uniforms & optional blurred input
+		// Red film halation uniforms & optional blurred input (high 1.8 HDR threshold prevents midtone/skin wash)
 		this.halationStrength = _toUniformFloat( opts.halationStrength, 0.0 );
-		this.halationThreshold = _toUniformFloat( opts.halationThreshold, 0.85 );
+		this.halationThreshold = _toUniformFloat( opts.halationThreshold, 1.8 );
 		this.halationTint = _toUniformVec3( opts.halationTint, 1.0, 0.22, 0.08 );
 		this.halationNode = opts.halationNode !== undefined && opts.halationNode !== null ? nodeObject( opts.halationNode ) : null;
 
@@ -332,7 +332,8 @@ class CinePostNode extends Node {
 			} else {
 
 				const halLuma = dot( color, rec709 );
-				const halExcess = max( halLuma.sub( this.halationThreshold ), float( 0.0 ) );
+				const halExcessRaw = max( halLuma.sub( this.halationThreshold ), float( 0.0 ) );
+				const halExcess = halExcessRaw.div( float( 1.0 ).add( halExcessRaw.mul( 0.35 ) ) );
 				color = color.add( this.halationTint.mul( halExcess ).mul( this.halationStrength ) );
 
 			}

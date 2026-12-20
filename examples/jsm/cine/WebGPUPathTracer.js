@@ -1,0 +1,4999 @@
+/**
+ * Offline WebGPU BVH Monte Carlo Path Tracer (Blender Cycles / Octane grade) for Rusty3JS.
+ *
+ * Features:
+ * - 12-bin Surface Area Heuristic (SAH) binary BVH builder (`buildBVH_SAH`) with optional
+ *   Rust/WASM SIMD128 acceleration (`setPathTracerWasmBridge`) and bit-compatible pure-JS fallback.
+ * - Complete Three.js scene extraction (`extractSceneForPathTracing`) supporting `Mesh`,
+ *   `InstancedMesh`, multi-material groups, smooth barycentric vertex normals, physical
+ *   `RectAreaLight` / `DirectionalLight` / `PointLight` / emissive triangles, and 8 world-space
+ *   procedural micro-detail materials (`TRAVERTINE_ASHLAR`, `BOARD_CONCRETE`, `BRUSHED_METAL`,
+ *   `DARK_WALNUT`, `HAMMERED_BRONZE`, `CARBON_TWILL`, `CHECKER_MARBLE`, `STANDARD`).
+ * - Native WebGPU WGSL Compute Path Tracer (`@workgroup_size(8, 8)`) with near-child-first BVH
+ *   traversal, R2 + PCG32 stratified anti-aliasing, thin-lens optical DoF bokeh, Heitz 2018 GGX
+ *   VNDF specular & clearcoat, dielectric glass with Beer-Lambert volume absorption and optional
+ *   hero-wavelength chromatic dispersion, and Next Event Estimation (NEE) with Power-Heuristic MIS.
+ * - Multi-pass edge-preserving Albedo / Normal / Depth / Luminance À-Trous Wavelet Denoiser.
+ * - Blender 4.x AgX Filmic Display Blit (`BASE`, `MEDIUM_HIGH_CONTRAST`, `PUNCHY`,
+ *   `HIGH_CONTRAST`, `LOW_CONTRAST`, `GOLDEN`, `GREYSCALE`) plus GPU RGBA8 readback (`renderToRGBA`).
+ * - Pure-JS reference BVH raycaster (`intersectBVHRay`) and CPU mini-reference path tracer
+ *   (`traceReferenceCPU`) for deterministic Node.js unit testing.
+ *
+ * @module WebGPUPathTracer
+ */
+
+import {
+	Color,
+	Matrix3,
+	Matrix4,
+	Vector3
+} from 'three';
+import * as RustyWasm from '../wasm/RustyWasmCore.js';
+
+const SAH_BINS = 12;
+const BVH_MAX_DEPTH = 48;
+const AABB_PAD = 1e-5;
+const INTERNAL_NODE_FLAG = 0x80000000;
+const MAX_LIGHTS = 32;
+const MATERIAL_STRIDE_FLOATS = 20; // 5 * vec4<f32> = 80 bytes
+const LIGHT_STRIDE_FLOATS = 16; // 4 * vec4<f32> = 64 bytes
+const TRI_POS_STRIDE_FLOATS = 12; // 3 * vec4<f32> = 48 bytes
+const TRI_SHADE_STRIDE_FLOATS = 16; // 4 * vec4<f32> = 64 bytes
+
+// Blender 4.x / Troy Sobotka AgX Rec.709 / Linear-sRGB matrices (column-major)
+const _AGX_INSET_C0 = [ 0.842479062253094, 0.0423282422610123, 0.0423756549057051 ];
+const _AGX_INSET_C1 = [ 0.0784335999999992, 0.878468636469772, 0.0784336 ];
+const _AGX_INSET_C2 = [ 0.0792237451477643, 0.0791661274605434, 0.879142973793104 ];
+const _AGX_OUTSET_C0 = [ 1.19687900512017, - 0.0528968517574562, - 0.0529716355144438 ];
+const _AGX_OUTSET_C1 = [ - 0.0980208811401368, 1.15190312990417, - 0.0980434501171241 ];
+const _AGX_OUTSET_C2 = [ - 0.0990297440797205, - 0.0989611768448433, 1.15107367264116 ];
+const _AGX_MIN_EV = - 12.47393;
+const _AGX_MAX_EV = 4.026069;
+const _AGX_INV_EV_SPAN = 1.0 / ( _AGX_MAX_EV - _AGX_MIN_EV );
+
+// Module-scoped scratch objects to avoid hot-path allocations
+const _v0 = new Vector3();
+const _v1 = new Vector3();
+const _v2 = new Vector3();
+const _n0 = new Vector3();
+const _n1 = new Vector3();
+const _n2 = new Vector3();
+const _e1 = new Vector3();
+const _e2 = new Vector3();
+const _fn = new Vector3();
+const _pTmp = new Vector3();
+const _uTmp = new Vector3();
+const _vTmp = new Vector3();
+const _dTmp = new Vector3();
+const _mWorld = new Matrix4();
+const _mInst = new Matrix4();
+const _mNormal = new Matrix3();
+const _cTmp = new Color();
+const _bvhStack = new Int32Array( 64 );
+
+let _wasmBridge = undefined;
+
+/**
+ * Recursively freezes a plain configuration object or array.
+ *
+ * @private
+ * @param {any} value - Value to freeze.
+ * @return {any} Deeply frozen value.
+ */
+function _deepFreeze( value ) {
+
+	if ( value === null || typeof value !== 'object' ) return value;
+
+	if ( Array.isArray( value ) ) {
+
+		for ( let i = 0; i < value.length; i ++ ) _deepFreeze( value[ i ] );
+
+	} else {
+
+		const keys = Object.keys( value );
+		for ( let i = 0; i < keys.length; i ++ ) _deepFreeze( value[ keys[ i ] ] );
+
+	}
+
+	return Object.freeze( value );
+
+}
+
+/**
+ * Procedural HDR studio and architectural environment dome presets.
+ *
+ * @constant
+ * @type {Object<string, Object>}
+ */
+const PATH_TRACER_ENVS = _deepFreeze( {
+	GALLERY_STUDIO: {
+		id: 0,
+		name: 'GALLERY_STUDIO',
+		label: 'Gallery Studio',
+		description: 'Architectural museum cyclorama with overhead softbox, warm key panel, and cool rim bounce.',
+		defaultSunDirection: [ 0.5, 0.45, - 0.7 ],
+		defaultSunIntensity: 3.5,
+		defaultSunColor: [ 1.0, 0.92, 0.80 ],
+		defaultSunAngularRadius: 0.032,
+		defaultEnvIntensity: 1.0
+	},
+	GOLDEN_DAYLIGHT: {
+		id: 1,
+		name: 'GOLDEN_DAYLIGHT',
+		label: 'Golden Daylight',
+		description: 'Physical Rayleigh + Mie atmospheric dome with warm golden-hour sun halo and azure zenith.',
+		defaultSunDirection: [ 0.65, 0.28, - 0.70 ],
+		defaultSunIntensity: 6.0,
+		defaultSunColor: [ 1.0, 0.82, 0.56 ],
+		defaultSunAngularRadius: 0.022,
+		defaultEnvIntensity: 1.15
+	},
+	DARK_DRAMATIC: {
+		id: 2,
+		name: 'DARK_DRAMATIC',
+		label: 'Dark Dramatic',
+		description: 'High-contrast moody gallery void with sculpted specular strip softboxes for chiaroscuro rims.',
+		defaultSunDirection: [ 0.55, 0.50, - 0.66 ],
+		defaultSunIntensity: 2.5,
+		defaultSunColor: [ 1.0, 0.90, 0.78 ],
+		defaultSunAngularRadius: 0.045,
+		defaultEnvIntensity: 0.85
+	},
+	OVERCAST_SOFT: {
+		id: 3,
+		name: 'OVERCAST_SOFT',
+		label: 'Overcast Soft',
+		description: 'Diffused Nordic daylight dome with soft top-down fill and gentle shadow gradients.',
+		defaultSunDirection: [ 0.25, 0.85, - 0.45 ],
+		defaultSunIntensity: 1.8,
+		defaultSunColor: [ 0.94, 0.96, 1.0 ],
+		defaultSunAngularRadius: 0.14,
+		defaultEnvIntensity: 1.1
+	},
+	NIGHT_ARCHITECTURAL: {
+		id: 4,
+		name: 'NIGHT_ARCHITECTURAL',
+		label: 'Night Architectural',
+		description: 'Deep cobalt twilight sky with subtle warm horizon city glow and crisp moonlight catchlights.',
+		defaultSunDirection: [ - 0.42, 0.58, - 0.69 ],
+		defaultSunIntensity: 1.4,
+		defaultSunColor: [ 0.72, 0.84, 1.0 ],
+		defaultSunAngularRadius: 0.018,
+		defaultEnvIntensity: 0.7
+	}
+} );
+
+/**
+ * World-space 3D procedural micro-detail material identifiers evaluated natively inside the path tracer.
+ *
+ * @constant
+ * @type {Object<string, number>}
+ */
+const PATH_TRACER_MATERIALS = Object.freeze( {
+	STANDARD: 0,
+	TRAVERTINE_ASHLAR: 1,
+	BOARD_CONCRETE: 2,
+	BRUSHED_METAL: 3,
+	DARK_WALNUT: 4,
+	HAMMERED_BRONZE: 5,
+	CARBON_TWILL: 6,
+	CHECKER_MARBLE: 7
+} );
+
+/**
+ * Blender 4.x AgX look presets for the path tracer display resolve pass.
+ *
+ * @constant
+ * @type {Object<string, Object>}
+ */
+const AGX_PATH_TRACER_LOOKS = _deepFreeze( {
+	BASE: {
+		name: 'BASE',
+		slope: [ 1.0, 1.0, 1.0 ],
+		offset: [ 0.0, 0.0, 0.0 ],
+		power: [ 1.0, 1.0, 1.0 ],
+		saturation: 1.0
+	},
+	MEDIUM_HIGH_CONTRAST: {
+		name: 'MEDIUM_HIGH_CONTRAST',
+		slope: [ 1.0, 1.0, 1.0 ],
+		offset: [ 0.0, 0.0, 0.0 ],
+		power: [ 1.28, 1.28, 1.28 ],
+		saturation: 1.12
+	},
+	PUNCHY: {
+		name: 'PUNCHY',
+		slope: [ 1.0, 1.0, 1.0 ],
+		offset: [ 0.0, 0.0, 0.0 ],
+		power: [ 1.35, 1.35, 1.35 ],
+		saturation: 1.4
+	},
+	HIGH_CONTRAST: {
+		name: 'HIGH_CONTRAST',
+		slope: [ 1.0, 1.0, 1.0 ],
+		offset: [ 0.0, 0.0, 0.0 ],
+		power: [ 1.5, 1.5, 1.5 ],
+		saturation: 1.15
+	},
+	LOW_CONTRAST: {
+		name: 'LOW_CONTRAST',
+		slope: [ 1.0, 1.0, 1.0 ],
+		offset: [ 0.0, 0.0, 0.0 ],
+		power: [ 0.82, 0.82, 0.82 ],
+		saturation: 0.95
+	},
+	GOLDEN: {
+		name: 'GOLDEN',
+		slope: [ 1.03, 1.0, 0.94 ],
+		offset: [ 0.0, 0.0, 0.0 ],
+		power: [ 1.18, 1.18, 1.22 ],
+		saturation: 1.18
+	},
+	GREYSCALE: {
+		name: 'GREYSCALE',
+		slope: [ 1.0, 1.0, 1.0 ],
+		offset: [ 0.0, 0.0, 0.0 ],
+		power: [ 1.15, 1.15, 1.15 ],
+		saturation: 0.0
+	}
+} );
+
+/**
+ * Registers an optional Rust/WASM acceleration bridge for 12-bin SAH-BVH construction.
+ * Pass `null` to detach and use the pure-JS 12-bin SAH-BVH fallback.
+ *
+ * The bridge may be either a function `( triVerts, triCount, maxLeafTris ) => { nodes, triOrder, nodeCount } | null`
+ * or an object exposing `buildBVHSah( triVerts, triCount, maxLeafTris )` or `build_bvh_sah(...)`.
+ *
+ * @param {?(Function|Object)} bridge - Optional WASM SAH-BVH builder bridge.
+ */
+function setPathTracerWasmBridge( bridge ) {
+
+	_wasmBridge = bridge === undefined ? undefined : ( bridge || null );
+
+}
+
+/**
+ * Returns the currently registered Rust/WASM SAH-BVH bridge, or `null`.
+ *
+ * @return {?(Function|Object)} Active WASM bridge or `null`.
+ */
+function getPathTracerWasmBridge() {
+
+	if ( _wasmBridge !== undefined ) return _wasmBridge;
+	return typeof RustyWasm.wasmBuildBVHSah === 'function' ? RustyWasm.wasmBuildBVHSah : null;
+
+}
+
+/**
+ * Clamps a numeric value to `[ min, max ]`.
+ *
+ * @private
+ * @param {number} v - Input value.
+ * @param {number} min - Lower bound.
+ * @param {number} max - Upper bound.
+ * @return {number} Clamped value.
+ */
+function _clamp( v, min, max ) {
+
+	return v < min ? min : ( v > max ? max : v );
+
+}
+
+/**
+ * Returns `v` if finite, otherwise `fallback`.
+ *
+ * @private
+ * @param {number} v - Input value.
+ * @param {number} [fallback=0.0] - Fallback value.
+ * @return {number} Finite value.
+ */
+function _finiteOr( v, fallback = 0.0 ) {
+
+	return Number.isFinite( v ) ? v : fallback;
+
+}
+
+/**
+ * Computes half surface area (`dx*dy + dy*dz + dz*dx`) of an AABB.
+ *
+ * @private
+ * @param {number} minX - Min X.
+ * @param {number} minY - Min Y.
+ * @param {number} minZ - Min Z.
+ * @param {number} maxX - Max X.
+ * @param {number} maxY - Max Y.
+ * @param {number} maxZ - Max Z.
+ * @return {number} Half surface area.
+ */
+function _halfSurfaceArea( minX, minY, minZ, maxX, maxY, maxZ ) {
+
+	const dx = Math.max( 0.0, maxX - minX );
+	const dy = Math.max( 0.0, maxY - minY );
+	const dz = Math.max( 0.0, maxZ - minZ );
+	return dx * dy + dy * dz + dz * dx;
+
+}
+
+/**
+ * Resolves a procedural material type ID (`0..7`) from explicit `userData.ptProcedural`
+ * or automatic `material.name` heuristics.
+ *
+ * @private
+ * @param {Object} material - Three.js Material instance.
+ * @return {number} Procedural material type ID (`0..7`).
+ */
+function _resolveProceduralType( material ) {
+
+	if ( ! material ) return PATH_TRACER_MATERIALS.STANDARD;
+
+	const explicit = material.userData && material.userData.ptProcedural;
+
+	if ( typeof explicit === 'number' && Number.isFinite( explicit ) ) {
+
+		return _clamp( Math.round( explicit ), 0, 7 );
+
+	}
+
+	if ( typeof explicit === 'string' && explicit.trim().length > 0 ) {
+
+		const key = explicit.trim().toUpperCase();
+		if ( key === 'CLEAN_PBR' ) return PATH_TRACER_MATERIALS.STANDARD;
+		if ( PATH_TRACER_MATERIALS[ key ] !== undefined ) return PATH_TRACER_MATERIALS[ key ];
+
+	}
+
+	const name = typeof material.name === 'string' ? material.name.toLowerCase() : '';
+	if ( ! name ) return PATH_TRACER_MATERIALS.STANDARD;
+
+	if ( name.includes( 'travertine' ) || name.includes( 'ashlar' ) || name.includes( 'limestone' ) || name.includes( 'stone_wall' ) ) {
+
+		return PATH_TRACER_MATERIALS.TRAVERTINE_ASHLAR;
+
+	}
+
+	if ( name.includes( 'concrete' ) || name.includes( 'plaster' ) || name.includes( 'stucco' ) || name.includes( 'cement' ) ) {
+
+		return PATH_TRACER_MATERIALS.BOARD_CONCRETE;
+
+	}
+
+	if ( name.includes( 'brushed' ) || name.includes( 'titanium' ) || name.includes( 'anodized' ) || name.includes( 'aluminum' ) || name.includes( 'aluminium' ) ) {
+
+		return PATH_TRACER_MATERIALS.BRUSHED_METAL;
+
+	}
+
+	if ( name.includes( 'walnut' ) || name.includes( 'wood' ) || name.includes( 'oak' ) || name.includes( 'timber' ) || name.includes( 'mahogany' ) ) {
+
+		return PATH_TRACER_MATERIALS.DARK_WALNUT;
+
+	}
+
+	if ( name.includes( 'hammered' ) || name.includes( 'bronze' ) || name.includes( 'patina' ) || name.includes( 'aged_copper' ) ) {
+
+		return PATH_TRACER_MATERIALS.HAMMERED_BRONZE;
+
+	}
+
+	if ( name.includes( 'carbon' ) || name.includes( 'twill' ) || name.includes( 'weave' ) ) {
+
+		return PATH_TRACER_MATERIALS.CARBON_TWILL;
+
+	}
+
+	if ( name.includes( 'marble' ) || name.includes( 'checker' ) || name.includes( 'terrazzo' ) || name.includes( 'tile' ) ) {
+
+		return PATH_TRACER_MATERIALS.CHECKER_MARBLE;
+
+	}
+
+	return PATH_TRACER_MATERIALS.STANDARD;
+
+}
+
+/**
+ * Resolves a preset entry from `PATH_TRACER_ENVS`.
+ *
+ * @private
+ * @param {(string|number|Object)} env - Environment preset name, numeric ID, or preset object.
+ * @return {Object} Frozen environment preset entry.
+ */
+function _resolveEnvPreset( env ) {
+
+	if ( typeof env === 'number' ) {
+
+		const values = Object.values( PATH_TRACER_ENVS );
+		for ( let i = 0; i < values.length; i ++ ) {
+
+			if ( values[ i ].id === env ) return values[ i ];
+
+		}
+
+		return PATH_TRACER_ENVS.GALLERY_STUDIO;
+
+	}
+
+	if ( typeof env === 'string' && env.trim().length > 0 ) {
+
+		const key = env.trim().toUpperCase();
+		if ( PATH_TRACER_ENVS[ key ] ) return PATH_TRACER_ENVS[ key ];
+
+	}
+
+	if ( env && typeof env === 'object' && typeof env.id === 'number' ) {
+
+		return _resolveEnvPreset( env.id );
+
+	}
+
+	return PATH_TRACER_ENVS.GALLERY_STUDIO;
+
+}
+
+/**
+ * Resolves an AgX look entry from `AGX_PATH_TRACER_LOOKS`.
+ *
+ * @private
+ * @param {(string|Object)} look - AgX look name or object.
+ * @return {Object} Frozen AgX look preset.
+ */
+function _resolveAgXLook( look ) {
+
+	if ( typeof look === 'string' && look.trim().length > 0 ) {
+
+		const key = look.trim().toUpperCase();
+		if ( AGX_PATH_TRACER_LOOKS[ key ] ) return AGX_PATH_TRACER_LOOKS[ key ];
+
+	}
+
+	if ( look && typeof look === 'object' && Array.isArray( look.power ) ) {
+
+		return look;
+
+	}
+
+	return AGX_PATH_TRACER_LOOKS.MEDIUM_HIGH_CONTRAST;
+
+}
+
+/**
+ * Normalizes a 3-component vector/color/array into a plain `[ x, y, z ]` tuple.
+ *
+ * @private
+ * @param {any} value - Input value.
+ * @param {Array<number>} fallback - Default 3-tuple.
+ * @return {Array<number>} Numeric 3-tuple.
+ */
+function _toTuple3( value, fallback ) {
+
+	if ( value === undefined || value === null ) return [ fallback[ 0 ], fallback[ 1 ], fallback[ 2 ] ];
+	if ( Array.isArray( value ) || ArrayBuffer.isView( value ) ) {
+
+		return [
+			_finiteOr( Number( value[ 0 ] ), fallback[ 0 ] ),
+			_finiteOr( Number( value[ 1 ] ), fallback[ 1 ] ),
+			_finiteOr( Number( value[ 2 ] ), fallback[ 2 ] )
+		];
+
+	}
+
+	if ( value.isColor ) return [ value.r, value.g, value.b ];
+	if ( typeof value === 'object' && value.x !== undefined ) {
+
+		return [
+			_finiteOr( value.x, fallback[ 0 ] ),
+			_finiteOr( value.y, fallback[ 1 ] ),
+			_finiteOr( value.z, fallback[ 2 ] )
+		];
+
+	}
+
+	return [ fallback[ 0 ], fallback[ 1 ], fallback[ 2 ] ];
+
+}
+
+/**
+ * Builds a flattened 32-byte-node binary Surface Area Heuristic (12-bin SAH) BVH
+ * over world-space triangles.
+ *
+ * Node encoding (8 floats / 32 bytes per node; slots 3 & 7 hold raw `u32` bits):
+ * - `[ minX, minY, minZ, leftOrFirst, maxX, maxY, maxZ, rightOrCount ]`
+ * - Leaf node: `( rightOrCount & 0x80000000 ) === 0`, `leftOrFirst = firstTriIdx`, `rightOrCount = triCount`
+ * - Internal node: `( rightOrCount & 0x80000000 ) !== 0`, `leftOrFirst = leftChildIdx`, `rightOrCount = 0x80000000 | rightChildIdx`
+ *
+ * Dispatches to the registered Rust/WASM SIMD128 kernel when bridged via
+ * {@link setPathTracerWasmBridge}, otherwise executes an identical pure-JS builder.
+ *
+ * @param {Float32Array} triVerts - Flat triangle vertices (`triCount * 9` floats: `v0.xyz, v1.xyz, v2.xyz`).
+ * @param {number} [triCount] - Number of triangles (defaults to `Math.floor( triVerts.length / 9 )`).
+ * @param {number} [maxLeafTris=4] - Maximum triangles per leaf node (clamped to `[ 1, 8 ]`).
+ * @return {{ nodes: Float32Array, nodesU32: Uint32Array, triOrder: Uint32Array, nodeCount: number, triCount: number, backend: string }} Flattened SAH-BVH structure.
+ */
+function buildBVH_SAH( triVerts, triCount, maxLeafTris = 4 ) {
+
+	const verts = triVerts instanceof Float32Array ? triVerts : new Float32Array( triVerts || 0 );
+	const count = triCount !== undefined ? Math.max( 0, Math.floor( triCount ) ) : Math.floor( verts.length / 9 );
+	const leafLimit = _clamp( Math.floor( maxLeafTris || 4 ), 1, 8 );
+
+	if ( count === 0 || verts.length < count * 9 ) {
+
+		const emptyNodes = new Float32Array( 8 );
+		return {
+			nodes: emptyNodes,
+			nodesU32: new Uint32Array( emptyNodes.buffer ),
+			triOrder: new Uint32Array( 0 ),
+			nodeCount: 0,
+			triCount: 0,
+			backend: 'js'
+		};
+
+	}
+
+	// Attempt Rust/WASM acceleration if registered (or auto-bound from RustyWasmCore)
+	const activeBridge = getPathTracerWasmBridge();
+
+	if ( activeBridge !== null ) {
+
+		try {
+
+			let res = null;
+
+			if ( typeof activeBridge === 'function' ) {
+
+				res = activeBridge( verts, count, leafLimit );
+
+			} else if ( typeof activeBridge.buildBVHSah === 'function' ) {
+
+				res = activeBridge.buildBVHSah( verts, count, leafLimit );
+
+			} else if ( typeof activeBridge.build_bvh_sah === 'function' ) {
+
+				res = activeBridge.build_bvh_sah( verts, count, leafLimit );
+
+			}
+
+			if ( res && res.nodes && res.triOrder && res.nodeCount > 0 ) {
+
+				const nodesF32 = res.nodes instanceof Float32Array
+					? res.nodes.subarray( 0, res.nodeCount * 8 )
+					: new Float32Array( res.nodes );
+				const nodesU32 = new Uint32Array( nodesF32.buffer, nodesF32.byteOffset, res.nodeCount * 8 );
+				const triOrder = res.triOrder instanceof Uint32Array
+					? res.triOrder.subarray( 0, count )
+					: new Uint32Array( res.triOrder );
+
+				return {
+					nodes: nodesF32,
+					nodesU32,
+					triOrder,
+					nodeCount: res.nodeCount,
+					triCount: count,
+					backend: 'wasm'
+				};
+
+			}
+
+		} catch {
+
+			// Fall through transparently to pure-JS SAH-BVH builder
+
+		}
+
+	}
+
+	// Precompute per-triangle padded bounds and centroids
+	const triMinX = new Float32Array( count );
+	const triMinY = new Float32Array( count );
+	const triMinZ = new Float32Array( count );
+	const triMaxX = new Float32Array( count );
+	const triMaxY = new Float32Array( count );
+	const triMaxZ = new Float32Array( count );
+	const triCenX = new Float32Array( count );
+	const triCenY = new Float32Array( count );
+	const triCenZ = new Float32Array( count );
+
+	for ( let i = 0; i < count; i ++ ) {
+
+		const p = i * 9;
+		const x0 = _finiteOr( verts[ p ] );
+		const y0 = _finiteOr( verts[ p + 1 ] );
+		const z0 = _finiteOr( verts[ p + 2 ] );
+		const x1 = _finiteOr( verts[ p + 3 ] );
+		const y1 = _finiteOr( verts[ p + 4 ] );
+		const z1 = _finiteOr( verts[ p + 5 ] );
+		const x2 = _finiteOr( verts[ p + 6 ] );
+		const y2 = _finiteOr( verts[ p + 7 ] );
+		const z2 = _finiteOr( verts[ p + 8 ] );
+
+		triMinX[ i ] = Math.min( x0, x1, x2 ) - AABB_PAD;
+		triMinY[ i ] = Math.min( y0, y1, y2 ) - AABB_PAD;
+		triMinZ[ i ] = Math.min( z0, z1, z2 ) - AABB_PAD;
+		triMaxX[ i ] = Math.max( x0, x1, x2 ) + AABB_PAD;
+		triMaxY[ i ] = Math.max( y0, y1, y2 ) + AABB_PAD;
+		triMaxZ[ i ] = Math.max( z0, z1, z2 ) + AABB_PAD;
+
+		triCenX[ i ] = ( x0 + x1 + x2 ) * ( 1.0 / 3.0 );
+		triCenY[ i ] = ( y0 + y1 + y2 ) * ( 1.0 / 3.0 );
+		triCenZ[ i ] = ( z0 + z1 + z2 ) * ( 1.0 / 3.0 );
+
+	}
+
+	const triOrder = new Uint32Array( count );
+	for ( let i = 0; i < count; i ++ ) triOrder[ i ] = i;
+
+	const maxNodes = Math.max( 1, count * 2 );
+	const nodeBuf = new ArrayBuffer( maxNodes * 8 * 4 );
+	const nodesF32 = new Float32Array( nodeBuf );
+	const nodesU32 = new Uint32Array( nodeBuf );
+
+	// Reusable SAH bin scratch buffers (zero allocations during recursion)
+	const binCount = new Uint32Array( SAH_BINS );
+	const binMinX = new Float32Array( SAH_BINS );
+	const binMinY = new Float32Array( SAH_BINS );
+	const binMinZ = new Float32Array( SAH_BINS );
+	const binMaxX = new Float32Array( SAH_BINS );
+	const binMaxY = new Float32Array( SAH_BINS );
+	const binMaxZ = new Float32Array( SAH_BINS );
+	const leftArea = new Float32Array( SAH_BINS - 1 );
+	const leftCount = new Uint32Array( SAH_BINS - 1 );
+	const rightArea = new Float32Array( SAH_BINS - 1 );
+	const rightCount = new Uint32Array( SAH_BINS - 1 );
+	const cenAxes = [ triCenX, triCenY, triCenZ ];
+	const axesOrder = [ 0, 1, 2 ];
+
+	function writeBounds( nodeIdx, first, cnt ) {
+
+		let bminX = Infinity;
+		let bminY = Infinity;
+		let bminZ = Infinity;
+		let bmaxX = - Infinity;
+		let bmaxY = - Infinity;
+		let bmaxZ = - Infinity;
+
+		const end = first + cnt;
+		for ( let i = first; i < end; i ++ ) {
+
+			const ti = triOrder[ i ];
+			if ( triMinX[ ti ] < bminX ) bminX = triMinX[ ti ];
+			if ( triMinY[ ti ] < bminY ) bminY = triMinY[ ti ];
+			if ( triMinZ[ ti ] < bminZ ) bminZ = triMinZ[ ti ];
+			if ( triMaxX[ ti ] > bmaxX ) bmaxX = triMaxX[ ti ];
+			if ( triMaxY[ ti ] > bmaxY ) bmaxY = triMaxY[ ti ];
+			if ( triMaxZ[ ti ] > bmaxZ ) bmaxZ = triMaxZ[ ti ];
+
+		}
+
+		const base = nodeIdx * 8;
+		nodesF32[ base ] = Number.isFinite( bminX ) ? bminX : - AABB_PAD;
+		nodesF32[ base + 1 ] = Number.isFinite( bminY ) ? bminY : - AABB_PAD;
+		nodesF32[ base + 2 ] = Number.isFinite( bminZ ) ? bminZ : - AABB_PAD;
+		nodesF32[ base + 4 ] = Number.isFinite( bmaxX ) ? bmaxX : AABB_PAD;
+		nodesF32[ base + 5 ] = Number.isFinite( bmaxY ) ? bmaxY : AABB_PAD;
+		nodesF32[ base + 6 ] = Number.isFinite( bmaxZ ) ? bmaxZ : AABB_PAD;
+
+	}
+
+	let nodeCount = 1;
+	writeBounds( 0, 0, count );
+	nodesU32[ 3 ] = 0;
+	nodesU32[ 7 ] = count;
+
+	function subdivide( nodeIdx, depth ) {
+
+		const base = nodeIdx * 8;
+		const first = nodesU32[ base + 3 ];
+		const cnt = nodesU32[ base + 7 ];
+
+		if ( cnt <= leafLimit || depth >= BVH_MAX_DEPTH || nodeCount + 2 > maxNodes ) {
+
+			return;
+
+		}
+
+		const end = first + cnt;
+
+		// Centroid bounds
+		let cminX = Infinity;
+		let cminY = Infinity;
+		let cminZ = Infinity;
+		let cmaxX = - Infinity;
+		let cmaxY = - Infinity;
+		let cmaxZ = - Infinity;
+
+		for ( let i = first; i < end; i ++ ) {
+
+			const ti = triOrder[ i ];
+			const cx = triCenX[ ti ];
+			const cy = triCenY[ ti ];
+			const cz = triCenZ[ ti ];
+			if ( cx < cminX ) cminX = cx;
+			if ( cy < cminY ) cminY = cy;
+			if ( cz < cminZ ) cminZ = cz;
+			if ( cx > cmaxX ) cmaxX = cx;
+			if ( cy > cmaxY ) cmaxY = cy;
+			if ( cz > cmaxZ ) cmaxZ = cz;
+
+		}
+
+		const cmins = [ cminX, cminY, cminZ ];
+		const exts = [ cmaxX - cminX, cmaxY - cminY, cmaxZ - cminZ ];
+
+		axesOrder[ 0 ] = 0;
+		axesOrder[ 1 ] = 1;
+		axesOrder[ 2 ] = 2;
+		if ( exts[ axesOrder[ 1 ] ] > exts[ axesOrder[ 0 ] ] ) {
+
+			const t = axesOrder[ 0 ];
+			axesOrder[ 0 ] = axesOrder[ 1 ];
+			axesOrder[ 1 ] = t;
+
+		}
+
+		if ( exts[ axesOrder[ 2 ] ] > exts[ axesOrder[ 0 ] ] ) {
+
+			const t = axesOrder[ 0 ];
+			axesOrder[ 0 ] = axesOrder[ 2 ];
+			axesOrder[ 2 ] = t;
+
+		}
+
+		if ( exts[ axesOrder[ 2 ] ] > exts[ axesOrder[ 1 ] ] ) {
+
+			const t = axesOrder[ 1 ];
+			axesOrder[ 1 ] = axesOrder[ 2 ];
+			axesOrder[ 2 ] = t;
+
+		}
+
+		let bestCost = Infinity;
+		let bestAxis = axesOrder[ 0 ];
+		let bestBin = 0;
+		let bestOrigin = 0.0;
+		let bestScale = 0.0;
+
+		for ( let ai = 0; ai < 3; ai ++ ) {
+
+			const axis = axesOrder[ ai ];
+			const span = exts[ axis ];
+			if ( ! Number.isFinite( span ) || span <= 1e-6 ) continue;
+
+			const scale = SAH_BINS / span;
+			const origin = cmins[ axis ];
+			const cenArr = cenAxes[ axis ];
+
+			for ( let b = 0; b < SAH_BINS; b ++ ) {
+
+				binCount[ b ] = 0;
+				binMinX[ b ] = Infinity;
+				binMinY[ b ] = Infinity;
+				binMinZ[ b ] = Infinity;
+				binMaxX[ b ] = - Infinity;
+				binMaxY[ b ] = - Infinity;
+				binMaxZ[ b ] = - Infinity;
+
+			}
+
+			for ( let i = first; i < end; i ++ ) {
+
+				const ti = triOrder[ i ];
+				let b = Math.trunc( ( cenArr[ ti ] - origin ) * scale );
+				if ( b < 0 ) b = 0;
+				else if ( b >= SAH_BINS ) b = SAH_BINS - 1;
+
+				binCount[ b ] ++;
+				if ( triMinX[ ti ] < binMinX[ b ] ) binMinX[ b ] = triMinX[ ti ];
+				if ( triMinY[ ti ] < binMinY[ b ] ) binMinY[ b ] = triMinY[ ti ];
+				if ( triMinZ[ ti ] < binMinZ[ b ] ) binMinZ[ b ] = triMinZ[ ti ];
+				if ( triMaxX[ ti ] > binMaxX[ b ] ) binMaxX[ b ] = triMaxX[ ti ];
+				if ( triMaxY[ ti ] > binMaxY[ b ] ) binMaxY[ b ] = triMaxY[ ti ];
+				if ( triMaxZ[ ti ] > binMaxZ[ b ] ) binMaxZ[ b ] = triMaxZ[ ti ];
+
+			}
+
+			// Prefix sweep left-to-right
+			let lminX = Infinity;
+			let lminY = Infinity;
+			let lminZ = Infinity;
+			let lmaxX = - Infinity;
+			let lmaxY = - Infinity;
+			let lmaxZ = - Infinity;
+			let lcnt = 0;
+
+			for ( let b = 0; b < SAH_BINS - 1; b ++ ) {
+
+				if ( binCount[ b ] > 0 ) {
+
+					lcnt += binCount[ b ];
+					if ( binMinX[ b ] < lminX ) lminX = binMinX[ b ];
+					if ( binMinY[ b ] < lminY ) lminY = binMinY[ b ];
+					if ( binMinZ[ b ] < lminZ ) lminZ = binMinZ[ b ];
+					if ( binMaxX[ b ] > lmaxX ) lmaxX = binMaxX[ b ];
+					if ( binMaxY[ b ] > lmaxY ) lmaxY = binMaxY[ b ];
+					if ( binMaxZ[ b ] > lmaxZ ) lmaxZ = binMaxZ[ b ];
+
+				}
+
+				leftCount[ b ] = lcnt;
+				leftArea[ b ] = lcnt > 0 ? _halfSurfaceArea( lminX, lminY, lminZ, lmaxX, lmaxY, lmaxZ ) : 0.0;
+
+			}
+
+			// Suffix sweep right-to-left
+			let rminX = Infinity;
+			let rminY = Infinity;
+			let rminZ = Infinity;
+			let rmaxX = - Infinity;
+			let rmaxY = - Infinity;
+			let rmaxZ = - Infinity;
+			let rcnt = 0;
+
+			for ( let b = SAH_BINS - 1; b >= 1; b -- ) {
+
+				if ( binCount[ b ] > 0 ) {
+
+					rcnt += binCount[ b ];
+					if ( binMinX[ b ] < rminX ) rminX = binMinX[ b ];
+					if ( binMinY[ b ] < rminY ) rminY = binMinY[ b ];
+					if ( binMinZ[ b ] < rminZ ) rminZ = binMinZ[ b ];
+					if ( binMaxX[ b ] > rmaxX ) rmaxX = binMaxX[ b ];
+					if ( binMaxY[ b ] > rmaxY ) rmaxY = binMaxY[ b ];
+					if ( binMaxZ[ b ] > rmaxZ ) rmaxZ = binMaxZ[ b ];
+
+				}
+
+				rightCount[ b - 1 ] = rcnt;
+				rightArea[ b - 1 ] = rcnt > 0 ? _halfSurfaceArea( rminX, rminY, rminZ, rmaxX, rmaxY, rmaxZ ) : 0.0;
+
+			}
+
+			for ( let split = 0; split < SAH_BINS - 1; split ++ ) {
+
+				const lc = leftCount[ split ];
+				const rc = rightCount[ split ];
+				if ( lc === 0 || rc === 0 ) continue;
+				const cost = leftArea[ split ] * lc + rightArea[ split ] * rc;
+				if ( cost < bestCost ) {
+
+					bestCost = cost;
+					bestAxis = axis;
+					bestBin = split;
+					bestOrigin = origin;
+					bestScale = scale;
+
+				}
+
+			}
+
+		}
+
+		let mid = first + ( cnt >> 1 );
+
+		if ( Number.isFinite( bestCost ) ) {
+
+			const cenArr = cenAxes[ bestAxis ];
+			let i = first;
+			let j = end;
+
+			while ( i < j ) {
+
+				const ti = triOrder[ i ];
+				let b = Math.trunc( ( cenArr[ ti ] - bestOrigin ) * bestScale );
+				if ( b < 0 ) b = 0;
+				else if ( b >= SAH_BINS ) b = SAH_BINS - 1;
+
+				if ( b <= bestBin ) {
+
+					i ++;
+
+				} else {
+
+					j --;
+					const tmp = triOrder[ i ];
+					triOrder[ i ] = triOrder[ j ];
+					triOrder[ j ] = tmp;
+
+				}
+
+			}
+
+			if ( i > first && i < end ) {
+
+				mid = i;
+
+			}
+
+		}
+
+		const leftCnt = mid - first;
+		const rightCnt = end - mid;
+		if ( leftCnt === 0 || rightCnt === 0 ) return;
+
+		const leftIdx = nodeCount;
+		const rightIdx = nodeCount + 1;
+		nodeCount += 2;
+
+		writeBounds( leftIdx, first, leftCnt );
+		nodesU32[ leftIdx * 8 + 3 ] = first;
+		nodesU32[ leftIdx * 8 + 7 ] = leftCnt;
+
+		writeBounds( rightIdx, mid, rightCnt );
+		nodesU32[ rightIdx * 8 + 3 ] = mid;
+		nodesU32[ rightIdx * 8 + 7 ] = rightCnt;
+
+		nodesU32[ base + 3 ] = leftIdx;
+		nodesU32[ base + 7 ] = ( INTERNAL_NODE_FLAG | rightIdx ) >>> 0;
+
+		subdivide( leftIdx, depth + 1 );
+		subdivide( rightIdx, depth + 1 );
+
+	}
+
+	subdivide( 0, 0 );
+
+	// Trim to exact nodeCount
+	const outF32 = new Float32Array( nodeBuf, 0, nodeCount * 8 );
+	const outU32 = new Uint32Array( nodeBuf, 0, nodeCount * 8 );
+
+	return {
+		nodes: outF32,
+		nodesU32: outU32,
+		triOrder,
+		nodeCount,
+		triCount: count,
+		backend: 'js'
+	};
+
+}
+
+/**
+ * Pure-JS AABB slab test returning entry distance `tNear` or `Infinity` on miss.
+ *
+ * @private
+ * @param {Float32Array} nodesF32 - Flat BVH node float buffer.
+ * @param {number} base - Node float offset (`nodeIdx * 8`).
+ * @param {number} ox - Ray origin X.
+ * @param {number} oy - Ray origin Y.
+ * @param {number} oz - Ray origin Z.
+ * @param {number} idx - Inverse ray dir X.
+ * @param {number} idy - Inverse ray dir Y.
+ * @param {number} idz - Inverse ray dir Z.
+ * @param {number} tMax - Maximum hit distance.
+ * @return {number} Entry distance or `Infinity`.
+ */
+function _intersectAABB( nodesF32, base, ox, oy, oz, idx, idy, idz, tMax ) {
+
+	const tx0 = ( nodesF32[ base ] - ox ) * idx;
+	const tx1 = ( nodesF32[ base + 4 ] - ox ) * idx;
+	let tmin = tx0 < tx1 ? tx0 : tx1;
+	let tmax = tx0 > tx1 ? tx0 : tx1;
+
+	const ty0 = ( nodesF32[ base + 1 ] - oy ) * idy;
+	const ty1 = ( nodesF32[ base + 5 ] - oy ) * idy;
+	const tyMin = ty0 < ty1 ? ty0 : ty1;
+	const tyMax = ty0 > ty1 ? ty0 : ty1;
+	if ( tyMin > tmin ) tmin = tyMin;
+	if ( tyMax < tmax ) tmax = tyMax;
+
+	const tz0 = ( nodesF32[ base + 2 ] - oz ) * idz;
+	const tz1 = ( nodesF32[ base + 6 ] - oz ) * idz;
+	const tzMin = tz0 < tz1 ? tz0 : tz1;
+	const tzMax = tz0 > tz1 ? tz0 : tz1;
+	if ( tzMin > tmin ) tmin = tzMin;
+	if ( tzMax < tmax ) tmax = tzMax;
+
+	if ( tmin < 0.0 ) tmin = 0.0;
+	if ( tmax > tMax ) tmax = tMax;
+
+	return tmax >= tmin ? tmin : Infinity;
+
+}
+
+/**
+ * Pure-JS reference SAH-BVH closest-hit raycaster using near-child-first traversal
+ * and Möller-Trumbore triangle intersection. Matches the WGSL compute path tracer
+ * traversal kernel for deterministic CPU testing and verification.
+ *
+ * @param {Object} bvh - BVH structure returned by {@link buildBVH_SAH}.
+ * @param {Float32Array} triVerts - Flat triangle vertices (`triCount * 9` floats).
+ * @param {(Array<number>|Vector3)} rayOrigin - World-space ray origin.
+ * @param {(Array<number>|Vector3)} rayDir - World-space ray direction (need not be unit length, though unit is recommended).
+ * @param {number} [tMin=1e-4] - Minimum hit distance.
+ * @param {number} [tMax=1e30] - Maximum hit distance.
+ * @return {?{ hit: boolean, t: number, u: number, v: number, triIndex: number, bvhTriIndex: number }} Closest hit record or `null`.
+ */
+function intersectBVHRay( bvh, triVerts, rayOrigin, rayDir, tMin = 1e-4, tMax = 1e30 ) {
+
+	if ( ! bvh || bvh.nodeCount <= 0 || ! triVerts ) return null;
+
+	const nodesF32 = bvh.nodes;
+	const nodesU32 = bvh.nodesU32 || new Uint32Array( nodesF32.buffer, nodesF32.byteOffset, bvh.nodeCount * 8 );
+	const triOrder = bvh.triOrder;
+	const isReordered = Boolean( bvh.reordered );
+
+	const ox = Array.isArray( rayOrigin ) ? rayOrigin[ 0 ] : rayOrigin.x;
+	const oy = Array.isArray( rayOrigin ) ? rayOrigin[ 1 ] : rayOrigin.y;
+	const oz = Array.isArray( rayOrigin ) ? rayOrigin[ 2 ] : rayOrigin.z;
+
+	const dx = Array.isArray( rayDir ) ? rayDir[ 0 ] : rayDir.x;
+	const dy = Array.isArray( rayDir ) ? rayDir[ 1 ] : rayDir.y;
+	const dz = Array.isArray( rayDir ) ? rayDir[ 2 ] : rayDir.z;
+
+	const invDx = Math.abs( dx ) > 1e-12 ? 1.0 / dx : ( dx >= 0.0 ? 1e20 : - 1e20 );
+	const invDy = Math.abs( dy ) > 1e-12 ? 1.0 / dy : ( dy >= 0.0 ? 1e20 : - 1e20 );
+	const invDz = Math.abs( dz ) > 1e-12 ? 1.0 / dz : ( dz >= 0.0 ? 1e20 : - 1e20 );
+
+	let bestT = tMax;
+	let bestU = 0.0;
+	let bestV = 0.0;
+	let bestTri = - 1;
+	let bestBvhTri = - 1;
+
+	if ( ! Number.isFinite( _intersectAABB( nodesF32, 0, ox, oy, oz, invDx, invDy, invDz, bestT ) ) ) {
+
+		return null;
+
+	}
+
+	let sp = 0;
+	let nodeIdx = 0;
+
+	while ( true ) {
+
+		const base = nodeIdx * 8;
+		const rightOrCount = nodesU32[ base + 7 ];
+
+		if ( ( rightOrCount & INTERNAL_NODE_FLAG ) === 0 ) {
+
+			const first = nodesU32[ base + 3 ];
+			const end = first + rightOrCount;
+
+			for ( let k = first; k < end; k ++ ) {
+
+				const ti = isReordered ? k : triOrder[ k ];
+				const p = ti * 9;
+
+				const v0x = triVerts[ p ];
+				const v0y = triVerts[ p + 1 ];
+				const v0z = triVerts[ p + 2 ];
+				const e1x = triVerts[ p + 3 ] - v0x;
+				const e1y = triVerts[ p + 4 ] - v0y;
+				const e1z = triVerts[ p + 5 ] - v0z;
+				const e2x = triVerts[ p + 6 ] - v0x;
+				const e2y = triVerts[ p + 7 ] - v0y;
+				const e2z = triVerts[ p + 8 ] - v0z;
+
+				const hx = dy * e2z - dz * e2y;
+				const hy = dz * e2x - dx * e2z;
+				const hz = dx * e2y - dy * e2x;
+
+				const det = e1x * hx + e1y * hy + e1z * hz;
+				if ( Math.abs( det ) < 1e-9 ) continue;
+
+				const invDet = 1.0 / det;
+				const sx = ox - v0x;
+				const sy = oy - v0y;
+				const sz = oz - v0z;
+
+				const u = ( sx * hx + sy * hy + sz * hz ) * invDet;
+				if ( u < - 1e-6 || u > 1.0 + 1e-6 ) continue;
+
+				const qx = sy * e1z - sz * e1y;
+				const qy = sz * e1x - sx * e1z;
+				const qz = sx * e1y - sy * e1x;
+
+				const v = ( dx * qx + dy * qy + dz * qz ) * invDet;
+				if ( v < - 1e-6 || u + v > 1.0 + 1e-6 ) continue;
+
+				const t = ( e2x * qx + e2y * qy + e2z * qz ) * invDet;
+				if ( t > tMin && t < bestT ) {
+
+					bestT = t;
+					bestU = _clamp( u, 0.0, 1.0 );
+					bestV = _clamp( v, 0.0, 1.0 - bestU );
+					bestTri = ti;
+					bestBvhTri = k;
+
+				}
+
+			}
+
+			if ( sp === 0 ) break;
+			sp --;
+			nodeIdx = _bvhStack[ sp ];
+
+		} else {
+
+			const leftIdx = nodesU32[ base + 3 ];
+			const rightIdx = ( rightOrCount & 0x7fffffff ) >>> 0;
+
+			const dL = _intersectAABB( nodesF32, leftIdx * 8, ox, oy, oz, invDx, invDy, invDz, bestT );
+			const dR = _intersectAABB( nodesF32, rightIdx * 8, ox, oy, oz, invDx, invDy, invDz, bestT );
+
+			let nearIdx;
+			let nearD;
+			let farIdx;
+			let farD;
+
+			if ( dL <= dR ) {
+
+				nearIdx = leftIdx;
+				nearD = dL;
+				farIdx = rightIdx;
+				farD = dR;
+
+			} else {
+
+				nearIdx = rightIdx;
+				nearD = dR;
+				farIdx = leftIdx;
+				farD = dL;
+
+			}
+
+			if ( nearD < bestT ) {
+
+				if ( farD < bestT && sp < 64 ) {
+
+					_bvhStack[ sp ] = farIdx;
+					sp ++;
+
+				}
+
+				nodeIdx = nearIdx;
+
+			} else if ( sp > 0 ) {
+
+				sp --;
+				nodeIdx = _bvhStack[ sp ];
+
+			} else {
+
+				break;
+
+			}
+
+		}
+
+	}
+
+	if ( bestTri < 0 ) return null;
+
+	return {
+		hit: true,
+		t: bestT,
+		u: bestU,
+		v: bestV,
+		triIndex: bestTri,
+		bvhTriIndex: bestBvhTri
+	};
+
+}
+
+/**
+ * Extracts world-space triangle geometry, smooth vertex normals, UVs, PBR materials,
+ * physical lights (`RectAreaLight`, `DirectionalLight`, `PointLight`, bright emissive meshes),
+ * and builds a cache-contiguous 12-bin SAH-BVH ready for WebGPU path tracing.
+ *
+ * @param {Object} scene - Three.js `Scene` or `Object3D` root.
+ * @param {Object} [options={}] - Extraction options.
+ * @param {number} [options.maxLeafTris=4] - Maximum triangles per SAH-BVH leaf (`1..8`).
+ * @param {number} [options.emissiveLightThreshold=0.5] - Minimum `emissiveIntensity` to register an emissive mesh for direct NEE sampling.
+ * @return {Object} Packed GPU buffers (`bvh`, `triPos`, `triShade`, `materials`, `lights`) and scene statistics.
+ */
+function extractSceneForPathTracing( scene, options = {} ) {
+
+	const maxLeafTris = _clamp( Math.floor( options.maxLeafTris || 4 ), 1, 8 );
+	const emissiveThreshold = options.emissiveLightThreshold ?? 0.5;
+
+	if ( scene && typeof scene.updateMatrixWorld === 'function' ) {
+
+		scene.updateMatrixWorld( true );
+
+	}
+
+	const materialMap = new Map();
+	const materialList = [];
+
+	function registerMaterial( mat, instanceTint = null ) {
+
+		const baseKey = mat ? ( mat.uuid || mat ) : '__default__';
+		const key = instanceTint
+			? `${ baseKey }#${ instanceTint.r.toFixed( 3 ) },${ instanceTint.g.toFixed( 3 ) },${ instanceTint.b.toFixed( 3 ) }`
+			: baseKey;
+
+		if ( materialMap.has( key ) ) return materialMap.get( key );
+
+		const idx = materialList.length;
+		materialMap.set( key, idx );
+
+		let ar = 0.8;
+		let ag = 0.8;
+		let ab = 0.8;
+
+		const ptAlb = mat && mat.userData && mat.userData.ptAlbedo;
+
+		if ( Array.isArray( ptAlb ) && ptAlb.length >= 3 ) {
+
+			ar = _clamp( _finiteOr( Number( ptAlb[ 0 ] ), 0.8 ), 0.0, 1.0 );
+			ag = _clamp( _finiteOr( Number( ptAlb[ 1 ] ), 0.8 ), 0.0, 1.0 );
+			ab = _clamp( _finiteOr( Number( ptAlb[ 2 ] ), 0.8 ), 0.0, 1.0 );
+
+		} else if ( mat && mat.color && mat.color.isColor ) {
+
+			ar = _clamp( mat.color.r, 0.0, 1.0 );
+			ag = _clamp( mat.color.g, 0.0, 1.0 );
+			ab = _clamp( mat.color.b, 0.0, 1.0 );
+
+		}
+
+		if ( instanceTint ) {
+
+			ar *= _clamp( instanceTint.r, 0.0, 1.0 );
+			ag *= _clamp( instanceTint.g, 0.0, 1.0 );
+			ab *= _clamp( instanceTint.b, 0.0, 1.0 );
+
+		}
+
+		const rawRough = ( mat && mat.userData && typeof mat.userData.ptRoughness === 'number' && Number.isFinite( mat.userData.ptRoughness ) )
+			? mat.userData.ptRoughness
+			: ( mat && typeof mat.roughness === 'number' && Number.isFinite( mat.roughness ) ? mat.roughness : 0.5 );
+		const roughness = _clamp( rawRough, 0.015, 1.0 );
+		const metalness = mat && typeof mat.metalness === 'number' && Number.isFinite( mat.metalness )
+			? _clamp( mat.metalness, 0.0, 1.0 )
+			: 0.0;
+
+		let er = 0.0;
+		let eg = 0.0;
+		let eb = 0.0;
+		const emInt = mat && typeof mat.emissiveIntensity === 'number' && Number.isFinite( mat.emissiveIntensity )
+			? Math.max( 0.0, mat.emissiveIntensity )
+			: 1.0;
+
+		if ( mat && mat.emissive && mat.emissive.isColor ) {
+
+			er = Math.max( 0.0, mat.emissive.r * emInt );
+			eg = Math.max( 0.0, mat.emissive.g * emInt );
+			eb = Math.max( 0.0, mat.emissive.b * emInt );
+
+		}
+
+		const transmission = mat && typeof mat.transmission === 'number' && Number.isFinite( mat.transmission )
+			? _clamp( mat.transmission, 0.0, 1.0 )
+			: 0.0;
+
+		let tr = 1.0;
+		let tg = 1.0;
+		let tb = 1.0;
+		let hasTintedAttenuation = false;
+
+		if ( mat && mat.attenuationColor && mat.attenuationColor.isColor ) {
+
+			tr = _clamp( mat.attenuationColor.r, 0.001, 1.0 );
+			tg = _clamp( mat.attenuationColor.g, 0.001, 1.0 );
+			tb = _clamp( mat.attenuationColor.b, 0.001, 1.0 );
+			hasTintedAttenuation = ( tr < 0.999 || tg < 0.999 || tb < 0.999 );
+
+		}
+
+		const rawAttenDist = mat && typeof mat.attenuationDistance === 'number' ? mat.attenuationDistance : Infinity;
+		const attenuationDistance = Number.isFinite( rawAttenDist ) && rawAttenDist > 1e-4
+			? rawAttenDist
+			: ( hasTintedAttenuation ? 2.0 : 1000.0 );
+
+		const ior = mat && typeof mat.ior === 'number' && Number.isFinite( mat.ior )
+			? _clamp( mat.ior, 1.0, 3.0 )
+			: 1.5;
+
+		const clearcoat = mat && typeof mat.clearcoat === 'number' && Number.isFinite( mat.clearcoat )
+			? _clamp( mat.clearcoat, 0.0, 1.0 )
+			: 0.0;
+
+		const clearcoatRoughness = mat && typeof mat.clearcoatRoughness === 'number' && Number.isFinite( mat.clearcoatRoughness )
+			? _clamp( mat.clearcoatRoughness, 0.015, 1.0 )
+			: 0.08;
+
+		const proceduralType = _resolveProceduralType( mat );
+		const rawDispersion = ( mat && mat.userData && typeof mat.userData.dispersion === 'number' && Number.isFinite( mat.userData.dispersion ) )
+			? mat.userData.dispersion
+			: ( mat && typeof mat.dispersion === 'number' && Number.isFinite( mat.dispersion ) ? mat.dispersion : 0.0 );
+		const dispersion = _clamp( rawDispersion, 0.0, 2.0 );
+
+		const proceduralScale = mat && mat.userData && typeof mat.userData.ptProceduralScale === 'number' && mat.userData.ptProceduralScale > 0
+			? mat.userData.ptProceduralScale
+			: 1.0;
+
+		const specularIntensity = mat && typeof mat.specularIntensity === 'number' && Number.isFinite( mat.specularIntensity )
+			? _clamp( mat.specularIntensity, 0.0, 2.0 )
+			: 1.0;
+
+		materialList.push( {
+			index: idx,
+			name: mat ? ( mat.name || '' ) : 'default',
+			albedo: [ ar, ag, ab ],
+			roughness,
+			emissive: [ er, eg, eb ],
+			emissiveIntensity: emInt,
+			metalness,
+			attenuationColor: [ tr, tg, tb ],
+			attenuationDistance,
+			transmission,
+			ior,
+			clearcoat,
+			clearcoatRoughness,
+			proceduralType,
+			dispersion,
+			proceduralScale,
+			specularIntensity
+		} );
+
+		return idx;
+
+	}
+
+	// Dynamic growable flat arrays for extracted triangles
+	const rawVerts = [];
+	const rawNormals = [];
+	const rawUVs = [];
+	const rawMatIndices = [];
+	const rawAreas = [];
+	const lightList = [];
+	const emissiveCandidates = [];
+
+	function pushMeshTriangles( geometry, worldMatrix, materials, instanceTint ) {
+
+		const posAttr = geometry && geometry.attributes ? geometry.attributes.position : null;
+		if ( ! posAttr || posAttr.count < 3 ) return;
+
+		const normAttr = geometry.attributes.normal || null;
+		const uvAttr = geometry.attributes.uv || null;
+		const indexAttr = geometry.index || null;
+		const totalIndices = indexAttr ? indexAttr.count : posAttr.count;
+
+		_mNormal.getNormalMatrix( worldMatrix );
+		const det = worldMatrix.determinant();
+		const flippedWinding = det < 0.0;
+
+		const groups = Array.isArray( materials ) && geometry.groups && geometry.groups.length > 0
+			? geometry.groups
+			: [ { start: 0, count: totalIndices, materialIndex: 0 } ];
+
+		for ( let g = 0; g < groups.length; g ++ ) {
+
+			const grp = groups[ g ];
+			const matObj = Array.isArray( materials )
+				? ( materials[ grp.materialIndex ] || materials[ 0 ] )
+				: materials;
+			const matIdx = registerMaterial( matObj, instanceTint );
+			const matRec = materialList[ matIdx ];
+			const emPower = matRec.emissive[ 0 ] + matRec.emissive[ 1 ] + matRec.emissive[ 2 ];
+			const isEmissiveEmitter = emPower > 1e-4 && matRec.emissiveIntensity >= emissiveThreshold;
+
+			const start = Math.max( 0, grp.start || 0 );
+			const end = Math.min( totalIndices, start + ( grp.count !== undefined && grp.count !== Infinity ? grp.count : totalIndices ) );
+
+			for ( let i = start; i + 2 < end; i += 3 ) {
+
+				const ia = indexAttr ? indexAttr.getX( i ) : i;
+				const ib = indexAttr ? indexAttr.getX( i + ( flippedWinding ? 2 : 1 ) ) : i + ( flippedWinding ? 2 : 1 );
+				const ic = indexAttr ? indexAttr.getX( i + ( flippedWinding ? 1 : 2 ) ) : i + ( flippedWinding ? 1 : 2 );
+
+				_v0.fromBufferAttribute( posAttr, ia ).applyMatrix4( worldMatrix );
+				_v1.fromBufferAttribute( posAttr, ib ).applyMatrix4( worldMatrix );
+				_v2.fromBufferAttribute( posAttr, ic ).applyMatrix4( worldMatrix );
+
+				_e1.subVectors( _v1, _v0 );
+				_e2.subVectors( _v2, _v0 );
+				_fn.crossVectors( _e1, _e2 );
+				const crossLen = _fn.length();
+				if ( ! Number.isFinite( crossLen ) || crossLen < 1e-10 ) continue;
+
+				const area = 0.5 * crossLen;
+				_fn.multiplyScalar( 1.0 / crossLen );
+
+				if ( normAttr ) {
+
+					_n0.fromBufferAttribute( normAttr, ia ).applyMatrix3( _mNormal );
+					_n1.fromBufferAttribute( normAttr, ib ).applyMatrix3( _mNormal );
+					_n2.fromBufferAttribute( normAttr, ic ).applyMatrix3( _mNormal );
+					if ( _n0.lengthSq() > 1e-10 ) _n0.normalize(); else _n0.copy( _fn );
+					if ( _n1.lengthSq() > 1e-10 ) _n1.normalize(); else _n1.copy( _fn );
+					if ( _n2.lengthSq() > 1e-10 ) _n2.normalize(); else _n2.copy( _fn );
+					if ( _n0.dot( _fn ) < 0.0 ) _n0.negate();
+					if ( _n1.dot( _fn ) < 0.0 ) _n1.negate();
+					if ( _n2.dot( _fn ) < 0.0 ) _n2.negate();
+
+				} else {
+
+					_n0.copy( _fn );
+					_n1.copy( _fn );
+					_n2.copy( _fn );
+
+				}
+
+				const u0 = uvAttr ? _finiteOr( uvAttr.getX( ia ) ) : 0.0;
+				const v0 = uvAttr ? _finiteOr( uvAttr.getY( ia ) ) : 0.0;
+				const u1 = uvAttr ? _finiteOr( uvAttr.getX( ib ) ) : 0.0;
+				const v1 = uvAttr ? _finiteOr( uvAttr.getY( ib ) ) : 0.0;
+				const u2 = uvAttr ? _finiteOr( uvAttr.getX( ic ) ) : 0.0;
+				const v2 = uvAttr ? _finiteOr( uvAttr.getY( ic ) ) : 0.0;
+
+				rawVerts.push( _v0.x, _v0.y, _v0.z, _v1.x, _v1.y, _v1.z, _v2.x, _v2.y, _v2.z );
+				rawNormals.push( _n0.x, _n0.y, _n0.z, _n1.x, _n1.y, _n1.z, _n2.x, _n2.y, _n2.z );
+				rawUVs.push( u0, v0, u1, v1, u2, v2 );
+				rawMatIndices.push( matIdx );
+				rawAreas.push( area );
+
+				if ( isEmissiveEmitter ) {
+
+					emissiveCandidates.push( {
+						power: emPower * area,
+						v0: [ _v0.x, _v0.y, _v0.z ],
+						e1: [ _e1.x, _e1.y, _e1.z ],
+						e2: [ _e2.x, _e2.y, _e2.z ],
+						area,
+						emission: [ matRec.emissive[ 0 ], matRec.emissive[ 1 ], matRec.emissive[ 2 ] ]
+					} );
+
+				}
+
+			}
+
+		}
+
+	}
+
+	function visit( obj ) {
+
+		if ( ! obj || obj.visible === false ) return;
+
+		if ( obj.isInstancedMesh && obj.geometry ) {
+
+			const count = Math.max( 0, obj.count || 0 );
+
+			for ( let inst = 0; inst < count; inst ++ ) {
+
+				obj.getMatrixAt( inst, _mInst );
+				_mWorld.multiplyMatrices( obj.matrixWorld, _mInst );
+
+				let tint = null;
+				if ( obj.instanceColor ) {
+
+					obj.getColorAt( inst, _cTmp );
+					tint = _cTmp;
+
+				}
+
+				pushMeshTriangles( obj.geometry, _mWorld, obj.material, tint );
+
+			}
+
+		} else if ( obj.isMesh && obj.geometry ) {
+
+			pushMeshTriangles( obj.geometry, obj.matrixWorld, obj.material, null );
+
+		} else if ( obj.isRectAreaLight ) {
+
+			const w = Math.max( 1e-3, _finiteOr( obj.width, 1.0 ) );
+			const h = Math.max( 1e-3, _finiteOr( obj.height, 1.0 ) );
+			const intensity = Math.max( 0.0, _finiteOr( obj.intensity, 1.0 ) );
+
+			if ( intensity > 1e-5 ) {
+
+				_pTmp.setFromMatrixPosition( obj.matrixWorld );
+				_uTmp.set( 1.0, 0.0, 0.0 ).transformDirection( obj.matrixWorld );
+				_vTmp.set( 0.0, 1.0, 0.0 ).transformDirection( obj.matrixWorld );
+
+				// Compute true world scale along local X & Y axes
+				const sx = Math.hypot( obj.matrixWorld.elements[ 0 ], obj.matrixWorld.elements[ 1 ], obj.matrixWorld.elements[ 2 ] );
+				const sy = Math.hypot( obj.matrixWorld.elements[ 4 ], obj.matrixWorld.elements[ 5 ], obj.matrixWorld.elements[ 6 ] );
+				_uTmp.multiplyScalar( w * 0.5 * sx );
+				_vTmp.multiplyScalar( h * 0.5 * sy );
+
+				// Three.js RectAreaLight emits along local -Z. Orient vHalf so cross(uHalf, vHalf) aligns with world -Z.
+				_dTmp.set( 0.0, 0.0, - 1.0 ).transformDirection( obj.matrixWorld ).normalize();
+				_fn.crossVectors( _uTmp, _vTmp );
+				if ( _fn.dot( _dTmp ) < 0.0 ) {
+
+					_vTmp.negate();
+					_fn.negate();
+
+				}
+
+				const area = Math.max( 1e-5, 4.0 * _fn.length() );
+				const c = obj.color && obj.color.isColor ? obj.color : _cTmp.setRGB( 1, 1, 1 );
+				const twoSided = obj.userData && obj.userData.twoSided ? 1.0 : 0.0;
+
+				lightList.push( {
+					type: 0,
+					typeName: 'RECT_AREA',
+					name: obj.name || '',
+					position: [ _pTmp.x, _pTmp.y, _pTmp.z ],
+					uHalf: [ _uTmp.x, _uTmp.y, _uTmp.z ],
+					vHalf: [ _vTmp.x, _vTmp.y, _vTmp.z ],
+					normal: [ _dTmp.x, _dTmp.y, _dTmp.z ],
+					area,
+					radius: 0.0,
+					emission: [ c.r * intensity, c.g * intensity, c.b * intensity ],
+					twoSided
+				} );
+
+			}
+
+		} else if ( obj.isDirectionalLight ) {
+
+			const intensity = Math.max( 0.0, _finiteOr( obj.intensity, 1.0 ) );
+
+			if ( intensity > 1e-5 ) {
+
+				_pTmp.setFromMatrixPosition( obj.matrixWorld );
+
+				if ( obj.target && obj.target.matrixWorld ) {
+
+					_vTmp.setFromMatrixPosition( obj.target.matrixWorld );
+					_dTmp.subVectors( _pTmp, _vTmp );
+
+				} else {
+
+					_dTmp.copy( _pTmp );
+
+				}
+
+				if ( _dTmp.lengthSq() < 1e-8 ) _dTmp.set( 0.5, 0.7, 0.5 );
+				_dTmp.normalize();
+
+				const angularRadius = _clamp(
+					obj.userData && typeof obj.userData.angularRadius === 'number' ? obj.userData.angularRadius : 0.025,
+					0.002,
+					0.5
+				);
+				const c = obj.color && obj.color.isColor ? obj.color : _cTmp.setRGB( 1, 1, 1 );
+
+				lightList.push( {
+					type: 1,
+					typeName: 'DIRECTIONAL',
+					name: obj.name || '',
+					position: [ _pTmp.x, _pTmp.y, _pTmp.z ],
+					uHalf: [ _dTmp.x, _dTmp.y, _dTmp.z ],
+					vHalf: [ 0.0, 0.0, 0.0 ],
+					normal: [ _dTmp.x, _dTmp.y, _dTmp.z ],
+					area: 0.0,
+					radius: angularRadius,
+					emission: [ c.r * intensity, c.g * intensity, c.b * intensity ],
+					twoSided: 0.0
+				} );
+
+			}
+
+		} else if ( obj.isPointLight ) {
+
+			const intensity = Math.max( 0.0, _finiteOr( obj.intensity, 1.0 ) );
+
+			if ( intensity > 1e-5 ) {
+
+				_pTmp.setFromMatrixPosition( obj.matrixWorld );
+				const radius = Math.max(
+					0.01,
+					obj.userData && typeof obj.userData.radius === 'number' ? obj.userData.radius : 0.15
+				);
+				const c = obj.color && obj.color.isColor ? obj.color : _cTmp.setRGB( 1, 1, 1 );
+
+				lightList.push( {
+					type: 2,
+					typeName: 'POINT',
+					name: obj.name || '',
+					position: [ _pTmp.x, _pTmp.y, _pTmp.z ],
+					uHalf: [ 0.0, 0.0, 0.0 ],
+					vHalf: [ 0.0, 0.0, 0.0 ],
+					normal: [ 0.0, 1.0, 0.0 ],
+					area: 4.0 * Math.PI * radius * radius,
+					radius,
+					emission: [ c.r * intensity, c.g * intensity, c.b * intensity ],
+					twoSided: 0.0
+				} );
+
+			}
+
+		}
+
+		const children = obj.children;
+		if ( children ) {
+
+			for ( let i = 0; i < children.length; i ++ ) visit( children[ i ] );
+
+		}
+
+	}
+
+	if ( scene ) visit( scene );
+
+	// Add strongest emissive triangles into remaining light slots for direct NEE sampling
+	if ( emissiveCandidates.length > 0 && lightList.length < MAX_LIGHTS ) {
+
+		emissiveCandidates.sort( ( a, b ) => b.power - a.power );
+		const slots = Math.min( MAX_LIGHTS - lightList.length, emissiveCandidates.length );
+
+		for ( let i = 0; i < slots; i ++ ) {
+
+			const em = emissiveCandidates[ i ];
+			lightList.push( {
+				type: 3,
+				typeName: 'EMISSIVE_TRI',
+				name: `emissive_${ i }`,
+				position: em.v0,
+				uHalf: em.e1,
+				vHalf: em.e2,
+				normal: [ 0.0, 1.0, 0.0 ],
+				area: em.area,
+				radius: 0.0,
+				emission: em.emission,
+				twoSided: 1.0
+			} );
+
+		}
+
+	}
+
+	// Ensure at least 1 default material exists for valid GPU buffer binding
+	if ( materialList.length === 0 ) registerMaterial( null, null );
+
+	const triCount = rawMatIndices.length;
+	const rawTriVertsF32 = new Float32Array( rawVerts );
+
+	// Build 12-bin SAH-BVH
+	const bvh = buildBVH_SAH( rawTriVertsF32, triCount, maxLeafTris );
+
+	// Pack triangles in cache-contiguous BVH leaf order!
+	const allocTris = Math.max( 1, triCount );
+	const triPos = new Float32Array( allocTris * TRI_POS_STRIDE_FLOATS );
+	const triShade = new Float32Array( allocTris * TRI_SHADE_STRIDE_FLOATS );
+	const reorderedVerts = new Float32Array( allocTris * 9 );
+
+	for ( let k = 0; k < triCount; k ++ ) {
+
+		const src = bvh.triOrder[ k ];
+		const vp = src * 9;
+		const uvP = src * 6;
+
+		const v0x = rawTriVertsF32[ vp ];
+		const v0y = rawTriVertsF32[ vp + 1 ];
+		const v0z = rawTriVertsF32[ vp + 2 ];
+		const v1x = rawTriVertsF32[ vp + 3 ];
+		const v1y = rawTriVertsF32[ vp + 4 ];
+		const v1z = rawTriVertsF32[ vp + 5 ];
+		const v2x = rawTriVertsF32[ vp + 6 ];
+		const v2y = rawTriVertsF32[ vp + 7 ];
+		const v2z = rawTriVertsF32[ vp + 8 ];
+
+		const rp = k * 9;
+		reorderedVerts[ rp ] = v0x;
+		reorderedVerts[ rp + 1 ] = v0y;
+		reorderedVerts[ rp + 2 ] = v0z;
+		reorderedVerts[ rp + 3 ] = v1x;
+		reorderedVerts[ rp + 4 ] = v1y;
+		reorderedVerts[ rp + 5 ] = v1z;
+		reorderedVerts[ rp + 6 ] = v2x;
+		reorderedVerts[ rp + 7 ] = v2y;
+		reorderedVerts[ rp + 8 ] = v2z;
+
+		const pBase = k * TRI_POS_STRIDE_FLOATS;
+		triPos[ pBase ] = v0x;
+		triPos[ pBase + 1 ] = v0y;
+		triPos[ pBase + 2 ] = v0z;
+		triPos[ pBase + 3 ] = rawMatIndices[ src ];
+		triPos[ pBase + 4 ] = v1x - v0x;
+		triPos[ pBase + 5 ] = v1y - v0y;
+		triPos[ pBase + 6 ] = v1z - v0z;
+		triPos[ pBase + 7 ] = 0.0;
+		triPos[ pBase + 8 ] = v2x - v0x;
+		triPos[ pBase + 9 ] = v2y - v0y;
+		triPos[ pBase + 10 ] = v2z - v0z;
+		triPos[ pBase + 11 ] = 0.0;
+
+		const sBase = k * TRI_SHADE_STRIDE_FLOATS;
+		triShade[ sBase ] = rawNormals[ vp ];
+		triShade[ sBase + 1 ] = rawNormals[ vp + 1 ];
+		triShade[ sBase + 2 ] = rawNormals[ vp + 2 ];
+		triShade[ sBase + 3 ] = rawUVs[ uvP ];
+		triShade[ sBase + 4 ] = rawNormals[ vp + 3 ];
+		triShade[ sBase + 5 ] = rawNormals[ vp + 4 ];
+		triShade[ sBase + 6 ] = rawNormals[ vp + 5 ];
+		triShade[ sBase + 7 ] = rawUVs[ uvP + 1 ];
+		triShade[ sBase + 8 ] = rawNormals[ vp + 6 ];
+		triShade[ sBase + 9 ] = rawNormals[ vp + 7 ];
+		triShade[ sBase + 10 ] = rawNormals[ vp + 8 ];
+		triShade[ sBase + 11 ] = rawUVs[ uvP + 2 ];
+		triShade[ sBase + 12 ] = rawUVs[ uvP + 3 ];
+		triShade[ sBase + 13 ] = rawUVs[ uvP + 4 ];
+		triShade[ sBase + 14 ] = rawUVs[ uvP + 5 ];
+		triShade[ sBase + 15 ] = rawAreas[ src ];
+
+	}
+
+	// Pack MaterialData buffer (5 * vec4<f32> = 20 floats / 80 bytes per material)
+	const materialBuffer = new Float32Array( materialList.length * MATERIAL_STRIDE_FLOATS );
+
+	for ( let i = 0; i < materialList.length; i ++ ) {
+
+		const m = materialList[ i ];
+		const b = i * MATERIAL_STRIDE_FLOATS;
+		materialBuffer[ b ] = m.albedo[ 0 ];
+		materialBuffer[ b + 1 ] = m.albedo[ 1 ];
+		materialBuffer[ b + 2 ] = m.albedo[ 2 ];
+		materialBuffer[ b + 3 ] = m.roughness;
+
+		materialBuffer[ b + 4 ] = m.emissive[ 0 ];
+		materialBuffer[ b + 5 ] = m.emissive[ 1 ];
+		materialBuffer[ b + 6 ] = m.emissive[ 2 ];
+		materialBuffer[ b + 7 ] = m.metalness;
+
+		materialBuffer[ b + 8 ] = m.attenuationColor[ 0 ];
+		materialBuffer[ b + 9 ] = m.attenuationColor[ 1 ];
+		materialBuffer[ b + 10 ] = m.attenuationColor[ 2 ];
+		materialBuffer[ b + 11 ] = m.transmission;
+
+		materialBuffer[ b + 12 ] = m.ior;
+		materialBuffer[ b + 13 ] = m.clearcoat;
+		materialBuffer[ b + 14 ] = m.clearcoatRoughness;
+		materialBuffer[ b + 15 ] = m.proceduralType;
+
+		materialBuffer[ b + 16 ] = m.attenuationDistance;
+		materialBuffer[ b + 17 ] = m.dispersion;
+		materialBuffer[ b + 18 ] = m.proceduralScale;
+		materialBuffer[ b + 19 ] = m.specularIntensity;
+
+	}
+
+	// Pack LightData buffer (4 * vec4<f32> = 16 floats / 64 bytes per light, capped at MAX_LIGHTS)
+	const cappedLights = lightList.slice( 0, MAX_LIGHTS );
+	const allocLights = Math.max( 1, cappedLights.length );
+	const lightBuffer = new Float32Array( allocLights * LIGHT_STRIDE_FLOATS );
+	let primaryDirectionalLight = null;
+
+	for ( let i = 0; i < cappedLights.length; i ++ ) {
+
+		const l = cappedLights[ i ];
+		if ( l.type === 1 && primaryDirectionalLight === null ) primaryDirectionalLight = l;
+
+		const b = i * LIGHT_STRIDE_FLOATS;
+		lightBuffer[ b ] = l.position[ 0 ];
+		lightBuffer[ b + 1 ] = l.position[ 1 ];
+		lightBuffer[ b + 2 ] = l.position[ 2 ];
+		lightBuffer[ b + 3 ] = l.type;
+
+		lightBuffer[ b + 4 ] = l.uHalf[ 0 ];
+		lightBuffer[ b + 5 ] = l.uHalf[ 1 ];
+		lightBuffer[ b + 6 ] = l.uHalf[ 2 ];
+		lightBuffer[ b + 7 ] = l.radius;
+
+		lightBuffer[ b + 8 ] = l.vHalf[ 0 ];
+		lightBuffer[ b + 9 ] = l.vHalf[ 1 ];
+		lightBuffer[ b + 10 ] = l.vHalf[ 2 ];
+		lightBuffer[ b + 11 ] = l.area;
+
+		lightBuffer[ b + 12 ] = l.emission[ 0 ];
+		lightBuffer[ b + 13 ] = l.emission[ 1 ];
+		lightBuffer[ b + 14 ] = l.emission[ 2 ];
+		lightBuffer[ b + 15 ] = l.twoSided;
+
+	}
+
+	return {
+		bvh,
+		rawTriVerts: rawTriVertsF32,
+		reorderedVerts,
+		triPos,
+		triShade,
+		materials: materialBuffer,
+		lights: lightBuffer,
+		materialList,
+		lightList: cappedLights,
+		primaryDirectionalLight,
+		triCount,
+		nodeCount: bvh.nodeCount,
+		materialCount: materialList.length,
+		lightCount: cappedLights.length
+	};
+
+}
+
+/**
+ * Generates the native WebGPU WGSL Compute Path Tracer shader source (`@workgroup_size(8, 8)`).
+ *
+ * Implements:
+ * - PCG32 + R2 quasirandom stratified sub-pixel AA jitter & thin-lens concentric disk DoF
+ * - Near-child-first iterative SAH-BVH traversal (`array<u32, 64>`) + Möller-Trumbore intersection
+ * - Smooth barycentric normal interpolation + geometric normal offset (shadow-terminator safe)
+ * - 8 world-space 3D procedural micro-detail materials (`TRAVERTINE_ASHLAR`, `BOARD_CONCRETE`,
+ *   `BRUSHED_METAL`, `DARK_WALNUT`, `HAMMERED_BRONZE`, `CARBON_TWILL`, `CHECKER_MARBLE`, `STANDARD`)
+ * - Physical OpenPBR / Disney BSDF: Heitz 2018 GGX VNDF specular & dual-lobe clearcoat,
+ *   dielectric glass with Beer-Lambert absorption & hero-wavelength chromatic dispersion,
+ *   cosine-weighted multi-bounce diffuse GI, Russian Roulette, firefly clamping
+ * - Next Event Estimation (NEE) with Power-Heuristic MIS for `RectAreaLight`, `DirectionalLight`,
+ *   `PointLight`, emissive triangles, and procedural sun disk + glass-transmissive colored shadows
+ * - 5 analytic HDR studio & architectural environment domes
+ * - Primary hit G-Buffer output (albedo, world normal, linear depth) for À-Trous denoising
+ *
+ * @return {string} Complete valid WGSL compute shader source.
+ */
+function generatePathTracerWGSL() {
+
+	return /* wgsl */ `
+// Rusty3JS v0.9.0 Native WebGPU SAH-BVH Monte Carlo Path Tracer
+
+const PI: f32 = 3.14159265359;
+const TWO_PI: f32 = 6.28318530718;
+const INV_PI: f32 = 0.31830988618;
+const INTERNAL_FLAG: u32 = 0x80000000u;
+
+struct PathTracerUniforms {
+	width: u32,
+	height: u32,
+	sampleIndex: u32,
+	samplesPerDispatch: u32,
+
+	maxBounces: u32,
+	triCount: u32,
+	lightCount: u32,
+	envType: u32,
+
+	camPos: vec3<f32>,
+	aperture: f32,
+
+	camRight: vec3<f32>,
+	focusDistance: f32,
+
+	camUp: vec3<f32>,
+	halfWidth: f32,
+
+	camForward: vec3<f32>,
+	halfHeight: f32,
+
+	sunDir: vec3<f32>,
+	sunAngularRadius: f32,
+
+	sunRadiance: vec3<f32>,
+	indirectClamp: f32,
+
+	envIntensity: f32,
+	isOrtho: u32,
+	frameSeed: u32,
+	hasSceneSun: u32,
+};
+
+struct BVHNode {
+	bmin: vec3<f32>,
+	leftOrFirst: u32,
+	bmax: vec3<f32>,
+	rightOrCount: u32,
+};
+
+struct TriPos {
+	v0Mat: vec4<f32>,
+	e1Pad: vec4<f32>,
+	e2Pad: vec4<f32>,
+};
+
+struct TriShade {
+	n0U0: vec4<f32>,
+	n1V0: vec4<f32>,
+	n2U1: vec4<f32>,
+	uvExtra: vec4<f32>,
+};
+
+struct MaterialData {
+	albedoRoughness: vec4<f32>,
+	emissiveMetal: vec4<f32>,
+	attenuationTrans: vec4<f32>,
+	opticalParams: vec4<f32>,
+	extraParams: vec4<f32>,
+};
+
+struct LightData {
+	posKind: vec4<f32>,
+	uAxisRadius: vec4<f32>,
+	vAxisArea: vec4<f32>,
+	colorAux: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u: PathTracerUniforms;
+@group(0) @binding(1) var<storage, read> bvhNodes: array<BVHNode>;
+@group(0) @binding(2) var<storage, read> triPos: array<TriPos>;
+@group(0) @binding(3) var<storage, read> triShade: array<TriShade>;
+@group(0) @binding(4) var<storage, read> materials: array<MaterialData>;
+@group(0) @binding(5) var<storage, read> lights: array<LightData>;
+@group(0) @binding(6) var<storage, read_write> accumBuffer: array<vec4<f32>>;
+@group(0) @binding(7) var<storage, read_write> gbufAlbedo: array<vec4<f32>>;
+@group(0) @binding(8) var<storage, read_write> gbufNormalDepth: array<vec4<f32>>;
+
+// ============================================================================
+// PCG32 RNG & Stratified R2 Quasirandom Utilities
+// ============================================================================
+
+fn pcgHash( v: u32 ) -> u32 {
+	let state = v * 747796405u + 2891336453u;
+	let word = ( ( state >> ( ( state >> 28u ) + 4u ) ) ^ state ) * 277803737u;
+	return ( word >> 22u ) ^ word;
+}
+
+fn randFloat( rng: ptr<function, u32> ) -> f32 {
+	*rng = pcgHash( *rng );
+	return f32( *rng & 0x00ffffffu ) * ( 1.0 / 16777216.0 );
+}
+
+fn r2Sequence( idx: u32 ) -> vec2<f32> {
+	let n = f32( idx + 1u );
+	return fract( vec2<f32>( n * 0.7548776662, n * 0.5698402910 ) );
+}
+
+fn safeNormalize( v: vec3<f32> ) -> vec3<f32> {
+	let lenSq = dot( v, v );
+	if ( lenSq > 1e-12 ) {
+		return v * inverseSqrt( lenSq );
+	}
+	return vec3<f32>( 0.0, 1.0, 0.0 );
+}
+
+fn sanitizeVec3( c: vec3<f32>, maxVal: f32 ) -> vec3<f32> {
+	let rx = select( 0.0, min( c.x, maxVal ), ( c.x >= 0.0 ) && ( c.x <= 1e7 ) );
+	let ry = select( 0.0, min( c.y, maxVal ), ( c.y >= 0.0 ) && ( c.y <= 1e7 ) );
+	let rz = select( 0.0, min( c.z, maxVal ), ( c.z >= 0.0 ) && ( c.z <= 1e7 ) );
+	return vec3<f32>( rx, ry, rz );
+}
+
+fn luminance( c: vec3<f32> ) -> f32 {
+	return dot( c, vec3<f32>( 0.2126, 0.7152, 0.0722 ) );
+}
+
+// Duff et al. 2017 branchless orthonormal basis
+struct ONB {
+	t: vec3<f32>,
+	b: vec3<f32>,
+	n: vec3<f32>,
+};
+
+fn buildONB( n: vec3<f32> ) -> ONB {
+	let s = select( - 1.0, 1.0, n.z >= 0.0 );
+	let a = - 1.0 / ( s + n.z );
+	let b = n.x * n.y * a;
+	let tangent = vec3<f32>( 1.0 + s * n.x * n.x * a, s * b, - s * n.x );
+	let bitangent = vec3<f32>( b, s + n.y * n.y * a, - n.y );
+	return ONB( tangent, bitangent, n );
+}
+
+fn toWorld( basis: ONB, localDir: vec3<f32> ) -> vec3<f32> {
+	return basis.t * localDir.x + basis.b * localDir.y + basis.n * localDir.z;
+}
+
+fn toLocal( basis: ONB, worldDir: vec3<f32> ) -> vec3<f32> {
+	return vec3<f32>( dot( worldDir, basis.t ), dot( worldDir, basis.b ), dot( worldDir, basis.n ) );
+}
+
+// Shirley & Chiu concentric disk mapping for physical optical bokeh
+fn sampleConcentricDisk( u1: f32, u2: f32 ) -> vec2<f32> {
+	let sx = 2.0 * u1 - 1.0;
+	let sy = 2.0 * u2 - 1.0;
+	if ( sx == 0.0 && sy == 0.0 ) {
+		return vec2<f32>( 0.0, 0.0 );
+	}
+	var r: f32;
+	var theta: f32;
+	if ( abs( sx ) > abs( sy ) ) {
+		r = sx;
+		theta = ( PI * 0.25 ) * ( sy / sx );
+	} else {
+		r = sy;
+		theta = ( PI * 0.5 ) - ( PI * 0.25 ) * ( sx / sy );
+	}
+	return vec2<f32>( r * cos( theta ), r * sin( theta ) );
+}
+
+fn sampleCosineHemisphere( u1: f32, u2: f32 ) -> vec3<f32> {
+	let r = sqrt( max( u1, 0.0 ) );
+	let phi = TWO_PI * u2;
+	let z = sqrt( max( 0.0, 1.0 - u1 ) );
+	return vec3<f32>( r * cos( phi ), r * sin( phi ), z );
+}
+
+fn sampleConeUniform( dir: vec3<f32>, cosMax: f32, u1: f32, u2: f32 ) -> vec3<f32> {
+	let cosTheta = mix( cosMax, 1.0, u1 );
+	let sinTheta = sqrt( max( 0.0, 1.0 - cosTheta * cosTheta ) );
+	let phi = TWO_PI * u2;
+	let basis = buildONB( dir );
+	return safeNormalize( toWorld( basis, vec3<f32>( sinTheta * cos( phi ), sinTheta * sin( phi ), cosTheta ) ) );
+}
+
+// ============================================================================
+// 3D World-Space Procedural Micro-Detail Library (Zero Play-Doh Surfaces)
+// ============================================================================
+
+fn hash31( p: vec3<f32> ) -> f32 {
+	var q = fract( p * vec3<f32>( 0.1031, 0.1030, 0.0973 ) );
+	q = q + vec3<f32>( dot( q, q.yxz + vec3<f32>( 33.33 ) ) );
+	return fract( ( q.x + q.y ) * q.z );
+}
+
+fn hash33( p: vec3<f32> ) -> vec3<f32> {
+	var q = fract( p * vec3<f32>( 0.1031, 0.1030, 0.0973 ) );
+	q = q + vec3<f32>( dot( q, q.yxz + vec3<f32>( 33.33 ) ) );
+	return fract( ( q.xxy + q.yxx ) * q.zyx );
+}
+
+fn valueNoise3D( p: vec3<f32> ) -> f32 {
+	let i = floor( p );
+	let f = fract( p );
+	let s = f * f * ( vec3<f32>( 3.0 ) - 2.0 * f );
+	let n000 = hash31( i + vec3<f32>( 0.0, 0.0, 0.0 ) );
+	let n100 = hash31( i + vec3<f32>( 1.0, 0.0, 0.0 ) );
+	let n010 = hash31( i + vec3<f32>( 0.0, 1.0, 0.0 ) );
+	let n110 = hash31( i + vec3<f32>( 1.0, 1.0, 0.0 ) );
+	let n001 = hash31( i + vec3<f32>( 0.0, 0.0, 1.0 ) );
+	let n101 = hash31( i + vec3<f32>( 1.0, 0.0, 1.0 ) );
+	let n011 = hash31( i + vec3<f32>( 0.0, 1.0, 1.0 ) );
+	let n111 = hash31( i + vec3<f32>( 1.0, 1.0, 1.0 ) );
+	let nx00 = mix( n000, n100, s.x );
+	let nx10 = mix( n010, n110, s.x );
+	let nx01 = mix( n001, n101, s.x );
+	let nx11 = mix( n011, n111, s.x );
+	let nxy0 = mix( nx00, nx10, s.y );
+	let nxy1 = mix( nx01, nx11, s.y );
+	return mix( nxy0, nxy1, s.z );
+}
+
+fn fbm3( p: vec3<f32> ) -> f32 {
+	var acc = 0.0;
+	var amp = 0.5;
+	var pos = p;
+	for ( var i = 0; i < 4; i = i + 1 ) {
+		acc = acc + amp * valueNoise3D( pos );
+		pos = pos * 2.03 + vec3<f32>( 17.1, 31.7, 11.3 );
+		amp = amp * 0.5;
+	}
+	return acc;
+}
+
+fn voronoi3D( p: vec3<f32> ) -> vec4<f32> {
+	let ip = floor( p );
+	let fp = fract( p );
+	var minDist = 8.0;
+	var bestVec = vec3<f32>( 0.0 );
+	for ( var dz = - 1; dz <= 1; dz = dz + 1 ) {
+		for ( var dy = - 1; dy <= 1; dy = dy + 1 ) {
+			for ( var dx = - 1; dx <= 1; dx = dx + 1 ) {
+				let g = vec3<f32>( f32( dx ), f32( dy ), f32( dz ) );
+				let rnd = hash33( ip + g );
+				let diff = g + rnd - fp;
+				let d = dot( diff, diff );
+				if ( d < minDist ) {
+					minDist = d;
+					bestVec = diff;
+				}
+			}
+		}
+	}
+	return vec4<f32>( bestVec, sqrt( max( minDist, 0.0 ) ) );
+}
+
+struct ProcSurface {
+	albedo: vec3<f32>,
+	roughness: f32,
+	normal: vec3<f32>,
+};
+
+fn perturbNormalGrad( n: vec3<f32>, grad: vec3<f32>, strength: f32 ) -> vec3<f32> {
+	let proj = grad - n * dot( grad, n );
+	return safeNormalize( n - proj * strength );
+}
+
+fn evalProceduralMaterial(
+	procKind: u32,
+	worldPos: vec3<f32>,
+	baseNormal: vec3<f32>,
+	baseAlbedo: vec3<f32>,
+	baseRoughness: f32,
+	procScale: f32
+) -> ProcSurface {
+	if ( procKind == 0u ) {
+		return ProcSurface( baseAlbedo, baseRoughness, baseNormal );
+	}
+
+	let p = worldPos * max( procScale, 0.05 );
+	var alb = baseAlbedo;
+	var rough = baseRoughness;
+	var norm = baseNormal;
+
+	if ( procKind == 1u ) {
+		// TRAVERTINE_ASHLAR: refined Roman stone masonry blocks, recessed mortar, subtle sedimentary veins & micro-pores
+		let blockH = 0.42;
+		let blockW = 0.88;
+		let row = floor( p.y / blockH );
+		let stag = select( 0.0, 0.5 * blockW, ( i32( row ) & 1i ) != 0i );
+		let bx = ( p.x + p.z * 0.85 + stag ) / blockW;
+		let by = p.y / blockH;
+		let fx = fract( bx );
+		let fy = fract( by );
+		let edgeX = min( fx, 1.0 - fx );
+		let edgeY = min( fy, 1.0 - fy );
+		let mortar = smoothstep( 0.012, 0.026, edgeX ) * smoothstep( 0.018, 0.036, edgeY );
+		let blockId = hash31( vec3<f32>( floor( bx ), row, floor( p.z * 0.5 ) ) );
+		let vein = fbm3( vec3<f32>( p.x * 2.2, p.y * 12.0, p.z * 2.2 ) );
+		let pore = smoothstep( 0.78, 0.90, valueNoise3D( vec3<f32>( p.x * 26.0, p.y * 54.0, p.z * 26.0 ) ) );
+		let stoneTint = mix( 0.92, 1.07, blockId ) * mix( 0.93, 1.06, vein ) * ( 1.0 - pore * 0.14 );
+		alb = mix( baseAlbedo * 0.48, baseAlbedo * stoneTint, mortar );
+		rough = clamp( mix( 0.90, baseRoughness * mix( 0.86, 1.12, vein ) + pore * 0.18, mortar ), 0.06, 0.98 );
+		let eps = 0.012;
+		let h0 = fbm3( p * 7.0 );
+		let hx = fbm3( ( p + vec3<f32>( eps, 0.0, 0.0 ) ) * 7.0 );
+		let hy = fbm3( ( p + vec3<f32>( 0.0, eps, 0.0 ) ) * 7.0 );
+		let hz = fbm3( ( p + vec3<f32>( 0.0, 0.0, eps ) ) * 7.0 );
+		let grad = vec3<f32>( hx - h0, hy - h0, hz - h0 ) / eps;
+		let mortarTilt = vec3<f32>(
+			select( - 1.0, 1.0, fx < 0.5 ) * ( 1.0 - smoothstep( 0.010, 0.032, edgeX ) ),
+			select( - 1.0, 1.0, fy < 0.5 ) * ( 1.0 - smoothstep( 0.014, 0.040, edgeY ) ),
+			0.0
+		);
+		norm = perturbNormalGrad( baseNormal, grad * 0.028 + mortarTilt * 0.38, 0.34 );
+	} else if ( procKind == 2u ) {
+		// BOARD_CONCRETE: refined Tadao Ando cast concrete with crisp formwork joints, tie-rod dimples & fine sand grain
+		let plankY = p.y * 3.4;
+		let plankId = floor( plankY );
+		let fy = fract( plankY );
+		let seamH = smoothstep( 0.016, 0.036, min( fy, 1.0 - fy ) );
+		let jointX = fract( ( p.x + p.z ) * 0.42 + hash31( vec3<f32>( plankId, 3.0, 7.0 ) ) );
+		let seamV = smoothstep( 0.006, 0.016, min( jointX, 1.0 - jointX ) );
+		let tiePos = vec2<f32>( fract( ( p.x + p.z ) * 0.85 ) - 0.5, fract( p.y * 0.85 ) - 0.5 );
+		let tieHole = smoothstep( 0.026, 0.044, length( tiePos ) );
+		let agg = fbm3( p * 8.0 );
+		let grain = valueNoise3D( p * 42.0 );
+		let plankTone = mix( 0.94, 1.06, hash31( vec3<f32>( plankId, 11.0, 2.0 ) ) );
+		let mask = seamH * seamV * tieHole;
+		alb = baseAlbedo * plankTone * mix( 0.92, 1.07, agg ) * mix( 0.62, 1.0, mask );
+		rough = clamp( mix( 0.92, baseRoughness * mix( 0.88, 1.12, grain ), mask ), 0.12, 0.98 );
+		let eps = 0.012;
+		let gx = fbm3( ( p + vec3<f32>( eps, 0.0, 0.0 ) ) * 8.0 ) - agg;
+		let gy = fbm3( ( p + vec3<f32>( 0.0, eps, 0.0 ) ) * 8.0 ) - agg;
+		let gz = fbm3( ( p + vec3<f32>( 0.0, 0.0, eps ) ) * 8.0 ) - agg;
+		norm = perturbNormalGrad( baseNormal, vec3<f32>( gx, gy, gz ) / eps, 0.022 );
+	} else if ( procKind == 3u ) {
+		// BRUSHED_METAL: fine directional brushed micro-grooves & specular roughness streaks
+		let basis = buildONB( baseNormal );
+		let uCoord = dot( p, basis.t );
+		let vCoord = dot( p, basis.b );
+		let streak1 = valueNoise3D( vec3<f32>( uCoord * 4.0, vCoord * 95.0, 1.7 ) );
+		let streak2 = valueNoise3D( vec3<f32>( uCoord * 12.0, vCoord * 210.0, 5.3 ) );
+		let brush = streak1 * 0.65 + streak2 * 0.35;
+		alb = baseAlbedo * mix( 0.90, 1.08, brush );
+		rough = clamp( baseRoughness * mix( 0.72, 1.38, brush ), 0.03, 0.90 );
+		let dBrush = valueNoise3D( vec3<f32>( uCoord * 4.0, ( vCoord + 0.004 ) * 95.0, 1.7 ) ) - streak1;
+		norm = safeNormalize( baseNormal + basis.b * ( dBrush * 0.24 ) );
+	} else if ( procKind == 4u ) {
+		// DARK_WALNUT: longitudinal fine-grain cathedral walnut timber planks & satin oil pores
+		let warp = fbm3( vec3<f32>( p.x * 0.9, p.y * 2.5, p.z * 2.4 ) ) * 1.15;
+		let grainCoord = p.z * 11.5 + p.y * 6.5 + warp * 2.2 + sin( p.x * 1.4 ) * 0.35;
+		let rings = 0.5 + 0.5 * sin( grainCoord * 3.8 + fbm3( vec3<f32>( p.x * 2.2, p.y * 4.0, p.z * 6.0 ) ) * 2.4 );
+		let ringSharp = rings * rings;
+		let fibers = valueNoise3D( vec3<f32>( p.x * 12.0, p.y * 36.0, p.z * 78.0 ) );
+		let pores = smoothstep( 0.78, 0.93, valueNoise3D( vec3<f32>( p.x * 18.0, p.y * 48.0, p.z * 110.0 ) ) );
+		let darkHeart = baseAlbedo * 0.56;
+		let warmSap = baseAlbedo * 1.18;
+		alb = mix( darkHeart, warmSap, ringSharp ) * mix( 0.92, 1.06, fibers ) * ( 1.0 - pores * 0.22 );
+		rough = clamp( baseRoughness * mix( 0.80, 1.20, 1.0 - ringSharp ) + pores * 0.20, 0.08, 0.92 );
+		let eps = 0.008;
+		let g = ( valueNoise3D( vec3<f32>( p.x * 12.0, p.y * 36.0, ( p.z + eps ) * 78.0 ) ) - fibers ) / eps;
+		norm = perturbNormalGrad( baseNormal, vec3<f32>( 0.0, 0.0, g ), 0.004 );
+	} else if ( procKind == 5u ) {
+		// HAMMERED_BRONZE: 3D Voronoi hammered artisan dimples + subtle crevice patina
+		let vor = voronoi3D( p * 12.5 );
+		let edgeFactor = smoothstep( 0.35, 0.72, vor.w );
+		let patinaNoise = fbm3( p * 5.5 );
+		let patina = edgeFactor * smoothstep( 0.45, 0.75, patinaNoise ) * 0.45;
+		let patinaColor = vec3<f32>( 0.14, 0.24, 0.19 );
+		alb = mix( baseAlbedo * mix( 0.92, 1.08, 1.0 - edgeFactor ), patinaColor, patina );
+		rough = clamp( mix( baseRoughness * 0.85, min( 0.88, baseRoughness + 0.42 ), patina ), 0.05, 0.96 );
+		norm = perturbNormalGrad( baseNormal, vor.xyz, 0.34 );
+	} else if ( procKind == 6u ) {
+		// CARBON_TWILL: 2x2 diagonal twill carbon-fiber weave
+		let basis = buildONB( baseNormal );
+		let uv = vec2<f32>( dot( p, basis.t ), dot( p, basis.b ) ) * 42.0;
+		let cell = floor( uv );
+		let f = fract( uv );
+		let phase = ( i32( cell.x ) + i32( cell.y ) ) & 3i;
+		let isWarp = phase < 2i;
+		let arch = select( sin( f.x * PI ), sin( f.y * PI ), isWarp );
+		let shade = mix( 0.58, 1.18, arch );
+		let tint = select( vec3<f32>( 0.88, 0.90, 0.94 ), vec3<f32>( 1.04, 1.03, 1.01 ), isWarp );
+		alb = baseAlbedo * shade * tint;
+		rough = clamp( mix( baseRoughness * 1.45, baseRoughness * 0.72, arch ), 0.05, 0.85 );
+		let tiltDir = select( basis.t * cos( f.x * PI ), basis.b * cos( f.y * PI ), isWarp );
+		norm = safeNormalize( baseNormal + tiltDir * 0.22 );
+	} else if ( procKind == 7u ) {
+		// CHECKER_MARBLE: veined studio marble tiles with crisp matte grout lines
+		let tileSize = 1.25;
+		let tx = floor( p.x / tileSize );
+		let tz = floor( p.z / tileSize );
+		let fx = fract( p.x / tileSize );
+		let fz = fract( p.z / tileSize );
+		let grout = smoothstep( 0.008, 0.018, min( fx, 1.0 - fx ) ) * smoothstep( 0.008, 0.018, min( fz, 1.0 - fz ) );
+		let checker = ( ( i32( tx ) + i32( tz ) ) & 1i ) != 0i;
+		let tileSeed = hash31( vec3<f32>( tx, 0.0, tz ) ) * 19.0;
+		let vp = p * 2.2 + vec3<f32>( tileSeed, 0.0, tileSeed * 0.7 );
+		let turb = fbm3( vp * 1.7 );
+		let veinRaw = abs( sin( ( vp.x + vp.z * 0.7 ) * 3.8 + turb * 6.5 ) );
+		let vein = 1.0 - smoothstep( 0.0, 0.16, veinRaw );
+		let darkTile = baseAlbedo * 0.26;
+		let lightTile = min( vec3<f32>( 0.96 ), baseAlbedo * 1.12 );
+		let marbleBase = select( lightTile, darkTile, checker );
+		let veinCol = select( baseAlbedo * 0.42, vec3<f32>( 0.78, 0.72, 0.60 ), checker );
+		let tileCol = mix( marbleBase, veinCol, vein * 0.72 ) * mix( 0.94, 1.05, turb );
+		alb = mix( vec3<f32>( 0.16, 0.15, 0.14 ), tileCol, grout );
+		rough = clamp( mix( 0.88, baseRoughness + vein * 0.08, grout ), 0.02, 0.95 );
+		let groutGrad = vec3<f32>(
+			select( - 1.0, 1.0, fx < 0.5 ) * ( 1.0 - smoothstep( 0.006, 0.022, min( fx, 1.0 - fx ) ) ),
+			0.0,
+			select( - 1.0, 1.0, fz < 0.5 ) * ( 1.0 - smoothstep( 0.006, 0.022, min( fz, 1.0 - fz ) ) )
+		);
+		norm = perturbNormalGrad( baseNormal, groutGrad, 0.28 );
+	}
+
+	return ProcSurface( clamp( alb, vec3<f32>( 0.005 ), vec3<f32>( 0.99 ) ), rough, norm );
+}
+
+// ============================================================================
+// Physical Analytic HDR Environment Domes (5 Cinematic Presets)
+// ============================================================================
+
+fn evalEnvironment( dir: vec3<f32>, includeSunDisk: bool ) -> vec3<f32> {
+	let d = safeNormalize( dir );
+	let y = d.y;
+	var col = vec3<f32>( 0.0 );
+
+	if ( u.envType == 0u ) {
+		// GALLERY_STUDIO: Museum cyclorama + overhead softbox + warm key + cool rim
+		let horizon = vec3<f32>( 0.24, 0.235, 0.23 );
+		let zenith = vec3<f32>( 0.42, 0.44, 0.48 );
+		let floorCol = vec3<f32>( 0.11, 0.105, 0.10 );
+		let skyT = pow( clamp( y, 1e-6, 1.0 ), 0.55 );
+		col = select( mix( horizon, floorCol, clamp( - y * 2.4, 0.0, 1.0 ) ), mix( horizon, zenith, skyT ), y >= 0.0 );
+		// Overhead ceiling softbox
+		let topBox = smoothstep( 0.72, 0.90, y ) * ( 1.0 - smoothstep( 0.20, 0.65, abs( d.x ) ) ) * ( 1.0 - smoothstep( 0.20, 0.70, abs( d.z ) ) );
+		col = col + vec3<f32>( 3.4, 3.32, 3.20 ) * topBox;
+		// Warm right studio fill panel
+		let keyPanel = smoothstep( 0.76, 0.92, dot( d, normalize( vec3<f32>( 0.75, 0.48, 0.45 ) ) ) );
+		col = col + vec3<f32>( 2.6, 2.25, 1.85 ) * keyPanel;
+		// Cool left rim strip
+		let rimStrip = smoothstep( 0.84, 0.96, dot( d, normalize( vec3<f32>( - 0.82, 0.36, - 0.44 ) ) ) );
+		col = col + vec3<f32>( 1.15, 1.48, 2.15 ) * rimStrip;
+	} else if ( u.envType == 1u ) {
+		// GOLDEN_DAYLIGHT: Physical Rayleigh + Mie sunset/golden-hour sky dome
+		let sunD = safeNormalize( u.sunDir );
+		let cosSun = max( dot( d, sunD ), 1e-6 );
+		let rayleigh = mix( vec3<f32>( 0.72, 0.52, 0.36 ), vec3<f32>( 0.14, 0.34, 0.74 ), pow( clamp( y, 1e-6, 1.0 ), 0.48 ) );
+		let horizonGlow = vec3<f32>( 1.25, 0.62, 0.24 ) * pow( max( 1.0 - abs( y ), 1e-6 ), 5.0 ) * ( 0.45 + 0.55 * cosSun * cosSun );
+		let mieHalo = vec3<f32>( 1.65, 1.05, 0.52 ) * pow( cosSun, 12.0 ) + vec3<f32>( 3.5, 2.4, 1.3 ) * pow( cosSun, 96.0 );
+		let ground = mix( vec3<f32>( 0.22, 0.17, 0.13 ), vec3<f32>( 0.07, 0.06, 0.05 ), clamp( - y * 3.0, 0.0, 1.0 ) );
+		col = select( ground, rayleigh + horizonGlow + mieHalo, y >= 0.0 );
+	} else if ( u.envType == 2u ) {
+		// DARK_DRAMATIC: High-contrast dark gallery with razor-sharp specular strip catchlights
+		let bg = mix( vec3<f32>( 0.015, 0.017, 0.022 ), vec3<f32>( 0.045, 0.050, 0.062 ), clamp( y * 0.5 + 0.5, 0.0, 1.0 ) );
+		let stripL = smoothstep( 0.88, 0.96, dot( d, normalize( vec3<f32>( - 0.85, 0.42, 0.30 ) ) ) );
+		let stripR = smoothstep( 0.90, 0.97, dot( d, normalize( vec3<f32>( 0.78, 0.55, - 0.30 ) ) ) );
+		let topSlit = smoothstep( 0.91, 0.97, y ) * ( 1.0 - smoothstep( 0.08, 0.35, abs( d.x ) ) );
+		col = bg + vec3<f32>( 2.8, 3.2, 4.2 ) * stripL + vec3<f32>( 4.2, 3.1, 2.1 ) * stripR + vec3<f32>( 3.5, 3.4, 3.3 ) * topSlit;
+	} else if ( u.envType == 3u ) {
+		// OVERCAST_SOFT: Diffused Nordic architectural daylight dome
+		let skyT = pow( clamp( y, 1e-6, 1.0 ), 0.65 );
+		let sky = mix( vec3<f32>( 0.48, 0.52, 0.58 ), vec3<f32>( 0.88, 0.91, 0.96 ), skyT );
+		let ground = mix( vec3<f32>( 0.26, 0.27, 0.28 ), vec3<f32>( 0.12, 0.12, 0.13 ), clamp( - y * 2.5, 0.0, 1.0 ) );
+		col = select( ground, sky, y >= 0.0 );
+	} else {
+		// NIGHT_ARCHITECTURAL: Deep twilight indigo zenith + warm city horizon glow
+		let skyT = pow( clamp( y, 1e-6, 1.0 ), 0.5 );
+		let nightSky = mix( vec3<f32>( 0.05, 0.07, 0.14 ), vec3<f32>( 0.008, 0.014, 0.038 ), skyT );
+		let cityGlow = vec3<f32>( 0.24, 0.13, 0.05 ) * pow( max( 1.0 - abs( y ), 1e-6 ), 7.0 );
+		let moonHalo = vec3<f32>( 0.65, 0.82, 1.25 ) * pow( max( dot( d, safeNormalize( u.sunDir ) ), 1e-6 ), 48.0 );
+		let ground = vec3<f32>( 0.015, 0.018, 0.025 );
+		col = select( ground, nightSky + cityGlow + moonHalo, y >= 0.0 );
+	}
+
+	col = col * u.envIntensity;
+
+	// Physical solar disk (visible in primary rays & sharp specular reflections)
+	if ( includeSunDisk && dot( u.sunRadiance, u.sunRadiance ) > 1e-6 ) {
+		let sunD = safeNormalize( u.sunDir );
+		let cosAng = dot( d, sunD );
+		let cosDisk = cos( max( u.sunAngularRadius, 0.002 ) );
+		if ( cosAng >= cosDisk ) {
+			let solidAngle = TWO_PI * max( 1.0 - cosDisk, 1e-6 );
+			col = col + u.sunRadiance / max( solidAngle, 1e-4 );
+		}
+	}
+
+	return col;
+}
+
+// ============================================================================
+// SAH-BVH Traversal & Watertight Möller-Trumbore Intersection
+// ============================================================================
+
+fn safeInvDir( d: vec3<f32> ) -> vec3<f32> {
+	let eps = 1e-9;
+	let dx = select( d.x, select( - eps, eps, d.x >= 0.0 ), abs( d.x ) < eps );
+	let dy = select( d.y, select( - eps, eps, d.y >= 0.0 ), abs( d.y ) < eps );
+	let dz = select( d.z, select( - eps, eps, d.z >= 0.0 ), abs( d.z ) < eps );
+	return vec3<f32>( 1.0 / dx, 1.0 / dy, 1.0 / dz );
+}
+
+fn intersectAABB( bmin: vec3<f32>, bmax: vec3<f32>, orig: vec3<f32>, invDir: vec3<f32>, tMax: f32 ) -> f32 {
+	let t0 = ( bmin - orig ) * invDir;
+	let t1 = ( bmax - orig ) * invDir;
+	let tmin = min( t0, t1 );
+	let tmax = max( t0, t1 );
+	let tNear = max( max( tmin.x, tmin.y ), max( tmin.z, 0.0 ) );
+	let tFar = min( min( tmax.x, tmax.y ), min( tmax.z, tMax ) );
+	return select( 1e30, tNear, tFar >= tNear );
+}
+
+struct HitInfo {
+	hit: bool,
+	t: f32,
+	u: f32,
+	v: f32,
+	triIdx: u32,
+	matIdx: u32,
+};
+
+fn traceBVHClosest( orig: vec3<f32>, dir: vec3<f32>, tMin: f32, tMax: f32 ) -> HitInfo {
+	var best = HitInfo( false, tMax, 0.0, 0.0, 0u, 0u );
+	if ( u.triCount == 0u ) {
+		return best;
+	}
+
+	let invDir = safeInvDir( dir );
+	let root = bvhNodes[ 0 ];
+	if ( intersectAABB( root.bmin, root.bmax, orig, invDir, best.t ) >= best.t ) {
+		return best;
+	}
+
+	var stack: array<u32, 64>;
+	var sp: u32 = 0u;
+	var nodeIdx: u32 = 0u;
+
+	loop {
+		let node = bvhNodes[ nodeIdx ];
+		if ( ( node.rightOrCount & INTERNAL_FLAG ) == 0u ) {
+			let first = node.leftOrFirst;
+			let end = first + node.rightOrCount;
+			for ( var k = first; k < end; k = k + 1u ) {
+				let tp = triPos[ k ];
+				let v0 = tp.v0Mat.xyz;
+				let e1 = tp.e1Pad.xyz;
+				let e2 = tp.e2Pad.xyz;
+				let h = cross( dir, e2 );
+				let det = dot( e1, h );
+				if ( abs( det ) < 1e-9 ) {
+					continue;
+				}
+				let invDet = 1.0 / det;
+				let s = orig - v0;
+				let bu = dot( s, h ) * invDet;
+				if ( bu < - 1e-6 || bu > 1.0 + 1e-6 ) {
+					continue;
+				}
+				let q = cross( s, e1 );
+				let bv = dot( dir, q ) * invDet;
+				if ( bv < - 1e-6 || bu + bv > 1.0 + 1e-6 ) {
+					continue;
+				}
+				let t = dot( e2, q ) * invDet;
+				if ( t > tMin && t < best.t ) {
+					best.hit = true;
+					best.t = t;
+					best.u = clamp( bu, 0.0, 1.0 );
+					best.v = clamp( bv, 0.0, 1.0 - best.u );
+					best.triIdx = k;
+					best.matIdx = u32( max( tp.v0Mat.w, 0.0 ) );
+				}
+			}
+
+			if ( sp == 0u ) {
+				break;
+			}
+			sp = sp - 1u;
+			nodeIdx = stack[ sp ];
+		} else {
+			let leftIdx = node.leftOrFirst;
+			let rightIdx = node.rightOrCount & 0x7fffffffu;
+			let ln = bvhNodes[ leftIdx ];
+			let rn = bvhNodes[ rightIdx ];
+			let dL = intersectAABB( ln.bmin, ln.bmax, orig, invDir, best.t );
+			let dR = intersectAABB( rn.bmin, rn.bmax, orig, invDir, best.t );
+
+			var nearIdx = leftIdx;
+			var nearD = dL;
+			var farIdx = rightIdx;
+			var farD = dR;
+			if ( dR < dL ) {
+				nearIdx = rightIdx;
+				nearD = dR;
+				farIdx = leftIdx;
+				farD = dL;
+			}
+
+			if ( nearD < best.t ) {
+				if ( farD < best.t && sp < 64u ) {
+					stack[ sp ] = farIdx;
+					sp = sp + 1u;
+				}
+				nodeIdx = nearIdx;
+			} else if ( sp > 0u ) {
+				sp = sp - 1u;
+				nodeIdx = stack[ sp ];
+			} else {
+				break;
+			}
+		}
+	}
+
+	return best;
+}
+
+// Shadow ray with physical opaque termination + colored translucent attenuation through crystal glass
+fn traceShadowTransmittance( orig: vec3<f32>, dir: vec3<f32>, tMin: f32, tMax: f32 ) -> vec3<f32> {
+	if ( u.triCount == 0u ) {
+		return vec3<f32>( 1.0 );
+	}
+
+	let invDir = safeInvDir( dir );
+	let root = bvhNodes[ 0 ];
+	if ( intersectAABB( root.bmin, root.bmax, orig, invDir, tMax ) >= tMax ) {
+		return vec3<f32>( 1.0 );
+	}
+
+	var transmittance = vec3<f32>( 1.0 );
+	var glassHits: u32 = 0u;
+	var stack: array<u32, 64>;
+	var sp: u32 = 0u;
+	var nodeIdx: u32 = 0u;
+
+	loop {
+		let node = bvhNodes[ nodeIdx ];
+		if ( ( node.rightOrCount & INTERNAL_FLAG ) == 0u ) {
+			let first = node.leftOrFirst;
+			let end = first + node.rightOrCount;
+			for ( var k = first; k < end; k = k + 1u ) {
+				let tp = triPos[ k ];
+				let v0 = tp.v0Mat.xyz;
+				let e1 = tp.e1Pad.xyz;
+				let e2 = tp.e2Pad.xyz;
+				let h = cross( dir, e2 );
+				let det = dot( e1, h );
+				if ( abs( det ) < 1e-9 ) {
+					continue;
+				}
+				let invDet = 1.0 / det;
+				let s = orig - v0;
+				let bu = dot( s, h ) * invDet;
+				if ( bu < - 1e-6 || bu > 1.0 + 1e-6 ) {
+					continue;
+				}
+				let q = cross( s, e1 );
+				let bv = dot( dir, q ) * invDet;
+				if ( bv < - 1e-6 || bu + bv > 1.0 + 1e-6 ) {
+					continue;
+				}
+				let t = dot( e2, q ) * invDet;
+				if ( t > tMin && t < tMax ) {
+					let mat = materials[ u32( max( tp.v0Mat.w, 0.0 ) ) ];
+					let trans = mat.attenuationTrans.w;
+					if ( trans < 0.05 ) {
+						return vec3<f32>( 0.0 );
+					}
+					glassHits = glassHits + 1u;
+					if ( glassHits > 4u ) {
+						return vec3<f32>( 0.0 );
+					}
+					let gn = safeNormalize( cross( e1, e2 ) );
+					let grazing = 0.42 + 0.58 * abs( dot( gn, dir ) );
+					let tint = mix( vec3<f32>( 1.0 ), mat.attenuationTrans.xyz * mat.albedoRoughness.xyz, 0.55 );
+					transmittance = transmittance * ( tint * trans * grazing );
+				}
+			}
+
+			if ( sp == 0u ) {
+				break;
+			}
+			sp = sp - 1u;
+			nodeIdx = stack[ sp ];
+		} else {
+			let leftIdx = node.leftOrFirst;
+			let rightIdx = node.rightOrCount & 0x7fffffffu;
+			let ln = bvhNodes[ leftIdx ];
+			let rn = bvhNodes[ rightIdx ];
+			let dL = intersectAABB( ln.bmin, ln.bmax, orig, invDir, tMax );
+			let dR = intersectAABB( rn.bmin, rn.bmax, orig, invDir, tMax );
+
+			if ( dL < tMax ) {
+				if ( dR < tMax && sp < 64u ) {
+					stack[ sp ] = rightIdx;
+					sp = sp + 1u;
+				}
+				nodeIdx = leftIdx;
+			} else if ( dR < tMax ) {
+				nodeIdx = rightIdx;
+			} else if ( sp > 0u ) {
+				sp = sp - 1u;
+				nodeIdx = stack[ sp ];
+			} else {
+				break;
+			}
+		}
+	}
+
+	return transmittance;
+}
+
+// Implicit ray intersection with analytic RectAreaLight softboxes for reflections & MIS
+struct LightHit {
+	hit: bool,
+	t: f32,
+	emission: vec3<f32>,
+	pdfSolidAngle: f32,
+};
+
+fn intersectAreaLights( orig: vec3<f32>, dir: vec3<f32>, maxT: f32 ) -> LightHit {
+	var res = LightHit( false, maxT, vec3<f32>( 0.0 ), 0.0 );
+	for ( var i: u32 = 0u; i < u.lightCount; i = i + 1u ) {
+		let l = lights[ i ];
+		let kind = u32( l.posKind.w + 0.5 );
+		if ( kind != 0u ) {
+			continue;
+		}
+		let center = l.posKind.xyz;
+		let uHalf = l.uAxisRadius.xyz;
+		let vHalf = l.vAxisArea.xyz;
+		let ln = safeNormalize( cross( uHalf, vHalf ) );
+		let denom = dot( dir, ln );
+		if ( abs( denom ) < 1e-6 ) {
+			continue;
+		}
+		// Front face of RectAreaLight emits along ln, so incoming ray sees it when dot(dir, ln) < 0
+		if ( denom > 0.0 && l.colorAux.w < 0.5 ) {
+			continue;
+		}
+		let t = dot( center - orig, ln ) / denom;
+		if ( t <= 1e-4 || t >= res.t ) {
+			continue;
+		}
+		let hitP = orig + dir * t - center;
+		let uLen2 = max( dot( uHalf, uHalf ), 1e-8 );
+		let vLen2 = max( dot( vHalf, vHalf ), 1e-8 );
+		let su = dot( hitP, uHalf ) / uLen2;
+		let sv = dot( hitP, vHalf ) / vLen2;
+		if ( abs( su ) <= 1.0 && abs( sv ) <= 1.0 ) {
+			let cosL = max( abs( denom ), 1e-5 );
+			let area = max( l.vAxisArea.w, 1e-5 );
+			res.hit = true;
+			res.t = t;
+			res.emission = l.colorAux.xyz;
+			res.pdfSolidAngle = ( t * t ) / ( area * cosL );
+		}
+	}
+	return res;
+}
+
+// ============================================================================
+// OpenPBR / Disney BSDF with Heitz 2018 GGX VNDF, Clearcoat & Dielectric Glass
+// ============================================================================
+
+fn fresnelSchlick( cosTheta: f32, f0: vec3<f32> ) -> vec3<f32> {
+	let m = clamp( 1.0 - cosTheta, 0.0, 1.0 );
+	let m2 = m * m;
+	return f0 + ( vec3<f32>( 1.0 ) - f0 ) * ( m2 * m2 * m );
+}
+
+fn fresnelDielectric( cosThetaI: f32, eta: f32 ) -> f32 {
+	let c = clamp( cosThetaI, 0.0, 1.0 );
+	let sin2I = max( 0.0, 1.0 - c * c );
+	let sin2T = eta * eta * sin2I;
+	if ( sin2T >= 1.0 ) {
+		return 1.0;
+	}
+	let cosT = sqrt( max( 0.0, 1.0 - sin2T ) );
+	let rPar = ( eta * c - cosT ) / max( eta * c + cosT, 1e-6 );
+	let rPerp = ( c - eta * cosT ) / max( c + eta * cosT, 1e-6 );
+	return clamp( 0.5 * ( rPar * rPar + rPerp * rPerp ), 0.0, 1.0 );
+}
+
+fn dGGX( NoH: f32, alpha: f32 ) -> f32 {
+	let a2 = alpha * alpha;
+	let d = NoH * NoH * ( a2 - 1.0 ) + 1.0;
+	return a2 / max( PI * d * d, 1e-7 );
+}
+
+fn lambdaGGX( cosTheta: f32, alpha: f32 ) -> f32 {
+	let c = max( cosTheta, 1e-5 );
+	let tan2 = max( 0.0, 1.0 - c * c ) / ( c * c );
+	return 0.5 * ( sqrt( 1.0 + alpha * alpha * tan2 ) - 1.0 );
+}
+
+fn g1GGX( cosTheta: f32, alpha: f32 ) -> f32 {
+	return 1.0 / ( 1.0 + lambdaGGX( cosTheta, alpha ) );
+}
+
+fn g2HeightCorrelated( NoV: f32, NoL: f32, alpha: f32 ) -> f32 {
+	return 1.0 / ( 1.0 + lambdaGGX( NoV, alpha ) + lambdaGGX( NoL, alpha ) );
+}
+
+// Heitz 2018 "Sampling the GGX Distribution of Visible Normals"
+fn sampleGGX_VNDF( ve: vec3<f32>, alpha: f32, u1: f32, u2: f32 ) -> vec3<f32> {
+	let vh = safeNormalize( vec3<f32>( alpha * ve.x, alpha * ve.y, max( ve.z, 1e-4 ) ) );
+	let lensq = vh.x * vh.x + vh.y * vh.y;
+	let t1 = select( vec3<f32>( 1.0, 0.0, 0.0 ), vec3<f32>( - vh.y, vh.x, 0.0 ) * inverseSqrt( lensq ), lensq > 1e-8 );
+	let t2 = cross( vh, t1 );
+	let r = sqrt( max( u1, 0.0 ) );
+	let phi = TWO_PI * u2;
+	let p1 = r * cos( phi );
+	var p2 = r * sin( phi );
+	let s = 0.5 * ( 1.0 + vh.z );
+	p2 = ( 1.0 - s ) * sqrt( max( 0.0, 1.0 - p1 * p1 ) ) + s * p2;
+	let nh = p1 * t1 + p2 * t2 + sqrt( max( 0.0, 1.0 - p1 * p1 - p2 * p2 ) ) * vh;
+	return safeNormalize( vec3<f32>( alpha * nh.x, alpha * nh.y, max( 0.0, nh.z ) ) );
+}
+
+struct BSDFEval {
+	f: vec3<f32>,
+	pdf: f32,
+};
+
+fn evalOpaqueBSDF(
+	n: vec3<f32>,
+	v: vec3<f32>,
+	l: vec3<f32>,
+	albedo: vec3<f32>,
+	roughness: f32,
+	metalness: f32,
+	ior: f32,
+	clearcoat: f32,
+	clearcoatRoughness: f32,
+	specIntensity: f32
+) -> BSDFEval {
+	let NoV = max( dot( n, v ), 1e-4 );
+	let NoL = max( dot( n, l ), 0.0 );
+	if ( NoL <= 1e-5 ) {
+		return BSDFEval( vec3<f32>( 0.0 ), 0.0 );
+	}
+
+	let h = safeNormalize( v + l );
+	let NoH = max( dot( n, h ), 1e-4 );
+	let VoH = max( dot( v, h ), 1e-4 );
+
+	let r0 = ( ior - 1.0 ) / max( ior + 1.0, 1e-4 );
+	let f0Diel = r0 * r0 * specIntensity;
+	let f0 = mix( vec3<f32>( f0Diel ), albedo, metalness );
+	let alpha = max( roughness * roughness, 0.002 );
+
+	let D = dGGX( NoH, alpha );
+	let G2 = g2HeightCorrelated( NoV, NoL, alpha );
+	let G1 = g1GGX( NoV, alpha );
+	let F = fresnelSchlick( VoH, f0 );
+
+	let spec = ( D * G2 * F ) / max( 4.0 * NoV * NoL, 1e-5 );
+	let diff = albedo * INV_PI * ( 1.0 - metalness ) * ( vec3<f32>( 1.0 ) - fresnelSchlick( NoV, f0 ) );
+
+	var fTotal = diff + spec;
+
+	let pSpec = clamp( mix( luminance( fresnelSchlick( NoV, f0 ) ), 1.0, metalness ), 0.05, 0.95 );
+	let pdfSpec = ( D * G1 ) / max( 4.0 * NoV, 1e-5 );
+	let pdfDiff = NoL * INV_PI;
+	var pdfTotal = mix( pdfDiff, pdfSpec, pSpec );
+
+	if ( clearcoat > 0.01 ) {
+		let alphaC = max( clearcoatRoughness * clearcoatRoughness, 0.002 );
+		let Dc = dGGX( NoH, alphaC );
+		let G2c = g2HeightCorrelated( NoV, NoL, alphaC );
+		let G1c = g1GGX( NoV, alphaC );
+		let Fc = fresnelSchlick( VoH, vec3<f32>( 0.04 ) ).x;
+		let coatF = vec3<f32>( clearcoat * Dc * G2c * Fc / max( 4.0 * NoV * NoL, 1e-5 ) );
+		let atten = 1.0 - clearcoat * fresnelSchlick( NoV, vec3<f32>( 0.04 ) ).x;
+		fTotal = fTotal * atten + coatF;
+		let pCoat = clamp( clearcoat * fresnelSchlick( NoV, vec3<f32>( 0.04 ) ).x, 0.0, 0.8 );
+		let pdfCoat = ( Dc * G1c ) / max( 4.0 * NoV, 1e-5 );
+		pdfTotal = mix( pdfTotal, pdfCoat, pCoat );
+	}
+
+	return BSDFEval( fTotal, max( pdfTotal, 1e-6 ) );
+}
+
+fn misPowerHeuristic( pdfA: f32, pdfB: f32 ) -> f32 {
+	let a2 = pdfA * pdfA;
+	let b2 = pdfB * pdfB;
+	return a2 / max( a2 + b2, 1e-12 );
+}
+
+// ============================================================================
+// Main Compute Path Tracer Kernel
+// ============================================================================
+
+@compute @workgroup_size( 8, 8, 1 )
+fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
+	if ( gid.x >= u.width || gid.y >= u.height ) {
+		return;
+	}
+
+	let pixIdx = gid.y * u.width + gid.x;
+	var totalRad = vec3<f32>( 0.0 );
+	var primaryAlbedo = vec3<f32>( 0.0 );
+	var primaryNormal = vec3<f32>( 0.0 );
+	var primaryDepth: f32 = 0.0;
+	var primaryRough: f32 = 1.0;
+	var primaryHits: f32 = 0.0;
+
+	let baseShift = vec2<f32>(
+		f32( pcgHash( pixIdx ^ 0x9e3779b9u ) & 0x00ffffffu ) * ( 1.0 / 16777216.0 ),
+		f32( pcgHash( pixIdx ^ 0x7f4a7c15u ) & 0x00ffffffu ) * ( 1.0 / 16777216.0 )
+	);
+
+	for ( var s: u32 = 0u; s < u.samplesPerDispatch; s = s + 1u ) {
+		let sampIdx = u.sampleIndex + s;
+		var rng = pcgHash( pixIdx * 1973u + sampIdx * 9277u + u.frameSeed * 26699u + 911u );
+
+		// Stratified R2 + Cranley-Patterson sub-pixel anti-aliasing jitter
+		let jitter = fract( r2Sequence( sampIdx ) + baseShift );
+		let ndcX = ( ( f32( gid.x ) + jitter.x ) / f32( u.width ) ) * 2.0 - 1.0;
+		let ndcY = 1.0 - ( ( f32( gid.y ) + jitter.y ) / f32( u.height ) ) * 2.0;
+
+		var rayOrig = u.camPos;
+		var rayDir: vec3<f32>;
+
+		if ( u.isOrtho != 0u ) {
+			rayOrig = u.camPos + u.camRight * ( ndcX * u.halfWidth ) + u.camUp * ( ndcY * u.halfHeight );
+			rayDir = safeNormalize( u.camForward );
+		} else {
+			rayDir = safeNormalize( u.camForward + u.camRight * ( ndcX * u.halfWidth ) + u.camUp * ( ndcY * u.halfHeight ) );
+			// Thin-lens physical optical depth of field
+			if ( u.aperture > 1e-5 ) {
+				let tFocus = u.focusDistance / max( dot( rayDir, u.camForward ), 1e-4 );
+				let focusPoint = rayOrig + rayDir * tFocus;
+				let disk = sampleConcentricDisk( randFloat( &rng ), randFloat( &rng ) ) * u.aperture;
+				rayOrig = rayOrig + u.camRight * disk.x + u.camUp * disk.y;
+				rayDir = safeNormalize( focusPoint - rayOrig );
+			}
+		}
+
+		var throughput = vec3<f32>( 1.0 );
+		var radiance = vec3<f32>( 0.0 );
+		var prevSpecular = true;
+		var prevPdfBSDF: f32 = 1.0;
+		var heroChannel: i32 = - 1;
+
+		for ( var bounce: u32 = 0u; bounce <= u.maxBounces; bounce = bounce + 1u ) {
+			let hit = traceBVHClosest( rayOrig, rayDir, 1e-4, 1e30 );
+			let lightHit = intersectAreaLights( rayOrig, rayDir, select( 1e30, hit.t, hit.hit ) );
+
+			// Direct hit on analytic RectAreaLight softbox
+			if ( lightHit.hit ) {
+				var misW = 1.0;
+				if ( ! prevSpecular && u.lightCount > 0u ) {
+					let pdfLightPick = lightHit.pdfSolidAngle / f32( u.lightCount );
+					misW = misPowerHeuristic( prevPdfBSDF, pdfLightPick );
+				}
+				let contrib = throughput * lightHit.emission * misW;
+				radiance = radiance + select( sanitizeVec3( contrib, u.indirectClamp ), sanitizeVec3( contrib, 1e5 ), bounce == 0u );
+				break;
+			}
+
+			// Miss -> analytic HDR environment dome (with unbiased MIS sun disk when procedural sun is active)
+			if ( ! hit.hit ) {
+				var envCol = evalEnvironment( rayDir, prevSpecular );
+				if ( ! prevSpecular && u.hasSceneSun == 0u && dot( u.sunRadiance, u.sunRadiance ) > 1e-6 ) {
+					let sunD = safeNormalize( u.sunDir );
+					let cosDisk = cos( max( u.sunAngularRadius, 0.002 ) );
+					if ( dot( rayDir, sunD ) >= cosDisk ) {
+						let solidAngle = TWO_PI * max( 1.0 - cosDisk, 1e-6 );
+						let pdfSun = 1.0 / solidAngle;
+						let wMIS = misPowerHeuristic( prevPdfBSDF, pdfSun );
+						envCol = envCol + ( u.sunRadiance / max( solidAngle, 1e-4 ) ) * wMIS;
+					}
+				}
+				let contrib = throughput * envCol;
+				radiance = radiance + select( sanitizeVec3( contrib, u.indirectClamp ), sanitizeVec3( contrib, 1e5 ), bounce == 0u );
+				break;
+			}
+
+			let tp = triPos[ hit.triIdx ];
+			let ts = triShade[ hit.triIdx ];
+			let mat = materials[ hit.matIdx ];
+
+			let hitPos = rayOrig + rayDir * hit.t;
+			let bw = 1.0 - hit.u - hit.v;
+			let ngRaw = safeNormalize( cross( tp.e1Pad.xyz, tp.e2Pad.xyz ) );
+			var nsRaw = safeNormalize( ts.n0U0.xyz * bw + ts.n1V0.xyz * hit.u + ts.n2U1.xyz * hit.v );
+			if ( dot( nsRaw, ngRaw ) < 0.0 ) {
+				nsRaw = - nsRaw;
+			}
+
+			let frontFace = dot( rayDir, ngRaw ) < 0.0;
+			let ng = select( - ngRaw, ngRaw, frontFace );
+			var ns = select( - nsRaw, nsRaw, frontFace );
+
+			// Prevent grazing inverted shading normal artifacts on curved meshes
+			let V = - rayDir;
+			if ( dot( ns, V ) < 1e-3 ) {
+				ns = safeNormalize( mix( ns, ng, 0.65 ) );
+			}
+
+			let rayEps = max( 1e-4, 1.5e-4 * length( hitPos ) );
+			let procKind = u32( mat.opticalParams.w + 0.5 );
+			let procSurf = evalProceduralMaterial(
+				procKind,
+				hitPos,
+				ns,
+				mat.albedoRoughness.xyz,
+				mat.albedoRoughness.w,
+				mat.extraParams.z
+			);
+
+			let albedo = procSurf.albedo;
+			let roughness = procSurf.roughness;
+			ns = procSurf.normal;
+			if ( dot( ns, V ) < 1e-3 ) {
+				ns = safeNormalize( mix( ns, ng, 0.5 ) );
+			}
+
+			let metalness = mat.emissiveMetal.w;
+			let emissive = mat.emissiveMetal.xyz;
+			let transmission = mat.attenuationTrans.w;
+			var ior = mat.opticalParams.x;
+			let clearcoat = mat.opticalParams.y;
+			let clearcoatRoughness = mat.opticalParams.z;
+			let attenColor = mat.attenuationTrans.xyz;
+			let attenDist = max( mat.extraParams.x, 1e-3 );
+			let dispersion = mat.extraParams.y;
+			let specIntensity = mat.extraParams.w;
+
+			// Record primary G-Buffer for edge-preserving À-Trous denoiser
+			if ( bounce == 0u ) {
+				let gAlbedo = select( albedo, mix( albedo, attenColor, 0.5 ), transmission > 0.05 );
+				primaryAlbedo = primaryAlbedo + gAlbedo;
+				primaryNormal = primaryNormal + ns;
+				primaryDepth = primaryDepth + hit.t;
+				primaryRough = primaryRough + roughness;
+				primaryHits = primaryHits + 1.0;
+			}
+
+			// Emissive surface contribution
+			if ( dot( emissive, emissive ) > 1e-6 ) {
+				let emContrib = throughput * emissive;
+				radiance = radiance + select( sanitizeVec3( emContrib, u.indirectClamp ), sanitizeVec3( emContrib, 1e5 ), bounce == 0u );
+			}
+
+			// ----------------------------------------------------------------
+			// Dielectric Glass & Crystal Transmission (Beer-Lambert + Dispersion)
+			// ----------------------------------------------------------------
+			if ( transmission > 0.01 && randFloat( &rng ) < transmission * ( 1.0 - metalness ) ) {
+				// Volume Beer-Lambert absorption when exiting glass interior
+				if ( ! frontFace ) {
+					let safeAtten = clamp( attenColor, vec3<f32>( 1e-4 ), vec3<f32>( 1.0 ) );
+					let sigmaA = - log( safeAtten ) / attenDist;
+					throughput = throughput * exp( - sigmaA * hit.t );
+				}
+
+				// Hero-wavelength chromatic dispersion on crystal prisms
+				if ( dispersion > 0.001 ) {
+					if ( heroChannel < 0 ) {
+						let pick = randFloat( &rng );
+						if ( pick < 0.3333333 ) {
+							heroChannel = 0;
+							throughput = throughput * vec3<f32>( 3.0, 0.0, 0.0 );
+						} else if ( pick < 0.6666667 ) {
+							heroChannel = 1;
+							throughput = throughput * vec3<f32>( 0.0, 3.0, 0.0 );
+						} else {
+							heroChannel = 2;
+							throughput = throughput * vec3<f32>( 0.0, 0.0, 3.0 );
+						}
+					}
+					let deltaIor = dispersion * 0.048;
+					if ( heroChannel == 0 ) {
+						ior = max( 1.01, ior - deltaIor );
+					} else if ( heroChannel == 2 ) {
+						ior = ior + deltaIor;
+					}
+				}
+
+				var microN = ns;
+				if ( roughness > 0.025 ) {
+					let basis = buildONB( ns );
+					let ve = toLocal( basis, V );
+					let alphaG = max( roughness * roughness, 0.002 );
+					let hLoc = sampleGGX_VNDF( ve, alphaG, randFloat( &rng ), randFloat( &rng ) );
+					microN = safeNormalize( toWorld( basis, hLoc ) );
+				}
+
+				let eta = select( ior, 1.0 / max( ior, 1.001 ), frontFace );
+				let cosI = clamp( dot( V, microN ), 0.0, 1.0 );
+				let F = fresnelDielectric( cosI, eta );
+
+				if ( randFloat( &rng ) < F ) {
+					// Fresnel reflection
+					let reflDir = safeNormalize( reflect( rayDir, microN ) );
+					if ( dot( reflDir, ng ) <= 0.0 ) {
+						rayDir = safeNormalize( reflect( rayDir, ng ) );
+					} else {
+						rayDir = reflDir;
+					}
+					rayOrig = hitPos + ng * rayEps;
+				} else {
+					// Snell refraction across glass boundary
+					let refrDir = refract( rayDir, microN, eta );
+					if ( dot( refrDir, refrDir ) < 1e-6 ) {
+						rayDir = safeNormalize( reflect( rayDir, ng ) );
+						rayOrig = hitPos + ng * rayEps;
+					} else {
+						rayDir = safeNormalize( refrDir );
+						rayOrig = hitPos - ng * rayEps;
+						if ( frontFace ) {
+							throughput = throughput * mix( vec3<f32>( 1.0 ), albedo, 0.35 );
+						}
+					}
+				}
+
+				prevSpecular = true;
+				prevPdfBSDF = 1e6;
+				continue;
+			}
+
+			// ----------------------------------------------------------------
+			// Next Event Estimation (NEE) with Power-Heuristic MIS
+			// ----------------------------------------------------------------
+			let shadowOrigin = hitPos + ng * rayEps;
+
+			// 1. Sample 1 scene light (RectAreaLight / DirectionalLight / PointLight / EmissiveTri)
+			if ( u.lightCount > 0u ) {
+				let pickIdx = min( u32( randFloat( &rng ) * f32( u.lightCount ) ), u.lightCount - 1u );
+				let l = lights[ pickIdx ];
+				let kind = u32( l.posKind.w + 0.5 );
+				let lightScale = f32( u.lightCount );
+
+				if ( kind == 0u ) {
+					// RectAreaLight softbox
+					let su = randFloat( &rng ) * 2.0 - 1.0;
+					let sv = randFloat( &rng ) * 2.0 - 1.0;
+					let lp = l.posKind.xyz + l.uAxisRadius.xyz * su + l.vAxisArea.xyz * sv;
+					let ln = safeNormalize( cross( l.uAxisRadius.xyz, l.vAxisArea.xyz ) );
+					let toL = lp - hitPos;
+					let dist2 = dot( toL, toL );
+					let dist = sqrt( max( dist2, 1e-8 ) );
+					let L = toL / dist;
+					let NoL = dot( ns, L );
+					let rawCosL = dot( ln, - L );
+					let cosL = select( rawCosL, abs( rawCosL ), l.colorAux.w > 0.5 );
+					if ( NoL > 1e-4 && cosL > 1e-4 && dot( ng, L ) > 0.0 ) {
+						let area = max( l.vAxisArea.w, 1e-5 );
+						let pdfLight = dist2 / ( area * cosL * lightScale );
+						let bsdf = evalOpaqueBSDF( ns, V, L, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity );
+						if ( bsdf.pdf > 1e-6 ) {
+							let vis = traceShadowTransmittance( shadowOrigin, L, rayEps, max( dist - rayEps * 2.0, rayEps ) );
+							if ( dot( vis, vis ) > 1e-6 ) {
+								let wMIS = misPowerHeuristic( pdfLight, bsdf.pdf );
+								let direct = throughput * l.colorAux.xyz * bsdf.f * NoL * vis * ( wMIS / max( pdfLight, 1e-6 ) );
+								radiance = radiance + select( sanitizeVec3( direct, u.indirectClamp ), sanitizeVec3( direct, 1e5 ), bounce == 0u );
+							}
+						}
+					}
+				} else if ( kind == 1u ) {
+					// DirectionalLight with physical angular sun disk radius
+					let lightDir = safeNormalize( l.uAxisRadius.xyz );
+					let cosMax = cos( max( l.uAxisRadius.w, 0.002 ) );
+					let L = sampleConeUniform( lightDir, cosMax, randFloat( &rng ), randFloat( &rng ) );
+					let NoL = dot( ns, L );
+					if ( NoL > 1e-4 && dot( ng, L ) > 0.0 ) {
+						let bsdf = evalOpaqueBSDF( ns, V, L, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity );
+						let vis = traceShadowTransmittance( shadowOrigin, L, rayEps, 1e20 );
+						if ( dot( vis, vis ) > 1e-6 ) {
+							let direct = throughput * l.colorAux.xyz * bsdf.f * NoL * vis * lightScale;
+							radiance = radiance + select( sanitizeVec3( direct, u.indirectClamp ), sanitizeVec3( direct, 1e5 ), bounce == 0u );
+						}
+					}
+				} else if ( kind == 2u ) {
+					// PointLight / Physical SphereLight
+					let radius = max( l.uAxisRadius.w, 0.01 );
+					let toCenter = l.posKind.xyz - hitPos;
+					let distC = length( toCenter );
+					let dirC = toCenter / max( distC, 1e-5 );
+					let disk = sampleConcentricDisk( randFloat( &rng ), randFloat( &rng ) ) * radius;
+					let basisL = buildONB( dirC );
+					let lp = l.posKind.xyz + basisL.t * disk.x + basisL.b * disk.y;
+					let toL = lp - hitPos;
+					let dist2 = max( dot( toL, toL ), radius * radius );
+					let dist = sqrt( dist2 );
+					let L = toL / dist;
+					let NoL = dot( ns, L );
+					if ( NoL > 1e-4 && dot( ng, L ) > 0.0 ) {
+						let bsdf = evalOpaqueBSDF( ns, V, L, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity );
+						let vis = traceShadowTransmittance( shadowOrigin, L, rayEps, max( dist - radius - rayEps, rayEps ) );
+						if ( dot( vis, vis ) > 1e-6 ) {
+							let atten = 1.0 / dist2;
+							let direct = throughput * l.colorAux.xyz * bsdf.f * NoL * atten * vis * lightScale;
+							radiance = radiance + select( sanitizeVec3( direct, u.indirectClamp ), sanitizeVec3( direct, 1e5 ), bounce == 0u );
+						}
+					}
+				} else {
+					// Emissive triangle mesh light
+					let r1 = sqrt( max( randFloat( &rng ), 0.0 ) );
+					let r2 = randFloat( &rng );
+					let lp = l.posKind.xyz + l.uAxisRadius.xyz * ( 1.0 - r1 ) + l.vAxisArea.xyz * ( r2 * r1 );
+					let ln = safeNormalize( cross( l.uAxisRadius.xyz, l.vAxisArea.xyz ) );
+					let toL = lp - hitPos;
+					let dist2 = dot( toL, toL );
+					let dist = sqrt( max( dist2, 1e-8 ) );
+					let L = toL / dist;
+					let NoL = dot( ns, L );
+					let cosL = abs( dot( ln, - L ) );
+					if ( NoL > 1e-4 && cosL > 1e-4 && dot( ng, L ) > 0.0 ) {
+						let area = max( l.vAxisArea.w, 1e-5 );
+						let pdfLight = dist2 / ( area * cosL * lightScale );
+						let bsdf = evalOpaqueBSDF( ns, V, L, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity );
+						if ( bsdf.pdf > 1e-6 ) {
+							let vis = traceShadowTransmittance( shadowOrigin, L, rayEps, max( dist - rayEps * 3.0, rayEps ) );
+							if ( dot( vis, vis ) > 1e-6 ) {
+								let wMIS = misPowerHeuristic( pdfLight, bsdf.pdf );
+								let direct = throughput * l.colorAux.xyz * bsdf.f * NoL * vis * ( wMIS / max( pdfLight, 1e-6 ) );
+								radiance = radiance + select( sanitizeVec3( direct, u.indirectClamp ), sanitizeVec3( direct, 1e5 ), bounce == 0u );
+							}
+						}
+					}
+				}
+			}
+
+			// 2. Procedural physical sun disk NEE (when scene has no explicit DirectionalLight)
+			if ( u.hasSceneSun == 0u && dot( u.sunRadiance, u.sunRadiance ) > 1e-6 ) {
+				let sunD = safeNormalize( u.sunDir );
+				let cosMax = cos( max( u.sunAngularRadius, 0.002 ) );
+				let L = sampleConeUniform( sunD, cosMax, randFloat( &rng ), randFloat( &rng ) );
+				let NoL = dot( ns, L );
+				if ( NoL > 1e-4 && dot( ng, L ) > 0.0 ) {
+					let bsdf = evalOpaqueBSDF( ns, V, L, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity );
+					let vis = traceShadowTransmittance( shadowOrigin, L, rayEps, 1e20 );
+					if ( dot( vis, vis ) > 1e-6 ) {
+						let solidAngle = TWO_PI * max( 1.0 - cosMax, 1e-6 );
+						let pdfSun = 1.0 / solidAngle;
+						let wMIS = misPowerHeuristic( pdfSun, bsdf.pdf );
+						let direct = throughput * u.sunRadiance * bsdf.f * NoL * vis * wMIS;
+						radiance = radiance + select( sanitizeVec3( direct, u.indirectClamp ), sanitizeVec3( direct, 1e5 ), bounce == 0u );
+					}
+				}
+			}
+
+			// ----------------------------------------------------------------
+			// BSDF Importance Sampling for Indirect Bounce
+			// ----------------------------------------------------------------
+			let basis = buildONB( ns );
+			let ve = toLocal( basis, V );
+			let NoV = max( ve.z, 1e-4 );
+
+			let r0 = ( ior - 1.0 ) / max( ior + 1.0, 1e-4 );
+	let f0Diel = r0 * r0 * specIntensity;
+			let f0 = mix( vec3<f32>( f0Diel ), albedo, metalness );
+			let fView = fresnelSchlick( NoV, f0 );
+
+			let pCoat = select( 0.0, clamp( clearcoat * fresnelSchlick( NoV, vec3<f32>( 0.04 ) ).x, 0.0, 0.8 ), clearcoat > 0.01 );
+			let lobeRoll = randFloat( &rng );
+			var nextDir: vec3<f32>;
+
+			if ( pCoat > 0.0 && lobeRoll < pCoat ) {
+				// Clearcoat GGX VNDF lobe
+				let alphaC = max( clearcoatRoughness * clearcoatRoughness, 0.002 );
+				let hLoc = sampleGGX_VNDF( ve, alphaC, randFloat( &rng ), randFloat( &rng ) );
+				let lLoc = reflect( - ve, hLoc );
+				if ( lLoc.z <= 1e-4 ) {
+					break;
+				}
+				nextDir = safeNormalize( toWorld( basis, lLoc ) );
+				let VoH = max( dot( ve, hLoc ), 1e-4 );
+				let Fc = fresnelSchlick( VoH, vec3<f32>( 0.04 ) ).x;
+				let G2overG1 = g2HeightCorrelated( NoV, lLoc.z, alphaC ) / max( g1GGX( NoV, alphaC ), 1e-5 );
+				throughput = throughput * vec3<f32>( ( clearcoat * Fc * G2overG1 ) / max( pCoat, 1e-4 ) );
+				prevSpecular = clearcoatRoughness < 0.08;
+				prevPdfBSDF = ( dGGX( max( hLoc.z, 1e-4 ), alphaC ) * g1GGX( NoV, alphaC ) / max( 4.0 * NoV, 1e-5 ) ) * pCoat;
+			} else {
+				if ( pCoat > 0.0 ) {
+					let coatAtten = 1.0 - clearcoat * fresnelSchlick( NoV, vec3<f32>( 0.04 ) ).x;
+					throughput = throughput * ( coatAtten / max( 1.0 - pCoat, 1e-4 ) );
+				}
+
+				let pSpec = clamp( mix( luminance( fView ), 1.0, metalness ), 0.05, 0.95 );
+				let subRoll = randFloat( &rng );
+
+				if ( subRoll < pSpec ) {
+					// Metallic / Dielectric Specular GGX VNDF lobe
+					let alpha = max( roughness * roughness, 0.002 );
+					let hLoc = sampleGGX_VNDF( ve, alpha, randFloat( &rng ), randFloat( &rng ) );
+					let lLoc = reflect( - ve, hLoc );
+					if ( lLoc.z <= 1e-4 ) {
+						break;
+					}
+					nextDir = safeNormalize( toWorld( basis, lLoc ) );
+					let VoH = max( dot( ve, hLoc ), 1e-4 );
+					let F = fresnelSchlick( VoH, f0 );
+					let G2overG1 = g2HeightCorrelated( NoV, lLoc.z, alpha ) / max( g1GGX( NoV, alpha ), 1e-5 );
+					throughput = throughput * ( F * G2overG1 / max( pSpec, 1e-4 ) );
+					prevSpecular = roughness < 0.08;
+					prevPdfBSDF = ( dGGX( max( hLoc.z, 1e-4 ), alpha ) * g1GGX( NoV, alpha ) / max( 4.0 * NoV, 1e-5 ) ) * pSpec * ( 1.0 - pCoat );
+				} else {
+					// Diffuse Lambertian cosine-weighted hemisphere lobe
+					let lLoc = sampleCosineHemisphere( randFloat( &rng ), randFloat( &rng ) );
+					nextDir = safeNormalize( toWorld( basis, lLoc ) );
+					let diffWeight = albedo * ( 1.0 - metalness ) * ( vec3<f32>( 1.0 ) - fView ) / max( 1.0 - pSpec, 1e-4 );
+					throughput = throughput * diffWeight;
+					prevSpecular = false;
+					prevPdfBSDF = ( lLoc.z * INV_PI ) * ( 1.0 - pSpec ) * ( 1.0 - pCoat );
+				}
+			}
+
+			if ( dot( nextDir, ng ) <= 0.0 ) {
+				break;
+			}
+
+			rayOrig = shadowOrigin;
+			rayDir = nextDir;
+
+			// Russian Roulette path termination after bounce 3
+			if ( bounce >= 3u ) {
+				let pSurvive = clamp( max( throughput.x, max( throughput.y, throughput.z ) ), 0.05, 0.95 );
+				if ( randFloat( &rng ) > pSurvive ) {
+					break;
+				}
+				throughput = throughput / pSurvive;
+			}
+		}
+
+		totalRad = totalRad + sanitizeVec3( radiance, 1e5 );
+	}
+
+	// Accumulate linear HDR radiance
+	if ( u.sampleIndex == 0u ) {
+		accumBuffer[ pixIdx ] = vec4<f32>( totalRad, f32( u.samplesPerDispatch ) );
+		if ( primaryHits > 0.0 ) {
+			let invH = 1.0 / primaryHits;
+			gbufAlbedo[ pixIdx ] = vec4<f32>( primaryAlbedo * invH, primaryRough * invH );
+			gbufNormalDepth[ pixIdx ] = vec4<f32>( safeNormalize( primaryNormal ), primaryDepth * invH );
+		} else {
+			gbufAlbedo[ pixIdx ] = vec4<f32>( 0.0, 0.0, 0.0, 1.0 );
+			gbufNormalDepth[ pixIdx ] = vec4<f32>( 0.0, 0.0, 0.0, 0.0 );
+		}
+	} else {
+		let prev = accumBuffer[ pixIdx ];
+		accumBuffer[ pixIdx ] = vec4<f32>( prev.xyz + totalRad, prev.w + f32( u.samplesPerDispatch ) );
+		// Blend primary G-buffer softly across first 8 samples for anti-aliased edge guides
+		if ( u.sampleIndex < 8u && primaryHits > 0.0 ) {
+			let prevND = gbufNormalDepth[ pixIdx ];
+			let prevAlb = gbufAlbedo[ pixIdx ];
+			let invH = 1.0 / primaryHits;
+			let w = 1.0 / f32( u.sampleIndex + u.samplesPerDispatch );
+			if ( prevND.w > 0.0 ) {
+				gbufAlbedo[ pixIdx ] = mix( prevAlb, vec4<f32>( primaryAlbedo * invH, primaryRough * invH ), w );
+				gbufNormalDepth[ pixIdx ] = vec4<f32>(
+					safeNormalize( mix( prevND.xyz, safeNormalize( primaryNormal ), w ) ),
+					mix( prevND.w, primaryDepth * invH, w )
+				);
+			} else {
+				gbufAlbedo[ pixIdx ] = vec4<f32>( primaryAlbedo * invH, primaryRough * invH );
+				gbufNormalDepth[ pixIdx ] = vec4<f32>( safeNormalize( primaryNormal ), primaryDepth * invH );
+			}
+		}
+	}
+}
+`;
+
+}
+
+/**
+ * Generates the edge-preserving À-Trous Wavelet Denoiser WGSL compute shader (`@workgroup_size(8, 8)`).
+ *
+ * Uses a 5×5 B3-spline wavelet kernel across dilated step sizes (`1, 2, 4, 8, ...`) guided by
+ * primary hit world normals, linear depth, surface albedo, and luminance variance. Background sky
+ * pixels (`depth <= 0.0`) bypass denoising untouched and never bleed across foreground silhouettes.
+ *
+ * @return {string} Complete valid WGSL compute shader source.
+ */
+function generateDenoiserWGSL() {
+
+	return /* wgsl */ `
+// Rusty3JS v0.9.0 Edge-Preserving Albedo/Normal/Depth À-Trous Wavelet Denoiser
+
+struct DenoiseUniforms {
+	width: u32,
+	height: u32,
+	stepSize: u32,
+	passIndex: u32,
+	invSampleCount: f32,
+	sigmaDepth: f32,
+	sigmaAlbedo: f32,
+	sigmaLuma: f32,
+};
+
+@group(0) @binding(0) var<uniform> du: DenoiseUniforms;
+@group(0) @binding(1) var<storage, read> srcRadiance: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> dstRadiance: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> gbufAlbedo: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> gbufNormalDepth: array<vec4<f32>>;
+
+fn sanitizeHDR( c: vec3<f32> ) -> vec3<f32> {
+	let rx = select( 0.0, c.x, ( c.x >= 0.0 ) && ( c.x <= 1e6 ) );
+	let ry = select( 0.0, c.y, ( c.y >= 0.0 ) && ( c.y <= 1e6 ) );
+	let rz = select( 0.0, c.z, ( c.z >= 0.0 ) && ( c.z <= 1e6 ) );
+	return vec3<f32>( rx, ry, rz );
+}
+
+fn luma( c: vec3<f32> ) -> f32 {
+	return dot( c, vec3<f32>( 0.2126, 0.7152, 0.0722 ) );
+}
+
+fn readHDR( idx: u32 ) -> vec3<f32> {
+	let raw = srcRadiance[ idx ];
+	if ( du.passIndex == 0u ) {
+		let denom = max( raw.w, 1.0 );
+		return sanitizeHDR( raw.xyz / denom );
+	}
+	return sanitizeHDR( raw.xyz );
+}
+
+@compute @workgroup_size( 8, 8, 1 )
+fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
+	if ( gid.x >= du.width || gid.y >= du.height ) {
+		return;
+	}
+
+	let pixIdx = gid.y * du.width + gid.x;
+	let c0 = readHDR( pixIdx );
+	let nd0 = gbufNormalDepth[ pixIdx ];
+	let d0 = nd0.w;
+
+	// Preserve crisp background sky / non-geometry pixels untouched
+	if ( d0 <= 0.0 ) {
+		dstRadiance[ pixIdx ] = vec4<f32>( c0, 1.0 );
+		return;
+	}
+
+	let n0 = nd0.xyz;
+	let albRough0 = gbufAlbedo[ pixIdx ];
+	let a0 = albRough0.xyz;
+	let rough0 = albRough0.w;
+	let l0 = luma( c0 );
+
+	// Keep razor-sharp optical crystal glass & mirror surfaces crisp across wide À-Trous passes
+	if ( rough0 < 0.045 && du.stepSize > 1u ) {
+		dstRadiance[ pixIdx ] = vec4<f32>( c0, 1.0 );
+		return;
+	}
+
+	// Slightly tighter filter on smooth glossy surfaces so crisp reflections never blur
+	let roughScale = mix( 0.12, 1.0, smoothstep( 0.03, 0.22, rough0 ) );
+	let passScale = 1.0 / ( 1.0 + f32( du.passIndex ) * 0.45 );
+	let sigmaL = max( du.sigmaLuma * passScale * roughScale * ( 0.35 + l0 * 0.65 ), 0.02 );
+	let sigmaD = max( du.sigmaDepth * max( d0, 0.1 ) * f32( du.stepSize ), 1e-4 );
+	let sigmaA = max( du.sigmaAlbedo, 0.02 );
+
+	var kernel = array<f32, 3>( 0.375, 0.25, 0.0625 );
+	let stepI = i32( du.stepSize );
+	let wMax = i32( du.width ) - 1;
+	let hMax = i32( du.height ) - 1;
+
+	var sumCol = c0 * ( kernel[ 0 ] * kernel[ 0 ] );
+	var sumW = kernel[ 0 ] * kernel[ 0 ];
+
+	for ( var dy: i32 = - 2i; dy <= 2i; dy = dy + 1i ) {
+		let ky = kernel[ abs( dy ) ];
+		let sy = clamp( i32( gid.y ) + dy * stepI, 0i, hMax );
+
+		for ( var dx: i32 = - 2i; dx <= 2i; dx = dx + 1i ) {
+			if ( dx == 0i && dy == 0i ) {
+				continue;
+			}
+			let sx = clamp( i32( gid.x ) + dx * stepI, 0i, wMax );
+			let nIdx = u32( sy ) * du.width + u32( sx );
+			let nd1 = gbufNormalDepth[ nIdx ];
+			let d1 = nd1.w;
+
+			// Never bleed background sky across foreground geometry edges
+			if ( d1 <= 0.0 ) {
+				continue;
+			}
+
+			let n1 = nd1.xyz;
+			let ndot = max( dot( n0, n1 ), 0.0 );
+			let wN = select( 0.0, pow( max( ndot, 1e-4 ), 64.0 ), ndot > 1e-4 );
+			if ( wN < 1e-5 ) {
+				continue;
+			}
+
+			let wD = exp( - abs( d0 - d1 ) / sigmaD );
+			let a1 = gbufAlbedo[ nIdx ].xyz;
+			let wA = exp( - length( a0 - a1 ) / sigmaA );
+
+			let c1 = readHDR( nIdx );
+			let l1 = luma( c1 );
+			let wL = exp( - abs( l0 - l1 ) / sigmaL );
+
+			let w = kernel[ abs( dx ) ] * ky * wN * wD * wA * wL;
+			sumCol = sumCol + c1 * w;
+			sumW = sumW + w;
+		}
+	}
+
+	let outCol = sumCol / max( sumW, 1e-6 );
+	dstRadiance[ pixIdx ] = vec4<f32>( sanitizeHDR( outCol ), 1.0 );
+}
+`;
+
+}
+
+/**
+ * Shared WGSL Blender 4.x AgX Filmic tone mapping snippet used by both the display
+ * render pipeline and the RGBA8 readback compute pass.
+ *
+ * @private
+ * @return {string} WGSL helper functions for Blender 4.x AgX tone mapping.
+ */
+function _getAgXWGSLSnippet() {
+
+	return /* wgsl */ `
+const AGX_MIN_EV: f32 = - 12.47393;
+const AGX_MAX_EV: f32 = 4.026069;
+const AGX_INV_EV_SPAN: f32 = 1.0 / ( 4.026069 - ( - 12.47393 ) );
+
+fn agxDefaultContrastApprox( x: vec3<f32> ) -> vec3<f32> {
+	let x2 = x * x;
+	let x4 = x2 * x2;
+	let y = 15.5 * x4 * x2
+		- 40.14 * x4 * x
+		+ 31.96 * x4
+		- 6.868 * x2 * x
+		+ 0.4298 * x2
+		+ 0.1191 * x
+		- vec3<f32>( 0.00232 );
+	return clamp( y, vec3<f32>( 0.0 ), vec3<f32>( 1.0 ) );
+}
+
+fn evaluateBlenderAgX(
+	linearRGB: vec3<f32>,
+	exposure: f32,
+	lookSlope: vec3<f32>,
+	lookOffset: vec3<f32>,
+	lookPower: vec3<f32>,
+	lookSaturation: f32
+) -> vec3<f32> {
+	let agxInset = mat3x3<f32>(
+		vec3<f32>( 0.842479062253094, 0.0423282422610123, 0.0423756549057051 ),
+		vec3<f32>( 0.0784335999999992, 0.878468636469772, 0.0784336 ),
+		vec3<f32>( 0.0792237451477643, 0.0791661274605434, 0.879142973793104 )
+	);
+	let agxOutset = mat3x3<f32>(
+		vec3<f32>( 1.19687900512017, - 0.0528968517574562, - 0.0529716355144438 ),
+		vec3<f32>( - 0.0980208811401368, 1.15190312990417, - 0.0980434501171241 ),
+		vec3<f32>( - 0.0990297440797205, - 0.0989611768448433, 1.15107367264116 )
+	);
+
+	let rx = select( 0.0, linearRGB.x, ( linearRGB.x >= 0.0 ) && ( linearRGB.x <= 1e6 ) );
+	let ry = select( 0.0, linearRGB.y, ( linearRGB.y >= 0.0 ) && ( linearRGB.y <= 1e6 ) );
+	let rz = select( 0.0, linearRGB.z, ( linearRGB.z >= 0.0 ) && ( linearRGB.z <= 1e6 ) );
+	let exposed = max( vec3<f32>( rx, ry, rz ) * max( exposure, 0.0 ), vec3<f32>( 0.0 ) );
+
+	let inset = max( agxInset * exposed, vec3<f32>( 1e-10 ) );
+	let logEncoded = ( clamp( log2( inset ), vec3<f32>( AGX_MIN_EV ), vec3<f32>( AGX_MAX_EV ) ) - vec3<f32>( AGX_MIN_EV ) ) * AGX_INV_EV_SPAN;
+	let curved = agxDefaultContrastApprox( logEncoded );
+	let outset = clamp( agxOutset * curved, vec3<f32>( 0.0 ), vec3<f32>( 1.0 ) );
+
+	// Blender 4.x ASC CDL Look in AgX display-encoded space
+	let sloped = max( outset * lookSlope + lookOffset, vec3<f32>( 0.0 ) );
+	let safePower = max( lookPower, vec3<f32>( 1e-4 ) );
+	let powered = vec3<f32>(
+		select( 0.0, pow( max( sloped.x, 1e-6 ), safePower.x ), sloped.x > 1e-6 ),
+		select( 0.0, pow( max( sloped.y, 1e-6 ), safePower.y ), sloped.y > 1e-6 ),
+		select( 0.0, pow( max( sloped.z, 1e-6 ), safePower.z ), sloped.z > 1e-6 )
+	);
+
+	let luma = dot( powered, vec3<f32>( 0.2126, 0.7152, 0.0722 ) );
+	return clamp( mix( vec3<f32>( luma ), powered, lookSaturation ), vec3<f32>( 0.0 ), vec3<f32>( 1.0 ) );
+}
+`;
+
+}
+
+/**
+ * Generates the Blender 4.x AgX Filmic Display Blit WGSL shader (`@vertex` + `@fragment`).
+ *
+ * Draws a single fullscreen triangle reading directly from the denoised linear HDR
+ * storage buffer, applying Blender 4.x AgX tone mapping + look grading for direct
+ * presentation to the WebGPU canvas swapchain.
+ *
+ * @return {string} Complete valid WGSL vertex + fragment shader source.
+ */
+function generateDisplayWGSL() {
+
+	return /* wgsl */ `
+// Rusty3JS v0.9.0 Blender 4.x AgX Filmic Display Blit Shader
+
+struct DisplayUniforms {
+	width: u32,
+	height: u32,
+	invSampleCount: f32,
+	exposure: f32,
+	lookSlope: vec3<f32>,
+	lookSaturation: f32,
+	lookOffset: vec3<f32>,
+	isAlreadyNormalized: u32,
+	lookPower: vec3<f32>,
+	vignetteStrength: f32,
+};
+
+@group(0) @binding(0) var<uniform> disp: DisplayUniforms;
+@group(0) @binding(1) var<storage, read> hdrBuffer: array<vec4<f32>>;
+
+struct VSOut {
+	@builtin( position ) pos: vec4<f32>,
+	@location( 0 ) uv: vec2<f32>,
+};
+
+${ _getAgXWGSLSnippet() }
+
+@vertex
+fn vsMain( @builtin( vertex_index ) vid: u32 ) -> VSOut {
+	var positions = array<vec2<f32>, 3>(
+		vec2<f32>( - 1.0, 1.0 ),
+		vec2<f32>( - 1.0, - 3.0 ),
+		vec2<f32>( 3.0, 1.0 )
+	);
+	var uvs = array<vec2<f32>, 3>(
+		vec2<f32>( 0.0, 0.0 ),
+		vec2<f32>( 0.0, 2.0 ),
+		vec2<f32>( 2.0, 0.0 )
+	);
+	return VSOut( vec4<f32>( positions[ vid ], 0.0, 1.0 ), uvs[ vid ] );
+}
+
+@fragment
+fn fsMain( input: VSOut ) -> @location( 0 ) vec4<f32> {
+	let uv = clamp( input.uv, vec2<f32>( 0.0 ), vec2<f32>( 0.999999 ) );
+	let px = min( u32( uv.x * f32( disp.width ) ), disp.width - 1u );
+	let py = min( u32( uv.y * f32( disp.height ) ), disp.height - 1u );
+	let idx = py * disp.width + px;
+
+	let raw = hdrBuffer[ idx ];
+	var hdr = raw.xyz;
+	if ( disp.isAlreadyNormalized == 0u ) {
+		hdr = hdr / max( raw.w, 1.0 );
+	}
+
+	var displayCol = evaluateBlenderAgX(
+		hdr,
+		disp.exposure,
+		disp.lookSlope,
+		disp.lookOffset,
+		disp.lookPower,
+		disp.lookSaturation
+	);
+
+	if ( disp.vignetteStrength > 1e-4 ) {
+		let d = uv - vec2<f32>( 0.5 );
+		let vig = 1.0 - disp.vignetteStrength * dot( d, d ) * 1.4;
+		displayCol = displayCol * clamp( vig, 0.0, 1.0 );
+	}
+
+	return vec4<f32>( displayCol, 1.0 );
+}
+`;
+
+}
+
+/**
+ * Generates an auxiliary compute shader that resolves the linear HDR buffer through
+ * the exact same Blender 4.x AgX transform into packed `u32` RGBA8 pixels for
+ * reliable headless GPU readback (`renderToRGBA`) and texture-fallback display.
+ *
+ * @private
+ * @return {string} Complete valid WGSL compute shader source.
+ */
+function _generateReadbackResolveWGSL() {
+
+	return /* wgsl */ `
+struct DisplayUniforms {
+	width: u32,
+	height: u32,
+	invSampleCount: f32,
+	exposure: f32,
+	lookSlope: vec3<f32>,
+	lookSaturation: f32,
+	lookOffset: vec3<f32>,
+	isAlreadyNormalized: u32,
+	lookPower: vec3<f32>,
+	vignetteStrength: f32,
+};
+
+@group(0) @binding(0) var<uniform> disp: DisplayUniforms;
+@group(0) @binding(1) var<storage, read> hdrBuffer: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> outRGBA8: array<u32>;
+
+${ _getAgXWGSLSnippet() }
+
+@compute @workgroup_size( 8, 8, 1 )
+fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
+	if ( gid.x >= disp.width || gid.y >= disp.height ) {
+		return;
+	}
+	let idx = gid.y * disp.width + gid.x;
+	let raw = hdrBuffer[ idx ];
+	var hdr = raw.xyz;
+	if ( disp.isAlreadyNormalized == 0u ) {
+		hdr = hdr / max( raw.w, 1.0 );
+	}
+	var col = evaluateBlenderAgX(
+		hdr,
+		disp.exposure,
+		disp.lookSlope,
+		disp.lookOffset,
+		disp.lookPower,
+		disp.lookSaturation
+	);
+	if ( disp.vignetteStrength > 1e-4 ) {
+		let uv = vec2<f32>( ( f32( gid.x ) + 0.5 ) / f32( disp.width ), ( f32( gid.y ) + 0.5 ) / f32( disp.height ) );
+		let d = uv - vec2<f32>( 0.5 );
+		col = col * clamp( 1.0 - disp.vignetteStrength * dot( d, d ) * 1.4, 0.0, 1.0 );
+	}
+	let r = u32( clamp( col.x * 255.0 + 0.5, 0.0, 255.0 ) );
+	let g = u32( clamp( col.y * 255.0 + 0.5, 0.0, 255.0 ) );
+	let b = u32( clamp( col.z * 255.0 + 0.5, 0.0, 255.0 ) );
+	outRGBA8[ idx ] = r | ( g << 8u ) | ( b << 16u ) | ( 255u << 24u );
+}
+`;
+
+}
+
+/**
+ * Pure-CPU Blender 4.x AgX evaluation matching the WGSL display shader.
+ *
+ * @private
+ * @param {number} r - Linear HDR red.
+ * @param {number} g - Linear HDR green.
+ * @param {number} b - Linear HDR blue.
+ * @param {number} exposure - Linear exposure multiplier.
+ * @param {Object} lookPreset - Resolved AgX look preset.
+ * @return {Array<number>} Display-encoded `[ R, G, B ]` in `[ 0, 1 ]`.
+ */
+function _evalAgXCPU( r, g, b, exposure, lookPreset ) {
+
+	const er = Math.max( 0.0, _finiteOr( r ) * exposure );
+	const eg = Math.max( 0.0, _finiteOr( g ) * exposure );
+	const eb = Math.max( 0.0, _finiteOr( b ) * exposure );
+
+	const ir = Math.max( 1e-10, _AGX_INSET_C0[ 0 ] * er + _AGX_INSET_C1[ 0 ] * eg + _AGX_INSET_C2[ 0 ] * eb );
+	const ig = Math.max( 1e-10, _AGX_INSET_C0[ 1 ] * er + _AGX_INSET_C1[ 1 ] * eg + _AGX_INSET_C2[ 1 ] * eb );
+	const ib = Math.max( 1e-10, _AGX_INSET_C0[ 2 ] * er + _AGX_INSET_C1[ 2 ] * eg + _AGX_INSET_C2[ 2 ] * eb );
+
+	const lr = ( _clamp( Math.log2( ir ), _AGX_MIN_EV, _AGX_MAX_EV ) - _AGX_MIN_EV ) * _AGX_INV_EV_SPAN;
+	const lg = ( _clamp( Math.log2( ig ), _AGX_MIN_EV, _AGX_MAX_EV ) - _AGX_MIN_EV ) * _AGX_INV_EV_SPAN;
+	const lb = ( _clamp( Math.log2( ib ), _AGX_MIN_EV, _AGX_MAX_EV ) - _AGX_MIN_EV ) * _AGX_INV_EV_SPAN;
+
+	function sigmoid( x ) {
+
+		const x2 = x * x;
+		const x4 = x2 * x2;
+		return _clamp( 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232, 0.0, 1.0 );
+
+	}
+
+	const cr = sigmoid( lr );
+	const cg = sigmoid( lg );
+	const cb = sigmoid( lb );
+
+	const or0 = _clamp( _AGX_OUTSET_C0[ 0 ] * cr + _AGX_OUTSET_C1[ 0 ] * cg + _AGX_OUTSET_C2[ 0 ] * cb, 0.0, 1.0 );
+	const og0 = _clamp( _AGX_OUTSET_C0[ 1 ] * cr + _AGX_OUTSET_C1[ 1 ] * cg + _AGX_OUTSET_C2[ 1 ] * cb, 0.0, 1.0 );
+	const ob0 = _clamp( _AGX_OUTSET_C0[ 2 ] * cr + _AGX_OUTSET_C1[ 2 ] * cg + _AGX_OUTSET_C2[ 2 ] * cb, 0.0, 1.0 );
+
+	const sr = Math.max( 0.0, or0 * lookPreset.slope[ 0 ] + lookPreset.offset[ 0 ] );
+	const sg = Math.max( 0.0, og0 * lookPreset.slope[ 1 ] + lookPreset.offset[ 1 ] );
+	const sb = Math.max( 0.0, ob0 * lookPreset.slope[ 2 ] + lookPreset.offset[ 2 ] );
+
+	const pr = sr > 1e-6 ? Math.pow( sr, lookPreset.power[ 0 ] ) : 0.0;
+	const pg = sg > 1e-6 ? Math.pow( sg, lookPreset.power[ 1 ] ) : 0.0;
+	const pb = sb > 1e-6 ? Math.pow( sb, lookPreset.power[ 2 ] ) : 0.0;
+
+	const luma = 0.2126 * pr + 0.7152 * pg + 0.0722 * pb;
+	const sat = lookPreset.saturation;
+	return [
+		_clamp( luma + ( pr - luma ) * sat, 0.0, 1.0 ),
+		_clamp( luma + ( pg - luma ) * sat, 0.0, 1.0 ),
+		_clamp( luma + ( pb - luma ) * sat, 0.0, 1.0 )
+	];
+
+}
+
+/**
+ * Pure-JS CPU mini-reference Monte Carlo path tracer using the exact same SAH-BVH,
+ * smooth vertex normals, material properties, light NEE, and Blender 4.x AgX resolve.
+ * Ideal for headless Node.js integration tests and mathematical regression verification.
+ *
+ * @param {Object} extracted - Scene data returned by {@link extractSceneForPathTracing}.
+ * @param {Object} camera - Three.js PerspectiveCamera or OrthographicCamera.
+ * @param {Object} [options={}] - Reference render options.
+ * @param {number} [options.width=32] - Image width in pixels.
+ * @param {number} [options.height=24] - Image height in pixels.
+ * @param {number} [options.samples=4] - Samples per pixel.
+ * @param {number} [options.maxBounces=3] - Maximum bounce depth.
+ * @param {number} [options.exposure=1.0] - AgX display exposure.
+ * @param {string} [options.agxLook='MEDIUM_HIGH_CONTRAST'] - AgX look preset.
+ * @param {Array<number>} [options.sunDirection=[0.5, 0.45, -0.7]] - Fallback sun direction when no DirectionalLight exists.
+ * @param {number} [options.sunIntensity=3.5] - Fallback sun intensity.
+ * @param {Array<number>} [options.sunColor=[1.0, 0.92, 0.80]] - Fallback sun RGB color.
+ * @return {{ width: number, height: number, hdr: Float32Array, rgba: Uint8ClampedArray, hitRatio: number, meanLuminance: number }} Rendered HDR & RGBA buffers.
+ */
+function traceReferenceCPU( extracted, camera, options = {} ) {
+
+	const width = Math.max( 1, Math.floor( options.width || 32 ) );
+	const height = Math.max( 1, Math.floor( options.height || 24 ) );
+	const samples = Math.max( 1, Math.floor( options.samples || 4 ) );
+	const maxBounces = Math.max( 1, Math.floor( options.maxBounces || 3 ) );
+	const exposure = options.exposure ?? 1.0;
+	const look = _resolveAgXLook( options.agxLook || 'MEDIUM_HIGH_CONTRAST' );
+
+	const sunDirRaw = _toTuple3( options.sunDirection, [ 0.5, 0.45, - 0.7 ] );
+	const sunLen = Math.hypot( sunDirRaw[ 0 ], sunDirRaw[ 1 ], sunDirRaw[ 2 ] ) || 1.0;
+	const sunDir = [ sunDirRaw[ 0 ] / sunLen, sunDirRaw[ 1 ] / sunLen, sunDirRaw[ 2 ] / sunLen ];
+	const sunColor = _toTuple3( options.sunColor, [ 1.0, 0.92, 0.80 ] );
+	const sunIntensity = options.sunIntensity ?? 3.5;
+
+	if ( camera && typeof camera.updateMatrixWorld === 'function' ) {
+
+		camera.updateMatrixWorld( true );
+
+	}
+
+	if ( camera && typeof camera.updateProjectionMatrix === 'function' ) {
+
+		camera.updateProjectionMatrix();
+
+	}
+
+	const camPos = new Vector3().setFromMatrixPosition( camera.matrixWorld );
+	const camRight = new Vector3( 1, 0, 0 ).transformDirection( camera.matrixWorld ).normalize();
+	const camUp = new Vector3( 0, 1, 0 ).transformDirection( camera.matrixWorld ).normalize();
+	const camForward = new Vector3( 0, 0, - 1 ).transformDirection( camera.matrixWorld ).normalize();
+
+	const pElem = camera.projectionMatrix.elements;
+	const halfHeight = Math.abs( pElem[ 5 ] ) > 1e-6 ? 1.0 / pElem[ 5 ] : 0.5;
+	const halfWidth = Math.abs( pElem[ 0 ] ) > 1e-6 ? 1.0 / pElem[ 0 ] : halfHeight * ( width / height );
+
+	const bvhReordered = {
+		nodes: extracted.bvh.nodes,
+		nodesU32: extracted.bvh.nodesU32,
+		triOrder: extracted.bvh.triOrder,
+		nodeCount: extracted.bvh.nodeCount,
+		triCount: extracted.triCount,
+		reordered: true
+	};
+
+	const hdr = new Float32Array( width * height * 4 );
+	const rgba = new Uint8ClampedArray( width * height * 4 );
+	let seed = 0x517cc1b7 >>> 0;
+
+	function rand() {
+
+		seed = ( Math.imul( seed, 1664525 ) + 1013904223 ) >>> 0;
+		return ( seed >>> 8 ) * ( 1.0 / 16777216.0 );
+
+	}
+
+	function evalSkyCPU( dy ) {
+
+		const t = _clamp( dy, 0.0, 1.0 );
+		if ( dy >= 0.0 ) {
+
+			return [ 0.24 + 0.18 * t, 0.235 + 0.205 * t, 0.23 + 0.25 * t ];
+
+		}
+
+		return [ 0.12, 0.115, 0.11 ];
+
+	}
+
+	let primaryHits = 0;
+	let lumaSum = 0.0;
+
+	for ( let py = 0; py < height; py ++ ) {
+
+		for ( let px = 0; px < width; px ++ ) {
+
+			let accR = 0.0;
+			let accG = 0.0;
+			let accB = 0.0;
+
+			for ( let s = 0; s < samples; s ++ ) {
+
+				const ndcX = ( ( px + rand() ) / width ) * 2.0 - 1.0;
+				const ndcY = 1.0 - ( ( py + rand() ) / height ) * 2.0;
+
+				let rox = camPos.x;
+				let roy = camPos.y;
+				let roz = camPos.z;
+				let rdx = camForward.x + camRight.x * ( ndcX * halfWidth ) + camUp.x * ( ndcY * halfHeight );
+				let rdy = camForward.y + camRight.y * ( ndcX * halfWidth ) + camUp.y * ( ndcY * halfHeight );
+				let rdz = camForward.z + camRight.z * ( ndcX * halfWidth ) + camUp.z * ( ndcY * halfHeight );
+				const rLen = Math.hypot( rdx, rdy, rdz ) || 1.0;
+				rdx /= rLen;
+				rdy /= rLen;
+				rdz /= rLen;
+
+				let tpR = 1.0;
+				let tpG = 1.0;
+				let tpB = 1.0;
+				let radR = 0.0;
+				let radG = 0.0;
+				let radB = 0.0;
+
+				for ( let bounce = 0; bounce <= maxBounces; bounce ++ ) {
+
+					const hit = intersectBVHRay( bvhReordered, extracted.reorderedVerts, [ rox, roy, roz ], [ rdx, rdy, rdz ], 1e-4, 1e30 );
+
+					if ( ! hit ) {
+
+						const sky = evalSkyCPU( rdy );
+						radR += tpR * sky[ 0 ];
+						radG += tpG * sky[ 1 ];
+						radB += tpB * sky[ 2 ];
+						break;
+
+					}
+
+					if ( bounce === 0 ) primaryHits ++;
+
+					const ti = hit.bvhTriIndex;
+					const pBase = ti * TRI_POS_STRIDE_FLOATS;
+					const sBase = ti * TRI_SHADE_STRIDE_FLOATS;
+					const matIdx = Math.max( 0, Math.round( extracted.triPos[ pBase + 3 ] ) );
+					const mat = extracted.materialList[ matIdx ] || extracted.materialList[ 0 ];
+
+					const hx = rox + rdx * hit.t;
+					const hy = roy + rdy * hit.t;
+					const hz = roz + rdz * hit.t;
+
+					const bw = 1.0 - hit.u - hit.v;
+					let nx = extracted.triShade[ sBase ] * bw + extracted.triShade[ sBase + 4 ] * hit.u + extracted.triShade[ sBase + 8 ] * hit.v;
+					let ny = extracted.triShade[ sBase + 1 ] * bw + extracted.triShade[ sBase + 5 ] * hit.u + extracted.triShade[ sBase + 9 ] * hit.v;
+					let nz = extracted.triShade[ sBase + 2 ] * bw + extracted.triShade[ sBase + 6 ] * hit.u + extracted.triShade[ sBase + 10 ] * hit.v;
+					const nLen = Math.hypot( nx, ny, nz ) || 1.0;
+					nx /= nLen;
+					ny /= nLen;
+					nz /= nLen;
+
+					const frontFace = ( rdx * nx + rdy * ny + rdz * nz ) < 0.0;
+					if ( ! frontFace ) {
+
+						nx = - nx;
+						ny = - ny;
+						nz = - nz;
+
+					}
+
+					// Emissive contribution
+					radR += tpR * mat.emissive[ 0 ];
+					radG += tpG * mat.emissive[ 1 ];
+					radB += tpB * mat.emissive[ 2 ];
+
+					const eps = 1e-3;
+					const sox = hx + nx * eps;
+					const soy = hy + ny * eps;
+					const soz = hz + nz * eps;
+
+					// Simple refractive transmission for glass verification
+					if ( mat.transmission > 0.05 && rand() < mat.transmission ) {
+
+						const eta = frontFace ? ( 1.0 / mat.ior ) : mat.ior;
+						const cosI = Math.min( 1.0, Math.max( 0.0, - ( rdx * nx + rdy * ny + rdz * nz ) ) );
+						const k = 1.0 - eta * eta * ( 1.0 - cosI * cosI );
+						if ( k < 0.0 ) {
+
+							rdx = rdx + 2.0 * cosI * nx;
+							rdy = rdy + 2.0 * cosI * ny;
+							rdz = rdz + 2.0 * cosI * nz;
+							rox = sox;
+							roy = soy;
+							roz = soz;
+
+						} else {
+
+							const sq = Math.sqrt( k );
+							rdx = eta * rdx + ( eta * cosI - sq ) * nx;
+							rdy = eta * rdy + ( eta * cosI - sq ) * ny;
+							rdz = eta * rdz + ( eta * cosI - sq ) * nz;
+							const dLen = Math.hypot( rdx, rdy, rdz ) || 1.0;
+							rdx /= dLen;
+							rdy /= dLen;
+							rdz /= dLen;
+							rox = hx - nx * eps;
+							roy = hy - ny * eps;
+							roz = hz - nz * eps;
+							tpR *= mat.attenuationColor[ 0 ];
+							tpG *= mat.attenuationColor[ 1 ];
+							tpB *= mat.attenuationColor[ 2 ];
+
+						}
+
+						continue;
+
+					}
+
+					// Direct light NEE (scene lights or fallback sun)
+					if ( extracted.lightCount > 0 ) {
+
+						for ( let li = 0; li < extracted.lightList.length; li ++ ) {
+
+							const l = extracted.lightList[ li ];
+							let lx = 0;
+							let ly = 0;
+							let lz = 0;
+							let dist = 1e20;
+							let weight = 1.0;
+
+							if ( l.type === 1 ) {
+
+								lx = l.uHalf[ 0 ];
+								ly = l.uHalf[ 1 ];
+								lz = l.uHalf[ 2 ];
+
+							} else if ( l.type === 0 || l.type === 2 ) {
+
+								const toX = l.position[ 0 ] - hx;
+								const toY = l.position[ 1 ] - hy;
+								const toZ = l.position[ 2 ] - hz;
+								const dist2 = Math.max( toX * toX + toY * toY + toZ * toZ, 0.04 );
+								dist = Math.sqrt( dist2 );
+								lx = toX / dist;
+								ly = toY / dist;
+								lz = toZ / dist;
+								weight = l.type === 0 ? ( l.area / dist2 ) : ( 1.0 / dist2 );
+
+							} else {
+
+								continue;
+
+							}
+
+							const ndl = nx * lx + ny * ly + nz * lz;
+							if ( ndl <= 1e-4 ) continue;
+
+							const shadowHit = intersectBVHRay( bvhReordered, extracted.reorderedVerts, [ sox, soy, soz ], [ lx, ly, lz ], eps, dist - eps * 2.0 );
+							if ( ! shadowHit ) {
+
+								const fac = ( ndl / Math.PI ) * weight;
+								radR += tpR * mat.albedo[ 0 ] * l.emission[ 0 ] * fac;
+								radG += tpG * mat.albedo[ 1 ] * l.emission[ 1 ] * fac;
+								radB += tpB * mat.albedo[ 2 ] * l.emission[ 2 ] * fac;
+
+							}
+
+						}
+
+					} else if ( sunIntensity > 1e-5 ) {
+
+						const ndl = nx * sunDir[ 0 ] + ny * sunDir[ 1 ] + nz * sunDir[ 2 ];
+						if ( ndl > 1e-4 ) {
+
+							const shadowHit = intersectBVHRay( bvhReordered, extracted.reorderedVerts, [ sox, soy, soz ], sunDir, eps, 1e20 );
+							if ( ! shadowHit ) {
+
+								const fac = ( ndl / Math.PI ) * sunIntensity;
+								radR += tpR * mat.albedo[ 0 ] * sunColor[ 0 ] * fac;
+								radG += tpG * mat.albedo[ 1 ] * sunColor[ 1 ] * fac;
+								radB += tpB * mat.albedo[ 2 ] * sunColor[ 2 ] * fac;
+
+							}
+
+						}
+
+					}
+
+					// Cosine-weighted hemisphere bounce
+					const u1 = rand();
+					const u2 = rand();
+					const r = Math.sqrt( u1 );
+					const phi = 2.0 * Math.PI * u2;
+					const lx = r * Math.cos( phi );
+					const ly = r * Math.sin( phi );
+					const lz = Math.sqrt( Math.max( 0.0, 1.0 - u1 ) );
+
+					const sign = nz >= 0.0 ? 1.0 : - 1.0;
+					const a = - 1.0 / ( sign + nz );
+					const b = nx * ny * a;
+					const tx = 1.0 + sign * nx * nx * a;
+					const ty = sign * b;
+					const tz = - sign * nx;
+					const bx = b;
+					const by = sign + ny * ny * a;
+					const bz = - ny;
+
+					rdx = tx * lx + bx * ly + nx * lz;
+					rdy = ty * lx + by * ly + ny * lz;
+					rdz = tz * lx + bz * ly + nz * lz;
+					const nextLen = Math.hypot( rdx, rdy, rdz ) || 1.0;
+					rdx /= nextLen;
+					rdy /= nextLen;
+					rdz /= nextLen;
+
+					rox = sox;
+					roy = soy;
+					roz = soz;
+					tpR *= mat.albedo[ 0 ];
+					tpG *= mat.albedo[ 1 ];
+					tpB *= mat.albedo[ 2 ];
+
+				}
+
+				accR += _finiteOr( radR );
+				accG += _finiteOr( radG );
+				accB += _finiteOr( radB );
+
+			}
+
+			const invS = 1.0 / samples;
+			const hr = accR * invS;
+			const hg = accG * invS;
+			const hb = accB * invS;
+
+			const pIdx = ( py * width + px ) * 4;
+			hdr[ pIdx ] = hr;
+			hdr[ pIdx + 1 ] = hg;
+			hdr[ pIdx + 2 ] = hb;
+			hdr[ pIdx + 3 ] = 1.0;
+
+			const agx = _evalAgXCPU( hr, hg, hb, exposure, look );
+			rgba[ pIdx ] = Math.round( agx[ 0 ] * 255 );
+			rgba[ pIdx + 1 ] = Math.round( agx[ 1 ] * 255 );
+			rgba[ pIdx + 2 ] = Math.round( agx[ 2 ] * 255 );
+			rgba[ pIdx + 3 ] = 255;
+
+			lumaSum += 0.2126 * agx[ 0 ] + 0.7152 * agx[ 1 ] + 0.0722 * agx[ 2 ];
+
+		}
+
+	}
+
+	const totalPixels = width * height;
+
+	return {
+		width,
+		height,
+		hdr,
+		rgba,
+		hitRatio: primaryHits / ( totalPixels * samples ),
+		meanLuminance: lumaSum / totalPixels
+	};
+
+}
+
+/**
+ * Offline WebGPU SAH-BVH Monte Carlo Path Tracer with built-in À-Trous Wavelet Denoiser
+ * and Blender 4.x AgX Display Resolve.
+ */
+class WebGPUPathTracer {
+
+	/**
+	 * Constructs a new `WebGPUPathTracer`.
+	 *
+	 * @param {?Object} renderer - Three.js `WebGPURenderer` (after `await renderer.init()`), raw `{ device, context, format }`, or `GPUDevice`.
+	 * @param {?Object} scene - Initial Three.js `Scene` (optional; call `syncScene( scene )` before rendering).
+	 * @param {?Object} camera - Three.js `PerspectiveCamera` or `OrthographicCamera`.
+	 * @param {Object} [options={}] - Path tracer configuration.
+	 * @param {number} [options.width=1280] - Render width in pixels.
+	 * @param {number} [options.height=720] - Render height in pixels.
+	 * @param {number} [options.maxBounces=6] - Maximum path bounce depth (`1..12`).
+	 * @param {number} [options.samplesPerDispatch=2] - Monte Carlo samples accumulated per compute dispatch.
+	 * @param {number} [options.indirectClamp=10.0] - Indirect bounce radiance clamp for firefly suppression.
+	 * @param {boolean} [options.denoise=true] - Enable multi-pass Albedo/Normal À-Trous denoiser.
+	 * @param {number} [options.denoisePasses=4] - Number of À-Trous wavelet passes (`0..6`).
+	 * @param {string} [options.agxLook='MEDIUM_HIGH_CONTRAST'] - Blender 4.x AgX look preset.
+	 * @param {number} [options.exposure=1.0] - Linear pre-AgX exposure multiplier.
+	 * @param {number} [options.vignette=0.0] - Subtle optical vignette strength (`0..1`).
+	 * @param {number} [options.aperture=0.0] - Physical thin-lens aperture radius in world units (`0` = pinhole).
+	 * @param {number} [options.focusDistance=5.0] - Focal plane distance in world units.
+	 * @param {string} [options.environment='GALLERY_STUDIO'] - Preset key from `PATH_TRACER_ENVS`.
+	 * @param {number} [options.envIntensity] - Override HDR environment intensity.
+	 * @param {Array<number>} [options.sunDirection] - Physical sun direction vector `[ x, y, z ]`.
+	 * @param {number} [options.sunIntensity] - Physical sun radiance intensity.
+	 * @param {number} [options.sunAngularRadius] - Sun disk angular radius in radians for distance-softening shadows.
+	 * @param {Array<number>} [options.sunColor] - Linear RGB sun color `[ r, g, b ]`.
+	 * @param {number} [options.maxLeafTris=4] - Maximum triangles per SAH-BVH leaf (`1..8`).
+	 */
+	constructor( renderer, scene = null, camera = null, options = {} ) {
+
+		this.renderer = renderer || null;
+		this.scene = scene || null;
+		this.camera = camera || null;
+
+		const envPreset = _resolveEnvPreset( options.environment || 'GALLERY_STUDIO' );
+
+		this.width = Math.max( 1, Math.floor( options.width || 1280 ) );
+		this.height = Math.max( 1, Math.floor( options.height || 720 ) );
+		this.maxBounces = _clamp( Math.floor( options.maxBounces ?? 6 ), 1, 12 );
+		this.samplesPerDispatch = _clamp( Math.floor( options.samplesPerDispatch ?? 2 ), 1, 16 );
+		this.indirectClamp = Math.max( 0.5, _finiteOr( options.indirectClamp, 10.0 ) );
+		this.denoise = options.denoise !== false;
+		this.denoisePasses = _clamp( Math.floor( options.denoisePasses ?? 4 ), 0, 6 );
+		this.agxLook = options.agxLook || 'MEDIUM_HIGH_CONTRAST';
+		this.exposure = Math.max( 0.0, _finiteOr( options.exposure, 1.0 ) );
+		this.vignette = _clamp( _finiteOr( options.vignette, 0.0 ), 0.0, 1.0 );
+		this.aperture = Math.max( 0.0, _finiteOr( options.aperture, 0.0 ) );
+		this.focusDistance = Math.max( 0.05, _finiteOr( options.focusDistance, 5.0 ) );
+		this.maxLeafTris = _clamp( Math.floor( options.maxLeafTris ?? 4 ), 1, 8 );
+
+		this.environment = envPreset.name;
+		this.envId = envPreset.id;
+		this.envIntensity = options.envIntensity !== undefined
+			? Math.max( 0.0, _finiteOr( options.envIntensity, envPreset.defaultEnvIntensity ) )
+			: envPreset.defaultEnvIntensity;
+
+		this.sunDirection = _toTuple3( options.sunDirection, envPreset.defaultSunDirection );
+		this.sunIntensity = options.sunIntensity !== undefined
+			? Math.max( 0.0, _finiteOr( options.sunIntensity, envPreset.defaultSunIntensity ) )
+			: envPreset.defaultSunIntensity;
+		this.sunAngularRadius = _clamp(
+			options.sunAngularRadius !== undefined ? options.sunAngularRadius : envPreset.defaultSunAngularRadius,
+			0.002,
+			0.5
+		);
+		this.sunColor = _toTuple3( options.sunColor, envPreset.defaultSunColor );
+
+		this.sampleCount = 0;
+		this.frameSeed = 1;
+		this.sceneData = null;
+
+		// GPU handles (lazily initialized on first WebGPU sync/render)
+		this.device = null;
+		this.context = null;
+		this.canvas = options.canvas || null;
+		this.canvasFormat = options.format || 'bgra8unorm';
+		this._pipelinesReady = false;
+		this._sceneSynced = false;
+		this._lastDenoisedBuffer = null;
+
+		this._ptPipeline = null;
+		this._denoisePipeline = null;
+		this._displayPipeline = null;
+		this._readbackPipeline = null;
+
+		// Scene GPU buffers
+		this._bvhBuf = null;
+		this._triPosBuf = null;
+		this._triShadeBuf = null;
+		this._matBuf = null;
+		this._lightBuf = null;
+
+		// Resolution-dependent GPU buffers
+		this._accumBuf = null;
+		this._denoisePingBuf = null;
+		this._denoisePongBuf = null;
+		this._gbufAlbedoBuf = null;
+		this._gbufNormalDepthBuf = null;
+		this._readbackRGBA8Buf = null;
+		this._readbackStagingBuf = null;
+		this._allocatedWidth = 0;
+		this._allocatedHeight = 0;
+
+		// Uniform GPU buffers
+		this._ptUniformBuf = null;
+		this._denoiseUniformBufs = [];
+		this._displayUniformBuf = null;
+
+		// Cached uniform staging views
+		this._ptUniformData = new ArrayBuffer( 144 );
+		this._ptUniformU32 = new Uint32Array( this._ptUniformData );
+		this._ptUniformF32 = new Float32Array( this._ptUniformData );
+
+		this._denoiseUniformData = new ArrayBuffer( 32 );
+		this._denoiseUniformU32 = new Uint32Array( this._denoiseUniformData );
+		this._denoiseUniformF32 = new Float32Array( this._denoiseUniformData );
+
+		this._displayUniformData = new ArrayBuffer( 64 );
+		this._displayUniformU32 = new Uint32Array( this._displayUniformData );
+		this._displayUniformF32 = new Float32Array( this._displayUniformData );
+
+	}
+
+	/**
+	 * Resolves the underlying WebGPU `GPUDevice`, `GPUCanvasContext`, and preferred swapchain
+	 * format from a Three.js `WebGPURenderer` or raw WebGPU device handle.
+	 *
+	 * @private
+	 * @return {boolean} `true` if a live `GPUDevice` is available.
+	 */
+	_resolveGPU() {
+
+		if ( this.device !== null ) return true;
+
+		const r = this.renderer;
+		if ( ! r ) return false;
+
+		if ( r.backend && r.backend.device ) {
+
+			this.device = r.backend.device;
+			this.canvas = r.domElement || this.canvas;
+			this.canvasFormat = ( r.backend.utils && typeof r.backend.utils.getPreferredCanvasFormat === 'function' )
+				? r.backend.utils.getPreferredCanvasFormat()
+				: ( typeof navigator !== 'undefined' && navigator.gpu ? navigator.gpu.getPreferredCanvasFormat() : 'bgra8unorm' );
+
+			try {
+
+				this.context = r.backend.context;
+
+			} catch {
+
+				this.context = null;
+
+			}
+
+			return true;
+
+		}
+
+		if ( r.device && typeof r.device.createBuffer === 'function' ) {
+
+			this.device = r.device;
+			this.context = r.context || this.context;
+			this.canvas = r.canvas || this.canvas;
+			this.canvasFormat = r.format || this.canvasFormat;
+			return true;
+
+		}
+
+		if ( typeof r.createBuffer === 'function' ) {
+
+			this.device = r;
+			if ( this.canvas && ! this.context && typeof this.canvas.getContext === 'function' ) {
+
+				const ctx = this.canvas.getContext( 'webgpu' );
+				if ( ctx ) {
+
+					this.canvasFormat = typeof navigator !== 'undefined' && navigator.gpu
+						? navigator.gpu.getPreferredCanvasFormat()
+						: 'bgra8unorm';
+					ctx.configure( {
+						device: this.device,
+						format: this.canvasFormat,
+						usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+						alphaMode: 'opaque'
+					} );
+					this.context = ctx;
+
+				}
+
+			}
+
+			return true;
+
+		}
+
+		return false;
+
+	}
+
+	/**
+	 * Lazily compiles WGSL shader modules and WebGPU compute/render pipelines.
+	 *
+	 * @private
+	 */
+	_ensurePipelines() {
+
+		if ( this._pipelinesReady ) return;
+		if ( ! this._resolveGPU() ) {
+
+			throw new Error( 'WebGPUPathTracer: WebGPU GPUDevice is not initialized. Call `await renderer.init()` before rendering.' );
+
+		}
+
+		const device = this.device;
+
+		const ptModule = device.createShaderModule( {
+			label: 'Rusty3JS.WebGPUPathTracer.PathTrace',
+			code: generatePathTracerWGSL()
+		} );
+		const denoiseModule = device.createShaderModule( {
+			label: 'Rusty3JS.WebGPUPathTracer.ATrousDenoiser',
+			code: generateDenoiserWGSL()
+		} );
+		const displayModule = device.createShaderModule( {
+			label: 'Rusty3JS.WebGPUPathTracer.AgXDisplay',
+			code: generateDisplayWGSL()
+		} );
+		const readbackModule = device.createShaderModule( {
+			label: 'Rusty3JS.WebGPUPathTracer.AgXReadback',
+			code: _generateReadbackResolveWGSL()
+		} );
+
+		this._ptPipeline = device.createComputePipeline( {
+			label: 'Rusty3JS.PathTracer.ComputePipeline',
+			layout: 'auto',
+			compute: { module: ptModule, entryPoint: 'main' }
+		} );
+
+		this._denoisePipeline = device.createComputePipeline( {
+			label: 'Rusty3JS.PathTracer.DenoisePipeline',
+			layout: 'auto',
+			compute: { module: denoiseModule, entryPoint: 'main' }
+		} );
+
+		this._readbackPipeline = device.createComputePipeline( {
+			label: 'Rusty3JS.PathTracer.ReadbackPipeline',
+			layout: 'auto',
+			compute: { module: readbackModule, entryPoint: 'main' }
+		} );
+
+		this._displayPipeline = device.createRenderPipeline( {
+			label: 'Rusty3JS.PathTracer.AgXDisplayPipeline',
+			layout: 'auto',
+			vertex: { module: displayModule, entryPoint: 'vsMain' },
+			fragment: {
+				module: displayModule,
+				entryPoint: 'fsMain',
+				targets: [ { format: this.canvasFormat } ]
+			},
+			primitive: { topology: 'triangle-list', cullMode: 'none' }
+		} );
+
+		this._ptUniformBuf = device.createBuffer( {
+			label: 'Rusty3JS.PT.Uniforms',
+			size: 144,
+			usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+		} );
+
+		this._denoiseUniformBufs = [];
+		for ( let i = 0; i < 6; i ++ ) {
+
+			this._denoiseUniformBufs.push( device.createBuffer( {
+				label: `Rusty3JS.PT.DenoiseUniforms.${ i }`,
+				size: 32,
+				usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+			} ) );
+
+		}
+
+		this._displayUniformBuf = device.createBuffer( {
+			label: 'Rusty3JS.PT.DisplayUniforms',
+			size: 64,
+			usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+		} );
+
+		this._pipelinesReady = true;
+
+	}
+
+	/**
+	 * Allocates or resizes per-pixel accumulation, denoising, G-Buffer, and readback GPU buffers.
+	 *
+	 * @private
+	 */
+	_ensurePixelBuffers() {
+
+		if ( this._allocatedWidth === this.width && this._allocatedHeight === this.height && this._accumBuf !== null ) {
+
+			return;
+
+		}
+
+		this._destroyPixelBuffers();
+
+		const device = this.device;
+		const pixelCount = this.width * this.height;
+		const vec4Bytes = pixelCount * 16;
+		const rgbaBytes = pixelCount * 4;
+
+		this._accumBuf = device.createBuffer( {
+			label: 'Rusty3JS.PT.AccumRadiance',
+			size: vec4Bytes,
+			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
+		} );
+		this._denoisePingBuf = device.createBuffer( {
+			label: 'Rusty3JS.PT.DenoisePing',
+			size: vec4Bytes,
+			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
+		} );
+		this._denoisePongBuf = device.createBuffer( {
+			label: 'Rusty3JS.PT.DenoisePong',
+			size: vec4Bytes,
+			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
+		} );
+		this._gbufAlbedoBuf = device.createBuffer( {
+			label: 'Rusty3JS.PT.GBufAlbedo',
+			size: vec4Bytes,
+			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+		} );
+		this._gbufNormalDepthBuf = device.createBuffer( {
+			label: 'Rusty3JS.PT.GBufNormalDepth',
+			size: vec4Bytes,
+			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+		} );
+		this._readbackRGBA8Buf = device.createBuffer( {
+			label: 'Rusty3JS.PT.ReadbackRGBA8',
+			size: rgbaBytes,
+			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
+		} );
+		this._readbackStagingBuf = device.createBuffer( {
+			label: 'Rusty3JS.PT.ReadbackStaging',
+			size: rgbaBytes,
+			usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
+		} );
+
+		this._allocatedWidth = this.width;
+		this._allocatedHeight = this.height;
+		this._lastDenoisedBuffer = this._accumBuf;
+
+	}
+
+	/**
+	 * Uploads extracted BVH, geometry, material, and light buffers to GPU storage buffers.
+	 *
+	 * @private
+	 */
+	_uploadSceneBuffers() {
+
+		if ( ! this.sceneData || ! this._resolveGPU() ) return;
+
+		this._destroySceneBuffers();
+
+		const device = this.device;
+		const sd = this.sceneData;
+
+		function createUploadedStorage( label, typedArray ) {
+
+			const byteSize = Math.max( 16, Math.ceil( typedArray.byteLength / 4 ) * 4 );
+			const buf = device.createBuffer( {
+				label,
+				size: byteSize,
+				usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+			} );
+			device.queue.writeBuffer( buf, 0, typedArray.buffer, typedArray.byteOffset, typedArray.byteLength );
+			return buf;
+
+		}
+
+		this._bvhBuf = createUploadedStorage( 'Rusty3JS.PT.BVHNodes', sd.bvh.nodes );
+		this._triPosBuf = createUploadedStorage( 'Rusty3JS.PT.TriPos', sd.triPos );
+		this._triShadeBuf = createUploadedStorage( 'Rusty3JS.PT.TriShade', sd.triShade );
+		this._matBuf = createUploadedStorage( 'Rusty3JS.PT.Materials', sd.materials );
+		this._lightBuf = createUploadedStorage( 'Rusty3JS.PT.Lights', sd.lights );
+		this._sceneSynced = true;
+
+	}
+
+	/**
+	 * Extracts meshes, PBR materials, and physical lights from `scene`, constructs the
+	 * 12-bin SAH-BVH, uploads GPU storage buffers (when a WebGPU device is available),
+	 * and resets progressive sample accumulation.
+	 *
+	 * @param {Object} [scene] - Three.js `Scene` (defaults to constructor `scene`).
+	 * @return {Object} Extracted scene metadata (`triCount`, `nodeCount`, `materialCount`, `lightCount`, `bvh`).
+	 */
+	syncScene( scene = this.scene ) {
+
+		if ( scene ) this.scene = scene;
+		if ( ! this.scene ) {
+
+			throw new Error( 'WebGPUPathTracer.syncScene: A Three.js Scene is required.' );
+
+		}
+
+		this.sceneData = extractSceneForPathTracing( this.scene, { maxLeafTris: this.maxLeafTris } );
+		this.resetAccumulation();
+
+		if ( this._resolveGPU() ) {
+
+			this._uploadSceneBuffers();
+
+		}
+
+		return this.sceneData;
+
+	}
+
+	/**
+	 * Updates render resolution and resets accumulation.
+	 *
+	 * @param {number} width - New width in pixels.
+	 * @param {number} height - New height in pixels.
+	 */
+	setSize( width, height ) {
+
+		const w = Math.max( 1, Math.floor( width ) );
+		const h = Math.max( 1, Math.floor( height ) );
+
+		if ( w !== this.width || h !== this.height ) {
+
+			this.width = w;
+			this.height = h;
+			this.resetAccumulation();
+
+		}
+
+	}
+
+	/**
+	 * Switches the HDR environment dome preset and resets sample accumulation.
+	 *
+	 * @param {string} envName - Environment key from `PATH_TRACER_ENVS`.
+	 * @param {boolean} [applyDefaults=false] - When `true`, also updates sun direction/color/intensity to preset defaults.
+	 */
+	setEnvironment( envName, applyDefaults = false ) {
+
+		const preset = _resolveEnvPreset( envName );
+		this.environment = preset.name;
+		this.envId = preset.id;
+
+		if ( applyDefaults ) {
+
+			this.envIntensity = preset.defaultEnvIntensity;
+			this.sunDirection = [ ...preset.defaultSunDirection ];
+			this.sunIntensity = preset.defaultSunIntensity;
+			this.sunColor = [ ...preset.defaultSunColor ];
+			this.sunAngularRadius = preset.defaultSunAngularRadius;
+
+		}
+
+		this.resetAccumulation();
+
+	}
+
+	/**
+	 * Resets progressive sample accumulation (call after moving the camera or editing lights/materials).
+	 */
+	resetAccumulation() {
+
+		this.sampleCount = 0;
+		this.frameSeed = ( this.frameSeed + 1 ) >>> 0;
+		if ( this.frameSeed === 0 ) this.frameSeed = 1;
+
+	}
+
+	/**
+	 * Writes camera, sun, and integrator uniforms into the GPU uniform buffer.
+	 *
+	 * @private
+	 * @param {number} sampleIndex - Starting sample index for this dispatch.
+	 * @param {number} batchSamples - Number of samples to trace in this dispatch.
+	 */
+	_writePathTracerUniforms( sampleIndex, batchSamples ) {
+
+		const cam = this.camera;
+		if ( ! cam ) {
+
+			throw new Error( 'WebGPUPathTracer: A Three.js camera is required before rendering.' );
+
+		}
+
+		if ( typeof cam.updateMatrixWorld === 'function' ) cam.updateMatrixWorld( true );
+		if ( typeof cam.updateProjectionMatrix === 'function' ) cam.updateProjectionMatrix();
+
+		_pTmp.setFromMatrixPosition( cam.matrixWorld );
+		_uTmp.set( 1, 0, 0 ).transformDirection( cam.matrixWorld ).normalize();
+		_vTmp.set( 0, 1, 0 ).transformDirection( cam.matrixWorld ).normalize();
+		_dTmp.set( 0, 0, - 1 ).transformDirection( cam.matrixWorld ).normalize();
+
+		const pElem = cam.projectionMatrix.elements;
+		const isOrtho = cam.isOrthographicCamera === true;
+		let halfWidth;
+		let halfHeight;
+
+		if ( isOrtho ) {
+
+			halfWidth = Math.abs( pElem[ 0 ] ) > 1e-6 ? 1.0 / pElem[ 0 ] : 5.0;
+			halfHeight = Math.abs( pElem[ 5 ] ) > 1e-6 ? 1.0 / pElem[ 5 ] : 5.0;
+
+		} else {
+
+			halfHeight = Math.abs( pElem[ 5 ] ) > 1e-6 ? 1.0 / pElem[ 5 ] : Math.tan( ( ( cam.fov || 50 ) * Math.PI ) / 360.0 );
+			halfWidth = Math.abs( pElem[ 0 ] ) > 1e-6 ? 1.0 / pElem[ 0 ] : halfHeight * ( this.width / this.height );
+
+		}
+
+		const hasSceneSun = this.sceneData && this.sceneData.primaryDirectionalLight !== null;
+		const sunSourceDir = hasSceneSun ? this.sceneData.primaryDirectionalLight.uHalf : this.sunDirection;
+		const sunLen = Math.hypot( sunSourceDir[ 0 ], sunSourceDir[ 1 ], sunSourceDir[ 2 ] ) || 1.0;
+
+		const sunRad = hasSceneSun
+			? this.sceneData.primaryDirectionalLight.emission
+			: [
+				this.sunColor[ 0 ] * this.sunIntensity,
+				this.sunColor[ 1 ] * this.sunIntensity,
+				this.sunColor[ 2 ] * this.sunIntensity
+			];
+		const sunAng = hasSceneSun ? this.sceneData.primaryDirectionalLight.radius : this.sunAngularRadius;
+
+		const u32 = this._ptUniformU32;
+		const f32 = this._ptUniformF32;
+
+		u32[ 0 ] = this.width;
+		u32[ 1 ] = this.height;
+		u32[ 2 ] = sampleIndex >>> 0;
+		u32[ 3 ] = batchSamples >>> 0;
+
+		u32[ 4 ] = this.maxBounces;
+		u32[ 5 ] = this.sceneData ? this.sceneData.triCount : 0;
+		u32[ 6 ] = this.sceneData ? this.sceneData.lightCount : 0;
+		u32[ 7 ] = this.envId;
+
+		f32[ 8 ] = _pTmp.x;
+		f32[ 9 ] = _pTmp.y;
+		f32[ 10 ] = _pTmp.z;
+		f32[ 11 ] = this.aperture;
+
+		f32[ 12 ] = _uTmp.x;
+		f32[ 13 ] = _uTmp.y;
+		f32[ 14 ] = _uTmp.z;
+		f32[ 15 ] = this.focusDistance;
+
+		f32[ 16 ] = _vTmp.x;
+		f32[ 17 ] = _vTmp.y;
+		f32[ 18 ] = _vTmp.z;
+		f32[ 19 ] = halfWidth;
+
+		f32[ 20 ] = _dTmp.x;
+		f32[ 21 ] = _dTmp.y;
+		f32[ 22 ] = _dTmp.z;
+		f32[ 23 ] = halfHeight;
+
+		f32[ 24 ] = sunSourceDir[ 0 ] / sunLen;
+		f32[ 25 ] = sunSourceDir[ 1 ] / sunLen;
+		f32[ 26 ] = sunSourceDir[ 2 ] / sunLen;
+		f32[ 27 ] = sunAng;
+
+		f32[ 28 ] = sunRad[ 0 ];
+		f32[ 29 ] = sunRad[ 1 ];
+		f32[ 30 ] = sunRad[ 2 ];
+		f32[ 31 ] = this.indirectClamp;
+
+		f32[ 32 ] = this.envIntensity;
+		u32[ 33 ] = isOrtho ? 1 : 0;
+		u32[ 34 ] = this.frameSeed >>> 0;
+		u32[ 35 ] = hasSceneSun ? 1 : 0;
+
+		this.device.queue.writeBuffer( this._ptUniformBuf, 0, this._ptUniformData );
+
+	}
+
+	/**
+	 * Writes Blender 4.x AgX display uniform parameters.
+	 *
+	 * @private
+	 * @param {boolean} isNormalized - `true` when reading from denoised buffer, `false` when reading raw `accumBuffer`.
+	 */
+	_writeDisplayUniforms( isNormalized ) {
+
+		const look = _resolveAgXLook( this.agxLook );
+		const u32 = this._displayUniformU32;
+		const f32 = this._displayUniformF32;
+
+		u32[ 0 ] = this.width;
+		u32[ 1 ] = this.height;
+		f32[ 2 ] = 1.0 / Math.max( this.sampleCount, 1 );
+		f32[ 3 ] = this.exposure;
+
+		f32[ 4 ] = look.slope[ 0 ];
+		f32[ 5 ] = look.slope[ 1 ];
+		f32[ 6 ] = look.slope[ 2 ];
+		f32[ 7 ] = look.saturation;
+
+		f32[ 8 ] = look.offset[ 0 ];
+		f32[ 9 ] = look.offset[ 1 ];
+		f32[ 10 ] = look.offset[ 2 ];
+		u32[ 11 ] = isNormalized ? 1 : 0;
+
+		f32[ 12 ] = look.power[ 0 ];
+		f32[ 13 ] = look.power[ 1 ];
+		f32[ 14 ] = look.power[ 2 ];
+		f32[ 15 ] = this.vignette;
+
+		this.device.queue.writeBuffer( this._displayUniformBuf, 0, this._displayUniformData );
+
+	}
+
+	/**
+	 * Dispatches a single path-tracing accumulation batch (`batchSamples` samples per pixel).
+	 *
+	 * @param {number} [batchSamples] - Samples to trace in this dispatch (defaults to `this.samplesPerDispatch`).
+	 */
+	dispatchBatch( batchSamples = this.samplesPerDispatch ) {
+
+		this._ensurePipelines();
+		this._ensurePixelBuffers();
+
+		if ( ! this._sceneSynced ) {
+
+			if ( ! this.sceneData ) this.syncScene();
+			else this._uploadSceneBuffers();
+
+		}
+
+		const count = Math.max( 1, Math.floor( batchSamples ) );
+		this._writePathTracerUniforms( this.sampleCount, count );
+
+		const device = this.device;
+		const bindGroup = device.createBindGroup( {
+			layout: this._ptPipeline.getBindGroupLayout( 0 ),
+			entries: [
+				{ binding: 0, resource: { buffer: this._ptUniformBuf } },
+				{ binding: 1, resource: { buffer: this._bvhBuf } },
+				{ binding: 2, resource: { buffer: this._triPosBuf } },
+				{ binding: 3, resource: { buffer: this._triShadeBuf } },
+				{ binding: 4, resource: { buffer: this._matBuf } },
+				{ binding: 5, resource: { buffer: this._lightBuf } },
+				{ binding: 6, resource: { buffer: this._accumBuf } },
+				{ binding: 7, resource: { buffer: this._gbufAlbedoBuf } },
+				{ binding: 8, resource: { buffer: this._gbufNormalDepthBuf } }
+			]
+		} );
+
+		const encoder = device.createCommandEncoder( { label: 'Rusty3JS.PT.TraceBatch' } );
+		const pass = encoder.beginComputePass();
+		pass.setPipeline( this._ptPipeline );
+		pass.setBindGroup( 0, bindGroup );
+		pass.dispatchWorkgroups( Math.ceil( this.width / 8 ), Math.ceil( this.height / 8 ), 1 );
+		pass.end();
+		device.queue.submit( [ encoder.finish() ] );
+
+		this.sampleCount += count;
+		this._lastDenoisedBuffer = this._accumBuf;
+
+	}
+
+	/**
+	 * Runs the multi-pass edge-preserving Albedo/Normal/Depth À-Trous Wavelet Denoiser
+	 * over the accumulated linear HDR buffer.
+	 *
+	 * @param {number} [passes] - Number of À-Trous wavelet passes (defaults to `this.denoise ? this.denoisePasses : 0`).
+	 * @return {GPUBuffer} GPU storage buffer containing the final HDR radiance (`accumBuf` if 0 passes, else ping/pong buffer).
+	 */
+	runDenoiser( passes = ( this.denoise ? this.denoisePasses : 0 ) ) {
+
+		this._ensurePipelines();
+		this._ensurePixelBuffers();
+
+		const numPasses = _clamp( Math.floor( passes ), 0, 6 );
+		if ( numPasses === 0 ) {
+
+			this._lastDenoisedBuffer = this._accumBuf;
+			return this._accumBuf;
+
+		}
+
+		const device = this.device;
+		const encoder = device.createCommandEncoder( { label: 'Rusty3JS.PT.ATrousDenoise' } );
+		const wgX = Math.ceil( this.width / 8 );
+		const wgY = Math.ceil( this.height / 8 );
+		const invS = 1.0 / Math.max( this.sampleCount, 1 );
+
+		let srcBuf = this._accumBuf;
+		let dstBuf = this._denoisePingBuf;
+
+		for ( let p = 0; p < numPasses; p ++ ) {
+
+			const stepSize = 1 << p;
+			const u32 = this._denoiseUniformU32;
+			const f32 = this._denoiseUniformF32;
+
+			u32[ 0 ] = this.width;
+			u32[ 1 ] = this.height;
+			u32[ 2 ] = stepSize;
+			u32[ 3 ] = p;
+			f32[ 4 ] = invS;
+			f32[ 5 ] = 0.12;
+			f32[ 6 ] = 0.15;
+			f32[ 7 ] = 0.65;
+
+			const uniBuf = this._denoiseUniformBufs[ p ];
+			device.queue.writeBuffer( uniBuf, 0, this._denoiseUniformData );
+
+			const bg = device.createBindGroup( {
+				layout: this._denoisePipeline.getBindGroupLayout( 0 ),
+				entries: [
+					{ binding: 0, resource: { buffer: uniBuf } },
+					{ binding: 1, resource: { buffer: srcBuf } },
+					{ binding: 2, resource: { buffer: dstBuf } },
+					{ binding: 3, resource: { buffer: this._gbufAlbedoBuf } },
+					{ binding: 4, resource: { buffer: this._gbufNormalDepthBuf } }
+				]
+			} );
+
+			const pass = encoder.beginComputePass();
+			pass.setPipeline( this._denoisePipeline );
+			pass.setBindGroup( 0, bg );
+			pass.dispatchWorkgroups( wgX, wgY, 1 );
+			pass.end();
+
+			srcBuf = dstBuf;
+			dstBuf = ( dstBuf === this._denoisePingBuf ) ? this._denoisePongBuf : this._denoisePingBuf;
+
+		}
+
+		device.queue.submit( [ encoder.finish() ] );
+		this._lastDenoisedBuffer = srcBuf;
+		return srcBuf;
+
+	}
+
+	/**
+	 * Synchronously blits the latest denoised (or accumulated) HDR buffer through the
+	 * Blender 4.x AgX Filmic display pipeline directly onto the WebGPU canvas swapchain.
+	 * Safe to invoke inside `HeadlessRunner`'s `renderFrameSync()` with zero awaits.
+	 *
+	 * @param {?GPUTextureView} [targetView=null] - Optional custom target texture view (defaults to canvas swapchain).
+	 * @return {boolean} `true` if a display blit pass was submitted.
+	 */
+	present( targetView = null ) {
+
+		this._ensurePipelines();
+		this._ensurePixelBuffers();
+
+		const view = targetView || ( this.context ? this.context.getCurrentTexture().createView() : null );
+		if ( ! view ) return false;
+
+		const srcBuf = this._lastDenoisedBuffer || this._accumBuf;
+		const isNormalized = srcBuf !== this._accumBuf;
+		this._writeDisplayUniforms( isNormalized );
+
+		const device = this.device;
+		const bg = device.createBindGroup( {
+			layout: this._displayPipeline.getBindGroupLayout( 0 ),
+			entries: [
+				{ binding: 0, resource: { buffer: this._displayUniformBuf } },
+				{ binding: 1, resource: { buffer: srcBuf } }
+			]
+		} );
+
+		const encoder = device.createCommandEncoder( { label: 'Rusty3JS.PT.AgXPresent' } );
+		const pass = encoder.beginRenderPass( {
+			colorAttachments: [
+				{
+					view,
+					clearValue: { r: 0, g: 0, b: 0, a: 1 },
+					loadOp: 'clear',
+					storeOp: 'store'
+				}
+			]
+		} );
+		pass.setPipeline( this._displayPipeline );
+		pass.setBindGroup( 0, bg );
+		pass.draw( 3, 1, 0, 0 );
+		pass.end();
+		device.queue.submit( [ encoder.finish() ] );
+
+		return true;
+
+	}
+
+	/**
+	 * Alias for {@link WebGPUPathTracer#present} to render the resolved AgX frame onto the canvas.
+	 *
+	 * @return {boolean} `true` if presented to the canvas swapchain.
+	 */
+	renderToCanvas() {
+
+		return this.present();
+
+	}
+
+	/**
+	 * Runs progressive WebGPU Monte Carlo path tracing for `totalSamples` samples per pixel,
+	 * applies the multi-pass Albedo/Normal À-Trous Wavelet Denoiser (when enabled), and
+	 * blits the Blender 4.x AgX display frame to the canvas.
+	 *
+	 * @param {number} [totalSamples=64] - Total samples per pixel to accumulate.
+	 * @param {Object} [options={}] - Dispatch control options.
+	 * @param {boolean} [options.reset=true] - Reset sample accumulation before tracing.
+	 * @param {boolean} [options.present=true] - Blit final AgX frame to the canvas swapchain.
+	 * @param {Function} [options.onProgress] - Optional progress callback `( { completed, total } ) => void`.
+	 * @return {Promise<{ samples: number, width: number, height: number, denoised: boolean }>} Render completion telemetry.
+	 */
+	async renderSamples( totalSamples = 64, options = {} ) {
+
+		this._ensurePipelines();
+		this._ensurePixelBuffers();
+
+		if ( ! this._sceneSynced ) {
+
+			if ( ! this.sceneData ) this.syncScene();
+			else this._uploadSceneBuffers();
+
+		}
+
+		const targetSamples = Math.max( 1, Math.floor( totalSamples ) );
+		const shouldReset = options.reset !== false;
+		const shouldPresent = options.present !== false;
+		const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
+
+		if ( shouldReset ) this.resetAccumulation();
+
+		let remaining = targetSamples;
+		let dispatchesSinceFlush = 0;
+
+		while ( remaining > 0 ) {
+
+			const batch = Math.min( remaining, this.samplesPerDispatch );
+			this.dispatchBatch( batch );
+			remaining -= batch;
+			dispatchesSinceFlush ++;
+
+			if ( onProgress ) {
+
+				onProgress( { completed: targetSamples - remaining, total: targetSamples } );
+
+			}
+
+			// Periodically yield to GPU queue to avoid TDR watchdog timeouts on heavy scenes
+			if ( dispatchesSinceFlush >= 8 && remaining > 0 ) {
+
+				await this.device.queue.onSubmittedWorkDone();
+				dispatchesSinceFlush = 0;
+
+			}
+
+		}
+
+		if ( this.denoise && this.denoisePasses > 0 ) {
+
+			this.runDenoiser( this.denoisePasses );
+
+		} else {
+
+			this._lastDenoisedBuffer = this._accumBuf;
+
+		}
+
+		await this.device.queue.onSubmittedWorkDone();
+
+		if ( shouldPresent ) {
+
+			this.present();
+
+		}
+
+		return {
+			samples: this.sampleCount,
+			width: this.width,
+			height: this.height,
+			denoised: Boolean( this.denoise && this.denoisePasses > 0 )
+		};
+
+	}
+
+	/**
+	 * Resolves the latest denoised (or accumulated) HDR buffer through Blender 4.x AgX
+	 * into a CPU-readable `Uint8ClampedArray` (`width * height * 4` RGBA8 pixels).
+	 *
+	 * @return {Promise<Uint8ClampedArray>} Display-ready RGBA8 pixel array.
+	 */
+	async renderToRGBA() {
+
+		this._ensurePipelines();
+		this._ensurePixelBuffers();
+
+		const srcBuf = this._lastDenoisedBuffer || this._accumBuf;
+		const isNormalized = srcBuf !== this._accumBuf;
+		this._writeDisplayUniforms( isNormalized );
+
+		const device = this.device;
+		const bg = device.createBindGroup( {
+			layout: this._readbackPipeline.getBindGroupLayout( 0 ),
+			entries: [
+				{ binding: 0, resource: { buffer: this._displayUniformBuf } },
+				{ binding: 1, resource: { buffer: srcBuf } },
+				{ binding: 2, resource: { buffer: this._readbackRGBA8Buf } }
+			]
+		} );
+
+		const byteLen = this.width * this.height * 4;
+		const encoder = device.createCommandEncoder( { label: 'Rusty3JS.PT.ReadbackRGBA8' } );
+		const pass = encoder.beginComputePass();
+		pass.setPipeline( this._readbackPipeline );
+		pass.setBindGroup( 0, bg );
+		pass.dispatchWorkgroups( Math.ceil( this.width / 8 ), Math.ceil( this.height / 8 ), 1 );
+		pass.end();
+		encoder.copyBufferToBuffer( this._readbackRGBA8Buf, 0, this._readbackStagingBuf, 0, byteLen );
+		device.queue.submit( [ encoder.finish() ] );
+
+		await this._readbackStagingBuf.mapAsync( GPUMapMode.READ, 0, byteLen );
+		const mapped = this._readbackStagingBuf.getMappedRange( 0, byteLen );
+		const out = new Uint8ClampedArray( byteLen );
+		out.set( new Uint8Array( mapped ) );
+		this._readbackStagingBuf.unmap();
+
+		return out;
+
+	}
+
+	/**
+	 * Destroys resolution-dependent GPU buffers.
+	 *
+	 * @private
+	 */
+	_destroyPixelBuffers() {
+
+		if ( this._accumBuf ) this._accumBuf.destroy();
+		if ( this._denoisePingBuf ) this._denoisePingBuf.destroy();
+		if ( this._denoisePongBuf ) this._denoisePongBuf.destroy();
+		if ( this._gbufAlbedoBuf ) this._gbufAlbedoBuf.destroy();
+		if ( this._gbufNormalDepthBuf ) this._gbufNormalDepthBuf.destroy();
+		if ( this._readbackRGBA8Buf ) this._readbackRGBA8Buf.destroy();
+		if ( this._readbackStagingBuf ) this._readbackStagingBuf.destroy();
+
+		this._accumBuf = null;
+		this._denoisePingBuf = null;
+		this._denoisePongBuf = null;
+		this._gbufAlbedoBuf = null;
+		this._gbufNormalDepthBuf = null;
+		this._readbackRGBA8Buf = null;
+		this._readbackStagingBuf = null;
+		this._lastDenoisedBuffer = null;
+
+	}
+
+	/**
+	 * Destroys scene-dependent GPU storage buffers.
+	 *
+	 * @private
+	 */
+	_destroySceneBuffers() {
+
+		if ( this._bvhBuf ) this._bvhBuf.destroy();
+		if ( this._triPosBuf ) this._triPosBuf.destroy();
+		if ( this._triShadeBuf ) this._triShadeBuf.destroy();
+		if ( this._matBuf ) this._matBuf.destroy();
+		if ( this._lightBuf ) this._lightBuf.destroy();
+
+		this._bvhBuf = null;
+		this._triPosBuf = null;
+		this._triShadeBuf = null;
+		this._matBuf = null;
+		this._lightBuf = null;
+		this._sceneSynced = false;
+
+	}
+
+	/**
+	 * Releases all allocated GPU buffers and uniform resources.
+	 */
+	dispose() {
+
+		this._destroyPixelBuffers();
+		this._destroySceneBuffers();
+
+		if ( this._ptUniformBuf ) this._ptUniformBuf.destroy();
+		if ( this._displayUniformBuf ) this._displayUniformBuf.destroy();
+
+		for ( let i = 0; i < this._denoiseUniformBufs.length; i ++ ) {
+
+			this._denoiseUniformBufs[ i ].destroy();
+
+		}
+
+		this._ptUniformBuf = null;
+		this._displayUniformBuf = null;
+		this._denoiseUniformBufs = [];
+		this._pipelinesReady = false;
+
+	}
+
+}
+
+export {
+	WebGPUPathTracer,
+	PATH_TRACER_ENVS,
+	PATH_TRACER_MATERIALS,
+	AGX_PATH_TRACER_LOOKS,
+	buildBVH_SAH,
+	intersectBVHRay,
+	extractSceneForPathTracing,
+	generatePathTracerWGSL,
+	generateDenoiserWGSL,
+	generateDisplayWGSL,
+	setPathTracerWasmBridge,
+	getPathTracerWasmBridge,
+	traceReferenceCPU
+};

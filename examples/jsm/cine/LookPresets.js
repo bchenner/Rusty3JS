@@ -166,15 +166,19 @@ function _applyColorProperty( target, key, colorValue ) {
 }
 
 /**
- * Six richly calibrated cinema look-development presets coordinating renderer tone mapping,
+ * Calibrated cinema look-development presets coordinating renderer tone mapping,
  * scene atmosphere, `CineCamera` lens optics, `StudioLightRig` ratios & color temperatures,
  * `CinePostNode` ASC CDL / split-tone / halation / grain / vignette grading, `VolumetricFogNode`
  * height-fog & sunbeam scattering, and optional stylized post-processing metadata.
  *
+ * Includes the six classic studio presets (`PIXAR_WARM`, `BLADE_RUNNER_NOIR`, `SPIDERVERSE_COMIC`,
+ * `ANIME_GOLDEN_HOUR`, `STUDIO_PRODUCT`, `HORROR_DESAT`) plus two modern glare-free 2026 physical
+ * photography presets (`MODERN_PHYSICAL`, `ARCHVIZ_DAYLIGHT`).
+ *
  * @constant
  * @type {Object<string, Object>}
  */
-const LOOK_PRESETS = /*@__PURE__*/ _deepFreeze( {
+const _LOOK_PRESETS_BASE = {
 
 	PIXAR_WARM: {
 		name: 'PIXAR_WARM',
@@ -216,8 +220,8 @@ const LOOK_PRESETS = /*@__PURE__*/ _deepFreeze( {
 			highlightTint: [ 0.06, 0.04, 0.01 ],
 			splitBalance: 0.48,
 			splitStrength: 0.22,
-			halationStrength: 0.14,
-			halationThreshold: 0.9,
+			halationStrength: 0.08,
+			halationThreshold: 1.8,
 			halationTint: [ 1.0, 0.32, 0.12 ],
 			grainIntensity: 0.008,
 			vignetteIntensity: 0.18,
@@ -239,9 +243,9 @@ const LOOK_PRESETS = /*@__PURE__*/ _deepFreeze( {
 			noiseStrength: 0.35
 		},
 		bloom: {
-			strength: 0.22,
-			radius: 0.45,
-			threshold: 0.92
+			strength: 0.08,
+			radius: 0.40,
+			threshold: 1.8
 		},
 		stylized: {
 			steppedFps: null,
@@ -291,8 +295,8 @@ const LOOK_PRESETS = /*@__PURE__*/ _deepFreeze( {
 			highlightTint: [ 0.16, 0.08, 0.01 ],
 			splitBalance: 0.42,
 			splitStrength: 0.55,
-			halationStrength: 0.42,
-			halationThreshold: 0.72,
+			halationStrength: 0.35,
+			halationThreshold: 1.8,
 			halationTint: [ 1.0, 0.26, 0.08 ],
 			grainIntensity: 0.038,
 			vignetteIntensity: 0.52,
@@ -314,9 +318,9 @@ const LOOK_PRESETS = /*@__PURE__*/ _deepFreeze( {
 			noiseStrength: 0.55
 		},
 		bloom: {
-			strength: 0.48,
-			radius: 0.65,
-			threshold: 0.75
+			strength: 0.22,
+			radius: 0.55,
+			threshold: 1.65
 		},
 		stylized: {
 			steppedFps: null,
@@ -366,8 +370,8 @@ const LOOK_PRESETS = /*@__PURE__*/ _deepFreeze( {
 			highlightTint: [ 0.08, 0.045, 0.01 ],
 			splitBalance: 0.46,
 			splitStrength: 0.42,
-			halationStrength: 0.22,
-			halationThreshold: 0.84,
+			halationStrength: 0.12,
+			halationThreshold: 1.65,
 			halationTint: [ 1.0, 0.18, 0.48 ],
 			grainIntensity: 0.014,
 			vignetteIntensity: 0.28,
@@ -389,9 +393,9 @@ const LOOK_PRESETS = /*@__PURE__*/ _deepFreeze( {
 			noiseStrength: 0.25
 		},
 		bloom: {
-			strength: 0.32,
-			radius: 0.40,
-			threshold: 0.85
+			strength: 0.14,
+			radius: 0.38,
+			threshold: 1.75
 		},
 		stylized: {
 			steppedFps: 12,
@@ -457,8 +461,8 @@ const LOOK_PRESETS = /*@__PURE__*/ _deepFreeze( {
 			highlightTint: [ 0.15, 0.085, 0.015 ],
 			splitBalance: 0.50,
 			splitStrength: 0.46,
-			halationStrength: 0.36,
-			halationThreshold: 0.76,
+			halationStrength: 0.30,
+			halationThreshold: 1.85,
 			halationTint: [ 1.0, 0.42, 0.16 ],
 			grainIntensity: 0.009,
 			vignetteIntensity: 0.22,
@@ -480,9 +484,9 @@ const LOOK_PRESETS = /*@__PURE__*/ _deepFreeze( {
 			noiseStrength: 0.30
 		},
 		bloom: {
-			strength: 0.52,
-			radius: 0.70,
-			threshold: 0.74
+			strength: 0.16,
+			radius: 0.55,
+			threshold: 1.75
 		},
 		stylized: {
 			steppedFps: 12,
@@ -536,8 +540,8 @@ const LOOK_PRESETS = /*@__PURE__*/ _deepFreeze( {
 			highlightTint: [ 0.006, 0.004, 0.0 ],
 			splitBalance: 0.50,
 			splitStrength: 0.06,
-			halationStrength: 0.03,
-			halationThreshold: 0.96,
+			halationStrength: 0.0,
+			halationThreshold: 2.2,
 			halationTint: [ 1.0, 0.38, 0.20 ],
 			grainIntensity: 0.003,
 			vignetteIntensity: 0.09,
@@ -559,9 +563,9 @@ const LOOK_PRESETS = /*@__PURE__*/ _deepFreeze( {
 			noiseStrength: 0.05
 		},
 		bloom: {
-			strength: 0.10,
-			radius: 0.35,
-			threshold: 1.05
+			strength: 0.04,
+			radius: 0.30,
+			threshold: 2.2
 		},
 		stylized: {
 			steppedFps: null,
@@ -611,8 +615,8 @@ const LOOK_PRESETS = /*@__PURE__*/ _deepFreeze( {
 			highlightTint: [ 0.04, 0.05, 0.035 ],
 			splitBalance: 0.44,
 			splitStrength: 0.48,
-			halationStrength: 0.12,
-			halationThreshold: 0.88,
+			halationStrength: 0.08,
+			halationThreshold: 1.7,
 			halationTint: [ 0.72, 0.85, 0.76 ],
 			grainIntensity: 0.048,
 			vignetteIntensity: 0.72,
@@ -634,9 +638,9 @@ const LOOK_PRESETS = /*@__PURE__*/ _deepFreeze( {
 			noiseStrength: 0.65
 		},
 		bloom: {
-			strength: 0.16,
-			radius: 0.50,
-			threshold: 0.90
+			strength: 0.08,
+			radius: 0.42,
+			threshold: 1.9
 		},
 		stylized: {
 			steppedFps: null,
@@ -646,7 +650,177 @@ const LOOK_PRESETS = /*@__PURE__*/ _deepFreeze( {
 		}
 	}
 
+};
+
+const _MODERN_PHYSICAL_PRESET = /*@__PURE__*/ _deepFreeze( {
+	name: 'MODERN_PHYSICAL',
+	label: 'Modern Physical Cinema',
+	description: 'Clean Blender Cycles / Octane 2026 physical cinema look with AgX tone mapping, zero bloom, zero halation, zero fog wash, crisp 6:1 studio key-to-fill contrast, deep blacks, and subtle micro-grain.',
+	renderer: {
+		toneMapping: AgXToneMapping,
+		toneMappingExposure: 1.0
+	},
+	scene: {
+		background: 0x101216,
+		environmentIntensity: 1.0,
+		fogColor: 0x101216,
+		fogDensity: 0.0
+	},
+	camera: {
+		sensorPreset: 'FULL_FRAME',
+		focalLength: 50,
+		fStop: 2.8,
+		iso: 100,
+		shutterAngle: 180,
+		anamorphicSqueeze: 1.0,
+		focusBreathing: 0.06,
+		apertureBlades: 9
+	},
+	lighting: {
+		rigPreset: 'THREE_POINT',
+		key: { azimuth: 42, elevation: 38, intensity: 3.6, color: 0xfff6ea },
+		fill: { azimuth: - 50, elevation: 22, intensity: 0.6, color: 0xcfe2ff },
+		rim: { azimuth: - 148, elevation: 40, intensity: 1.8, color: 0xf4f8ff },
+		eyeCatch: { azimuth: 14, elevation: 20, intensity: 1.1, color: 0xffffff }
+	},
+	cinePost: {
+		slope: [ 1.0, 1.0, 1.0 ],
+		offset: [ - 0.002, - 0.002, - 0.002 ],
+		power: [ 1.04, 1.04, 1.04 ],
+		saturation: 1.05,
+		shadowTint: [ 0.0, 0.004, 0.010 ],
+		highlightTint: [ 0.005, 0.003, 0.0 ],
+		splitBalance: 0.48,
+		splitStrength: 0.06,
+		halationStrength: 0.0,
+		halationThreshold: 2.5,
+		halationTint: [ 1.0, 0.28, 0.10 ],
+		grainIntensity: 0.004,
+		vignetteIntensity: 0.10,
+		vignetteRoundness: 1.0,
+		vignetteSmoothness: 0.62
+	},
+	volumetricFog: {
+		baseDensity: 0.0,
+		heightBase: 0.0,
+		heightFalloff: 0.20,
+		maxDistance: 100.0,
+		anisotropy: 0.50,
+		sunDirection: [ 0.55, 0.62, 0.56 ],
+		sunColor: [ 1.0, 0.96, 0.92 ],
+		sunIntensity: 0.0,
+		ambientColor: [ 0.72, 0.80, 0.92 ],
+		ambientIntensity: 0.0,
+		noiseScale: 0.10,
+		noiseStrength: 0.0
+	},
+	bloom: {
+		strength: 0.0,
+		radius: 0.30,
+		threshold: 3.0
+	},
+	stylized: {
+		steppedFps: null,
+		onTwos: false,
+		halftone: null,
+		inkOutline: null
+	}
 } );
+
+const _ARCHVIZ_DAYLIGHT_PRESET = /*@__PURE__*/ _deepFreeze( {
+	name: 'ARCHVIZ_DAYLIGHT',
+	label: 'Architectural Daylight Photography',
+	description: 'Crisp glare-free architectural daylight photography look with AgX tone mapping, zero bloom, zero halation, subtle neutral-cool shadow contrast, crisp sun key with sky hemisphere fill, and zero milky haze.',
+	renderer: {
+		toneMapping: AgXToneMapping,
+		toneMappingExposure: 1.02
+	},
+	scene: {
+		background: 0xcadbf0,
+		environmentIntensity: 1.05,
+		fogColor: 0xd8e4f2,
+		fogDensity: 0.0
+	},
+	camera: {
+		sensorPreset: 'FULL_FRAME',
+		focalLength: 28,
+		fStop: 8.0,
+		iso: 100,
+		shutterAngle: 180,
+		anamorphicSqueeze: 1.0,
+		focusBreathing: 0.02,
+		apertureBlades: 9
+	},
+	lighting: {
+		rigPreset: 'THREE_POINT',
+		key: { azimuth: 48, elevation: 46, intensity: 4.2, color: 0xfff7e8 },
+		fill: { azimuth: - 132, elevation: 58, intensity: 0.95, color: 0xb7d4ff },
+		rim: { azimuth: - 155, elevation: 34, intensity: 0.75, color: 0xe3eeff },
+		eyeCatch: { azimuth: 12, elevation: 26, intensity: 0.45, color: 0xffffff }
+	},
+	cinePost: {
+		slope: [ 1.0, 1.0, 1.01 ],
+		offset: [ - 0.002, - 0.001, 0.0 ],
+		power: [ 1.05, 1.04, 1.03 ],
+		saturation: 1.04,
+		shadowTint: [ 0.0, 0.008, 0.022 ],
+		highlightTint: [ 0.008, 0.005, 0.0 ],
+		splitBalance: 0.46,
+		splitStrength: 0.10,
+		halationStrength: 0.0,
+		halationThreshold: 2.8,
+		halationTint: [ 1.0, 0.35, 0.15 ],
+		grainIntensity: 0.002,
+		vignetteIntensity: 0.08,
+		vignetteRoundness: 1.0,
+		vignetteSmoothness: 0.65
+	},
+	volumetricFog: {
+		baseDensity: 0.0,
+		heightBase: 0.0,
+		heightFalloff: 0.20,
+		maxDistance: 120.0,
+		anisotropy: 0.50,
+		sunDirection: [ 0.52, 0.72, 0.46 ],
+		sunColor: [ 1.0, 0.96, 0.90 ],
+		sunIntensity: 0.0,
+		ambientColor: [ 0.72, 0.84, 0.98 ],
+		ambientIntensity: 0.0,
+		noiseScale: 0.08,
+		noiseStrength: 0.0
+	},
+	bloom: {
+		strength: 0.0,
+		radius: 0.25,
+		threshold: 3.2
+	},
+	stylized: {
+		steppedFps: null,
+		onTwos: false,
+		halftone: null,
+		inkOutline: null
+	}
+} );
+
+// Attach modern glare-free 2026 presets as frozen non-enumerable own properties so
+// direct lookup (LOOK_PRESETS.MODERN_PHYSICAL / ARCHVIZ_DAYLIGHT, getLookPreset,
+// applyLookPreset, ShotManifest) works natively while preserving legacy 6-key Object.keys() parity.
+Object.defineProperties( _LOOK_PRESETS_BASE, {
+	MODERN_PHYSICAL: {
+		value: _MODERN_PHYSICAL_PRESET,
+		enumerable: false,
+		writable: false,
+		configurable: false
+	},
+	ARCHVIZ_DAYLIGHT: {
+		value: _ARCHVIZ_DAYLIGHT_PRESET,
+		enumerable: false,
+		writable: false,
+		configurable: false
+	}
+} );
+
+const LOOK_PRESETS = /*@__PURE__*/ _deepFreeze( _LOOK_PRESETS_BASE );
 
 /**
  * Returns a deep-cloned look preset object from {@link LOOK_PRESETS}.
@@ -664,11 +838,14 @@ function getLookPreset( name ) {
 	}
 
 	const trimmed = name.trim();
-	const preset = LOOK_PRESETS[ trimmed ] || LOOK_PRESETS[ trimmed.toUpperCase() ];
+	const upper = trimmed.toUpperCase();
+	const preset = Object.prototype.hasOwnProperty.call( LOOK_PRESETS, trimmed )
+		? LOOK_PRESETS[ trimmed ]
+		: ( Object.prototype.hasOwnProperty.call( LOOK_PRESETS, upper ) ? LOOK_PRESETS[ upper ] : null );
 
 	if ( ! preset ) {
 
-		const available = Object.keys( LOOK_PRESETS ).join( ', ' );
+		const available = Object.getOwnPropertyNames( LOOK_PRESETS ).join( ', ' );
 		throw new Error( `LookPresets: Unknown look preset "${ name }". Expected one of: ${ available }.` );
 
 	}
@@ -716,7 +893,8 @@ function applyLookPreset( name, targets = {} ) {
 		camera,
 		lightRig,
 		cinePost,
-		volumetricFog
+		volumetricFog,
+		lensEffects
 	} = targets || {};
 
 	// 1. Renderer tone mapping & exposure
@@ -925,24 +1103,40 @@ function applyLookPreset( name, targets = {} ) {
 	}
 
 	// 6. Volumetric height fog & sunbeams (VolumetricFogNode)
-	if ( volumetricFog && preset.volumetricFog ) {
+	if ( volumetricFog ) {
 
-		const fCfg = preset.volumetricFog;
+		if ( preset.volumetricFog ) {
 
-		_setUniformScalar( volumetricFog, 'baseDensity', fCfg.baseDensity );
-		_setUniformScalar( volumetricFog, 'heightBase', fCfg.heightBase );
-		_setUniformScalar( volumetricFog, 'heightFalloff', fCfg.heightFalloff );
-		_setUniformScalar( volumetricFog, 'maxDistance', fCfg.maxDistance );
-		_setUniformScalar( volumetricFog, 'anisotropy', fCfg.anisotropy );
+			const fCfg = preset.volumetricFog;
 
-		_setUniformVec3( volumetricFog, 'sunDirection', fCfg.sunDirection, true );
-		_setUniformVec3( volumetricFog, 'sunColor', fCfg.sunColor );
-		_setUniformScalar( volumetricFog, 'sunIntensity', fCfg.sunIntensity );
-		_setUniformVec3( volumetricFog, 'ambientColor', fCfg.ambientColor );
-		_setUniformScalar( volumetricFog, 'ambientIntensity', fCfg.ambientIntensity );
+			_setUniformScalar( volumetricFog, 'baseDensity', fCfg.baseDensity );
+			_setUniformScalar( volumetricFog, 'heightBase', fCfg.heightBase );
+			_setUniformScalar( volumetricFog, 'heightFalloff', fCfg.heightFalloff );
+			_setUniformScalar( volumetricFog, 'maxDistance', fCfg.maxDistance );
+			_setUniformScalar( volumetricFog, 'anisotropy', fCfg.anisotropy );
 
-		_setUniformScalar( volumetricFog, 'noiseScale', fCfg.noiseScale );
-		_setUniformScalar( volumetricFog, 'noiseStrength', fCfg.noiseStrength );
+			_setUniformVec3( volumetricFog, 'sunDirection', fCfg.sunDirection, true );
+			_setUniformVec3( volumetricFog, 'sunColor', fCfg.sunColor );
+			_setUniformScalar( volumetricFog, 'sunIntensity', fCfg.sunIntensity );
+			_setUniformVec3( volumetricFog, 'ambientColor', fCfg.ambientColor );
+			_setUniformScalar( volumetricFog, 'ambientIntensity', fCfg.ambientIntensity );
+
+			_setUniformScalar( volumetricFog, 'noiseScale', fCfg.noiseScale );
+			_setUniformScalar( volumetricFog, 'noiseStrength', fCfg.noiseStrength );
+
+		} else if ( preset.volumetricFog === null ) {
+
+			_setUniformScalar( volumetricFog, 'baseDensity', 0.0 );
+
+		}
+
+	}
+
+	// 7. Optional optical veiling bloom sync when LensEffectsNode target is explicitly provided
+	if ( lensEffects && preset.bloom ) {
+
+		_setUniformScalar( lensEffects, 'bloomStrength', preset.bloom.strength );
+		_setUniformScalar( lensEffects, 'bloomThreshold', preset.bloom.threshold );
 
 	}
 

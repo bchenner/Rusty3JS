@@ -126,14 +126,14 @@ class AnamorphicFlareNode extends Node {
 	 *
 	 * @param {Node<vec4>} inputNode - Linear-HDR input color node.
 	 * @param {Object} [options] - Optical streak and ghost parameters.
-	 * @param {(number|Node<float>)} [options.threshold=2.2] - Luminance threshold for bright-pass streak extraction.
-	 * @param {(number|Node<float>)} [options.knee=0.55] - Soft threshold knee width in linear radiance units.
-	 * @param {(number|Node<float>)} [options.intensity=0.18] - Overall streak intensity multiplier.
+	 * @param {(number|Node<float>)} [options.threshold=2.8] - Linear HDR luminance threshold for bright-pass streak extraction.
+	 * @param {(number|Node<float>)} [options.knee=0.35] - Soft threshold knee width in linear radiance units.
+	 * @param {(number|Node<float>)} [options.intensity=0.12] - Overall streak intensity multiplier.
 	 * @param {(number|Node<float>)} [options.stretch=0.16] - Horizontal streak half-width in normalized UV units (fraction of viewport width, e.g. `0.16` = 16% of screen width; clamped in shader to `[0, 0.45]`).
 	 * @param {(number|Node<float>)} [options.decay=1.8] - Exponential falloff rate along each cascaded blur pass.
 	 * @param {(Vector3|Color|Array<number>|string|Node<vec3>)} [options.streakTint] - RGB tint of anamorphic streaks (default classic cobalt `(0.48, 0.74, 1.0)`).
 	 * @param {(number|Node<float>)} [options.chromaticSpread=0.006] - Subtle lateral RGB dispersion offset in UV units on the wide streak.
-	 * @param {(number|Node<float>)} [options.ghostIntensity=0.02] - Strength of subtle optical ghost reflections across lens center.
+	 * @param {(number|Node<float>)} [options.ghostIntensity=0.015] - Strength of subtle optical ghost reflections across lens center.
 	 * @param {(number|Node<float>)} [options.ghostDispersal=0.45] - Spacing between lens ghost taps along the optical axis.
 	 * @param {number} [options.taps=8] - Symmetric tap pairs per blur stage (default `8` ensures zero comb-banding across all 4 cascade stages).
 	 */
@@ -165,16 +165,16 @@ class AnamorphicFlareNode extends Node {
 		this.taps = Math.max( 4, Math.min( 12, Math.round( options.taps !== undefined ? options.taps : 8 ) ) );
 
 		/**
-		 * Live uniform controls (high default threshold 2.2 avoids smearing flares onto matte walls/skin).
+		 * Live uniform controls (high default threshold 2.8 + restrained intensity 0.12 ensures only extreme HDR highlights flare, never walls/skin/props).
 		 */
-		this.threshold = _toUniformFloat( options.threshold, 2.2 );
-		this.knee = _toUniformFloat( options.knee, 0.55 );
-		this.intensity = _toUniformFloat( options.intensity, 0.18 );
+		this.threshold = _toUniformFloat( options.threshold, 2.8 );
+		this.knee = _toUniformFloat( options.knee, 0.35 );
+		this.intensity = _toUniformFloat( options.intensity, 0.12 );
 		this.stretch = _toUniformFloat( options.stretch, 0.16 );
 		this.decay = _toUniformFloat( options.decay, 1.8 );
 		this.streakTint = _toUniformVec3( options.streakTint, 0.48, 0.74, 1.0 );
 		this.chromaticSpread = _toUniformFloat( options.chromaticSpread, 0.006 );
-		this.ghostIntensity = _toUniformFloat( options.ghostIntensity, 0.02 );
+		this.ghostIntensity = _toUniformFloat( options.ghostIntensity, 0.015 );
 		this.ghostDispersal = _toUniformFloat( options.ghostDispersal, 0.45 );
 
 	}
@@ -207,7 +207,8 @@ class AnamorphicFlareNode extends Node {
 			const rq = clamp( luma.sub( threshold ).add( softKnee ), 0.0, softKnee.mul( 2.0 ) );
 			const softTerm = rq.mul( rq ).div( softKnee.mul( 4.0 ) );
 			const contrib = max( softTerm, luma.sub( threshold ) );
-			const weight = contrib.div( luma );
+			const compressedContrib = contrib.div( float( 1.0 ).add( contrib.mul( 0.20 ) ) );
+			const weight = compressedContrib.div( luma );
 
 			return safeRgb.mul( max( weight, 0.0 ) );
 

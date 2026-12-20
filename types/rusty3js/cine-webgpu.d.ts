@@ -2755,3 +2755,170 @@ export declare class ShadowCatcherStage implements Object3DLike {
 	evaluate( timeSeconds: number ): { time: number; floorMode: string; holdoutCount: number };
 	dispose(): void;
 }
+
+// ---------------------------------------------------------------------------
+// RaymarchedFireVolumeNode (`examples/jsm/tsl/display/RaymarchedFireVolumeNode.js`)
+// ---------------------------------------------------------------------------
+
+export type RaymarchedFirePresetName =
+	| 'REALISTIC_FORGE_FIRE'
+	| 'CAMPFIRE_PLUME'
+	| 'ARCANE_PLASMA'
+	| 'THICK_DARK_SMOKE'
+	| 'ETHEREAL_MIST';
+
+export declare const RAYMARCHED_FIRE_PRESETS: Readonly<Record<RaymarchedFirePresetName, Readonly<Record<string, unknown>>>>;
+
+export interface RaymarchedFireVolumeOptions {
+	preset?: RaymarchedFirePresetName | string;
+	width?: number;
+	height?: number;
+	depth?: number;
+	steps?: number;
+	shadowSteps?: number;
+	density?: number;
+	fireIntensity?: number;
+	smokeDensity?: number;
+	turbulence?: number;
+	riseSpeed?: number;
+	swirlStrength?: number;
+	coreColor?: ColorRepresentation;
+	midColor?: ColorRepresentation;
+	outerColor?: ColorRepresentation;
+	smokeColor?: ColorRepresentation;
+	lightDirection?: Vec3Input;
+	lightColor?: ColorRepresentation;
+	enableLight?: boolean;
+	lightIntensity?: number;
+	lightDistance?: number;
+	seed?: number;
+}
+
+export declare class RaymarchedFireVolumeNode {
+	readonly isRaymarchedFireVolumeNode: true;
+	constructor( options?: RaymarchedFireVolumeOptions );
+	setTime( timeSeconds: number ): this;
+	setPreset( presetName: RaymarchedFirePresetName | string ): this;
+	setup( builder?: NodeBuilderLike ): TSLNodeLike;
+	[ key: string ]: unknown;
+}
+
+export declare function raymarchedFireVolume( options?: RaymarchedFireVolumeOptions | RaymarchedFirePresetName | string, overrides?: RaymarchedFireVolumeOptions ): RaymarchedFireVolumeNode;
+export declare function createRaymarchedFireVolumeMaterial( presetOrOptions?: RaymarchedFirePresetName | string | RaymarchedFireVolumeOptions, overrides?: RaymarchedFireVolumeOptions ): MaterialLike;
+
+export declare class RaymarchedFireVolume implements Object3DLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isRaymarchedFireVolume: true;
+	name: string;
+	type: string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	presetName: string;
+	mesh: MeshLike;
+	volumeMesh: MeshLike;
+	material: MaterialLike;
+	light: Object3DLike | null;
+
+	constructor( options?: RaymarchedFireVolumeOptions );
+
+	evaluate( timeSeconds: number ): this;
+	setPreset( presetName: RaymarchedFirePresetName | string ): this;
+	setSize( width: number, height: number, depth?: number ): this;
+	setLightDirection( dir: Vec3Input ): this;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// GPUParticleSystem (`examples/jsm/fx/GPUParticleSystem.js`)
+// ---------------------------------------------------------------------------
+
+export type GPUParticlePresetName =
+	| 'MOLTEN_FORGE_SPARKS'
+	| 'ARCANE_ENERGY_VORTEX'
+	| 'CINEMA_EMBER_STORM'
+	| 'STORM_RAIN_SHEETS'
+	| 'VOLUMETRIC_DUST_MOTES';
+
+export declare const GPU_EMITTER_TYPES: Readonly<{
+	CONE: 0;
+	VORTEX_RING: 1;
+	DISC: 2;
+	RAIN_BOX: 3;
+	VOLUME_BOX: 4;
+}>;
+
+export declare const GPU_PARTICLE_PRESETS: Readonly<Record<GPUParticlePresetName, Readonly<Record<string, unknown>>>>;
+
+export declare function evaluateAnalyticCurlNoise3D(
+	x: number,
+	y: number,
+	z: number,
+	time?: number,
+	freq?: number,
+	target?: number[]
+): [ number, number, number ];
+
+export interface GPUParticleSystemOptions {
+	preset?: GPUParticlePresetName | string;
+	count?: number;
+	seed?: number;
+	emitterType?: number;
+	emitterRadius?: number;
+	emitterHeight?: number;
+	speedMin?: number;
+	speedMax?: number;
+	lifeMin?: number;
+	lifeMax?: number;
+	sizeMin?: number;
+	sizeMax?: number;
+	velocityStretch?: number;
+	curlStrength?: number;
+	curlFrequency?: number;
+	gravity?: Vec3Input;
+	wind?: Vec3Input;
+	drag?: number;
+	vortexStrength?: number;
+	attractorStrength?: number;
+	floorY?: number;
+	bounceRestitution?: number;
+	floorFriction?: number;
+	colorStart?: ColorRepresentation;
+	colorMid?: ColorRepresentation;
+	colorEnd?: ColorRepresentation;
+	opacity?: number;
+	additive?: boolean;
+	softDisc?: boolean;
+}
+
+export declare class GPUParticleSystem implements Object3DLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isGPUParticleSystem: true;
+	name: string;
+	type: string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	presetName: string;
+	count: number;
+	mesh: MeshLike;
+	material: MaterialLike;
+
+	constructor( options?: GPUParticleSystemOptions );
+
+	evaluate( timeSeconds: number, fixedDt?: number ): this;
+	stepCPU( dt?: number ): this;
+	stepGPU( renderer: unknown, dt?: number ): Promise<this> | this;
+	warmUpGPU( renderer: unknown, steps?: number, dt?: number ): Promise<this>;
+	reset(): this;
+	dispose(): void;
+}
+
+export declare function createGPUParticleSystem(
+	presetOrOptions?: GPUParticlePresetName | string | GPUParticleSystemOptions,
+	overrides?: GPUParticleSystemOptions
+): GPUParticleSystem;

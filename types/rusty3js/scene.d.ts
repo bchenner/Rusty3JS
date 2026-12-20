@@ -3296,3 +3296,258 @@ export declare class StudioDecalProjector implements GroupLike {
 	clear(): this;
 	dispose(): void;
 }
+
+// ---------------------------------------------------------------------------
+// MicroDetailPBR (`examples/jsm/scene/MicroDetailPBR.js`)
+// ---------------------------------------------------------------------------
+
+export type MicroPBRPresetName =
+	| 'TRAVERTINE_ASHLAR'
+	| 'BOARD_FORMED_CONCRETE'
+	| 'BRUSHED_TITANIUM'
+	| 'CARBON_FIBER_TWILL'
+	| 'DARK_WALNUT_WOOD'
+	| 'HAMMERED_ANTIQUE_BRONZE';
+
+export declare const MICRO_PBR_PRESETS: Readonly<Record<MicroPBRPresetName, Readonly<{ id: number; name: MicroPBRPresetName; ptProcedural: number; [ key: string ]: unknown }>>>;
+
+export type MicroPBRWasmBridge =
+	| ( ( presetId: number, width: number, height: number, seed: number, detailScale: number, normalStrength: number ) => { albedoRGBA: Uint8Array; normalRGBA: Uint8Array; roughnessRGBA: Uint8Array; aoRGBA: Uint8Array } | null )
+	| { synthesizeMicroPBR?: ( ...args: unknown[] ) => unknown; synthesize_micro_pbr?: ( ...args: unknown[] ) => unknown };
+
+export declare function setMicroPBRWasmBridge( bridge: MicroPBRWasmBridge | null | undefined ): void;
+export declare function getMicroPBRWasmBridge(): MicroPBRWasmBridge | null;
+
+export interface SynthesizeMicroPBRMapsOptions {
+	width?: number;
+	height?: number;
+	seed?: number;
+	detailScale?: number;
+	normalStrength?: number;
+}
+
+export interface SynthesizedMicroPBRMaps {
+	preset: MicroPBRPresetName;
+	presetId: number;
+	ptProcedural: number;
+	width: number;
+	height: number;
+	seed: number;
+	detailScale: number;
+	normalStrength: number;
+	backend: 'wasm' | 'js' | string;
+	elapsedMs: number;
+	map: TextureLike;
+	normalMap: TextureLike;
+	roughnessMap: TextureLike;
+	aoMap: TextureLike;
+	buffers: {
+		albedoRGBA: Uint8Array;
+		normalRGBA: Uint8Array;
+		roughnessRGBA: Uint8Array;
+		aoRGBA: Uint8Array;
+	};
+	dispose(): void;
+}
+
+export declare function synthesizeMicroPBRMaps(
+	presetName?: MicroPBRPresetName | string,
+	options?: SynthesizeMicroPBRMapsOptions
+): SynthesizedMicroPBRMaps;
+
+export interface CreateMicroPBRMaterialOptions extends SynthesizeMicroPBRMapsOptions {
+	repeat?: number | readonly [ number, number ];
+	normalScale?: number;
+	aoMapIntensity?: number;
+	roughness?: number;
+	metalness?: number;
+	clearcoat?: number;
+	clearcoatRoughness?: number;
+	envMapIntensity?: number;
+}
+
+export declare function createMicroPBRMaterial(
+	presetName?: MicroPBRPresetName | string,
+	options?: CreateMicroPBRMaterialOptions
+): MaterialLike & { dispose(): void; userData: Record<string, unknown> };
+
+// ---------------------------------------------------------------------------
+// ModernArchitectureKit (`examples/jsm/scene/ModernArchitectureKit.js`)
+// ---------------------------------------------------------------------------
+
+export declare const MODERN_ARCH_CATALOG: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+
+export interface ModernArchGroup extends GroupLike {
+	dispose(): void;
+	setKineticTime?: ( timeSeconds: number ) => void;
+}
+
+export declare function buildBrutalistGalleryPavilion( options?: Record<string, unknown> ): ModernArchGroup;
+export declare function buildOpticalCrystalStillLife( options?: Record<string, unknown> ): ModernArchGroup;
+export declare function buildKineticStudioSculpture( options?: Record<string, unknown> ): ModernArchGroup;
+export declare function buildIndustrialForgeHearth( options?: Record<string, unknown> ): ModernArchGroup;
+
+// ---------------------------------------------------------------------------
+// SceneDiagnostics (`examples/jsm/scene/SceneDiagnostics.js`)
+// ---------------------------------------------------------------------------
+
+export type DiagnosticSeverity =
+	| 'CLEAR'
+	| 'PARTIAL_OCCLUSION'
+	| 'BLOCKED'
+	| 'LENS_INSIDE_GEOMETRY'
+	| 'GRAZING'
+	| 'PHASING'
+	| 'DEEP_EMBED';
+
+export declare const DIAGNOSTIC_SEVERITY: Readonly<Record<DiagnosticSeverity, DiagnosticSeverity>>;
+
+export declare function trianglesIntersect3D(
+	a0: SceneVec3Input,
+	a1: SceneVec3Input,
+	a2: SceneVec3Input,
+	b0: SceneVec3Input,
+	b1: SceneVec3Input,
+	b2: SceneVec3Input,
+	eps?: number
+): boolean;
+
+export interface CameraBlockerEntry {
+	name: string;
+	uuid: string;
+	object: Object3DLike;
+	minDistance: number;
+	hitPoint: [ number, number, number ];
+	occludedRays: number;
+	coverageFraction: number;
+}
+
+export interface CameraBlockageReport {
+	blocked: boolean;
+	lensInsideSolid: boolean;
+	lensClearance: number;
+	occludedFraction: number;
+	clearRayCount: number;
+	blockedRayCount: number;
+	totalRays: number;
+	severity: DiagnosticSeverity;
+	blockers: CameraBlockerEntry[];
+	rays: Array<{
+		origin: [ number, number, number ];
+		target: [ number, number, number ];
+		blocked: boolean;
+		hitDistance: number | null;
+		blockerName: string | null;
+		hitPoint: [ number, number, number ] | null;
+	}>;
+	suggestedFix: string;
+	summary: string;
+}
+
+export interface PhasingPairEntry {
+	nameA: string;
+	nameB: string;
+	uuidA: string;
+	uuidB: string;
+	objectA: Object3DLike;
+	objectB: Object3DLike;
+	intersectionCount: number;
+	penetrationDepth: number;
+	contactCenter: [ number, number, number ];
+	separationNormal: [ number, number, number ];
+	severity: DiagnosticSeverity;
+}
+
+export interface FloorSinkingEntry {
+	name: string;
+	uuid: string;
+	object: Object3DLike;
+	lowestY: number;
+	floorY: number;
+	sinkDepth: number;
+}
+
+export interface MeshPhasingReport {
+	hasPhasing: boolean;
+	pairCount: number;
+	floorSinkCount: number;
+	pairs: PhasingPairEntry[];
+	floorSinking: FloorSinkingEntry[];
+	summary: string;
+}
+
+export declare function detectCameraBlockage(
+	scene: Object3DLike,
+	camera: Object3DLike,
+	targetOrSubjects?: Object3DLike | Object3DLike[] | SceneVec3Input | null,
+	options?: Record<string, unknown>
+): CameraBlockageReport;
+
+export declare function auditCameraTrackBlockage(
+	scene: Object3DLike,
+	camera: Object3DLike,
+	targetOrSubjects: Object3DLike | Object3DLike[] | SceneVec3Input | null,
+	evaluateAtTime: ( timeSeconds: number, frameIndex: number ) => void,
+	options?: Record<string, unknown>
+): {
+	passed: boolean;
+	totalFrames: number;
+	blockedFrameCount: number;
+	blockedFrames: Array<Record<string, unknown>>;
+	worstFrame: Record<string, unknown> | null;
+	maxOccludedFraction: number;
+	summary: string;
+};
+
+export declare function detectMeshPhasing(
+	sceneOrObjects: Object3DLike | Object3DLike[],
+	options?: Record<string, unknown>
+): MeshPhasingReport;
+
+export declare function auditAnimationPhasing(
+	sceneOrObjects: Object3DLike | Object3DLike[],
+	evaluateAtTime: ( timeSeconds: number, frameIndex: number ) => void,
+	options?: Record<string, unknown>
+): {
+	passed: boolean;
+	totalFrames: number;
+	phasingFrameCount: number;
+	phasingFrames: Array<Record<string, unknown>>;
+	worstFrame: Record<string, unknown> | null;
+	maxPenetrationDepth: number;
+	summary: string;
+};
+
+export declare function diagnoseSceneIntegrity(
+	scene: Object3DLike,
+	camera: Object3DLike,
+	options?: Record<string, unknown>
+): {
+	passed: boolean;
+	blockage: CameraBlockageReport;
+	phasing: MeshPhasingReport;
+	issueCount: number;
+	summary: string;
+};
+
+export declare class SceneDiagnosticsOverlay implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isSceneDiagnosticsOverlay: true;
+	name: string;
+	type: string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	quaternion: QuaternionLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+
+	constructor( options?: Record<string, unknown> );
+
+	updateFromReport( report: CameraBlockageReport | MeshPhasingReport | { blockage?: CameraBlockageReport; phasing?: MeshPhasingReport } ): this;
+	clear(): this;
+	dispose(): void;
+}

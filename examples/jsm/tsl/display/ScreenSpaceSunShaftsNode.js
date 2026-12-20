@@ -246,8 +246,10 @@ class ScreenSpaceSunShaftsNode extends Node {
 	 * @param {(Vector2|Array<number>|Node<vec2>)} [options.lightScreenPos] - Projected sun/emitter position in screen UV `[0, 1]^2` (default `[ 0.5, 0.72 ]`).
 	 * @param {(number|Node<float>)} [options.density=0.92] - Radial raymarch density controlling shaft reach toward the light source.
 	 * @param {(number|Node<float>)} [options.decay=0.94] - Per-step multiplicative illumination decay factor in `[ 0, 1 ]`.
-	 * @param {(number|Node<float>)} [options.weight=0.36] - Per-shaft scattering weight multiplier.
-	 * @param {(number|Node<float>)} [options.exposure=0.55] - Overall additive god-ray exposure scale.
+	 * @param {(number|Node<float>)} [options.weight=0.36] - Per-shaft scattering weight multiplier (defaults to `0.24` when `subtle` is `true`).
+	 * @param {(number|Node<float>)} [options.exposure=0.55] - Overall additive god-ray exposure scale (defaults to `0.30` when `subtle` is `true`).
+	 * @param {(number|Node<float>)} [options.maxRadiance=3.0] - Per-tap HDR radiance cap so solar disks create atmospheric shafts without blowing out the sky white.
+	 * @param {boolean} [options.subtle=false] - When `true`, uses restrained atmospheric defaults (`weight = 0.24`, `exposure = 0.30`) unless explicitly overridden.
 	 * @param {(number|Node<float>)} [options.depthThreshold=0.996] - Hardware depth cutoff above which sky/emitters transmit unoccluded rays.
 	 * @param {(Vector3|Color|Array<number>|string|Node<vec3>)} [options.shaftTint] - Linear RGB tint applied to accumulated light shafts (default `[ 1.0, 0.88, 0.68 ]`).
 	 * @param {(number|Node<float>)} [options.visibility=1.0] - Global visibility fade in `[ 0, 1 ]` (automatically driven to `0` when sun is behind camera via `syncSunFromWorld`).
@@ -292,12 +294,15 @@ class ScreenSpaceSunShaftsNode extends Node {
 
 		this.depthNode = resolvedDepth;
 
+		const isSubtle = opts.subtle === true;
+
 		// Live uniforms
 		this.lightScreenPos = _toUniformVec2( opts.lightScreenPos, 0.5, 0.72 );
 		this.density = _toUniformFloat( opts.density, 0.92 );
 		this.decay = _toUniformFloat( opts.decay, 0.94 );
-		this.weight = _toUniformFloat( opts.weight, 0.36 );
-		this.exposure = _toUniformFloat( opts.exposure, 0.55 );
+		this.weight = _toUniformFloat( opts.weight, isSubtle ? 0.24 : 0.36 );
+		this.exposure = _toUniformFloat( opts.exposure, isSubtle ? 0.30 : 0.55 );
+		this.maxRadiance = _toUniformFloat( opts.maxRadiance, 3.0 );
 		this.depthThreshold = _toUniformFloat( opts.depthThreshold, 0.996 );
 		this.shaftTint = _toUniformVec3( opts.shaftTint, 1.0, 0.88, 0.68 );
 		this.visibility = _toUniformFloat( opts.visibility, 1.0 );
@@ -525,7 +530,8 @@ class ScreenSpaceSunShaftsNode extends Node {
 					.mul( float( 1.0 ).sub( smoothstep( float( 0.98 ), float( 1.0 ), marchUV.y ) ) );
 				const inBounds = inX.mul( inY );
 
-				const tapRGB = min( max( colorTex.sample( clampedUV ).rgb, vec3( 0.0 ) ), vec3( 12.0 ) );
+				const safeMaxRad = max( this.maxRadiance, float( 0.1 ) );
+				const tapRGB = min( max( colorTex.sample( clampedUV ).rgb, vec3( 0.0 ) ), vec3( safeMaxRad ) );
 
 				let skyMask;
 
@@ -556,8 +562,10 @@ class ScreenSpaceSunShaftsNode extends Node {
 
 			const normalizedShafts = accumShafts.div( max( decaySum, float( 1e-4 ) ) );
 			const safeVis = clamp( this.visibility, float( 0.0 ), float( 1.0 ) );
-			const shaftScale = max( this.weight, float( 0.0 ) ).mul( max( this.exposure, float( 0.0 ) ) ).mul( safeVis );
-			const godRays = max( normalizedShafts.mul( this.shaftTint ).mul( shaftScale ), vec3( 0.0 ) );
+			const radialAtten = float( 1.0 ).div( float( 1.0 ).add( distToLight.mul( distToLight ).mul( 1.5 ) ) );
+			const shaftScale = max( this.weight, float( 0.0 ) ).mul( max( this.exposure, float( 0.0 ) ) ).mul( safeVis ).mul( radialAtten );
+			const godRaysRaw = max( normalizedShafts.mul( this.shaftTint ).mul( shaftScale ), vec3( 0.0 ) );
+			const godRays = godRaysRaw.div( vec3( 1.0 ).add( godRaysRaw.mul( 0.55 ) ) );
 
 			return vec4( baseRGB.add( godRays ), baseColor.a );
 

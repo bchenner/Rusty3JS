@@ -110,6 +110,24 @@ function _resolveGIOptions( value, passOptions ) {
 }
 
 /**
+ * Normalizes a Blender AgX look name string, mapping Blender's `'MEDIUM_HIGH_CONTRAST'`
+ * alias cleanly onto Rusty3JS's `'PUNCHY'` AgX look preset.
+ *
+ * @private
+ * @param {string} lookName - Requested AgX look identifier.
+ * @return {string} Normalized `AGX_LOOKS` key.
+ */
+function _normalizeAgXLookName( lookName ) {
+
+	const upper = String( lookName ).trim().toUpperCase().replace( /[\s-]+/g, '_' );
+
+	if ( upper === 'MEDIUM_HIGH_CONTRAST' ) return 'PUNCHY';
+
+	return upper;
+
+}
+
+/**
  * Builds a resolve-stage `CinePostNode` sharing the exact live `UniformNode`s of `master`,
  * so runtime grading updates, `setLook()`, `setLens()`, and `syncFrame()` stay synchronized
  * between interactive `RenderPipeline` and offline `OfflineAccumulatorWebGPU` resolves.
@@ -191,6 +209,10 @@ class CinemaPipeline {
 	 * @param {(boolean|Object)} [options.anamorphicFlare=false] - Enable `AnamorphicFlareNode` or pass its options.
 	 * @param {(boolean|Object)} [options.lensEffects=false] - Enable `LensEffectsNode` or pass its options.
 	 * @param {(boolean|Object)} [options.cinePost=true] - Enable `CinePostNode` (default `true`) or pass its options.
+	 * @param {(boolean|string|Object)} [options.agx=false] - Enable inline Blender 4.x AgX tone mapping (`true`, look name e.g. `'PUNCHY'`, or `{ look, exposure }`).
+	 * @param {boolean} [options.cleanPhysical=false] - Convenience preset configuring glare-free physical AgX (`'PUNCHY'`) with zero bloom, zero anamorphic flare, zero halation, and zero sun shafts unless explicitly enabled.
+	 * @param {boolean} [options.glareFree=false] - Alias for `options.cleanPhysical`.
+	 * @param {?string} [options.preset=null] - Named pipeline preset (e.g. `'clean'` enables `cleanPhysical` mode).
 	 * @param {?(string|Data3DTexture|Texture3DNode|Object)} [options.lut=null] - Film LUT preset name (e.g. `'KODAK_2383'`), `Data3DTexture`, `{ texture }` bundle, or parsed `.cube` LUT.
 	 * @param {number} [options.lutIntensity=0.75] - Display 3D LUT blend intensity in `[ 0, 1 ]`.
 	 * @param {number} [options.lutSize=17] - Procedural 3D LUT cube resolution when creating a preset LUT by name.
@@ -217,6 +239,16 @@ class CinemaPipeline {
 		_initWebGPURectAreaLights();
 
 		const opts = options || {};
+		const rawPreset = typeof opts.preset === 'string' ? opts.preset.trim().toLowerCase() : '';
+		const isCleanPhysical = Boolean(
+			opts.cleanPhysical === true ||
+			opts.glareFree === true ||
+			rawPreset === 'clean' ||
+			rawPreset === 'clean-physical' ||
+			rawPreset === 'clean_physical' ||
+			rawPreset === 'glare-free' ||
+			rawPreset === 'glare_free'
+		);
 
 		/**
 		 * This flag can be used for type testing.
@@ -226,6 +258,16 @@ class CinemaPipeline {
 		 * @default true
 		 */
 		this.isCinemaPipeline = true;
+
+		/**
+		 * Whether this pipeline was initialized in glare-free clean physical cinema mode.
+		 *
+		 * @type {boolean}
+		 * @default false
+		 */
+		this.cleanPhysical = isCleanPhysical;
+
+		this._preserveRendererToneMapping = opts.preserveRendererToneMapping === true;
 
 		/**
 		 * Active renderer.
@@ -391,7 +433,16 @@ class CinemaPipeline {
 
 		if ( lensEffectsOpts !== null ) {
 
-			lensEffectsNode = lensEffects( chain, lensEffectsOpts );
+			const resolvedLensEffectsOpts = isCleanPhysical
+				? {
+					glareFree: true,
+					bloomStrength: 0.0,
+					bloomThreshold: 3.0,
+					...lensEffectsOpts
+				}
+				: lensEffectsOpts;
+
+			lensEffectsNode = lensEffects( chain, resolvedLensEffectsOpts );
 			chain = lensEffectsNode;
 
 		}
@@ -403,23 +454,52 @@ class CinemaPipeline {
 		const rawCinePostOpts = _resolveFeatureOptions( opts.cinePost, true );
 		let cinePostOpts = rawCinePostOpts !== null ? { ...rawCinePostOpts } : null;
 
-		if ( opts.agx !== undefined && opts.agx !== null && opts.agx !== false ) {
+		if ( isCleanPhysical && cinePostOpts !== null ) {
+
+			if ( cinePostOpts.halationStrength === undefined ) cinePostOpts.halationStrength = 0.0;
+			if ( cinePostOpts.halationThreshold === undefined ) cinePostOpts.halationThreshold = 2.5;
+
+		}
+
+		const enableInlineAgX = ( opts.agx !== undefined && opts.agx !== null && opts.agx !== false ) ||
+			( isCleanPhysical && opts.agx !== false && opts.cinePost !== false );
+
+		if ( enableInlineAgX ) {
 
 			if ( cinePostOpts === null ) cinePostOpts = {};
 			cinePostOpts.toneMappingMode = 'agx';
 
 			if ( typeof opts.agx === 'string' ) {
 
-				cinePostOpts.agxLook = opts.agx;
+				cinePostOpts.agxLook = _normalizeAgXLookName( opts.agx );
 
-			} else if ( typeof opts.agx === 'object' ) {
+			} else if ( typeof opts.agx === 'object' && opts.agx !== null ) {
 
-				if ( opts.agx.look !== undefined ) cinePostOpts.agxLook = opts.agx.look;
+				if ( opts.agx.look !== undefined ) {
+
+					cinePostOpts.agxLook = _normalizeAgXLookName( opts.agx.look );
+
+				} else if ( isCleanPhysical && cinePostOpts.agxLook === undefined ) {
+
+					cinePostOpts.agxLook = 'PUNCHY';
+
+				}
+
 				if ( opts.agx.exposure !== undefined ) cinePostOpts.agxExposure = opts.agx.exposure;
+
+			} else if ( isCleanPhysical && cinePostOpts.agxLook === undefined ) {
+
+				cinePostOpts.agxLook = 'PUNCHY';
 
 			}
 
-			if ( opts.preserveRendererToneMapping !== true && renderer && 'toneMapping' in renderer ) {
+			if ( isCleanPhysical && cinePostOpts.agxExposure === undefined ) {
+
+				cinePostOpts.agxExposure = 1.0;
+
+			}
+
+			if ( ! this._preserveRendererToneMapping && renderer && 'toneMapping' in renderer ) {
 
 				renderer.toneMapping = NoToneMapping;
 
@@ -725,15 +805,36 @@ class CinemaPipeline {
 	setLook( presetName ) {
 
 		const prevToneMapping = this.renderer.toneMapping;
+		const usesInlineAgX = Boolean(
+			this.nodes.cinePost !== null &&
+			this.nodes.cinePost.toneMappingMode === 'agx' &&
+			! this._preserveRendererToneMapping
+		);
 
 		const applied = applyLookPreset( presetName, {
-			renderer: this.renderer,
+			renderer: usesInlineAgX ? null : this.renderer,
 			scene: this.scene,
 			camera: this.camera,
 			lightRig: this.lightRig,
 			cinePost: this.nodes.cinePost,
 			volumetricFog: this.nodes.volumetricFog
 		} );
+
+		if ( usesInlineAgX && applied && applied.renderer && applied.renderer.toneMappingExposure !== undefined ) {
+
+			if ( this.nodes.cinePost.agxExposure && this.nodes.cinePost.agxExposure.isUniformNode ) {
+
+				this.nodes.cinePost.agxExposure.value = applied.renderer.toneMappingExposure;
+
+			}
+
+			if ( this.renderer && 'toneMappingExposure' in this.renderer ) {
+
+				this.renderer.toneMappingExposure = applied.renderer.toneMappingExposure;
+
+			}
+
+		}
 
 		if ( this.nodes.contactShadows !== null ) {
 
@@ -1321,7 +1422,7 @@ class CinemaPipeline {
 
 		if ( this.nodes.cinePost && typeof this.nodes.cinePost.setAgXLook === 'function' ) {
 
-			this.nodes.cinePost.setAgXLook( lookName );
+			this.nodes.cinePost.setAgXLook( _normalizeAgXLookName( lookName ) );
 
 		}
 
