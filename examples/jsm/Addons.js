@@ -5,13 +5,16 @@ export { default as WebGL } from './capabilities/WebGL.js';
 
 export * from './controls/ArcballControls.js';
 export * from './controls/DragControls.js';
-export * from './controls/FirstPersonControls.js';
-export * from './controls/FlyControls.js';
 export * from './controls/MapControls.js';
 export * from './controls/OrbitControls.js';
-export * from './controls/PointerLockControls.js';
 export * from './controls/TrackballControls.js';
 export * from './controls/TransformControls.js';
+/** @deprecated Game/FPS controls — deprecated in Rusty3JS (video-only). Retained for Three.js addon compatibility. */
+export * from './controls/FirstPersonControls.js';
+/** @deprecated Game/flight controls — deprecated in Rusty3JS (video-only). Retained for Three.js addon compatibility. */
+export * from './controls/FlyControls.js';
+/** @deprecated Game/FPS pointer-lock controls — deprecated in Rusty3JS (video-only). Retained for Three.js addon compatibility. */
+export * from './controls/PointerLockControls.js';
 
 export * from './csm/CSM.js';
 export * from './csm/CSMFrustum.js';
@@ -24,9 +27,10 @@ export * from './curves/NURBSSurface.js';
 export * from './curves/NURBSVolume.js';
 export * as NURBSUtils from './curves/NURBSUtils.js';
 
-export * from './effects/AnaglyphEffect.js';
 export * from './effects/AsciiEffect.js';
 export * from './effects/OutlineEffect.js';
+/** @deprecated Live stereo/VR goggle effects — deprecated in Rusty3JS (video-only). Retained for Three.js addon compatibility. */
+export * from './effects/AnaglyphEffect.js';
 export * from './effects/ParallaxBarrierEffect.js';
 export * from './effects/StereoEffect.js';
 
@@ -55,6 +59,7 @@ export * from './geometries/TextGeometry.js';
 
 export * from './helpers/AnimationPathHelper.js';
 export * from './helpers/LightProbeHelper.js';
+/** @deprecated Game/XR-only helpers — deprecated in Rusty3JS (video-only). Retained for Three.js addon compatibility. */
 export * from './helpers/OctreeHelper.js';
 export * from './helpers/PositionalAudioHelper.js';
 export * from './helpers/RapierHelper.js';
@@ -64,6 +69,7 @@ export * from './helpers/VertexNormalsHelper.js';
 export * from './helpers/VertexTangentsHelper.js';
 export * from './helpers/ViewHelper.js';
 
+/** @deprecated Live WebXR/DOM interactive UI — deprecated in Rusty3JS (video-only). Retained for Three.js addon compatibility. */
 export * from './interactive/HTMLMesh.js';
 export * from './interactive/InteractiveGroup.js';
 export * from './interactive/SelectionBox.js';
@@ -173,6 +179,7 @@ export * from './objects/ShadowMesh.js';
 export * from './objects/Sky.js';
 export * from './objects/Water.js';
 
+/** @deprecated Real-time wall-clock game physics wrappers — use deterministic PhysicsWorld from rusty3js/fx instead. */
 export * from './physics/AmmoPhysics.js';
 export * from './physics/JoltPhysics.js';
 export * from './physics/RapierPhysics.js';
@@ -269,6 +276,7 @@ export * from './utils/UVsDebug.js';
 export * from './utils/unwrapUVs.js';
 export * from './utils/WorkerPool.js';
 
+/** @deprecated Live WebXR / VR / AR headset modules — deprecated in Rusty3JS (video-only). Retained for Three.js addon compatibility. */
 export * from './webxr/ARButton.js';
 export * from './webxr/OculusHandModel.js';
 export * from './webxr/OculusHandPointerModel.js';

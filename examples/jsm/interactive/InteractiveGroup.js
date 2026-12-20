@@ -3,6 +3,7 @@ import {
 	Raycaster,
 	Vector2
 } from 'three';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 const _pointer = new Vector2();
 const _event = { type: '', data: _pointer };
@@ -35,12 +36,15 @@ const _raycaster = new Raycaster();
  * ```
  * @augments Group
  * @three_import import { InteractiveGroup } from 'three/addons/interactive/InteractiveGroup.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use Sequencer + Stage2D (rusty3js/animation, rusty3js/2d).
  */
 class InteractiveGroup extends Group {
 
 	constructor() {
 
 		super();
+
+		warnGameOnlyDeprecated( 'InteractiveGroup' );
 
 		/**
 		 * The internal raycaster.

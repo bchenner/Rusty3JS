@@ -90,3 +90,11 @@ export {
 	evaluateLightingQuality,
 	auditSceneAlbedos
 } from './LightingMetrics.js';
+export {
+	IrradianceProbeVolume,
+	PROBES_SH_STRIDE,
+	setProbesWasmBridge,
+	getProbesWasmBridge,
+	extractSceneForProbeBake,
+	bakeIrradianceProbesJS
+} from './IrradianceProbeVolume.js';

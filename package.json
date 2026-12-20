@@ -1,7 +1,7 @@
 {
   "name": "rusty3js",
-  "version": "0.2.0",
-  "description": "Offline cinematic 3D animation and video rendering engine built on Three.js (WebGPU / WebGL)",
+  "version": "0.3.0",
+  "description": "Offline cinematic 3D & 2D video-creation engine built on Three.js (WebGPU / WebGL) + Rust/WASM SIMD128",
   "type": "module",
   "main": "./build/three.cjs",
   "module": "./build/three.module.js",
@@ -90,10 +90,12 @@
   "files": [
     "bin",
     "build",
+    "DEPRECATED.md",
     "examples/jsm",
     "LICENSE",
     "package.json",
     "README.md",
+    "RESEARCH_ARXIV_STUDIOS.md",
     "ROADMAP.md",
     "rust",
     "src",

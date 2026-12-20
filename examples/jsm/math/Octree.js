@@ -8,6 +8,7 @@ import {
 	Layers
 } from 'three';
 import { Capsule } from '../math/Capsule.js';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 
 const _v1 = new Vector3();
@@ -100,6 +101,7 @@ function lineToLineClosestPoints( line1, line2, target1 = null, target2 = null )
  * ```
  *
  * @three_import import { Octree } from 'three/addons/math/Octree.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use PhysicsWorld colliders (rusty3js/fx) or IrradianceProbeVolume Rust BVH (rusty3js/cine).
  */
 class Octree {
 
@@ -109,6 +111,8 @@ class Octree {
 	 * @param {Box3} [box] - The base box with enclose the entire Octree.
 	 */
 	constructor( box ) {
+
+		warnGameOnlyDeprecated( 'Octree' );
 
 		/**
 		 * The base box with enclose the entire Octree.

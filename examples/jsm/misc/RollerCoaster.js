@@ -7,12 +7,14 @@ import {
 	SRGBColorSpace,
 	Vector3
 } from 'three';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 /**
  * A procedural roller coaster geometry.
  *
  * @augments BufferGeometry
  * @three_import import { RollerCoasterGeometry } from 'three/addons/misc/RollerCoaster.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use CameraRig spline track + ProceduralScatter (rusty3js/cine, rusty3js/scene).
  */
 class RollerCoasterGeometry extends BufferGeometry {
 
@@ -25,6 +27,8 @@ class RollerCoasterGeometry extends BufferGeometry {
 	constructor( curve, divisions ) {
 
 		super();
+
+		warnGameOnlyDeprecated( 'RollerCoaster' );
 
 		const vertices = [];
 		const normals = [];

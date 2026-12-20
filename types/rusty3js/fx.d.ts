@@ -383,3 +383,170 @@ export declare class MotionRibbon implements MeshLike {
 	evaluate( time: number, camera?: Object3DLike | null ): this;
 	dispose(): void;
 }
+
+// ---------------------------------------------------------------------------
+// PhysicsWorld — Deterministic Rust/WASM XPBD Physics (`examples/jsm/fx/PhysicsWorld.js`)
+// ---------------------------------------------------------------------------
+
+export interface PhysicsWasmBridge {
+	stepCloth?( state: Record<string, unknown> ): boolean;
+	stepRigidBodies?( state: Record<string, unknown> ): boolean;
+	memory?: WebAssembly.Memory;
+	wasm_alloc?: ( size: number ) => number;
+	wasm_dealloc?: ( ptr: number, size: number ) => void;
+	xpbd_step_cloth?: ( ...args: number[] ) => void;
+	xpbd_step_rigid_bodies?: ( ...args: number[] ) => void;
+}
+
+export declare function setPhysicsWasmBridge( bridge: PhysicsWasmBridge | null ): void;
+export declare function getPhysicsWasmBridge(): PhysicsWasmBridge | null;
+
+export interface ClothBodyOptions {
+	width?: number;
+	height?: number;
+	segmentsX?: number;
+	segmentsY?: number;
+	position?: ParticleVec3Input;
+	rotation?: [ number, number, number ] | EulerLike;
+	mass?: number;
+	stretchCompliance?: number;
+	shearCompliance?: number;
+	bendCompliance?: number;
+	drag?: number;
+	friction?: number;
+	wind?: { direction?: ParticleVec3Input; strength?: number; turbulence?: number };
+	material?: MaterialLike | null;
+	mesh?: MeshLike | null;
+}
+
+export declare class ClothBody {
+	readonly isClothBody: true;
+	mesh: MeshLike;
+	geometry: BufferGeometryLike;
+	mass: number;
+	stretchCompliance: number;
+	shearCompliance: number;
+	bendCompliance: number;
+	drag: number;
+	friction: number;
+	positions: Float32Array;
+	velocities: Float32Array;
+	invMasses: Float32Array;
+	readonly particleCount: number;
+
+	constructor( options?: ClothBodyOptions );
+
+	pinVertex( vertexIndex: number ): this;
+	unpinVertex( vertexIndex: number, mass?: number ): this;
+	pinEdge( edge: 'top' | 'bottom' | 'left' | 'right' ): this;
+	pinToObject( vertexIndex: number, object3D: Object3DLike, localOffset?: ParticleVec3Input ): this;
+	setWind( options: { direction?: ParticleVec3Input; strength?: number; turbulence?: number } ): this;
+	syncGeometry(): this;
+	reset(): this;
+	dispose(): void;
+}
+
+export interface SoftBodyOptions {
+	geometry?: BufferGeometryLike | null;
+	mesh?: MeshLike | null;
+	radius?: number;
+	detail?: number;
+	position?: ParticleVec3Input;
+	mass?: number;
+	stiffness?: number;
+	compliance?: number;
+	volumeCompliance?: number;
+	drag?: number;
+	friction?: number;
+	material?: MaterialLike | null;
+}
+
+export declare class SoftBody {
+	readonly isSoftBody: true;
+	mesh: MeshLike;
+	geometry: BufferGeometryLike;
+	mass: number;
+	stiffness: number;
+	volumeCompliance: number;
+	readonly restVolume: number;
+	positions: Float32Array;
+	velocities: Float32Array;
+
+	constructor( options?: SoftBodyOptions );
+
+	getVolume(): number;
+	getCenter( target?: Vector3Like ): Vector3Like;
+	applyImpulse( impulse: ParticleVec3Input ): this;
+	syncGeometry(): this;
+	reset(): this;
+	dispose(): void;
+}
+
+export interface RigidBodyOptions {
+	object?: Object3DLike | null;
+	shape?: 'sphere' | 'box';
+	radius?: number;
+	halfExtents?: ParticleVec3Input;
+	mass?: number;
+	restitution?: number;
+	friction?: number;
+	position?: ParticleVec3Input;
+	velocity?: ParticleVec3Input;
+	angularVelocity?: ParticleVec3Input;
+	isStatic?: boolean;
+}
+
+export declare class RigidBody {
+	readonly isRigidBody: true;
+	object: Object3DLike | null;
+	shape: 'sphere' | 'box';
+	mass: number;
+	invMass: number;
+	restitution: number;
+	friction: number;
+	position: Vector3ObjectLike;
+	velocity: Vector3ObjectLike;
+	quaternion: QuaternionLike;
+	angularVelocity: Vector3ObjectLike;
+
+	constructor( object: Object3DLike, options?: RigidBodyOptions );
+
+	applyImpulse( impulse: ParticleVec3Input, worldPoint?: ParticleVec3Input | null ): this;
+	syncObject(): this;
+	syncFromObject(): this;
+	reset(): this;
+}
+
+export interface PhysicsWorldOptions {
+	gravity?: ParticleVec3Input;
+	groundY?: number | null;
+	fixedDt?: number;
+	substeps?: number;
+	snapshotIntervalSteps?: number;
+	maxSnapshots?: number;
+}
+
+export declare class PhysicsWorld {
+	readonly isPhysicsWorld: true;
+	gravity: Vector3ObjectLike;
+	groundY: number | null;
+	fixedDt: number;
+	substeps: number;
+	simTime: number;
+	clothBodies: ClothBody[];
+	softBodies: SoftBody[];
+	rigidBodies: RigidBody[];
+
+	constructor( options?: PhysicsWorldOptions );
+
+	addSphereCollider( centerOrObject: ParticleVec3Input | Object3DLike, radius: number, options?: Record<string, unknown> ): Record<string, unknown>;
+	addCapsuleCollider( pA: ParticleVec3Input, pB: ParticleVec3Input, radius: number, options?: Record<string, unknown> ): Record<string, unknown>;
+	addBoxCollider( minOrCenter: ParticleVec3Input | Object3DLike, maxOrHalfExtents?: ParticleVec3Input, options?: Record<string, unknown> ): Record<string, unknown>;
+	addCloth( clothOrOptions: ClothBody | ClothBodyOptions ): ClothBody;
+	addSoftBody( softOrOptions: SoftBody | SoftBodyOptions ): SoftBody;
+	addRigidBody( rigidOrOptions: RigidBody | RigidBodyOptions ): RigidBody;
+	step( dt?: number ): this;
+	evaluate( timeSeconds: number ): this;
+	reset(): this;
+	dispose(): void;
+}

@@ -1,4 +1,5 @@
 import { DoubleSide, Mesh, MeshBasicMaterial, PlaneGeometry, Texture } from 'three';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 /**
  * @module Text2D
@@ -13,8 +14,11 @@ import { DoubleSide, Mesh, MeshBasicMaterial, PlaneGeometry, Texture } from 'thr
  * @param {string} message - The message to display.
  * @param {number} height - The labels height.
  * @return {Mesh} The plane mesh representing a text label.
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use Stage2D + RichText2D (rusty3js/2d) or TitleCard3D (rusty3js/mograph).
  */
 function createText( message, height ) {
+
+	warnGameOnlyDeprecated( 'Text2D' );
 
 	const canvas = document.createElement( 'canvas' );
 	const context = canvas.getContext( '2d' );

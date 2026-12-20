@@ -7,6 +7,7 @@ import {
 	Matrix4,
 	Vector3
 } from 'three';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 const _matrix = new Matrix4();
 const _vector = new Vector3();
@@ -17,6 +18,7 @@ const _vector = new Vector3();
  * with sphere or box primitives according to the selected `primitive` option.
  *
  * @three_import import { XRHandPrimitiveModel } from 'three/addons/webxr/XRHandPrimitiveModel.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use StylizedCharacterBuilder (rusty3js/animation).
  */
 class XRHandPrimitiveModel {
 
@@ -30,6 +32,8 @@ class XRHandPrimitiveModel {
 	 * @param {XRHandPrimitiveModel~Options} options - The model options.
 	 */
 	constructor( handModel, controller, path, handedness, options ) {
+
+		warnGameOnlyDeprecated( 'XRHandPrimitiveModel' );
 
 		/**
 		 * The WebXR controller.

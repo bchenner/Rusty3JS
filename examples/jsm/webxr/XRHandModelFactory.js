@@ -9,6 +9,7 @@ import {
 import {
 	XRHandMeshModel
 } from './XRHandMeshModel.js';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 /**
  * Represents a XR hand model.
@@ -92,6 +93,7 @@ class XRHandModel extends Object3D {
  * ```
  *
  * @three_import import { XRHandModelFactory } from 'three/addons/webxr/XRHandModelFactory.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use GLTFStudioImporter + IKRig (rusty3js/scene, rusty3js/animation).
  */
 class XRHandModelFactory {
 
@@ -102,6 +104,8 @@ class XRHandModelFactory {
 	 * @param {?Function} [onLoad=null] - A callback that is executed when a hand model has been loaded.
 	 */
 	constructor( gltfLoader = null, onLoad = null ) {
+
+		warnGameOnlyDeprecated( 'XRHandModelFactory' );
 
 		/**
 		 * A glTF loader that is used to load hand models.

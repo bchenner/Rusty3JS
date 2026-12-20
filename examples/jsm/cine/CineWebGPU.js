@@ -89,3 +89,15 @@ export {
 	accumulationMaskNode,
 	applyTopAccumulation
 } from '../tsl/materials/SnowAccumulationNode.js';
+export {
+	AGX_LOOKS,
+	AgXColorNode,
+	agxToneMapping,
+	evaluateAgXRGB,
+	kullaContyEnergyCompensation
+} from '../tsl/display/AgXColorNode.js';
+export {
+	sampleIrradianceVolume,
+	applyIrradianceVolume,
+	applyIrradianceVolumeToScene
+} from '../tsl/lighting/IrradianceVolumeNode.js';

@@ -1,3 +1,5 @@
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
+
 /**
  * A utility class for creating a button that allows to initiate
  * immersive XR sessions based on WebXR. The button can be created
@@ -13,6 +15,7 @@
  *
  * @hideconstructor
  * @three_import import { XRButton } from 'three/addons/webxr/XRButton.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use CinemaPipeline + WebCodecsRecorder (rusty3js/cine, rusty3js/offline).
  */
 class XRButton {
 
@@ -24,6 +27,8 @@ class XRButton {
 	 * @return {HTMLElement} The button or an error message if WebXR isn't supported.
 	 */
 	static createButton( renderer, sessionInit = {} ) {
+
+		warnGameOnlyDeprecated( 'XRButton' );
 
 		const button = document.createElement( 'button' );
 

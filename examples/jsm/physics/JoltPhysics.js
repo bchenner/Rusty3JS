@@ -1,4 +1,5 @@
 import { Timer, Vector3, Quaternion, Matrix4 } from 'three';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 const JOLT_PATH = 'https://cdn.jsdelivr.net/npm/jolt-physics@1.0.0/dist/jolt-physics.wasm-compat.js';
 
@@ -72,8 +73,11 @@ function setupCollisionFiltering( settings ) {
  * @class
  * @hideconstructor
  * @three_import import { JoltPhysics } from 'three/addons/physics/JoltPhysics.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use PhysicsWorld (rusty3js/fx) — deterministic Rust/WASM XPBD physics for offline video rendering.
  */
 async function JoltPhysics() {
+
+	warnGameOnlyDeprecated( 'JoltPhysics' );
 
 	if ( Jolt === null ) {
 

@@ -1522,3 +1522,463 @@ export interface ProceduralCityResult {
 }
 
 export declare function buildProceduralCity( options?: BuildProceduralCityOptions ): ProceduralCityResult;
+
+// ---------------------------------------------------------------------------
+// GeometryModifiers (`examples/jsm/scene/GeometryModifiers.js`)
+// ---------------------------------------------------------------------------
+
+export interface ModelingWasmBridge {
+	subdivideLoopMesh?( positions: Float32Array, indices: Uint32Array, levels: number ): { positions: Float32Array; indices: Uint32Array } | null;
+	smoothTaubinMesh?( positions: Float32Array, indices: Uint32Array, iterations: number, lambda: number, mu: number ): Float32Array | boolean | null;
+	displaceMeshFbm?( positions: Float32Array, normals: Float32Array, strength: number, frequency: number, octaves: number, seed: number ): Float32Array | boolean | null;
+	recomputeSmoothNormals?( positions: Float32Array, indices: Uint32Array ): Float32Array | null;
+}
+
+export declare function setModelingWasmBridge( bridge: ModelingWasmBridge | null ): void;
+export declare function getModelingWasmBridge(): ModelingWasmBridge | null;
+export declare function createModelingWasmBridge( exportsOrGetter: Record<string, unknown> | ( () => Record<string, unknown> | null ) ): ModelingWasmBridge;
+
+export interface SubdivideMeshOptions {
+	levels?: number;
+	scheme?: 'loop' | 'catmull-clark';
+	preserveBoundary?: boolean;
+	weldTolerance?: number;
+}
+
+export interface BevelMeshOptions {
+	width?: number;
+	segments?: number;
+	angleThreshold?: number;
+	profile?: number;
+	weldTolerance?: number;
+}
+
+export interface SmoothMeshOptions {
+	iterations?: number;
+	lambda?: number;
+	mu?: number;
+	preserveVolume?: boolean;
+	pinBoundary?: boolean;
+}
+
+export interface SolidifyMeshOptions {
+	thickness?: number;
+	offset?: number;
+	fillRim?: boolean;
+	flipNormals?: boolean;
+}
+
+export interface DisplaceMeshOptions {
+	strength?: number;
+	frequency?: number;
+	octaves?: number;
+	seed?: number;
+	heightFn?: ( ( x: number, y: number, z: number, nx: number, ny: number, nz: number ) => number ) | null;
+}
+
+export declare function subdivideMesh( geometry: BufferGeometryLike, options?: SubdivideMeshOptions ): BufferGeometryLike;
+export declare function bevelMesh( geometry: BufferGeometryLike, options?: BevelMeshOptions ): BufferGeometryLike;
+export declare function createBeveledBoxGeometry(
+	width?: number,
+	height?: number,
+	depth?: number,
+	segments?: number,
+	bevelRadius?: number
+): BufferGeometryLike;
+export declare function smoothMesh( geometry: BufferGeometryLike, options?: SmoothMeshOptions ): BufferGeometryLike;
+export declare function solidifyMesh( geometry: BufferGeometryLike, options?: SolidifyMeshOptions ): BufferGeometryLike;
+export declare function displaceMesh( geometry: BufferGeometryLike, options?: DisplaceMeshOptions ): BufferGeometryLike;
+
+export interface ModifierStackEntry {
+	id: string;
+	type: 'subdivide' | 'bevel' | 'smooth' | 'solidify' | 'displace' | 'custom';
+	options: Record<string, unknown>;
+	enabled: boolean;
+}
+
+export declare class ModifierStack {
+	readonly isModifierStack: true;
+	baseGeometry: BufferGeometryLike;
+	modifiers: ModifierStackEntry[];
+
+	constructor( baseGeometry: BufferGeometryLike );
+
+	addSubdivide( options?: SubdivideMeshOptions, name?: string ): this;
+	addBevel( options?: BevelMeshOptions, name?: string ): this;
+	addSmooth( options?: SmoothMeshOptions, name?: string ): this;
+	addDisplace( options?: DisplaceMeshOptions, name?: string ): this;
+	addSolidify( options?: SolidifyMeshOptions, name?: string ): this;
+	addCustom( fn: ( geometry: BufferGeometryLike, options?: Record<string, unknown> ) => BufferGeometryLike, options?: Record<string, unknown>, name?: string ): this;
+	getModifier( indexOrName: string | number ): ModifierStackEntry | null;
+	setEnabled( indexOrName: string | number, enabled: boolean ): this;
+	toggle( indexOrName: string | number ): this;
+	updateModifier( indexOrName: string | number, partialOptions: Record<string, unknown> ): this;
+	removeModifier( indexOrName: string | number ): this;
+	moveModifier( fromIndex: number, toIndex: number ): this;
+	clearModifiers(): this;
+	evaluate(): BufferGeometryLike;
+	applyToMesh( mesh: MeshLike ): BufferGeometryLike;
+	clone(): ModifierStack;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// GreasePencil3D (`examples/jsm/scene/GreasePencil3D.js`)
+// ---------------------------------------------------------------------------
+
+export type GreasePencilBrushName = 'INK' | 'MARKER' | 'CHARCOAL' | 'CHALK';
+
+export interface GreasePencilBrushConfig {
+	readonly name: GreasePencilBrushName;
+	readonly widthScale: number;
+	readonly opacity: number;
+	readonly taperStart: number;
+	readonly taperEnd: number;
+	readonly roughness: number;
+	readonly jitter: number;
+	readonly smoothSubdivisions: number;
+}
+
+export declare const GREASE_PENCIL_BRUSHES: Readonly<Record<GreasePencilBrushName, GreasePencilBrushConfig>>;
+
+export type GreasePencilPointInput =
+	| Vector3Like
+	| [ number, number, number ]
+	| [ number, number, number, number ]
+	| { x: number; y: number; z: number; pressure?: number };
+
+export interface GreasePencilStrokeOptions {
+	points: ReadonlyArray<GreasePencilPointInput>;
+	width?: number;
+	color?: number | string | ColorLike;
+	opacity?: number;
+	brush?: GreasePencilBrushName | string;
+	mode?: 'ribbon' | 'billboard';
+	closed?: boolean;
+	smooth?: 'catmull-rom' | 'chaikin' | 'none';
+	subdivisions?: number;
+	taperStart?: number;
+	taperEnd?: number;
+	pressureCurve?: number[] | string | ( ( u: number ) => number ) | null;
+	wobbleAmplitude?: number;
+	wobbleFrequency?: number;
+	wobbleStepFps?: number;
+	layerOffset?: number;
+	seed?: number;
+	trimStart?: number;
+	trimEnd?: number;
+}
+
+export declare class GreasePencilStroke implements MeshLike {
+	readonly isObject3D: true;
+	readonly isMesh: true;
+	readonly isGreasePencilStroke: true;
+	name: string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	quaternion: QuaternionLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	geometry: BufferGeometryLike;
+	material: MaterialLike;
+
+	constructor( options: GreasePencilStrokeOptions );
+
+	setTrim( start: number, end: number ): this;
+	setWobbleFrame( frameIndex: number ): this;
+	setTime( timeSeconds: number ): this;
+	update( camera?: Object3DLike | null ): this;
+	dispose(): void;
+}
+
+export declare class GreasePencil3D implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isGreasePencil3D: true;
+	name: string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	quaternion: QuaternionLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+
+	constructor( options?: { name?: string; stepFps?: number; defaultBrush?: GreasePencilBrushName | string } );
+
+	addLayer( name: string, options?: { offset?: number; visible?: boolean; opacity?: number } ): GroupLike;
+	getLayer( name: string ): GroupLike | null;
+	addStroke( options: GreasePencilStrokeOptions & { layer?: string } ): GreasePencilStroke;
+	setTrim( start: number, end: number, layerName?: string ): this;
+	setWobbleFrame( frameIndex: number ): this;
+	setTime( timeSeconds: number ): this;
+	setOnionSkin( options: { prevFrames?: number; nextFrames?: number; prevColor?: number | string; nextColor?: number | string; opacity?: number } ): this;
+	clearOnionSkin(): this;
+	update( camera?: Object3DLike | null ): this;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// TopologyTools (`examples/jsm/scene/TopologyTools.js`)
+// ---------------------------------------------------------------------------
+
+export interface TopologyIssue {
+	severity: 'error' | 'warning' | 'info';
+	code: string;
+	message: string;
+	fixHint: string;
+}
+
+export interface TopologyPoleStats {
+	regular: number;
+	valence3: number;
+	valence5: number;
+	highValence: number;
+	maxValence: number;
+	highValencePositions: Array<[ number, number, number ]>;
+}
+
+export interface TopologyAspectRatioStats {
+	median: number;
+	p95: number;
+	max: number;
+	sliverCount: number;
+}
+
+export interface MeshTopologyReport {
+	vertexCount: number;
+	weldedVertexCount: number;
+	triangleCount: number;
+	estimatedQuadCount: number;
+	quadRatio: number;
+	manifoldEdges: number;
+	boundaryEdges: number;
+	nonManifoldEdges: number;
+	isWatertight: boolean;
+	degenerateTriangles: number;
+	windingInconsistencies: number;
+	poles: TopologyPoleStats;
+	aspectRatio: TopologyAspectRatioStats;
+	hasNormals: boolean;
+	hasUVs: boolean;
+	score: number;
+	grade: 'A+' | 'A' | 'B' | 'C' | 'D' | 'F';
+	passed: boolean;
+	issues: TopologyIssue[];
+	suggestions: string[];
+	meshReports?: Array<{ name: string; report: MeshTopologyReport }>;
+}
+
+export interface AnalyzeMeshTopologyOptions {
+	weldTolerance?: number;
+	coplanarThresholdDeg?: number;
+	sliverAspectRatio?: number;
+}
+
+export interface GenerateCleanUVsOptions {
+	mode?: 'box' | 'cylindrical' | 'spherical';
+	scale?: number;
+	inPlace?: boolean;
+}
+
+export interface RepairMeshTopologyOptions {
+	weldTolerance?: number;
+	removeDegenerates?: boolean;
+	unifyWinding?: boolean;
+	smoothIterations?: number;
+	creaseAngle?: number;
+	generateUVs?: 'if-missing' | 'box' | 'cylindrical' | 'spherical' | false;
+	uvScale?: number;
+}
+
+export interface RepairMeshTopologyResult {
+	geometry: BufferGeometryLike;
+	before: MeshTopologyReport;
+	after: MeshTopologyReport;
+	stats: {
+		weldedVertices: number;
+		removedDegenerates: number;
+		flippedFaces: number;
+		shellsFlipped: number;
+	};
+}
+
+export interface QuadLoftProfile {
+	shape?: 'circle' | 'oval' | 'roundedRect' | 'polygon';
+	radius?: number;
+	radiusX?: number;
+	radiusZ?: number;
+	width?: number;
+	depth?: number;
+	cornerRadius?: number;
+	sides?: number;
+	y?: number;
+	position?: [ number, number, number ] | Vector3Like;
+	rotation?: [ number, number, number ] | EulerLike;
+	scale?: number | [ number, number ];
+	supportLoop?: boolean;
+	points?: ReadonlyArray<[ number, number, number ] | Vector3Like>;
+}
+
+export interface QuadLoftOptions {
+	radialSegments?: number;
+	capStart?: boolean;
+	capEnd?: boolean;
+	supportLoops?: boolean;
+	closed?: boolean;
+}
+
+export interface QuadLatheOptions {
+	radialSegments?: number;
+	supportLoops?: boolean;
+	capBottom?: boolean;
+	capTop?: boolean;
+	phiStart?: number;
+	phiLength?: number;
+}
+
+export interface QuadExtrudeOptions {
+	depth?: number;
+	bevelThickness?: number;
+	bevelSize?: number;
+	bevelSegments?: number;
+	center?: boolean;
+	uvScale?: number;
+}
+
+export interface QuadTubeOptions {
+	radius?: number | ( ( t: number ) => number );
+	tubularSegments?: number;
+	radialSegments?: number;
+	closed?: boolean;
+	capStart?: boolean;
+	capEnd?: boolean;
+}
+
+export interface MirrorSymmetryOptions {
+	axis?: 'x' | 'y' | 'z';
+	clipCenter?: boolean;
+	clipTolerance?: number;
+	mergeThreshold?: number;
+	creaseAngle?: number;
+}
+
+export declare function analyzeMeshTopology(
+	geometryOrObject: BufferGeometryLike | Object3DLike,
+	options?: AnalyzeMeshTopologyOptions
+): MeshTopologyReport;
+export declare function generateCleanUVs(
+	geometry: BufferGeometryLike,
+	options?: GenerateCleanUVsOptions
+): BufferGeometryLike;
+export declare function repairMeshTopology(
+	geometry: BufferGeometryLike,
+	options?: RepairMeshTopologyOptions
+): RepairMeshTopologyResult;
+export declare function createQuadSphere( radius?: number, subdivisions?: number ): BufferGeometryLike;
+export declare function createQuadLoft(
+	profiles: ReadonlyArray<QuadLoftProfile>,
+	options?: QuadLoftOptions
+): BufferGeometryLike;
+export declare function createQuadLathe(
+	profile2D: ReadonlyArray<[ number, number ] | { r: number; y: number }>,
+	options?: QuadLatheOptions
+): BufferGeometryLike;
+export declare function createQuadExtrude(
+	points2DOrShape: ReadonlyArray<[ number, number ]> | Record<string, unknown>,
+	options?: QuadExtrudeOptions
+): BufferGeometryLike;
+export declare function createQuadTube(
+	pointsOrCurve: ReadonlyArray<[ number, number, number ] | Vector3Like> | Record<string, unknown>,
+	options?: QuadTubeOptions
+): BufferGeometryLike;
+export declare function mirrorSymmetryMesh(
+	geometry: BufferGeometryLike,
+	options?: MirrorSymmetryOptions
+): BufferGeometryLike;
+
+// ---------------------------------------------------------------------------
+// AgentAssetBuilder (`examples/jsm/scene/AgentAssetBuilder.js`)
+// ---------------------------------------------------------------------------
+
+export type StudioAssetTemplateName =
+	| 'STUDIO_MICROPHONE'
+	| 'DESIGNER_ARMCHAIR'
+	| 'CINEMA_CAMERA_PROP'
+	| 'ROBOT_MASCOT'
+	| 'CERAMIC_VASE_SET';
+
+export interface StudioAssetPartSpec {
+	id: string;
+	type: 'quadSphere' | 'beveledBox' | 'quadLoft' | 'quadLathe' | 'quadExtrude' | 'quadTube' | 'cylinder' | 'torus';
+	params?: Record<string, unknown>;
+	modifiers?: ReadonlyArray<Record<string, unknown>>;
+	attachTo?: string;
+	align?: string;
+	offset?: readonly [ number, number, number ];
+	position?: readonly [ number, number, number ];
+	rotation?: readonly [ number, number, number ];
+	rotationDeg?: readonly [ number, number, number ];
+	scale?: number | readonly [ number, number, number ];
+	mirror?: 'x' | 'y' | 'z';
+	material?: string | Record<string, unknown>;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+}
+
+export interface StudioAssetBlueprint {
+	name?: string;
+	materials?: Record<string, Record<string, unknown>>;
+	parts: ReadonlyArray<StudioAssetPartSpec>;
+	normalize?: { targetHeight?: number | null; groundToY?: number | null; centerXZ?: boolean };
+	audit?: boolean;
+}
+
+export interface BuiltStudioAsset {
+	root: GroupLike;
+	parts: Map<string, MeshLike>;
+	materials: Map<string, MaterialLike>;
+	bounds: Box3Like;
+	topologyReport: {
+		passed: boolean;
+		overallScore: number;
+		overallGrade: 'A+' | 'A' | 'B' | 'C' | 'D' | 'F';
+		totalTriangles: number;
+		totalVertices: number;
+		nonManifoldParts: number;
+		parts: Record<string, MeshTopologyReport>;
+	};
+	dispose(): void;
+}
+
+export interface PrepareAI3DAssetOptions extends RepairMeshTopologyOptions {
+	targetHeight?: number | null;
+	groundToY?: number | null;
+	centerXZ?: boolean;
+	minRoughness?: number;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+}
+
+export interface PreparedAI3DAsset {
+	root: Object3DLike;
+	topologyBefore: MeshTopologyReport;
+	topologyAfter: MeshTopologyReport;
+	bounds: NormalizeAssetResult;
+	materialReport: SanitizeStudioMaterialsResult;
+	dispose(): void;
+}
+
+export declare const STUDIO_ASSET_TEMPLATES: Readonly<Record<StudioAssetTemplateName, StudioAssetBlueprint>>;
+export declare function buildStudioAsset(
+	blueprintOrTemplate: StudioAssetBlueprint | StudioAssetTemplateName | string,
+	options?: { audit?: boolean; normalize?: StudioAssetBlueprint[ 'normalize' ] }
+): BuiltStudioAsset;
+export declare function prepareAI3DAsset(
+	objectOrGeometry: Object3DLike | BufferGeometryLike | { scene: Object3DLike },
+	options?: PrepareAI3DAssetOptions
+): PreparedAI3DAsset;

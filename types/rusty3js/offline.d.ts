@@ -1621,3 +1621,31 @@ export declare function scoreMovieBlueprint(
 	blueprint: Record<string, unknown>,
 	options?: ScoreMovieBlueprintOptions
 ): ScoreMovieBlueprintResult;
+
+// ---------------------------------------------------------------------------
+// Video-Only Scope & Game-Module Deprecation Registry (`RustyDeprecation.js`)
+// ---------------------------------------------------------------------------
+
+export type DeprecatedGameModuleCategory =
+	| 'game-controls'
+	| 'webxr'
+	| 'game-physics'
+	| 'game-runtime'
+	| 'game-interaction'
+	| 'stereo-vr'
+	| 'game-collision';
+
+export interface DeprecatedGameModuleEntry {
+	readonly id: string;
+	readonly path: string;
+	readonly category: DeprecatedGameModuleCategory;
+	readonly reason: string;
+	readonly replacement: string;
+}
+
+export declare const DEPRECATED_GAME_MODULES: ReadonlyArray<DeprecatedGameModuleEntry>;
+export declare function isDeprecatedGameModule( nameOrPath: string ): DeprecatedGameModuleEntry | null;
+export declare function warnGameOnlyDeprecated( moduleName: string, replacement?: string ): boolean;
+export declare function setDeprecationWarningsEnabled( enabled: boolean ): void;
+export declare function getDeprecationWarningsEnabled(): boolean;
+export declare function resetDeprecationWarnings(): void;

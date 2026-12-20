@@ -1,4 +1,5 @@
 import { BufferGeometry, Float32BufferAttribute, Matrix4, Mesh, MeshBasicMaterial, Object3D, Raycaster, SphereGeometry, Vector3 } from 'three';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 const PINCH_MAX = 0.05;
 const PINCH_THRESHOLD = 0.02;
@@ -24,6 +25,7 @@ const CURSOR_MAX_DISTANCE = 1.5;
  *
  * @augments Object3D
  * @three_import import { OculusHandPointerModel } from 'three/addons/webxr/OculusHandPointerModel.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use Sequencer + CameraBlocking (rusty3js/animation, rusty3js/cine).
  */
 class OculusHandPointerModel extends Object3D {
 
@@ -36,6 +38,8 @@ class OculusHandPointerModel extends Object3D {
 	constructor( hand, controller ) {
 
 		super();
+
+		warnGameOnlyDeprecated( 'OculusHandPointerModel' );
 
 		/**
 		 * The hand controller.

@@ -9,12 +9,14 @@ import {
 } from 'three';
 import { MD2Loader } from '../loaders/MD2Loader.js';
 import { MorphBlendMesh } from '../misc/MorphBlendMesh.js';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 /**
  * This class represents a management component for animated MD2
  * character assets. It provides a larger API compared to {@link MD2Character}.
  *
  * @three_import import { MD2CharacterComplex } from 'three/addons/misc/MD2CharacterComplex.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use GLTFStudioImporter + Sequencer + WalkCycleGenerator (rusty3js/scene, rusty3js/animation).
  */
 class MD2CharacterComplex {
 
@@ -22,6 +24,8 @@ class MD2CharacterComplex {
 	 * Constructs a new MD2 character.
 	 */
 	constructor() {
+
+		warnGameOnlyDeprecated( 'MD2CharacterComplex' );
 
 		/**
 		 * The mesh scale.

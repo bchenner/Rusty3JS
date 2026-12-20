@@ -6,6 +6,7 @@ import {
 	Loader,
 	Vector3
 } from 'three';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 const _normalData = [
 	[ - 0.525731, 0.000000, 0.850651 ], [ - 0.442863, 0.238856, 0.864188 ],
@@ -106,6 +107,7 @@ const _normalData = [
  *
  * @augments Loader
  * @three_import import { MD2Loader } from 'three/addons/loaders/MD2Loader.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use GLTFStudioImporter (rusty3js/scene), GLTFLoader, or USDLoader.
  */
 class MD2Loader extends Loader {
 
@@ -117,6 +119,8 @@ class MD2Loader extends Loader {
 	constructor( manager ) {
 
 		super( manager );
+
+		warnGameOnlyDeprecated( 'MD2Loader' );
 
 	}
 

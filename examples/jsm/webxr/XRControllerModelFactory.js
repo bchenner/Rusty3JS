@@ -12,6 +12,7 @@ import {
 	fetchProfile,
 	MotionController
 } from '../libs/motion-controllers.module.js';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 const DEFAULT_PROFILES_PATH = 'https://cdn.jsdelivr.net/npm/@webxr-input-profiles/assets@1.0/dist/profiles';
 const DEFAULT_PROFILE = 'generic-trigger';
@@ -257,6 +258,7 @@ function addAssetSceneToControllerModel( controllerModel, scene ) {
  * ```
  *
  * @three_import import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use GLTFStudioImporter (rusty3js/scene).
  */
 class XRControllerModelFactory {
 
@@ -267,6 +269,8 @@ class XRControllerModelFactory {
 	 * @param {?Function} [onLoad=null] - A callback that is executed when a controller model has been loaded.
 	 */
 	constructor( gltfLoader = null, onLoad = null ) {
+
+		warnGameOnlyDeprecated( 'XRControllerModelFactory' );
 
 		/**
 		 * A glTF loader that is used to load controller models.

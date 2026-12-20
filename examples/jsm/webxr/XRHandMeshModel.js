@@ -1,5 +1,6 @@
 import { GLTFLoader } from '../loaders/GLTFLoader.js';
 import { clone } from '../utils/SkeletonUtils.js';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 const DEFAULT_HAND_PROFILE_PATH = 'https://cdn.jsdelivr.net/npm/@webxr-input-profiles/assets@1.0/dist/profiles/generic-hand/';
 
@@ -9,6 +10,7 @@ const DEFAULT_HAND_PROFILE_PATH = 'https://cdn.jsdelivr.net/npm/@webxr-input-pro
  * custom asset.
  *
  * @three_import import { XRHandMeshModel } from 'three/addons/webxr/XRHandMeshModel.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use GLTFStudioImporter + IKRig (rusty3js/scene, rusty3js/animation).
  */
 class XRHandMeshModel {
 
@@ -24,6 +26,8 @@ class XRHandMeshModel {
 	 * @param {?Object} [customCache=null] - An optional shared cache object for storing and reusing loaded assets across instances.
 	 */
 	constructor( handModel, controller, path, handedness, loader = null, onLoad = null, customCache = null ) {
+
+		warnGameOnlyDeprecated( 'XRHandMeshModel' );
 
 		/**
 		 * The WebXR controller.

@@ -4,6 +4,7 @@ import {
 	Spherical,
 	Vector3
 } from 'three';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 const _lookDirection = new Vector3();
 const _spherical = new Spherical();
@@ -16,6 +17,7 @@ const _targetVelocity = new Vector3();
  *
  * @augments Controls
  * @three_import import { FirstPersonControls } from 'three/addons/controls/FirstPersonControls.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use CineCamera + CameraRig (rusty3js/cine) for scripted video cameras, or OrbitControls for set-editor viewports.
  */
 class FirstPersonControls extends Controls {
 
@@ -28,6 +30,8 @@ class FirstPersonControls extends Controls {
 	constructor( object, domElement = null ) {
 
 		super( object, domElement );
+
+		warnGameOnlyDeprecated( 'FirstPersonControls' );
 
 		/**
 		 * The movement speed.

@@ -1,3 +1,5 @@
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
+
 const AMMO_PATH = 'https://cdn.jsdelivr.net/gh/kripken/ammo.js@79190a1f03845794b1bba1777f30037349967658/builds/ammo.wasm.js';
 
 /**
@@ -13,8 +15,11 @@ const AMMO_PATH = 'https://cdn.jsdelivr.net/gh/kripken/ammo.js@79190a1f03845794b
  * @class
  * @hideconstructor
  * @three_import import { AmmoPhysics } from 'three/addons/physics/AmmoPhysics.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use PhysicsWorld (rusty3js/fx) — deterministic Rust/WASM XPBD cloth, soft-body & rigid-body solver with exact evaluate(t) frame seeking.
  */
 async function AmmoPhysics() {
+
+	warnGameOnlyDeprecated( 'AmmoPhysics' );
 
 	if ( typeof Ammo === 'undefined' ) {
 

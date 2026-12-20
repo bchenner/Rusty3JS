@@ -4,6 +4,7 @@ import {
 	Float32BufferAttribute,
 	LineBasicMaterial
 } from 'three';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 /**
  * A helper for visualizing an Octree.
@@ -15,6 +16,7 @@ import {
  *
  * @augments LineSegments
  * @three_import import { OctreeHelper } from 'three/addons/helpers/OctreeHelper.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use IrradianceProbeVolume.createHelper() (rusty3js/cine).
  */
 class OctreeHelper extends LineSegments {
 
@@ -27,6 +29,8 @@ class OctreeHelper extends LineSegments {
 	constructor( octree, color = 0xffff00 ) {
 
 		super( new BufferGeometry(), new LineBasicMaterial( { color: color, toneMapped: false } ) );
+
+		warnGameOnlyDeprecated( 'OctreeHelper' );
 
 		/**
 		 * The octree to visualize.

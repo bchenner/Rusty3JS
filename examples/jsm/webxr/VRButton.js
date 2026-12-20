@@ -1,3 +1,5 @@
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
+
 /**
  * A utility class for creating a button that allows to initiate
  * immersive VR sessions based on WebXR. The button can be created
@@ -9,6 +11,7 @@
  *
  * @hideconstructor
  * @three_import import { VRButton } from 'three/addons/webxr/VRButton.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use CinemaPipeline + WebCodecsRecorder (rusty3js/cine, rusty3js/offline).
  */
 class VRButton {
 
@@ -20,6 +23,8 @@ class VRButton {
 	 * @return {HTMLElement} The button or an error message if `immersive-ar` isn't supported.
 	 */
 	static createButton( renderer, sessionInit = {} ) {
+
+		warnGameOnlyDeprecated( 'VRButton' );
 
 		const button = document.createElement( 'button' );
 

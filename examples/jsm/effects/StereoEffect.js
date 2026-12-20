@@ -2,6 +2,7 @@ import {
 	StereoCamera,
 	Vector2
 } from 'three';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 /**
  * A class that creates an stereo effect.
@@ -10,6 +11,7 @@ import {
  * When using {@link WebGPURenderer}, use {@link StereoPassNode}.
  *
  * @three_import import { StereoEffect } from 'three/addons/effects/StereoEffect.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use CinemaPipeline + CinePostNode (rusty3js/cine).
  */
 class StereoEffect {
 
@@ -19,6 +21,8 @@ class StereoEffect {
 	 * @param {WebGLRenderer} renderer - The renderer.
 	 */
 	constructor( renderer ) {
+
+		warnGameOnlyDeprecated( 'StereoEffect' );
 
 		const _stereo = new StereoCamera();
 		_stereo.aspect = 0.5;

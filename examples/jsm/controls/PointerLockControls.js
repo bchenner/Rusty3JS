@@ -3,6 +3,7 @@ import {
 	Euler,
 	Vector3
 } from 'three';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 const _euler = new Euler( 0, 0, 0, 'YXZ' );
 const _vector = new Vector3();
@@ -57,6 +58,7 @@ const _PI_2 = Math.PI / 2;
  *
  * @augments Controls
  * @three_import import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use CineCamera + CameraRig (rusty3js/cine).
  */
 class PointerLockControls extends Controls {
 
@@ -69,6 +71,8 @@ class PointerLockControls extends Controls {
 	constructor( camera, domElement = null ) {
 
 		super( camera, domElement );
+
+		warnGameOnlyDeprecated( 'PointerLockControls' );
 
 		/**
 		 * Whether the controls are locked or not.

@@ -23,6 +23,10 @@ import { analyzePCMToEnvelope } from '../../examples/jsm/fx/AudioReactiveDriver.
 import { generateSynthTrack, encodeWavBuffer } from '../../examples/jsm/offline/AudioTrackMuxer.js';
 import { poissonDiskSample } from '../../examples/jsm/scene/ProceduralScatter.js';
 import { buildTerrain } from '../../examples/jsm/scene/TerrainGenerator.js';
+import { subdivideMesh, smoothMesh, displaceMesh } from '../../examples/jsm/scene/GeometryModifiers.js';
+import { PhysicsWorld, ClothBody, RigidBody } from '../../examples/jsm/fx/PhysicsWorld.js';
+import { IrradianceProbeVolume } from '../../examples/jsm/cine/IrradianceProbeVolume.js';
+import { Box3, BoxGeometry, DirectionalLight, Mesh, MeshStandardMaterial, Scene, Vector3 } from 'three';
 
 function makeTestFrame( width, height, seedOffset = 0 ) {
 
@@ -50,7 +54,7 @@ function makeTestFrame( width, height, seedOffset = 0 ) {
 
 describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 
-	it( 'loads rusty3js_core.wasm automatically in Node.js and reports all 12 kernels', async () => {
+	it( 'loads rusty3js_core.wasm automatically in Node.js and reports all 20 kernels', async () => {
 
 		const ok = await initRustyWasm();
 		assert.equal( ok, true );
@@ -59,9 +63,9 @@ describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 		const info = getRustyWasmInfo();
 		assert.equal( info.ready, true );
 		assert.equal( info.enabled, true );
-		assert.equal( info.version, 200 );
+		assert.equal( info.version, 300 );
 		assert.ok( info.memoryBytes > 0 );
-		assert.equal( info.kernels.length, 12 );
+		assert.equal( info.kernels.length, 20 );
 		assert.deepEqual( info.kernels, KERNEL_NAMES );
 
 	} );
@@ -323,6 +327,126 @@ describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 			}
 
 		}
+
+	} );
+
+	it( 'matches pure-JS Blender GeometryModifiers (Loop subdivide, Taubin smooth, fBm displace)', () => {
+
+		const base = new BoxGeometry( 1.2, 1.0, 0.8 );
+
+		setRustyWasmEnabled( false );
+		const subJS = subdivideMesh( base, { levels: 2, scheme: 'loop' } );
+		const smJS = smoothMesh( subJS, { iterations: 4, lambda: 0.5, mu: - 0.53 } );
+		const dispJS = displaceMesh( smJS, { strength: 0.08, frequency: 2.2, octaves: 3, seed: 19 } );
+
+		setRustyWasmEnabled( true );
+		const subW = subdivideMesh( base, { levels: 2, scheme: 'loop' } );
+		const smW = smoothMesh( subW, { iterations: 4, lambda: 0.5, mu: - 0.53 } );
+		const dispW = displaceMesh( smW, { strength: 0.08, frequency: 2.2, octaves: 3, seed: 19 } );
+
+		const pJS = dispJS.getAttribute( 'position' ).array;
+		const pW = dispW.getAttribute( 'position' ).array;
+		assert.equal( pW.length, pJS.length );
+
+		let maxDiff = 0;
+
+		for ( let i = 0; i < pJS.length; i ++ ) {
+
+			maxDiff = Math.max( maxDiff, Math.abs( pW[ i ] - pJS[ i ] ) );
+
+		}
+
+		assert.ok( maxDiff < 1e-5, `GeometryModifiers WASM vs JS diff ${ maxDiff } exceeded 1e-5` );
+
+		base.dispose();
+		subJS.dispose();
+		smJS.dispose();
+		dispJS.dispose();
+		subW.dispose();
+		smW.dispose();
+		dispW.dispose();
+
+	} );
+
+	it( 'matches pure-JS XPBD PhysicsWorld cloth and rigid-body stepping', () => {
+
+		const runSim = ( useWasm ) => {
+
+			setRustyWasmEnabled( useWasm );
+			const world = new PhysicsWorld( { groundY: 0, fixedDt: 1 / 60, substeps: 4 } );
+			world.addSphereCollider( [ 0, 1.0, 0 ], 0.5 );
+			const cloth = world.addCloth( new ClothBody( { width: 1.5, height: 1.5, segmentsX: 6, segmentsY: 6, position: [ 0, 2.0, 0 ] } ) );
+			cloth.pinEdge( 'top' );
+			const rbMesh = new Mesh( new BoxGeometry( 0.6, 0.6, 0.6 ), new MeshStandardMaterial() );
+			rbMesh.position.set( 1.2, 2.2, 0 );
+			const rb = world.addRigidBody( new RigidBody( rbMesh, { shape: 'sphere', radius: 0.3, velocity: [ - 0.4, 0, 0 ], restitution: 0.6 } ) );
+			world.evaluate( 0.5 );
+			const out = {
+				clothPos: new Float32Array( cloth.positions ),
+				rbPos: rb.position.clone()
+			};
+			world.dispose();
+			return out;
+
+		};
+
+		const jsRes = runSim( false );
+		const wRes = runSim( true );
+
+		let maxClothDiff = 0;
+
+		for ( let i = 0; i < jsRes.clothPos.length; i ++ ) {
+
+			maxClothDiff = Math.max( maxClothDiff, Math.abs( wRes.clothPos[ i ] - jsRes.clothPos[ i ] ) );
+
+		}
+
+		assert.ok( maxClothDiff < 1e-3, `XPBD cloth WASM vs JS diff ${ maxClothDiff } exceeded 1e-3` );
+		assert.ok( wRes.rbPos.distanceTo( jsRes.rbPos ) < 1e-3, 'XPBD rigid-body WASM vs JS diff exceeded 1e-3' );
+
+	} );
+
+	it( 'matches pure-JS IrradianceProbeVolume 2-bounce SH baking', () => {
+
+		const scene = new Scene();
+		const roomMat = new MeshStandardMaterial( { color: 0xcc3322 } );
+		const floorMat = new MeshStandardMaterial( { color: 0xdddddd } );
+		const wall = new Mesh( new BoxGeometry( 0.2, 4, 4 ), roomMat );
+		wall.position.set( - 2, 2, 0 );
+		const floor = new Mesh( new BoxGeometry( 4, 0.2, 4 ), floorMat );
+		floor.position.set( 0, - 0.1, 0 );
+		const sun = new DirectionalLight( 0xffffff, 3.0 );
+		sun.position.set( 3, 5, 2 );
+		scene.add( wall, floor, sun );
+
+		const bounds = new Box3( new Vector3( - 1.8, 0.2, - 1.8 ), new Vector3( 1.8, 3.5, 1.8 ) );
+		const volJS = new IrradianceProbeVolume( { bounds, resolution: [ 3, 3, 3 ] } );
+		const volW = new IrradianceProbeVolume( { bounds, resolution: [ 3, 3, 3 ] } );
+
+		setRustyWasmEnabled( false );
+		const sJS = volJS.bakeFromScene( scene, { raysPerProbe: 32, bounces: 2 } );
+		setRustyWasmEnabled( true );
+		const sW = volW.bakeFromScene( scene, { raysPerProbe: 32, bounces: 2 } );
+
+		assert.equal( sJS.backend, 'js' );
+		assert.equal( sW.backend, 'wasm' );
+
+		let maxShDiff = 0;
+
+		for ( let i = 0; i < volJS.shData.length; i ++ ) {
+
+			maxShDiff = Math.max( maxShDiff, Math.abs( volW.shData[ i ] - volJS.shData[ i ] ) );
+
+		}
+
+		assert.ok( maxShDiff < 1e-3, `IrradianceProbeVolume WASM vs JS maxShDiff ${ maxShDiff } exceeded 1e-3` );
+
+		volJS.dispose();
+		volW.dispose();
+		wall.geometry.dispose();
+		floor.geometry.dispose();
+		roomMat.dispose();
+		floorMat.dispose();
 
 	} );
 

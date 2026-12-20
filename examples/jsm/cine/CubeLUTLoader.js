@@ -186,6 +186,114 @@ function _filmToneCurve( x, contrast, pivot, shoulder, toeLift ) {
 
 }
 
+// Blender 4.0+ / Troy Sobotka AgX Rec.709 / Linear-sRGB Inset & Outset matrices (row-major)
+const _AGX_MIN_EV = - 12.47393;
+const _AGX_MAX_EV = 4.026069;
+const _AGX_INV_EV_SPAN = 1.0 / ( _AGX_MAX_EV - _AGX_MIN_EV );
+
+const _AGX_INSET_ROWS = [
+	[ 0.842479062253094, 0.0784335999999992, 0.0792237451477643 ],
+	[ 0.0423282422610123, 0.878468636469772, 0.0791661274605434 ],
+	[ 0.0423756549057051, 0.0784336, 0.879142973793104 ]
+];
+
+const _AGX_OUTSET_ROWS = [
+	[ 1.19687900512017, - 0.0980208811401368, - 0.0990297440797205 ],
+	[ - 0.0528968517574562, 1.15190312990417, - 0.0989611768448433 ],
+	[ - 0.0529716355144438, - 0.0980434501171241, 1.15107367264116 ]
+];
+
+/**
+ * 6th-order Blender 4.0 AgX default sigmoid contrast approximation.
+ *
+ * @private
+ * @param {number} x - Normalized log2 AgX channel value in `[ 0, 1 ]`.
+ * @return {number} Contrast-shaped channel value clamped to `[ 0, 1 ]`.
+ */
+function _agxContrastCurve( x ) {
+
+	const x2 = x * x;
+	const x4 = x2 * x2;
+	return _clamp(
+		15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232,
+		0.0,
+		1.0
+	);
+
+}
+
+/**
+ * Smoothly expands a `[ 0, 1 ]` LUT input channel into linear scene radiance spanning
+ * `[ 0, 2^maxEv ]` while anchoring mid-gray near 18% linear reflectance so the exact
+ * Blender 4.0 AgX inset/log2/sigmoid/outset transform operates cleanly over `[ 0, 1 ]`.
+ *
+ * @private
+ * @param {number} u - Normalized LUT lattice coordinate in `[ 0, 1 ]`.
+ * @return {number} Expanded linear scene radiance.
+ */
+function _expandAgXLUTDomain( u ) {
+
+	const c = _clamp( u, 0.0, 1.0 );
+	const c2 = c * c;
+	return Math.pow( c, 2.2 ) * ( 0.72 + 15.57 * c2 * c2 * c );
+
+}
+
+/**
+ * Evaluates a Blender 4.x AgX Filmic 3D LUT preset (`BLENDER_AGX`, `BLENDER_AGX_PUNCHY`)
+ * using the exact Rec.709 inset matrix, 16.5-stop log2 encoding, 6th-order sigmoid contrast
+ * curve, outset matrix, and optional ASC CDL look parameters.
+ *
+ * @private
+ * @param {Object} preset - Frozen AgX preset entry from `FILM_LUT_PRESETS`.
+ * @param {number} r - Input red in `[ 0, 1 ]`.
+ * @param {number} g - Input green in `[ 0, 1 ]`.
+ * @param {number} b - Input blue in `[ 0, 1 ]`.
+ * @param {Float32Array} out - Output LUT buffer.
+ * @param {number} offset - Write offset into `out`.
+ */
+function _evaluateBlenderAgX( preset, r, g, b, out, offset ) {
+
+	const er = _expandAgXLUTDomain( r );
+	const eg = _expandAgXLUTDomain( g );
+	const eb = _expandAgXLUTDomain( b );
+
+	// 1. Blender 4.0 AgX Inset matrix
+	const ir = _AGX_INSET_ROWS[ 0 ][ 0 ] * er + _AGX_INSET_ROWS[ 0 ][ 1 ] * eg + _AGX_INSET_ROWS[ 0 ][ 2 ] * eb;
+	const ig = _AGX_INSET_ROWS[ 1 ][ 0 ] * er + _AGX_INSET_ROWS[ 1 ][ 1 ] * eg + _AGX_INSET_ROWS[ 1 ][ 2 ] * eb;
+	const ib = _AGX_INSET_ROWS[ 2 ][ 0 ] * er + _AGX_INSET_ROWS[ 2 ][ 1 ] * eg + _AGX_INSET_ROWS[ 2 ][ 2 ] * eb;
+
+	// 2. AgX Log2 encoding over [-12.47393, 4.026069] EV
+	const lr = ( _clamp( Math.log2( Math.max( ir, 1e-10 ) ), _AGX_MIN_EV, _AGX_MAX_EV ) - _AGX_MIN_EV ) * _AGX_INV_EV_SPAN;
+	const lg = ( _clamp( Math.log2( Math.max( ig, 1e-10 ) ), _AGX_MIN_EV, _AGX_MAX_EV ) - _AGX_MIN_EV ) * _AGX_INV_EV_SPAN;
+	const lb = ( _clamp( Math.log2( Math.max( ib, 1e-10 ) ), _AGX_MIN_EV, _AGX_MAX_EV ) - _AGX_MIN_EV ) * _AGX_INV_EV_SPAN;
+
+	// 3. 6th-order Blender AgX sigmoid contrast curve
+	const cr = _agxContrastCurve( lr );
+	const cg = _agxContrastCurve( lg );
+	const cb = _agxContrastCurve( lb );
+
+	// 4. AgX Outset matrix back into Rec.709 display-encoded space
+	const or0 = _clamp( _AGX_OUTSET_ROWS[ 0 ][ 0 ] * cr + _AGX_OUTSET_ROWS[ 0 ][ 1 ] * cg + _AGX_OUTSET_ROWS[ 0 ][ 2 ] * cb, 0.0, 1.0 );
+	const og0 = _clamp( _AGX_OUTSET_ROWS[ 1 ][ 0 ] * cr + _AGX_OUTSET_ROWS[ 1 ][ 1 ] * cg + _AGX_OUTSET_ROWS[ 1 ][ 2 ] * cb, 0.0, 1.0 );
+	const ob0 = _clamp( _AGX_OUTSET_ROWS[ 2 ][ 0 ] * cr + _AGX_OUTSET_ROWS[ 2 ][ 1 ] * cg + _AGX_OUTSET_ROWS[ 2 ][ 2 ] * cb, 0.0, 1.0 );
+
+	// 5. Blender AgX Look ASC CDL (power + Rec.709 saturation)
+	const power = preset.contrast;
+	const pr = or0 > 1e-6 ? Math.pow( or0, power ) : 0.0;
+	const pg = og0 > 1e-6 ? Math.pow( og0, power ) : 0.0;
+	const pb = ob0 > 1e-6 ? Math.pow( ob0, power ) : 0.0;
+
+	const lw = preset.lumaWeights;
+	const luma = lw[ 0 ] * pr + lw[ 1 ] * pg + lw[ 2 ] * pb;
+	const sat = preset.saturation;
+
+	out[ offset ] = _clamp( luma + ( pr - luma ) * sat, 0.0, 1.0 );
+	out[ offset + 1 ] = _clamp( luma + ( pg - luma ) * sat, 0.0, 1.0 );
+	out[ offset + 2 ] = _clamp( luma + ( pb - luma ) * sat, 0.0, 1.0 );
+
+}
+
 /**
  * Evaluates a physically modeled cinema print film stock color transform on an RGB triplet.
  *
@@ -198,6 +306,13 @@ function _filmToneCurve( x, contrast, pivot, shoulder, toeLift ) {
  * @param {number} offset - Write offset into `out`.
  */
 function _evaluateFilmStock( preset, r, g, b, out, offset ) {
+
+	if ( preset.transform === 'agx' ) {
+
+		_evaluateBlenderAgX( preset, r, g, b, out, offset );
+		return;
+
+	}
 
 	// 1. Print-stock dye crosstalk / gamut color matrix (rows sum to 1.0 so neutral grays stay unshifted)
 	const m = preset.matrix;
@@ -251,7 +366,7 @@ function _evaluateFilmStock( preset, r, g, b, out, offset ) {
 }
 
 /**
- * Deeply frozen catalog of six procedurally synthesized cinema print film stock 3D LUT presets.
+ * Deeply frozen catalog of procedurally synthesized cinema print film stock and Blender AgX 3D LUT presets.
  *
  * @constant
  * @type {Object<string, Object>}
@@ -388,6 +503,52 @@ const FILM_LUT_PRESETS = _deepFreeze( {
 		shadowTint: [ - 0.004, - 0.002, 0.006 ],
 		midtoneTint: [ 0.004, 0.002, - 0.004 ],
 		highlightTint: [ 0.026, 0.012, - 0.020 ]
+	},
+
+	BLENDER_AGX: {
+		name: 'BLENDER_AGX',
+		title: 'Blender 4.0 AgX Base',
+		description: 'Blender 4.x / Troy Sobotka AgX Rec.709 filmic transform with smooth highlight desaturation toward white.',
+		transform: 'agx',
+		contrast: 1.0,
+		pivot: 0.5,
+		shoulder: 0.0,
+		toeLift: 0.0,
+		saturation: 1.0,
+		highlightDesat: 0.0,
+		monochrome: false,
+		lumaWeights: [ 0.2126, 0.7152, 0.0722 ],
+		matrix: [
+			[ 0.842479062253094, 0.0784335999999992, 0.0792237451477643 ],
+			[ 0.0423282422610123, 0.878468636469772, 0.0791661274605434 ],
+			[ 0.0423756549057051, 0.0784336, 0.879142973793104 ]
+		],
+		shadowTint: [ 0.0, 0.0, 0.0 ],
+		midtoneTint: [ 0.0, 0.0, 0.0 ],
+		highlightTint: [ 0.0, 0.0, 0.0 ]
+	},
+
+	BLENDER_AGX_PUNCHY: {
+		name: 'BLENDER_AGX_PUNCHY',
+		title: 'Blender 4.0 AgX Punchy',
+		description: 'Official Blender 4.x AgX Punchy look (power 1.35, saturation 1.4) with deep filmic contrast and warm highlight rolloff.',
+		transform: 'agx',
+		contrast: 1.35,
+		pivot: 0.5,
+		shoulder: 0.0,
+		toeLift: 0.0,
+		saturation: 1.4,
+		highlightDesat: 0.0,
+		monochrome: false,
+		lumaWeights: [ 0.2126, 0.7152, 0.0722 ],
+		matrix: [
+			[ 0.842479062253094, 0.0784335999999992, 0.0792237451477643 ],
+			[ 0.0423282422610123, 0.878468636469772, 0.0791661274605434 ],
+			[ 0.0423756549057051, 0.0784336, 0.879142973793104 ]
+		],
+		shadowTint: [ 0.0, 0.0, 0.0 ],
+		midtoneTint: [ 0.0, 0.0, 0.0 ],
+		highlightTint: [ 0.0, 0.0, 0.0 ]
 	}
 
 } );
@@ -820,7 +981,7 @@ function sampleLUT3D( lut, r, g, b, target = [ 0, 0, 0 ] ) {
  * Procedurally synthesizes a physically modeled cinema print film stock 3D LUT and
  * packs it into a ready-to-use Three.js {@link Data3DTexture}.
  *
- * @param {string} presetName - Preset key from `FILM_LUT_PRESETS` (`KODAK_2383`, `FUJI_3513`, `ARRI_LOGC_REC709`, `BLEACH_BYPASS`, `TEAL_ORANGE`, or `NOIR_SILVER`).
+ * @param {string} presetName - Preset key from `FILM_LUT_PRESETS` (`KODAK_2383`, `FUJI_3513`, `ARRI_LOGC_REC709`, `BLEACH_BYPASS`, `TEAL_ORANGE`, `NOIR_SILVER`, `BLENDER_AGX`, or `BLENDER_AGX_PUNCHY`).
  * @param {number} [size=17] - Cubic LUT lattice resolution (`>= 2`, e.g. `17`, `33`, or `65`).
  * @param {Object} [options={}] - Optional texture options forwarded to {@link createLUTTexture3D}.
  * @return {{lut:{title:string,size:number,domainMin:Array<number>,domainMax:Array<number>,data:Float32Array},texture:Data3DTexture}} Synthesized LUT descriptor and `Data3DTexture`.

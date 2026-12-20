@@ -18,6 +18,7 @@ import { anamorphicFlare } from '../tsl/display/AnamorphicFlareNode.js';
 import { lensEffects } from '../tsl/display/LensEffectsNode.js';
 import { cinePost } from '../tsl/display/CinePostNode.js';
 import { lutGrade } from '../tsl/display/LUTPostNode.js';
+import { applyIrradianceVolumeToScene } from '../tsl/lighting/IrradianceVolumeNode.js';
 import { createFilmLUT } from './CubeLUTLoader.js';
 import { applyLookPreset } from './LookPresets.js';
 import { applyCinemaLens } from './LensPresetLibrary.js';
@@ -119,7 +120,7 @@ function _resolveGIOptions( value, passOptions ) {
  */
 function _createSharedCinePost( inputNode, master ) {
 
-	return cinePost( inputNode, {
+	const cp = cinePost( inputNode, {
 		slope: master.slope,
 		offset: master.offset,
 		power: master.power,
@@ -136,8 +137,19 @@ function _createSharedCinePost( inputNode, master ) {
 		frameSeed: master.frameSeed,
 		vignetteIntensity: master.vignetteIntensity,
 		vignetteRoundness: master.vignetteRoundness,
-		vignetteSmoothness: master.vignetteSmoothness
+		vignetteSmoothness: master.vignetteSmoothness,
+		toneMappingMode: master.toneMappingMode,
+		agxLook: master.agxLook,
+		agxExposure: master.agxExposure
 	} );
+
+	// Share live AgX look uniform nodes so setAgXLook() updates both live and MRQ resolves
+	cp._agxLookSlope = master._agxLookSlope;
+	cp._agxLookOffset = master._agxLookOffset;
+	cp._agxLookPower = master._agxLookPower;
+	cp._agxLookSaturation = master._agxLookSaturation;
+
+	return cp;
 
 }
 
@@ -350,14 +362,59 @@ class CinemaPipeline {
 		// Linear HDR pre-grading boundary (used per-sample when OfflineAccumulatorWebGPU is enabled)
 		this._preDisplayLinearNode = chain;
 
-		// 7. Optional CinePostNode (default enabled: ASC CDL + split toning + halation + grain + vignette)
-		const cinePostOpts = _resolveFeatureOptions( opts.cinePost, true );
+		// 7. Optional CinePostNode (default enabled: ASC CDL + split toning + halation + optional Blender AgX + grain + vignette)
+		const rawCinePostOpts = _resolveFeatureOptions( opts.cinePost, true );
+		let cinePostOpts = rawCinePostOpts !== null ? { ...rawCinePostOpts } : null;
+
+		if ( opts.agx !== undefined && opts.agx !== null && opts.agx !== false ) {
+
+			if ( cinePostOpts === null ) cinePostOpts = {};
+			cinePostOpts.toneMappingMode = 'agx';
+
+			if ( typeof opts.agx === 'string' ) {
+
+				cinePostOpts.agxLook = opts.agx;
+
+			} else if ( typeof opts.agx === 'object' ) {
+
+				if ( opts.agx.look !== undefined ) cinePostOpts.agxLook = opts.agx.look;
+				if ( opts.agx.exposure !== undefined ) cinePostOpts.agxExposure = opts.agx.exposure;
+
+			}
+
+			if ( opts.preserveRendererToneMapping !== true && renderer && 'toneMapping' in renderer ) {
+
+				renderer.toneMapping = NoToneMapping;
+
+			}
+
+		}
+
 		let cinePostNode = null;
 
 		if ( cinePostOpts !== null ) {
 
 			cinePostNode = cinePost( chain, cinePostOpts );
 			chain = cinePostNode;
+
+		}
+
+		// Optional 3D Bounce-Light Irradiance Probe Volume binding across scene materials
+		this.irradianceVolume = null;
+
+		if ( opts.irradianceVolume !== undefined && opts.irradianceVolume !== null && opts.irradianceVolume !== false ) {
+
+			const irrVol = opts.irradianceVolume.isIrradianceProbeVolume
+				? opts.irradianceVolume
+				: ( opts.irradianceVolume.volume || null );
+
+			if ( irrVol !== null ) {
+
+				this.irradianceVolume = irrVol;
+				const irrOpts = opts.irradianceVolume.isIrradianceProbeVolume ? {} : opts.irradianceVolume;
+				applyIrradianceVolumeToScene( scene, irrVol, irrOpts );
+
+			}
 
 		}
 
@@ -1035,6 +1092,24 @@ class CinemaPipeline {
 			samples: 1,
 			frameIndex
 		};
+
+	}
+
+	/**
+	 * Updates the active Blender 4.x AgX Filmic look live without shader recompilation.
+	 *
+	 * @param {string} lookName - AgX look preset (`'BASE'`, `'PUNCHY'`, `'HIGH_CONTRAST'`, `'LOW_CONTRAST'`, `'GOLDEN'`, `'GREYSCALE'`).
+	 * @return {CinemaPipeline} A reference to this pipeline.
+	 */
+	setAgXLook( lookName ) {
+
+		if ( this.nodes.cinePost && typeof this.nodes.cinePost.setAgXLook === 'function' ) {
+
+			this.nodes.cinePost.setAgXLook( lookName );
+
+		}
+
+		return this;
 
 	}
 

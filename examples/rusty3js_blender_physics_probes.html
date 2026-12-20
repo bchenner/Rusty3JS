@@ -1,0 +1,613 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rusty3JS — Blender AgX, Modifiers, XPBD Physics, 3D Bounce Probes &amp; Quad Topology (WebGPU)</title>
+<style>
+	* { box-sizing: border-box; }
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		background: #08090d;
+		color: #f2efe9;
+		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+		overflow: hidden;
+	}
+	#stage {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+	}
+	canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	#hud {
+		position: fixed;
+		top: 14px;
+		left: 16px;
+		padding: 10px 14px;
+		border-radius: 10px;
+		background: rgba(10, 12, 18, 0.84);
+		border: 1px solid rgba(255, 255, 255, 0.14);
+		backdrop-filter: blur(10px);
+		font-size: 12px;
+		line-height: 1.5;
+		z-index: 20;
+	}
+	#hud b { color: #f6c478; }
+	#hud .meta { color: #a7b0bf; font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../src/Three.WebGPU.js",
+    "three/webgpu": "../src/Three.WebGPU.js",
+    "three/tsl": "../src/Three.TSL.js",
+    "three/addons/": "./jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="stage"></div>
+<div id="hud">
+	<div><b>Rusty3JS v0.3 Studio Showcase</b> &mdash; Blender AgX + Modifiers + XPBD Physics + 3D Bounce Probes + Quad Topology</div>
+	<div class="meta" id="meta">Initializing WebGPU + Rust/WASM&hellip;</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import { initRustyWasm, isRustyWasmReady } from 'three/addons/wasm/RustyWasmCore.js';
+import { CineCamera } from 'three/addons/cine/CineCamera.js';
+import { createCinemaPipeline } from 'three/addons/cine/CinemaPipeline.js';
+import { IrradianceProbeVolume } from 'three/addons/cine/IrradianceProbeVolume.js';
+import { AreaLightShadowRig } from 'three/addons/lights/AreaLightShadowRig.js';
+import { createStudioEnvironmentTexture } from 'three/addons/environments/StudioHDRIEnvironment.js';
+import { ModifierStack, createBeveledBoxGeometry } from 'three/addons/scene/GeometryModifiers.js';
+import { GreasePencil3D } from 'three/addons/scene/GreasePencil3D.js';
+import { createQuadSphere, createQuadLathe } from 'three/addons/scene/TopologyTools.js';
+import { buildStudioAsset } from 'three/addons/scene/AgentAssetBuilder.js';
+import { PhysicsWorld, ClothBody, SoftBody, RigidBody } from 'three/addons/fx/PhysicsWorld.js';
+
+const params = new URLSearchParams( location.search );
+const hideHud = (
+	params.get( 'headless' ) === '1' ||
+	params.get( 'hud' ) === '0' ||
+	navigator.webdriver === true
+);
+const width = Math.max( 160, Math.floor( Number( params.get( 'w' ) || 1280 ) ) );
+const height = Math.max( 90, Math.floor( Number( params.get( 'h' ) || 720 ) ) );
+const agxLook = ( params.get( 'look' ) || 'PUNCHY' ).toUpperCase();
+const useProbes = params.get( 'probes' ) !== '0';
+const showProbeDebug = params.get( 'debugProbes' ) === '1';
+const fps = 30;
+const TOTAL_FRAMES = 90;
+
+if ( hideHud ) {
+
+	document.getElementById( 'hud' ).style.display = 'none';
+
+}
+
+async function boot() {
+
+	// 1. Initialize Rust/WASM SIMD128 acceleration in browser
+	await initRustyWasm();
+
+	// 2. WebGPU Renderer (NoToneMapping because Blender AgX runs inside CinemaPipeline)
+	const renderer = new THREE.WebGPURenderer( { antialias: true } );
+	renderer.setPixelRatio( 1 );
+	renderer.setSize( width, height, false );
+	renderer.shadowMap.enabled = true;
+	renderer.shadowMap.type = THREE.PCFShadowMap;
+	renderer.toneMapping = THREE.NoToneMapping;
+	renderer.outputColorSpace = THREE.SRGBColorSpace;
+	await renderer.init();
+
+	document.getElementById( 'stage' ).appendChild( renderer.domElement );
+
+	// 3. Scene + subtle studio HDRI (low intensity so 3D bounce probes carry the room color bleed!)
+	const scene = new THREE.Scene();
+	scene.background = new THREE.Color( 0x0b0c10 );
+
+	const envHandle = createStudioEnvironmentTexture( renderer, 'SOFTBOX_GALLERY', {
+		exposure: 0.72
+	} );
+	scene.environment = envHandle.texture;
+	scene.environmentIntensity = 0.52;
+
+	// 4. Camera (locked cinema tripod, 45mm lens, zero shake)
+	const camera = new CineCamera( {
+		focalLength: 42,
+		sensorPreset: 'FULL_FRAME',
+		aspect: width / height,
+		fStop: 4.0,
+		focusDistance: 6.4
+	} );
+	camera.position.set( 0.0, 2.05, 6.25 );
+	camera.lookAt( 0.0, 1.48, - 0.2 );
+	camera.updateProjectionMatrix();
+
+	// 5. Iconic Cornell Studio Bay (Crimson Left Wall + Teal Right Wall -> visible 3D bounce light!)
+	const roomW = 6.8;
+	const roomH = 4.2;
+	const roomD = 6.4;
+
+	const matFloor = new THREE.MeshPhysicalNodeMaterial( { color: 0xcbc7be, roughness: 0.72, metalness: 0.0 } );
+	const matWallBack = new THREE.MeshPhysicalNodeMaterial( { color: 0xd4d0c7, roughness: 0.88, metalness: 0.0 } );
+	const matWallCeil = new THREE.MeshPhysicalNodeMaterial( { color: 0xd8d4cc, roughness: 0.90, metalness: 0.0 } );
+	const matWallRed = new THREE.MeshPhysicalNodeMaterial( { color: 0xc82b24, roughness: 0.86, metalness: 0.0 } );
+	const matWallTeal = new THREE.MeshPhysicalNodeMaterial( { color: 0x167fa8, roughness: 0.86, metalness: 0.0 } );
+
+	const floor = new THREE.Mesh( new THREE.BoxGeometry( roomW, 0.2, roomD ), matFloor );
+	floor.position.set( 0, - 0.1, 0 );
+	floor.receiveShadow = true;
+
+	const ceiling = new THREE.Mesh( new THREE.BoxGeometry( roomW, 0.2, roomD ), matWallCeil );
+	ceiling.position.set( 0, roomH + 0.1, 0 );
+
+	const backWall = new THREE.Mesh( new THREE.BoxGeometry( roomW, roomH, 0.2 ), matWallBack );
+	backWall.position.set( 0, roomH * 0.5, - roomD * 0.5 );
+	backWall.receiveShadow = true;
+
+	const leftWall = new THREE.Mesh( new THREE.BoxGeometry( 0.2, roomH, roomD ), matWallRed );
+	leftWall.position.set( - roomW * 0.5, roomH * 0.5, 0 );
+	leftWall.receiveShadow = true;
+
+	const rightWall = new THREE.Mesh( new THREE.BoxGeometry( 0.2, roomH, roomD ), matWallTeal );
+	rightWall.position.set( roomW * 0.5, roomH * 0.5, 0 );
+	rightWall.receiveShadow = true;
+
+	scene.add( floor, ceiling, backWall, leftWall, rightWall );
+
+	// 6. Super-bright HDR Emissive Studio Bars (Showcases Blender AgX PUNCHY creamy highlight roll-off!)
+	const matEmissiveCeiling = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0xffffff,
+		emissive: 0xfff3e0,
+		emissiveIntensity: 8.5,
+		roughness: 0.2
+	} );
+	const ceilingSoftbox = new THREE.Mesh( createBeveledBoxGeometry( 2.8, 0.08, 1.8, 2, 0.02 ), matEmissiveCeiling );
+	ceilingSoftbox.position.set( 0, roomH - 0.04, - 0.3 );
+	scene.add( ceilingSoftbox );
+
+	const matNeonWarm = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0xff5a2b,
+		emissive: 0xff4418,
+		emissiveIntensity: 14.0,
+		roughness: 0.2
+	} );
+	const neonLeft = new THREE.Mesh( createBeveledBoxGeometry( 0.09, 2.35, 0.09, 2, 0.025 ), matNeonWarm );
+	neonLeft.position.set( - 2.45, 1.85, - 2.95 );
+	scene.add( neonLeft );
+
+	const matNeonCyan = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0x22ccff,
+		emissive: 0x10b8ff,
+		emissiveIntensity: 14.0,
+		roughness: 0.2
+	} );
+	const neonRight = new THREE.Mesh( createBeveledBoxGeometry( 0.09, 2.35, 0.09, 2, 0.025 ), matNeonCyan );
+	neonRight.position.set( 2.45, 1.85, - 2.95 );
+	scene.add( neonRight );
+
+	// 7. Studio Key + Bounce Lights (calibrated for strong red/teal wall illumination + clean shadows)
+	const keyRig = new AreaLightShadowRig( {
+		width: 2.6,
+		height: 1.8,
+		color: 0xfff4e4,
+		intensity: 1.8,
+		targetDistance: 3.6,
+		shadowIntensityScale: 36.0,
+		shadowDistance: 14.0,
+		shadowAngle: THREE.MathUtils.degToRad( 62 ),
+		shadowPenumbra: 0.75,
+		shadowDecay: 2.0,
+		shadowMapSize: 2048
+	} );
+	keyRig.position.set( 0.0, roomH - 0.22, 0.7 );
+	keyRig.lookAt( 0.0, 0.75, - 0.4 );
+	scene.add( keyRig );
+
+	const sideBounceL = new THREE.PointLight( 0xff6248, 8.5, 8.0, 1.6 );
+	sideBounceL.position.set( - 2.6, 2.1, - 0.4 );
+	scene.add( sideBounceL );
+
+	const sideBounceR = new THREE.PointLight( 0x3ac8ff, 8.5, 8.0, 1.6 );
+	sideBounceR.position.set( 2.6, 2.1, - 0.4 );
+	scene.add( sideBounceR );
+
+	// 8. Center-Left Hero: Blender Non-Destructive ModifierStack Sculpture on Beveled Plinth
+	const plinthMat = new THREE.MeshPhysicalNodeMaterial( { color: 0xd6d3cb, roughness: 0.62, metalness: 0.0 } );
+	const plinthCenter = new THREE.Mesh( createBeveledBoxGeometry( 1.25, 0.72, 1.25, 3, 0.05 ), plinthMat );
+	plinthCenter.position.set( - 1.35, 0.36, - 0.45 );
+	plinthCenter.castShadow = true;
+	plinthCenter.receiveShadow = true;
+	scene.add( plinthCenter );
+
+	const baseSculptGeo = new THREE.BoxGeometry( 0.76, 0.96, 0.76, 2, 2, 2 );
+	const modStack = new ModifierStack( baseSculptGeo )
+		.addBevel( { width: 0.11, segments: 2 } )
+		.addSubdivide( { levels: 2, scheme: 'loop' } )
+		.addDisplace( { strength: 0.065, frequency: 2.6, octaves: 3, seed: 42 } )
+		.addSmooth( { iterations: 4, lambda: 0.5, mu: - 0.53 } );
+	const sculptGeo = modStack.evaluate();
+	sculptGeo.computeBoundingBox();
+
+	const sculptMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0xe6e3dc,
+		roughness: 0.32,
+		metalness: 0.05,
+		clearcoat: 0.35,
+		clearcoatRoughness: 0.25
+	} );
+	const sculptMesh = new THREE.Mesh( sculptGeo, sculptMat );
+	sculptMesh.position.set( - 1.35, 0.72 - sculptGeo.boundingBox.min.y - 0.004, - 0.45 );
+	sculptMesh.castShadow = true;
+	sculptMesh.receiveShadow = true;
+	scene.add( sculptMesh );
+
+	// 9. Right Hero: AgentAssetBuilder Clean Quad-Topology ROBOT_MASCOT (A+ 100/100) + Ceramic Lathe Vase
+	const plinthRight = new THREE.Mesh( createBeveledBoxGeometry( 1.25, 0.42, 1.25, 3, 0.05 ), plinthMat );
+	plinthRight.position.set( 1.62, 0.21, - 0.25 );
+	plinthRight.castShadow = true;
+	plinthRight.receiveShadow = true;
+	scene.add( plinthRight );
+
+	const robotAsset = buildStudioAsset( 'ROBOT_MASCOT', {
+		normalize: { targetHeight: 1.48, groundToY: 0, centerXZ: true }
+	} );
+	const robotMount = new THREE.Group();
+	robotMount.position.set( 1.62, 0.42, - 0.25 );
+	robotMount.rotation.y = - 0.36;
+	robotMount.add( robotAsset.root );
+	robotAsset.root.traverse( ( obj ) => {
+
+		if ( obj.isMesh ) {
+
+			obj.castShadow = true;
+			obj.receiveShadow = true;
+
+		}
+
+	} );
+	scene.add( robotMount );
+
+	// Clean Quad Lathe Ceramic Vase on the front-left floor (smooth studio curve)
+	const vaseGeo = createQuadLathe( [
+		[ 0.14, 0.0 ],
+		[ 0.20, 0.08 ],
+		[ 0.27, 0.22 ],
+		[ 0.29, 0.36 ],
+		[ 0.24, 0.50 ],
+		[ 0.15, 0.61 ],
+		[ 0.13, 0.70 ],
+		[ 0.16, 0.78 ],
+		[ 0.14, 0.80 ]
+	], { radialSegments: 32, supportLoops: true } );
+	const vaseMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0xe3dfd5,
+		roughness: 0.22,
+		metalness: 0.0,
+		clearcoat: 0.65,
+		clearcoatRoughness: 0.14
+	} );
+	const vaseMesh = new THREE.Mesh( vaseGeo, vaseMat );
+	vaseMesh.position.set( - 2.15, 0.0, 0.75 );
+	vaseMesh.castShadow = true;
+	vaseMesh.receiveShadow = true;
+	scene.add( vaseMesh );
+
+	// 10. Center Hero: Rust/WASM XPBD PhysicsWorld (Silk Cloth Draping over Satin Silver Quad-Sphere + Rigid Spheres + SoftBody)
+	const colliderSpherePos = new THREE.Vector3( 0.15, 1.25, - 0.55 );
+	const colliderRadius = 0.50;
+	const chromeSphereGeo = createQuadSphere( colliderRadius, 6 );
+	const chromeMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0xdce4ee,
+		roughness: 0.24,
+		metalness: 0.72,
+		clearcoat: 0.45,
+		clearcoatRoughness: 0.16
+	} );
+	const chromeSphere = new THREE.Mesh( chromeSphereGeo, chromeMat );
+	chromeSphere.position.copy( colliderSpherePos );
+	chromeSphere.castShadow = true;
+	chromeSphere.receiveShadow = true;
+	scene.add( chromeSphere );
+
+	// Brass support stand under chrome sphere
+	const standGeo = new THREE.CylinderGeometry( 0.06, 0.22, 0.74, 24 );
+	const brassMat = new THREE.MeshPhysicalNodeMaterial( { color: 0xc99c4e, roughness: 0.26, metalness: 0.92 } );
+	const standMesh = new THREE.Mesh( standGeo, brassMat );
+	standMesh.position.set( colliderSpherePos.x, 0.37, colliderSpherePos.z );
+	standMesh.castShadow = true;
+	standMesh.receiveShadow = true;
+	scene.add( standMesh );
+
+	// Bake 3D Bounce-Light Irradiance Probes BEFORE adding dynamic cloth/rigid/grease-pencil
+	const probeBounds = new THREE.Box3(
+		new THREE.Vector3( - roomW * 0.46, 0.18, - roomD * 0.46 ),
+		new THREE.Vector3( roomW * 0.46, roomH - 0.22, roomD * 0.46 )
+	);
+	const probeVolume = new IrradianceProbeVolume( {
+		bounds: probeBounds,
+		resolution: [ 7, 5, 7 ],
+		intensity: 1.45,
+		normalBias: 0.14
+	} );
+	const bakeStats = probeVolume.bakeFromScene( scene, {
+		raysPerProbe: 64,
+		bounces: 2,
+		skyTopColor: 0x161820,
+		skyBottomColor: 0x0c0d10
+	} );
+
+	if ( showProbeDebug ) {
+
+		scene.add( probeVolume.createDebugHelper( { radius: 0.075 } ) );
+
+	}
+
+	// Physics World (deterministic Rust/WASM XPBD)
+	const physics = new PhysicsWorld( {
+		gravity: [ 0, - 9.81, 0 ],
+		groundY: 0.0,
+		fixedDt: 1 / 90,
+		substeps: 4
+	} );
+	physics.addSphereCollider( colliderSpherePos, colliderRadius + 0.055 );
+	physics.addBoxCollider( [ - 1.98, 0.0, - 1.08 ], [ - 0.72, 0.73, 0.18 ] );
+	physics.addBoxCollider( [ 0.99, 0.0, - 0.88 ], [ 2.25, 0.43, 0.38 ] );
+
+	const clothMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0xe6d7bd,
+		roughness: 0.62,
+		metalness: 0.0,
+		sheen: 0.75,
+		sheenRoughness: 0.55,
+		sheenColor: new THREE.Color( 0xfff5e2 ),
+		side: THREE.DoubleSide
+	} );
+	const cloth = physics.addCloth( new ClothBody( {
+		width: 1.75,
+		height: 1.65,
+		segmentsX: 20,
+		segmentsY: 20,
+		position: [ colliderSpherePos.x, 2.25, colliderSpherePos.z ],
+		rotation: [ - Math.PI * 0.5, 0, 0 ],
+		stretchCompliance: 0.00015,
+		shearCompliance: 0.002,
+		bendCompliance: 0.35,
+		drag: 0.18,
+		friction: 0.45,
+		material: clothMat
+	} ) );
+	cloth.setWind( { direction: [ 0.7, 0.05, 0.35 ], strength: 1.2, turbulence: 0.75 } );
+	cloth.mesh.castShadow = true;
+	cloth.mesh.receiveShadow = true;
+	scene.add( cloth.mesh );
+
+	// Squishy SoftBody cube-sphere bouncing in front-center-right
+	const softMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0x7cd8b8,
+		roughness: 0.28,
+		metalness: 0.0,
+		clearcoat: 0.7,
+		clearcoatRoughness: 0.12
+	} );
+	const softBody = physics.addSoftBody( new SoftBody( {
+		radius: 0.31,
+		detail: 2,
+		position: [ 0.82, 1.45, 0.92 ],
+		mass: 1.4,
+		stiffness: 0.58,
+		volumeCompliance: 0.0025,
+		material: softMat
+	} ) );
+	softBody.mesh.castShadow = true;
+	softBody.mesh.receiveShadow = true;
+	scene.add( softBody.mesh );
+
+	// Bouncing RigidBody Studio Spheres & Beveled Cubes (framed cleanly inside foreground)
+	const rbSpecs = [
+		{ shape: 'sphere', radius: 0.21, pos: [ - 0.52, 1.35, 1.05 ], vel: [ 0.15, 0.15, - 0.18 ], color: 0xe3624a, rough: 0.22, metal: 0.1, rest: 0.72 },
+		{ shape: 'sphere', radius: 0.17, pos: [ - 0.04, 1.85, 1.18 ], vel: [ - 0.12, 0.0, - 0.15 ], color: 0xdca84a, rough: 0.18, metal: 0.88, rest: 0.68 },
+		{ shape: 'box', half: [ 0.16, 0.16, 0.16 ], pos: [ - 1.08, 1.55, 1.15 ], vel: [ 0.12, 0.05, - 0.12 ], color: 0x3b8ec2, rough: 0.28, metal: 0.15, rest: 0.55 },
+		{ shape: 'sphere', radius: 0.15, pos: [ 0.40, 1.55, 1.28 ], vel: [ - 0.10, 0.2, - 0.18 ], color: 0xe8e4dc, rough: 0.35, metal: 0.0, rest: 0.74 }
+	];
+
+	for ( let i = 0; i < rbSpecs.length; i ++ ) {
+
+		const s = rbSpecs[ i ];
+		const geo = s.shape === 'sphere'
+			? createQuadSphere( s.radius, 4 )
+			: createBeveledBoxGeometry( s.half[ 0 ] * 2, s.half[ 1 ] * 2, s.half[ 2 ] * 2, 2, 0.035 );
+		const mat = new THREE.MeshPhysicalNodeMaterial( { color: s.color, roughness: s.rough, metalness: s.metal, clearcoat: 0.4 } );
+		const m = new THREE.Mesh( geo, mat );
+		m.position.set( s.pos[ 0 ], s.pos[ 1 ], s.pos[ 2 ] );
+		m.castShadow = true;
+		m.receiveShadow = true;
+		scene.add( m );
+		physics.addRigidBody( new RigidBody( m, {
+			shape: s.shape,
+			radius: s.radius,
+			halfExtents: s.half,
+			velocity: s.vel,
+			angularVelocity: [ 1.2, 0.8, - 0.9 ],
+			restitution: s.rest,
+			friction: 0.4
+		} ) );
+
+	}
+
+	// 11. 3D GreasePencil3D Hand-Drawn Accent Strokes around Hero Sculpture
+	const grease = new GreasePencil3D( { name: 'StudioCallouts', stepFps: 12 } );
+	const ringPts = [];
+
+	for ( let i = 0; i <= 48; i ++ ) {
+
+		const a = ( i / 48 ) * Math.PI * 1.75 - 0.6;
+		const r = 0.74 + Math.sin( a * 2.0 ) * 0.04;
+		ringPts.push( [
+			- 1.35 + Math.cos( a ) * r,
+			1.24 + Math.sin( a * 1.5 ) * 0.18,
+			- 0.45 + Math.sin( a ) * r
+		] );
+
+	}
+
+	grease.addStroke( {
+		points: ringPts,
+		width: 0.024,
+		color: 0xf7d07a,
+		brush: 'INK',
+		taperStart: 0.2,
+		taperEnd: 0.25,
+		wobbleAmplitude: 0.008,
+		wobbleStepFps: 12
+	} );
+
+	const arcPts = [];
+
+	for ( let i = 0; i <= 28; i ++ ) {
+
+		const u = i / 28;
+		arcPts.push( [
+			- 0.55 + u * 1.65,
+			2.42 + Math.sin( u * Math.PI ) * 0.36,
+			- 0.35 - Math.sin( u * Math.PI ) * 0.25
+		] );
+
+	}
+
+	grease.addStroke( {
+		points: arcPts,
+		width: 0.02,
+		color: 0xffffff,
+		brush: 'MARKER',
+		opacity: 0.88,
+		taperStart: 0.18,
+		taperEnd: 0.18,
+		wobbleAmplitude: 0.006,
+		wobbleStepFps: 12
+	} );
+	scene.add( grease );
+
+	// 12. Unified CinemaPipeline with Blender 4.x AgX Filmic Tone Mapping + 3D Bounce Irradiance Volume!
+	const pipeline = createCinemaPipeline( renderer, scene, camera, {
+		agx: { look: agxLook, exposure: 1.05 },
+		irradianceVolume: useProbes ? { volume: probeVolume, intensity: 1.35, normalBias: 0.14 } : false,
+		cinePost: {
+			halationStrength: 0.14,
+			halationThreshold: 1.4,
+			grainIntensity: 0.012,
+			vignetteIntensity: 0.18
+		},
+		fps
+	} );
+
+	function evaluateAtFrame( frameIndex ) {
+
+		const t = Math.max( 0, frameIndex / fps );
+		physics.evaluate( t + 0.55 ); // Offset +0.55s so cloth is already draped dynamically at frame 0!
+		sculptMesh.rotation.y = 0.45 + t * 0.35;
+		grease.setTime( t );
+		grease.setTrim( 0, Math.min( 1.0, 0.35 + t * 0.55 ) );
+		grease.update( camera );
+
+	}
+
+	function renderFrameSync( frameIndex, target = null ) {
+
+		evaluateAtFrame( frameIndex );
+		pipeline.renderFrame( frameIndex, null, target );
+
+	}
+
+	async function renderFrame( frameIndex ) {
+
+		renderFrameSync( frameIndex, null );
+		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	}
+
+	const startFrame = params.has( 'frame' ) ? Math.max( 0, Math.floor( Number( params.get( 'frame' ) ) || 0 ) ) : 24;
+	await renderFrame( startFrame );
+
+	document.getElementById( 'meta' ).textContent =
+		`WASM=${ isRustyWasmReady() ? 'ON' : 'OFF' } | Probes=${ bakeStats.probeCount } (${ bakeStats.backend }, ${ bakeStats.elapsedMs.toFixed( 1 ) }ms) | Robot Topo=${ robotAsset.topologyReport.overallGrade } (${ robotAsset.topologyReport.overallScore }) | AgX=${ agxLook }`;
+
+	window.renderFrame = renderFrame;
+	window.__rusty3js = {
+		width,
+		height,
+		fps,
+		durationInFrames: TOTAL_FRAMES,
+		canvas: renderer.domElement,
+		renderer,
+		scene,
+		camera,
+		pipeline,
+		probeVolume,
+		bakeStats,
+		robotTopology: robotAsset.topologyReport,
+		physics,
+		renderFrameSync: ( f ) => renderFrameSync( f, null ),
+		capturePng: async ( f ) => {
+
+			const rt = new THREE.RenderTarget( width, height );
+			renderFrameSync( f, rt );
+			const px = await renderer.readRenderTargetPixelsAsync( rt, 0, 0, width, height );
+			const stride = px.length / height;
+			const c2 = Object.assign( document.createElement( 'canvas' ), { width, height } );
+			const ctx = c2.getContext( '2d' );
+			const img = ctx.createImageData( width, height );
+
+			for ( let y = 0; y < height; y ++ ) {
+
+				img.data.set( px.subarray( y * stride, y * stride + width * 4 ), y * width * 4 );
+
+			}
+
+			ctx.putImageData( img, 0, 0 );
+			rt.dispose();
+			return c2.toDataURL( 'image/png' );
+
+		}
+	};
+	window.RUSTY3JS_READY = true;
+
+	if ( ! hideHud ) {
+
+		let f = startFrame;
+
+		function tick() {
+
+			f = ( f + 1 ) % TOTAL_FRAMES;
+			renderFrame( f ).then( () => requestAnimationFrame( tick ) );
+
+		}
+
+		requestAnimationFrame( tick );
+
+	}
+
+}
+
+boot().catch( ( err ) => {
+
+	console.error( err );
+	document.getElementById( 'meta' ).textContent = 'Error: ' + err.message;
+	if ( hideHud ) throw err;
+
+} );
+</script>
+</body>
+</html>

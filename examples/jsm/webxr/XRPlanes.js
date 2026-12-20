@@ -5,6 +5,7 @@ import {
 	MeshBasicMaterial,
 	Object3D
 } from 'three';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 /**
  * A utility class for the WebXR Plane Detection Module. If planes
@@ -18,6 +19,7 @@ import {
  *
  * @augments Object3D
  * @three_import import { XRPlanes } from 'three/addons/webxr/XRPlanes.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use ArchitecturalKit / StudioPropKit (rusty3js/scene).
  */
 class XRPlanes extends Object3D {
 
@@ -29,6 +31,8 @@ class XRPlanes extends Object3D {
 	constructor( renderer ) {
 
 		super();
+
+		warnGameOnlyDeprecated( 'XRPlanes' );
 
 		const matrix = new Matrix4();
 

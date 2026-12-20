@@ -1,9 +1,11 @@
 import { LineSegments, LineBasicMaterial, BufferAttribute } from 'three';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 /**
  * This class displays all Rapier Colliders in outline.
  *
  * @augments LineSegments
  * @three_import import { RapierHelper } from 'three/addons/helpers/RapierHelper.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use PhysicsWorld (rusty3js/fx).
  */
 class RapierHelper extends LineSegments {
 
@@ -15,6 +17,8 @@ class RapierHelper extends LineSegments {
 	constructor( world ) {
 
 		super();
+
+		warnGameOnlyDeprecated( 'RapierHelper' );
 
 		/**
 		 * The Rapier world to visualize.

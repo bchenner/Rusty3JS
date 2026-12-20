@@ -7,6 +7,7 @@ import {
 	WebGLRenderTarget
 } from 'three';
 import { FullScreenQuad } from '../postprocessing/Pass.js';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 /**
  * A class that creates an parallax barrier effect.
@@ -15,6 +16,7 @@ import { FullScreenQuad } from '../postprocessing/Pass.js';
  * When using {@link WebGPURenderer}, use {@link ParallaxBarrierPassNode}.
  *
  * @three_import import { ParallaxBarrierEffect } from 'three/addons/effects/ParallaxBarrierEffect.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use CinemaPipeline + CinePostNode (rusty3js/cine).
  */
 class ParallaxBarrierEffect {
 
@@ -24,6 +26,8 @@ class ParallaxBarrierEffect {
 	 * @param {WebGLRenderer} renderer - The renderer.
 	 */
 	constructor( renderer ) {
+
+		warnGameOnlyDeprecated( 'ParallaxBarrierEffect' );
 
 		const _stereo = new StereoCamera();
 

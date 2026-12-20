@@ -45,3 +45,12 @@ export {
 	mergeShardReports,
 	formatRenderPlanTable
 } from './RenderFarmScheduler.js';
+
+export {
+	DEPRECATED_GAME_MODULES,
+	isDeprecatedGameModule,
+	warnGameOnlyDeprecated,
+	setDeprecationWarningsEnabled,
+	getDeprecationWarningsEnabled,
+	resetDeprecationWarnings
+} from '../utils/RustyDeprecation.js';

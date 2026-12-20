@@ -7,18 +7,24 @@
 
 mod audio;
 mod metrics;
+mod modeling;
+mod physics;
+mod probes;
 mod procedural;
 
 use std::alloc::{alloc, dealloc, Layout};
 
 pub use audio::*;
 pub use metrics::*;
+pub use modeling::*;
+pub use physics::*;
+pub use probes::*;
 pub use procedural::*;
 
 /// ABI version returned to JavaScript bridge for compatibility checks.
 #[no_mangle]
 pub extern "C" fn rusty3js_wasm_version() -> u32 {
-    200 // v0.2.0
+    300 // v0.3.0
 }
 
 /// Allocates `size` bytes aligned to 8 bytes in WASM linear memory.

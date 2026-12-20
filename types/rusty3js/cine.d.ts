@@ -1294,7 +1294,9 @@ export type FilmLUTPresetName =
 	| 'ARRI_LOGC_REC709'
 	| 'BLEACH_BYPASS'
 	| 'TEAL_ORANGE'
-	| 'NOIR_SILVER';
+	| 'NOIR_SILVER'
+	| 'BLENDER_AGX'
+	| 'BLENDER_AGX_PUNCHY';
 
 export interface FilmLUTPreset {
 	readonly name: FilmLUTPresetName;
@@ -2344,3 +2346,95 @@ export declare function auditSceneAlbedos(
 	root: Object3DLike,
 	options?: AuditSceneAlbedosOptions
 ): AlbedoAuditReport;
+
+// ---------------------------------------------------------------------------
+// IrradianceProbeVolume (`examples/jsm/cine/IrradianceProbeVolume.js`)
+// ---------------------------------------------------------------------------
+
+export declare const PROBES_SH_STRIDE: 28;
+
+export interface IrradianceProbeVolumeOptions {
+	bounds?: Box3Like | { min: Vector3Like | RGBTuple; max: Vector3Like | RGBTuple };
+	resolution?: readonly [ number, number, number ] | number[];
+	intensity?: number;
+	normalBias?: number;
+	borderFade?: number;
+	textureType?: number;
+}
+
+export interface ProbeBakeOptions {
+	raysPerProbe?: number;
+	bounces?: number;
+	skyTopColor?: number | string | ColorLike | RGBTuple | null;
+	skyBottomColor?: number | string | ColorLike | RGBTuple | null;
+	maxTriangles?: number;
+	autoFitBounds?: boolean;
+	boundsPadding?: number;
+	useWasm?: boolean;
+	dilateInvalidProbes?: boolean;
+}
+
+export interface ProbeBakeStats {
+	backend: 'wasm' | 'js';
+	probeCount: number;
+	triangleCount: number;
+	dirLightCount: number;
+	pointLightCount: number;
+	raysPerProbe: number;
+	bounces: number;
+	elapsedMs: number;
+	validProbes: number;
+	occludedProbes: number;
+}
+
+export interface ExtractedSceneProbeData {
+	triPositions: Float32Array;
+	triColors: Float32Array;
+	triEmissives: Float32Array;
+	triCount: number;
+	dirLights: Float32Array;
+	dirCount: number;
+	pointLights: Float32Array;
+	pointCount: number;
+	skyTop: Float32Array;
+	skyBottom: Float32Array;
+}
+
+export type ProbesWasmBridge =
+	| ( ( params: Record<string, unknown> ) => Float32Array | null )
+	| { bakeIrradianceProbesSH: ( params: Record<string, unknown> ) => Float32Array | null };
+
+export declare function setProbesWasmBridge( bridge: ProbesWasmBridge | null ): void;
+export declare function getProbesWasmBridge(): ProbesWasmBridge | null;
+export declare function extractSceneForProbeBake( scene: Object3DLike, options?: ProbeBakeOptions ): ExtractedSceneProbeData;
+export declare function bakeIrradianceProbesJS( params: Record<string, unknown> ): Float32Array;
+
+export declare class IrradianceProbeVolume {
+	readonly isIrradianceProbeVolume: true;
+	bounds: Box3Like;
+	resolution: [ number, number, number ];
+	intensity: number;
+	normalBias: number;
+	borderFade: number;
+	textureType: number;
+	shData: Float32Array;
+	texR: Data3DTextureLike;
+	texG: Data3DTextureLike;
+	texB: Data3DTextureLike;
+	lastBakeStats: ProbeBakeStats | null;
+
+	constructor( options?: IrradianceProbeVolumeOptions );
+
+	setBoundsFromScene( scene: Object3DLike, padding?: number ): this;
+	uploadTextures( dilateInvalidProbes?: boolean ): void;
+	bakeFromScene( scene: Object3DLike, options?: ProbeBakeOptions ): ProbeBakeStats;
+	sampleCPU<T extends ColorLike | Vector3Like = ColorLike>(
+		worldPos: Vector3Like,
+		worldNormal: Vector3Like,
+		targetColor?: T,
+		options?: { order?: 1 | 2; useNormalBias?: boolean; applyBorderFade?: boolean }
+	): T;
+	sampleProbeAt( ix: number, iy: number, iz: number, worldNormal: Vector3Like, targetColor?: ColorLike ): ColorLike;
+	createDebugHelper( options?: { radius?: number } ): Object3DLike & { updateFromVolume(): void; dispose(): void };
+	dispose(): void;
+}

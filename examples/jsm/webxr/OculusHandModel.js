@@ -1,5 +1,6 @@
 import { Object3D, Sphere, Box3 } from 'three';
 import { XRHandMeshModel } from './XRHandMeshModel.js';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 const TOUCH_RADIUS = 0.01;
 const POINTING_JOINT = 'index-finger-tip';
@@ -9,6 +10,7 @@ const POINTING_JOINT = 'index-finger-tip';
  *
  * @augments Object3D
  * @three_import import { OculusHandModel } from 'three/addons/webxr/OculusHandModel.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use StylizedCharacterBuilder / GLTFStudioImporter (rusty3js/animation, rusty3js/scene).
  */
 class OculusHandModel extends Object3D {
 
@@ -22,6 +24,8 @@ class OculusHandModel extends Object3D {
 	constructor( controller, loader = null, onLoad = null ) {
 
 		super();
+
+		warnGameOnlyDeprecated( 'OculusHandModel' );
 
 		/**
 		 * The hand controller.

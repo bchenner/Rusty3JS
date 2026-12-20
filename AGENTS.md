@@ -41,3 +41,12 @@ Run the checks relevant to your changes:
 - Follow [.github/pull_request_template.md](.github/pull_request_template.md).
 - Keep the PR description clear and concise — state the problem and the fix directly without verbose boilerplate.
 - Reference related issues (`Related issue: #XXXX`).
+
+## Rusty3JS Engineering & Research Principles
+
+- **Strictly Video Creation (Not Game Creation):** Rusty3JS is exclusively an offline cinematic 3D & 2D video-creation engine. Do not add real-time gameplay, FPS controllers, or VR/AR headset features. Inherited game/XR-only addons remain deprecated via `examples/jsm/utils/RustyDeprecation.js` (see `DEPRECATED.md`) while preserving import compatibility for Three.js community addons.
+- **Scan Industry DCC Leaders + arXiv First:** Before building any new subsystem or tool, always:
+  1. Scan how leading 3D/video tools (**Blender**, **Three.js**, **Maya**, **Houdini**, **Cinema 4D**, **Unreal Movie Render Queue**, **DaVinci Resolve**) solve the problem to establish an industry-standard baseline and artist-friendly workflow.
+  2. Search **arXiv** for the latest developments in geometry, mesh topology, shading/OpenPBR, lighting/GI, physics, 2D vector graphics, and animation so Rusty3JS adopts modern, deterministic, high-speed techniques.
+- **100% Three.js Core Parity (`src/` untouched):** Keep `src/` unmodified vs upstream Three.js so every built-in and third-party Three.js addon stays drop-in compatible. Put Rusty3JS features under `examples/jsm/`, `rust/rusty3js-wasm/`, `types/rusty3js/`, `bin/`, and `test/rusty3js/`.
+- **Rust/WASM Where Measured Faster:** Implement heavy CPU loops (image QA, scopes, audio DSP/FFT, procedural terrain/scatter, mesh modifiers, XPBD physics, 3D bounce-light probe baking) in `rust/rusty3js-wasm` (`+simd128`) with bit/numerically equivalent pure-JS fallbacks in `examples/jsm/wasm/RustyWasmCore.js`.

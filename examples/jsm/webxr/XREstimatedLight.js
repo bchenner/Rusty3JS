@@ -9,6 +9,7 @@ import {
 	WebGLCubeRenderTarget
 } from 'three';
 import { LightProbeGridWebGL } from '../lighting/LightProbeGridWebGL.js';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 class SessionLightProbe {
 
@@ -168,6 +169,7 @@ class SessionLightProbe {
  *
  * @augments Group
  * @three_import import { XREstimatedLight } from 'three/addons/webxr/XREstimatedLight.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use StudioLightRig + IrradianceProbeVolume (rusty3js/cine).
  */
 export class XREstimatedLight extends Group {
 
@@ -180,6 +182,8 @@ export class XREstimatedLight extends Group {
 	constructor( renderer, environmentEstimation = true ) {
 
 		super();
+
+		warnGameOnlyDeprecated( 'XREstimatedLight' );
 
 		/**
 		 * A 1x1x1 light probe grid that represents the estimated spherical harmonics irradiance.

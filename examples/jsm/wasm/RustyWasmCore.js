@@ -27,7 +27,15 @@ const KERNEL_NAMES = Object.freeze( [
 	'generate_synth_track_f32',
 	'encode_wav_pcm16_stereo',
 	'poisson_disk_sample_2d',
-	'generate_terrain_heightfield'
+	'generate_terrain_heightfield',
+	'subdivide_loop_counts',
+	'subdivide_loop_mesh',
+	'smooth_taubin_mesh',
+	'displace_mesh_fbm',
+	'recompute_smooth_normals',
+	'xpbd_step_cloth',
+	'xpbd_step_rigid_bodies',
+	'bake_irradiance_probes_sh'
 ] );
 
 /**
@@ -1056,6 +1064,482 @@ function wasmGenerateTerrainHeightfield( params ) {
 
 }
 
+/**
+ * Rust/WASM accelerated Loop (1987) triangle subdivision (`modeling.rs`).
+ *
+ * @param {Float32Array} positions - Flat input vertex positions (`vCount * 3`).
+ * @param {Uint32Array} indices - Flat input triangle indices (`iCount`).
+ * @param {number} levels - Number of Loop subdivision passes.
+ * @return {?{ positions: Float32Array, indices: Uint32Array }} Subdivided buffers or `null`.
+ */
+function wasmSubdivideLoopMesh( positions, indices, levels ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.subdivide_loop_mesh !== 'function' || typeof exp.subdivide_loop_counts !== 'function' ) {
+
+		return null;
+
+	}
+
+	const vCount = ( positions.length / 3 ) | 0;
+	const iCount = indices.length;
+	const ptrCounts = _alloc( exp, 8 );
+
+	try {
+
+		const okCounts = exp.subdivide_loop_counts( vCount, iCount, levels >>> 0, ptrCounts );
+		if ( ! okCounts ) return null;
+
+		const bounds = new Uint32Array( exp.memory.buffer, ptrCounts, 2 );
+		const maxV = bounds[ 0 ];
+		const maxI = bounds[ 1 ];
+
+		if ( maxV === 0 || maxI === 0 ) {
+
+			return { positions: new Float32Array( 0 ), indices: new Uint32Array( 0 ) };
+
+		}
+
+		const inPosBytes = vCount * 3 * 4;
+		const inIdxBytes = iCount * 4;
+		const outPosBytes = maxV * 3 * 4;
+		const outIdxBytes = maxI * 4;
+
+		const ptrInPos = _alloc( exp, inPosBytes );
+		const ptrInIdx = _alloc( exp, inIdxBytes );
+		const ptrOutPos = _alloc( exp, outPosBytes );
+		const ptrOutIdx = _alloc( exp, outIdxBytes );
+
+		try {
+
+			new Float32Array( exp.memory.buffer, ptrInPos, vCount * 3 ).set( positions );
+			new Uint32Array( exp.memory.buffer, ptrInIdx, iCount ).set( indices );
+
+			const ok = exp.subdivide_loop_mesh(
+				ptrInPos, vCount, ptrInIdx, iCount, levels >>> 0,
+				ptrOutPos, ptrOutIdx, ptrCounts
+			);
+			if ( ! ok ) return null;
+
+			const actual = new Uint32Array( exp.memory.buffer, ptrCounts, 2 );
+			const outV = actual[ 0 ];
+			const outI = actual[ 1 ];
+
+			const outPos = new Float32Array( outV * 3 );
+			const outIdx = new Uint32Array( outI );
+			outPos.set( new Float32Array( exp.memory.buffer, ptrOutPos, outV * 3 ) );
+			outIdx.set( new Uint32Array( exp.memory.buffer, ptrOutIdx, outI ) );
+			return { positions: outPos, indices: outIdx };
+
+		} finally {
+
+			_dealloc( exp, ptrOutIdx, outIdxBytes );
+			_dealloc( exp, ptrOutPos, outPosBytes );
+			_dealloc( exp, ptrInIdx, inIdxBytes );
+			_dealloc( exp, ptrInPos, inPosBytes );
+
+		}
+
+	} finally {
+
+		_dealloc( exp, ptrCounts, 8 );
+
+	}
+
+}
+
+/**
+ * Rust/WASM accelerated Taubin (1995) non-shrinking Laplacian mesh smoothing (`modeling.rs`).
+ *
+ * @param {Float32Array} positions - Flat vertex positions (`vCount * 3`).
+ * @param {Uint32Array} indices - Flat triangle indices (`iCount`).
+ * @param {number} iterations - Number of `(lambda, mu)` fairing passes.
+ * @param {number} lambda - Positive smoothing factor.
+ * @param {number} mu - Negative inflation factor.
+ * @return {?Float32Array} Smoothed vertex positions or `null`.
+ */
+function wasmSmoothTaubinMesh( positions, indices, iterations, lambda, mu ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.smooth_taubin_mesh !== 'function' ) return null;
+
+	const vCount = ( positions.length / 3 ) | 0;
+	const iCount = indices.length;
+	const posBytes = vCount * 3 * 4;
+	const idxBytes = iCount * 4;
+
+	const ptrPos = _alloc( exp, posBytes );
+	const ptrIdx = _alloc( exp, idxBytes );
+
+	try {
+
+		new Float32Array( exp.memory.buffer, ptrPos, vCount * 3 ).set( positions );
+		new Uint32Array( exp.memory.buffer, ptrIdx, iCount ).set( indices );
+
+		exp.smooth_taubin_mesh( ptrPos, vCount, ptrIdx, iCount, iterations >>> 0, lambda, mu );
+
+		const out = new Float32Array( vCount * 3 );
+		out.set( new Float32Array( exp.memory.buffer, ptrPos, vCount * 3 ) );
+		return out;
+
+	} finally {
+
+		_dealloc( exp, ptrIdx, idxBytes );
+		_dealloc( exp, ptrPos, posBytes );
+
+	}
+
+}
+
+/**
+ * Rust/WASM accelerated deterministic 3D fBm normal displacement (`modeling.rs`).
+ *
+ * @param {Float32Array} positions - Flat vertex positions (`vCount * 3`).
+ * @param {Float32Array} normals - Flat unit vertex normals (`vCount * 3`).
+ * @param {number} strength - Displacement amplitude along normals.
+ * @param {number} frequency - Base 3D spatial frequency.
+ * @param {number} octaves - Number of fBm octaves.
+ * @param {number} seed - Unsigned 32-bit deterministic seed.
+ * @return {?Float32Array} Displaced vertex positions or `null`.
+ */
+function wasmDisplaceMeshFbm( positions, normals, strength, frequency, octaves, seed ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.displace_mesh_fbm !== 'function' ) return null;
+
+	const vCount = ( positions.length / 3 ) | 0;
+	const bytes = vCount * 3 * 4;
+	const ptrPos = _alloc( exp, bytes );
+	const ptrNorm = _alloc( exp, bytes );
+
+	try {
+
+		new Float32Array( exp.memory.buffer, ptrPos, vCount * 3 ).set( positions );
+		new Float32Array( exp.memory.buffer, ptrNorm, vCount * 3 ).set( normals );
+
+		exp.displace_mesh_fbm( ptrPos, ptrNorm, vCount, strength, frequency, octaves >>> 0, seed >>> 0 );
+
+		const out = new Float32Array( vCount * 3 );
+		out.set( new Float32Array( exp.memory.buffer, ptrPos, vCount * 3 ) );
+		return out;
+
+	} finally {
+
+		_dealloc( exp, ptrNorm, bytes );
+		_dealloc( exp, ptrPos, bytes );
+
+	}
+
+}
+
+/**
+ * Rust/WASM accelerated area-weighted smooth vertex normal computation (`modeling.rs`).
+ *
+ * @param {Float32Array} positions - Flat vertex positions (`vCount * 3`).
+ * @param {Uint32Array} indices - Flat triangle indices (`iCount`).
+ * @return {?Float32Array} Smooth unit vertex normals or `null`.
+ */
+function wasmRecomputeSmoothNormals( positions, indices ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.recompute_smooth_normals !== 'function' ) return null;
+
+	const vCount = ( positions.length / 3 ) | 0;
+	const iCount = indices.length;
+	const posBytes = vCount * 3 * 4;
+	const idxBytes = iCount * 4;
+
+	const ptrPos = _alloc( exp, posBytes );
+	const ptrIdx = _alloc( exp, idxBytes );
+	const ptrNorm = _alloc( exp, posBytes );
+
+	try {
+
+		new Float32Array( exp.memory.buffer, ptrPos, vCount * 3 ).set( positions );
+		new Uint32Array( exp.memory.buffer, ptrIdx, iCount ).set( indices );
+
+		exp.recompute_smooth_normals( ptrPos, vCount, ptrIdx, iCount, ptrNorm );
+
+		const out = new Float32Array( vCount * 3 );
+		out.set( new Float32Array( exp.memory.buffer, ptrNorm, vCount * 3 ) );
+		return out;
+
+	} finally {
+
+		_dealloc( exp, ptrNorm, posBytes );
+		_dealloc( exp, ptrIdx, idxBytes );
+		_dealloc( exp, ptrPos, posBytes );
+
+	}
+
+}
+
+/**
+ * Rust/WASM accelerated XPBD cloth & soft-body particle solver step (`physics.rs`).
+ * Mutates `state.positions`, `state.prevPositions`, and `state.velocities` in place.
+ *
+ * @param {Object} state - Flat XPBD cloth/soft-body solver state descriptor.
+ * @return {boolean} `true` if solved via Rust/WASM, `false` to trigger pure-JS fallback.
+ */
+function wasmXpbdStepCloth( state ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.xpbd_step_cloth !== 'function' ) return false;
+
+	const n = state.particleCount;
+	const m = state.distCount;
+	const b = state.bendCount;
+	const s = state.sphereCount;
+	const c = state.capsuleCount;
+	const k = state.boxCount;
+
+	const posBytes = n * 3 * 4;
+	const imBytes = n * 4;
+	const distIdxBytes = m * 2 * 4;
+	const distF32Bytes = m * 4;
+	const bendIdxBytes = b * 2 * 4;
+	const bendF32Bytes = b * 4;
+	const sphBytes = s * 4 * 4;
+	const capBytes = c * 7 * 4;
+	const boxBytes = k * 6 * 4;
+
+	const pPos = _alloc( exp, posBytes );
+	const pPrev = _alloc( exp, posBytes );
+	const pVel = _alloc( exp, posBytes );
+	const pIm = _alloc( exp, imBytes );
+	const pDistIdx = m > 0 ? _alloc( exp, distIdxBytes ) : 0;
+	const pDistRest = m > 0 ? _alloc( exp, distF32Bytes ) : 0;
+	const pDistComp = m > 0 ? _alloc( exp, distF32Bytes ) : 0;
+	const pBendIdx = b > 0 ? _alloc( exp, bendIdxBytes ) : 0;
+	const pBendRest = b > 0 ? _alloc( exp, bendF32Bytes ) : 0;
+	const pSph = s > 0 ? _alloc( exp, sphBytes ) : 0;
+	const pCap = c > 0 ? _alloc( exp, capBytes ) : 0;
+	const pBox = k > 0 ? _alloc( exp, boxBytes ) : 0;
+
+	try {
+
+		const buf = exp.memory.buffer;
+		new Float32Array( buf, pPos, n * 3 ).set( state.positions.subarray( 0, n * 3 ) );
+		new Float32Array( buf, pPrev, n * 3 ).set( state.prevPositions.subarray( 0, n * 3 ) );
+		new Float32Array( buf, pVel, n * 3 ).set( state.velocities.subarray( 0, n * 3 ) );
+		new Float32Array( buf, pIm, n ).set( state.invMasses.subarray( 0, n ) );
+
+		if ( m > 0 ) {
+
+			new Uint32Array( buf, pDistIdx, m * 2 ).set( state.distIdx.subarray( 0, m * 2 ) );
+			new Float32Array( buf, pDistRest, m ).set( state.distRest.subarray( 0, m ) );
+			new Float32Array( buf, pDistComp, m ).set( state.distCompliance.subarray( 0, m ) );
+
+		}
+
+		if ( b > 0 ) {
+
+			new Uint32Array( buf, pBendIdx, b * 2 ).set( state.bendIdx.subarray( 0, b * 2 ) );
+			new Float32Array( buf, pBendRest, b ).set( state.bendRest.subarray( 0, b ) );
+
+		}
+
+		if ( s > 0 ) new Float32Array( buf, pSph, s * 4 ).set( state.spheres.subarray( 0, s * 4 ) );
+		if ( c > 0 ) new Float32Array( buf, pCap, c * 7 ).set( state.capsules.subarray( 0, c * 7 ) );
+		if ( k > 0 ) new Float32Array( buf, pBox, k * 6 ).set( state.boxes.subarray( 0, k * 6 ) );
+
+		exp.xpbd_step_cloth(
+			pPos, pPrev, pVel, pIm, n,
+			pDistIdx, pDistRest, pDistComp, m,
+			pBendIdx, pBendRest, b, state.bendCompliance,
+			pSph, s, pCap, c, pBox, k,
+			state.groundY, state.hasGround ? 1 : 0,
+			state.gx, state.gy, state.gz,
+			state.windX, state.windY, state.windZ, state.windTurb,
+			state.simTime, state.drag, state.friction,
+			state.dt, state.substeps
+		);
+
+		const outBuf = exp.memory.buffer;
+		state.positions.set( new Float32Array( outBuf, pPos, n * 3 ) );
+		state.prevPositions.set( new Float32Array( outBuf, pPrev, n * 3 ) );
+		state.velocities.set( new Float32Array( outBuf, pVel, n * 3 ) );
+		return true;
+
+	} finally {
+
+		if ( pBox ) _dealloc( exp, pBox, boxBytes );
+		if ( pCap ) _dealloc( exp, pCap, capBytes );
+		if ( pSph ) _dealloc( exp, pSph, sphBytes );
+		if ( pBendRest ) _dealloc( exp, pBendRest, bendF32Bytes );
+		if ( pBendIdx ) _dealloc( exp, pBendIdx, bendIdxBytes );
+		if ( pDistComp ) _dealloc( exp, pDistComp, distF32Bytes );
+		if ( pDistRest ) _dealloc( exp, pDistRest, distF32Bytes );
+		if ( pDistIdx ) _dealloc( exp, pDistIdx, distIdxBytes );
+		_dealloc( exp, pIm, imBytes );
+		_dealloc( exp, pVel, posBytes );
+		_dealloc( exp, pPrev, posBytes );
+		_dealloc( exp, pPos, posBytes );
+
+	}
+
+}
+
+/**
+ * Rust/WASM accelerated 3D rigid-body impulse & positional collision step (`physics.rs`).
+ * Mutates `state.pos`, `state.vel`, `state.quat`, and `state.angVel` in place.
+ *
+ * @param {Object} state - Flat rigid-body solver state descriptor.
+ * @return {boolean} `true` if solved via Rust/WASM, `false` to trigger pure-JS fallback.
+ */
+function wasmXpbdStepRigidBodies( state ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.xpbd_step_rigid_bodies !== 'function' ) return false;
+
+	const n = state.bodyCount;
+	const vec3Bytes = n * 3 * 4;
+	const quatBytes = n * 4 * 4;
+	const scalarBytes = n * 4;
+
+	const pPos = _alloc( exp, vec3Bytes );
+	const pVel = _alloc( exp, vec3Bytes );
+	const pQuat = _alloc( exp, quatBytes );
+	const pAngVel = _alloc( exp, vec3Bytes );
+	const pIm = _alloc( exp, scalarBytes );
+	const pRest = _alloc( exp, scalarBytes );
+	const pFric = _alloc( exp, scalarBytes );
+	const pShape = _alloc( exp, scalarBytes );
+	const pHalf = _alloc( exp, vec3Bytes );
+
+	try {
+
+		const buf = exp.memory.buffer;
+		new Float32Array( buf, pPos, n * 3 ).set( state.pos.subarray( 0, n * 3 ) );
+		new Float32Array( buf, pVel, n * 3 ).set( state.vel.subarray( 0, n * 3 ) );
+		new Float32Array( buf, pQuat, n * 4 ).set( state.quat.subarray( 0, n * 4 ) );
+		new Float32Array( buf, pAngVel, n * 3 ).set( state.angVel.subarray( 0, n * 3 ) );
+		new Float32Array( buf, pIm, n ).set( state.invMass.subarray( 0, n ) );
+		new Float32Array( buf, pRest, n ).set( state.restitution.subarray( 0, n ) );
+		new Float32Array( buf, pFric, n ).set( state.friction.subarray( 0, n ) );
+		new Uint32Array( buf, pShape, n ).set( state.shapeType.subarray( 0, n ) );
+		new Float32Array( buf, pHalf, n * 3 ).set( state.halfExtents.subarray( 0, n * 3 ) );
+
+		exp.xpbd_step_rigid_bodies(
+			pPos, pVel, pQuat, pAngVel,
+			pIm, pRest, pFric, pShape, pHalf, n,
+			state.gx, state.gy, state.gz,
+			state.groundY, state.hasGround ? 1 : 0,
+			state.dt, state.substeps
+		);
+
+		const outBuf = exp.memory.buffer;
+		state.pos.set( new Float32Array( outBuf, pPos, n * 3 ) );
+		state.vel.set( new Float32Array( outBuf, pVel, n * 3 ) );
+		state.quat.set( new Float32Array( outBuf, pQuat, n * 4 ) );
+		state.angVel.set( new Float32Array( outBuf, pAngVel, n * 3 ) );
+		return true;
+
+	} finally {
+
+		_dealloc( exp, pHalf, vec3Bytes );
+		_dealloc( exp, pShape, scalarBytes );
+		_dealloc( exp, pFric, scalarBytes );
+		_dealloc( exp, pRest, scalarBytes );
+		_dealloc( exp, pIm, scalarBytes );
+		_dealloc( exp, pAngVel, vec3Bytes );
+		_dealloc( exp, pQuat, quatBytes );
+		_dealloc( exp, pVel, vec3Bytes );
+		_dealloc( exp, pPos, vec3Bytes );
+
+	}
+
+}
+
+/**
+ * Rust/WASM accelerated 3D multi-bounce Spherical Harmonics irradiance probe baker (`probes.rs`).
+ *
+ * @param {Object} params - Extracted scene geometry, lights, bounds, resolution, rays, and bounces.
+ * @return {?Float32Array} Flat `nx * ny * nz * 28` SH + validity float buffer, or `null`.
+ */
+function wasmBakeIrradianceProbesSH( params ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.bake_irradiance_probes_sh !== 'function' ) return null;
+
+	const triCount = params.triCount | 0;
+	const dirCount = params.dirCount | 0;
+	const pointCount = params.pointCount | 0;
+	const nx = params.nx | 0;
+	const ny = params.ny | 0;
+	const nz = params.nz | 0;
+	const probeCount = nx * ny * nz;
+	if ( probeCount <= 0 ) return null;
+
+	const triPosBytes = triCount * 9 * 4;
+	const triColBytes = triCount * 3 * 4;
+	const dirBytes = dirCount * 6 * 4;
+	const ptBytes = pointCount * 7 * 4;
+	const skyBytes = 3 * 4;
+	const outLen = probeCount * 28;
+	const outBytes = outLen * 4;
+
+	const pTriPos = triCount > 0 ? _alloc( exp, triPosBytes ) : 0;
+	const pTriCol = triCount > 0 ? _alloc( exp, triColBytes ) : 0;
+	const pTriEm = triCount > 0 ? _alloc( exp, triColBytes ) : 0;
+	const pDir = dirCount > 0 ? _alloc( exp, dirBytes ) : 0;
+	const pPt = pointCount > 0 ? _alloc( exp, ptBytes ) : 0;
+	const pSkyTop = _alloc( exp, skyBytes );
+	const pSkyBot = _alloc( exp, skyBytes );
+	const pOut = _alloc( exp, outBytes );
+
+	try {
+
+		const buf = exp.memory.buffer;
+
+		if ( triCount > 0 ) {
+
+			new Float32Array( buf, pTriPos, triCount * 9 ).set( params.triPositions.subarray( 0, triCount * 9 ) );
+			new Float32Array( buf, pTriCol, triCount * 3 ).set( params.triColors.subarray( 0, triCount * 3 ) );
+			new Float32Array( buf, pTriEm, triCount * 3 ).set( params.triEmissives.subarray( 0, triCount * 3 ) );
+
+		}
+
+		if ( dirCount > 0 ) new Float32Array( buf, pDir, dirCount * 6 ).set( params.dirLights.subarray( 0, dirCount * 6 ) );
+		if ( pointCount > 0 ) new Float32Array( buf, pPt, pointCount * 7 ).set( params.pointLights.subarray( 0, pointCount * 7 ) );
+
+		new Float32Array( buf, pSkyTop, 3 ).set( params.skyTop );
+		new Float32Array( buf, pSkyBot, 3 ).set( params.skyBottom );
+
+		const bakedCount = exp.bake_irradiance_probes_sh(
+			pTriPos, pTriCol, pTriEm, triCount,
+			pDir, dirCount,
+			pPt, pointCount,
+			pSkyTop, pSkyBot,
+			params.minX, params.minY, params.minZ,
+			params.maxX, params.maxY, params.maxZ,
+			nx, ny, nz,
+			params.raysPerProbe | 0,
+			params.bounces >>> 0,
+			pOut
+		);
+
+		if ( bakedCount !== probeCount ) return null;
+
+		const result = new Float32Array( outLen );
+		result.set( new Float32Array( exp.memory.buffer, pOut, outLen ) );
+		return result;
+
+	} finally {
+
+		_dealloc( exp, pOut, outBytes );
+		_dealloc( exp, pSkyBot, skyBytes );
+		_dealloc( exp, pSkyTop, skyBytes );
+		if ( pPt ) _dealloc( exp, pPt, ptBytes );
+		if ( pDir ) _dealloc( exp, pDir, dirBytes );
+		if ( pTriEm ) _dealloc( exp, pTriEm, triColBytes );
+		if ( pTriCol ) _dealloc( exp, pTriCol, triColBytes );
+		if ( pTriPos ) _dealloc( exp, pTriPos, triPosBytes );
+
+	}
+
+}
+
 export {
 	KERNEL_NAMES,
 	initRustyWasm,
@@ -1073,5 +1557,12 @@ export {
 	wasmGenerateSynthTrack,
 	wasmEncodeWavPCM16Stereo,
 	wasmPoissonDiskSample2D,
-	wasmGenerateTerrainHeightfield
+	wasmGenerateTerrainHeightfield,
+	wasmSubdivideLoopMesh,
+	wasmSmoothTaubinMesh,
+	wasmDisplaceMeshFbm,
+	wasmRecomputeSmoothNormals,
+	wasmXpbdStepCloth,
+	wasmXpbdStepRigidBodies,
+	wasmBakeIrradianceProbesSH
 };

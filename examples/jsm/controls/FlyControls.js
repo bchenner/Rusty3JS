@@ -3,6 +3,7 @@ import {
 	Quaternion,
 	Vector3
 } from 'three';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 /**
  * Fires when the camera has been transformed by the controls.
@@ -22,6 +23,7 @@ const _tmpQuaternion = new Quaternion();
  *
  * @augments Controls
  * @three_import import { FlyControls } from 'three/addons/controls/FlyControls.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use CineCamera + CameraRig spline paths (rusty3js/cine).
  */
 class FlyControls extends Controls {
 
@@ -34,6 +36,8 @@ class FlyControls extends Controls {
 	constructor( object, domElement = null ) {
 
 		super( object, domElement );
+
+		warnGameOnlyDeprecated( 'FlyControls' );
 
 		/**
 		 * The movement speed.

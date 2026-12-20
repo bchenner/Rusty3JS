@@ -7,6 +7,7 @@ import {
 	SRGBColorSpace,
 	Color
 } from 'three';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 /**
  * This class can be used to render a DOM element onto a canvas and use it as a texture
@@ -24,6 +25,7 @@ import {
  *
  * @augments Mesh
  * @three_import import { HTMLMesh } from 'three/addons/interactive/HTMLMesh.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use Stage2D + LayoutAndText2D (rusty3js/2d) or TitleCard3D (rusty3js/mograph).
  */
 class HTMLMesh extends Mesh {
 
@@ -40,6 +42,8 @@ class HTMLMesh extends Mesh {
 		const material = new MeshBasicMaterial( { map: texture, toneMapped: false, transparent: true } );
 
 		super( geometry, material );
+
+		warnGameOnlyDeprecated( 'HTMLMesh' );
 
 		/**
 		 * Forwards the mesh's pointer events to the DOM element.

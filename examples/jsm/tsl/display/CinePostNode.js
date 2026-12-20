@@ -19,6 +19,7 @@ import {
 	vec3,
 	vec4
 } from 'three/tsl';
+import { AGX_LOOKS, agxToneMapping } from './AgXColorNode.js';
 
 /**
  * Normalizes a vector, color, array, or scalar into a fresh `Vector3`.
@@ -85,6 +86,7 @@ function _toUniformVec3( value, x, y, z ) {
  * - ASC CDL v1.2 primary color grading (`slope`, `offset`, `power`, `saturation`)
  * - Shadow / highlight split toning (`shadowTint`, `highlightTint`, `splitBalance`, `splitStrength`)
  * - Red film halation (`halationStrength`, `halationThreshold`, `halationTint`, optional external `halationNode`)
+ * - Optional Blender 4.x AgX filmic tone mapping (`toneMappingMode`, `agxLook`, `agxExposure`)
  * - Luminance-weighted deterministic film grain (`grainIntensity`, `frameSeed`)
  * - Optical lens vignette (`vignetteIntensity`, `vignetteRoundness`, `vignetteSmoothness`)
  *
@@ -124,6 +126,9 @@ class CinePostNode extends Node {
 	 * @param {(number|Node<float>)} [options.vignetteRoundness=1.0] - Vignette horizontal roundness factor.
 	 * @param {(number|Node<float>)} [options.vignetteSmoothness=0.45] - Vignette edge softness.
 	 * @param {?Node<vec2>} [options.uvNode=null] - Optional custom UV node (defaults to `screenUV`).
+	 * @param {string} [options.toneMappingMode='none'] - Optional inline tone mapping (`'none'` or `'agx'`).
+	 * @param {string} [options.agxLook='BASE'] - Blender AgX look preset when `toneMappingMode === 'agx'`.
+	 * @param {(number|Node<float>)} [options.agxExposure=1.0] - Linear pre-AgX exposure multiplier when `toneMappingMode === 'agx'`.
 	 */
 	constructor( inputNode, options = {} ) {
 
@@ -182,6 +187,104 @@ class CinePostNode extends Node {
 		 */
 		this.uvNode = opts.uvNode !== undefined && opts.uvNode !== null ? nodeObject( opts.uvNode ) : null;
 
+		// Optional inline Blender 4.x AgX tone mapping (opt-in; defaults to 'none' so existing pipelines stay unchanged)
+		const rawToneMappingMode = opts.toneMappingMode !== undefined && opts.toneMappingMode !== null
+			? String( opts.toneMappingMode ).trim().toLowerCase()
+			: 'none';
+
+		if ( rawToneMappingMode !== 'none' && rawToneMappingMode !== 'agx' ) {
+
+			throw new Error( `CinePostNode: Unsupported toneMappingMode "${ opts.toneMappingMode }". Expected 'none' or 'agx'.` );
+
+		}
+
+		/**
+		 * Compile-time tone mapping mode (`'none'` or `'agx'`).
+		 *
+		 * @type {string}
+		 * @default 'none'
+		 */
+		this.toneMappingMode = rawToneMappingMode;
+
+		const rawAgxLook = opts.agxLook !== undefined && opts.agxLook !== null
+			? String( opts.agxLook ).trim().toUpperCase()
+			: 'BASE';
+
+		const agxLookPreset = AGX_LOOKS[ rawAgxLook ];
+
+		if ( ! agxLookPreset ) {
+
+			throw new Error( `CinePostNode: Unknown agxLook "${ opts.agxLook }". Available looks: ${ Object.keys( AGX_LOOKS ).join( ', ' ) }.` );
+
+		}
+
+		/**
+		 * Active Blender AgX look name when `toneMappingMode === 'agx'`.
+		 *
+		 * @type {string}
+		 * @default 'BASE'
+		 */
+		this.agxLook = agxLookPreset.name;
+
+		/**
+		 * Live pre-AgX linear exposure multiplier uniform.
+		 *
+		 * @type {Node<float>}
+		 */
+		this.agxExposure = _toUniformFloat( opts.agxExposure, 1.0 );
+
+		this._agxLookSlope = _toUniformVec3( agxLookPreset.slope, 1.0, 1.0, 1.0 );
+		this._agxLookOffset = _toUniformVec3( agxLookPreset.offset, 0.0, 0.0, 0.0 );
+		this._agxLookPower = _toUniformVec3( agxLookPreset.power, 1.0, 1.0, 1.0 );
+		this._agxLookSaturation = _toUniformFloat( agxLookPreset.saturation, 1.0 );
+
+	}
+
+	/**
+	 * Updates the active Blender AgX look live without shader recompilation.
+	 *
+	 * @param {string} lookName - Look preset key from `AGX_LOOKS` (case-insensitive).
+	 * @return {CinePostNode} A reference to this node.
+	 */
+	setAgXLook( lookName ) {
+
+		const key = typeof lookName === 'string' ? lookName.trim().toUpperCase() : '';
+		const preset = AGX_LOOKS[ key ];
+
+		if ( ! preset ) {
+
+			throw new Error( `CinePostNode.setAgXLook(): Unknown agxLook "${ lookName }". Available looks: ${ Object.keys( AGX_LOOKS ).join( ', ' ) }.` );
+
+		}
+
+		this.agxLook = preset.name;
+
+		if ( this._agxLookSlope && this._agxLookSlope.isUniformNode ) {
+
+			this._agxLookSlope.value.set( preset.slope[ 0 ], preset.slope[ 1 ], preset.slope[ 2 ] );
+
+		}
+
+		if ( this._agxLookOffset && this._agxLookOffset.isUniformNode ) {
+
+			this._agxLookOffset.value.set( preset.offset[ 0 ], preset.offset[ 1 ], preset.offset[ 2 ] );
+
+		}
+
+		if ( this._agxLookPower && this._agxLookPower.isUniformNode ) {
+
+			this._agxLookPower.value.set( preset.power[ 0 ], preset.power[ 1 ], preset.power[ 2 ] );
+
+		}
+
+		if ( this._agxLookSaturation && this._agxLookSaturation.isUniformNode ) {
+
+			this._agxLookSaturation.value = preset.saturation;
+
+		}
+
+		return this;
+
 	}
 
 	/**
@@ -231,6 +334,21 @@ class CinePostNode extends Node {
 				const halLuma = dot( color, rec709 );
 				const halExcess = max( halLuma.sub( this.halationThreshold ), float( 0.0 ) );
 				color = color.add( this.halationTint.mul( halExcess ).mul( this.halationStrength ) );
+
+			}
+
+			// 3b. Optional Blender 4.x AgX filmic tone mapping (before final grain & lens vignette)
+			if ( this.toneMappingMode === 'agx' ) {
+
+				color = agxToneMapping( vec4( color, inputColor.a ), {
+					exposure: this.agxExposure,
+					look: this.agxLook,
+					lookSlope: this._agxLookSlope,
+					lookOffset: this._agxLookOffset,
+					lookPower: this._agxLookPower,
+					lookSaturation: this._agxLookSaturation,
+					applySRGBOutput: false
+				} ).rgb;
 
 			}
 

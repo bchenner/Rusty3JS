@@ -415,6 +415,9 @@ export interface CinePostOptions {
 	vignetteRoundness?: number | TSLNodeLike;
 	vignetteSmoothness?: number | TSLNodeLike;
 	uvNode?: TSLNodeLike | null;
+	toneMappingMode?: 'none' | 'agx';
+	agxLook?: AgXLookName | string;
+	agxExposure?: number | TSLNodeLike;
 }
 
 export declare class CinePostNode implements TSLNodeLike {
@@ -444,6 +447,7 @@ export declare class CinePostNode implements TSLNodeLike {
 
 	constructor( inputNode: TSLNodeLike, options?: CinePostOptions );
 
+	setAgXLook( lookName: AgXLookName | string ): this;
 	setup( builder?: NodeBuilderLike ): TSLNodeLike;
 	[ key: string ]: unknown;
 }
@@ -1640,6 +1644,9 @@ export interface CinemaPipelineOptions {
 	anamorphicFlare?: boolean | AnamorphicFlareOptions;
 	lensEffects?: boolean | LensEffectsOptions;
 	cinePost?: boolean | CinePostOptions;
+	agx?: boolean | AgXLookName | string | { look?: AgXLookName | string; exposure?: number };
+	preserveRendererToneMapping?: boolean;
+	irradianceVolume?: Record<string, unknown> | boolean | null;
 	lut?: string | Data3DTextureLike | { texture: Data3DTextureLike } | null;
 	lutIntensity?: number;
 	lutSize?: number;
@@ -1685,10 +1692,12 @@ export declare class CinemaPipeline {
 	renderPipeline: Record<string, unknown>;
 	accumulator: Record<string, unknown> | null;
 	outputNode: TSLNodeLike;
+	irradianceVolume: Record<string, unknown> | null;
 
 	constructor( renderer: WebGPURendererLike, scene: SceneLike, camera: CameraLike, options?: CinemaPipelineOptions );
 
 	setLook( presetName: string ): this;
+	setAgXLook( lookName: AgXLookName | string ): this;
 	setLens( profileName: string, overrides?: Record<string, unknown> ): this;
 	setLUT( presetOrTexture: string | Data3DTextureLike | { texture: Data3DTextureLike } | null, intensity?: number ): this;
 	notifyCameraCut(): this;
@@ -1837,3 +1846,113 @@ export declare function applyTopAccumulation<TMaterial extends MaterialLike = Me
 	material?: TMaterial | null,
 	options?: TopAccumulationOptions | AccumulationPresetName | string
 ): MeshPhysicalNodeMaterialLike;
+
+// ---------------------------------------------------------------------------
+// AgXColorNode (`examples/jsm/tsl/display/AgXColorNode.js`)
+// ---------------------------------------------------------------------------
+
+export type AgXLookName = 'BASE' | 'PUNCHY' | 'HIGH_CONTRAST' | 'LOW_CONTRAST' | 'GOLDEN' | 'GREYSCALE';
+
+export interface AgXLookPreset {
+	readonly name: AgXLookName;
+	readonly label: string;
+	readonly description: string;
+	readonly slope: readonly [ number, number, number ];
+	readonly offset: readonly [ number, number, number ];
+	readonly power: readonly [ number, number, number ];
+	readonly saturation: number;
+}
+
+export declare const AGX_LOOKS: Readonly<Record<AgXLookName, AgXLookPreset>>;
+
+export interface AgXColorOptions {
+	exposure?: number | TSLNodeLike;
+	look?: AgXLookName | string;
+	lookSlope?: Vec3Input | TSLNodeLike;
+	lookOffset?: Vec3Input | TSLNodeLike;
+	lookPower?: Vec3Input | TSLNodeLike;
+	lookSaturation?: number | TSLNodeLike;
+	applySRGBOutput?: boolean;
+}
+
+export declare class AgXColorNode implements TSLNodeLike {
+	readonly isNode: true;
+	readonly isAgXColorNode: true;
+	inputNode: TSLNodeLike;
+	exposure: TSLUniformNode<number> | TSLNodeLike;
+	look: AgXLookName;
+	lookSlope: TSLUniformNode<Vector3Like> | TSLNodeLike;
+	lookOffset: TSLUniformNode<Vector3Like> | TSLNodeLike;
+	lookPower: TSLUniformNode<Vector3Like> | TSLNodeLike;
+	lookSaturation: TSLUniformNode<number> | TSLNodeLike;
+	applySRGBOutput: boolean;
+
+	constructor( inputNode: TSLNodeLike, options?: AgXColorOptions );
+
+	setLook( lookName: AgXLookName | string ): this;
+	setup( builder?: NodeBuilderLike ): TSLNodeLike;
+	[ key: string ]: unknown;
+}
+
+export declare function agxToneMapping( inputNode: TSLNodeLike, options?: AgXColorOptions ): AgXColorNode;
+
+export declare function evaluateAgXRGB(
+	r: number,
+	g: number,
+	b: number,
+	options?: {
+		exposure?: number;
+		look?: AgXLookName | string;
+		lookSlope?: Vec3Input | number;
+		lookOffset?: Vec3Input | number;
+		lookPower?: Vec3Input | number;
+		lookSaturation?: number;
+		applySRGBOutput?: boolean;
+		target?: [ number, number, number ];
+	}
+): [ number, number, number ];
+
+export declare function kullaContyEnergyCompensation(
+	roughnessNode: number | TSLNodeLike,
+	f0Node: Vec3Input | number | TSLNodeLike,
+	nDotVNode?: number | TSLNodeLike
+): TSLNodeLike;
+
+// ---------------------------------------------------------------------------
+// IrradianceVolumeNode (`examples/jsm/tsl/lighting/IrradianceVolumeNode.js`)
+// ---------------------------------------------------------------------------
+
+export interface IrradianceVolumeSampleOptions {
+	intensity?: number;
+	normalBias?: number;
+	borderFade?: number;
+}
+
+export interface IrradianceVolumeUniforms {
+	min: TSLUniformNode<Vector3Like>;
+	max: TSLUniformNode<Vector3Like>;
+	resolution: TSLUniformNode<Vector3Like>;
+	intensity: TSLUniformNode<number>;
+	normalBias: TSLUniformNode<number>;
+	borderFade: TSLUniformNode<number>;
+	syncFromVolume(): void;
+}
+
+export declare function sampleIrradianceVolume(
+	worldPosNode: TSLNodeLike,
+	worldNormalNode: TSLNodeLike,
+	volume: Record<string, unknown>,
+	options?: IrradianceVolumeSampleOptions
+): TSLNodeLike & { irradianceUniforms: IrradianceVolumeUniforms };
+
+export declare function applyIrradianceVolume<TMaterial extends MaterialLike = MeshPhysicalNodeMaterialLike>(
+	material: TMaterial,
+	volume: Record<string, unknown>,
+	options?: IrradianceVolumeSampleOptions
+): MeshPhysicalNodeMaterialLike;
+
+export declare function applyIrradianceVolumeToScene(
+	root: Object3DLike,
+	volume: Record<string, unknown>,
+	options?: IrradianceVolumeSampleOptions & { filter?: ( mesh: MeshLike ) => boolean }
+): { appliedCount: number; materials: MeshPhysicalNodeMaterialLike[] };

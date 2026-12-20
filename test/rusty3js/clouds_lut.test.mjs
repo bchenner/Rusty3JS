@@ -473,7 +473,9 @@ describe( 'CubeLUTLoader (.cube 3D LUT + Procedural Film Stocks)', () => {
 		'ARRI_LOGC_REC709',
 		'BLEACH_BYPASS',
 		'TEAL_ORANGE',
-		'NOIR_SILVER'
+		'NOIR_SILVER',
+		'BLENDER_AGX',
+		'BLENDER_AGX_PUNCHY'
 	];
 
 	it( 'parseCubeLUT parses TITLE, comments, blank lines, DOMAIN_MIN/MAX, scientific notation, and validates errors strictly', () => {

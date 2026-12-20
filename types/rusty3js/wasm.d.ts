@@ -241,3 +241,37 @@ export declare function wasmPoissonDiskSample2D(
 export declare function wasmGenerateTerrainHeightfield(
 	params: WasmTerrainParams
 ): WasmTerrainResult | null;
+
+export declare function wasmSubdivideLoopMesh(
+	positions: Float32Array,
+	indices: Uint32Array,
+	levels: number
+): { positions: Float32Array; indices: Uint32Array } | null;
+
+export declare function wasmSmoothTaubinMesh(
+	positions: Float32Array,
+	indices: Uint32Array,
+	iterations: number,
+	lambda: number,
+	mu: number
+): Float32Array | null;
+
+export declare function wasmDisplaceMeshFbm(
+	positions: Float32Array,
+	normals: Float32Array,
+	strength: number,
+	frequency: number,
+	octaves: number,
+	seed: number
+): Float32Array | null;
+
+export declare function wasmRecomputeSmoothNormals(
+	positions: Float32Array,
+	indices: Uint32Array
+): Float32Array | null;
+
+export declare function wasmXpbdStepCloth( state: Record<string, unknown> ): boolean;
+
+export declare function wasmXpbdStepRigidBodies( state: Record<string, unknown> ): boolean;
+
+export declare function wasmBakeIrradianceProbesSH( params: Record<string, unknown> ): Float32Array | null;

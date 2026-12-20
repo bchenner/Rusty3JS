@@ -2,6 +2,7 @@ import {
 	Matrix4,
 	Vector3
 } from 'three';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 const _pixelToLocal = new Matrix4();
 const _mvp = new Matrix4();
@@ -37,10 +38,13 @@ const _geometryOptions = { canvasTransform: _canvasTransform };
  * interactions.update();
  * ```
  * @three_import import { InteractionManager } from 'three/addons/interaction/InteractionManager.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use Stage2D + LayoutAndText2D (rusty3js/2d) for deterministic video motion graphics.
  */
 class InteractionManager {
 
 	constructor() {
+
+		warnGameOnlyDeprecated( 'InteractionManager' );
 
 		/**
 		 * The registered interactive objects.

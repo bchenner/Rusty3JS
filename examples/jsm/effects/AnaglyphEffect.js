@@ -11,6 +11,7 @@ import {
 } from 'three';
 import { FullScreenQuad } from '../postprocessing/Pass.js';
 import { frameCorners } from '../utils/CameraUtils.js';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 const _cameraL = /*@__PURE__*/ new PerspectiveCamera();
 const _cameraR = /*@__PURE__*/ new PerspectiveCamera();
@@ -38,6 +39,7 @@ const _forward = /*@__PURE__*/ new Vector3();
  * When using {@link WebGPURenderer}, use {@link AnaglyphPassNode}.
  *
  * @three_import import { AnaglyphEffect } from 'three/addons/effects/AnaglyphEffect.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use CinemaPipeline + CinePostNode (rusty3js/cine).
  */
 class AnaglyphEffect {
 
@@ -49,6 +51,8 @@ class AnaglyphEffect {
 	 * @param {number} height - The height of the effect in physical pixels.
 	 */
 	constructor( renderer, width = 512, height = 512 ) {
+
+		warnGameOnlyDeprecated( 'AnaglyphEffect' );
 
 		// Dubois matrices from https://citeseerx.ist.psu.edu/viewdoc/download?doi=10.1.1.7.6968&rep=rep1&type=pdf#page=4
 

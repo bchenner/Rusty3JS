@@ -9,12 +9,14 @@ import {
 	SRGBColorSpace
 } from 'three';
 import { MD2Loader } from '../loaders/MD2Loader.js';
+import { warnGameOnlyDeprecated } from '../utils/RustyDeprecation.js';
 
 /**
  * This class represents a management component for animated MD2
  * character assets.
  *
  * @three_import import { MD2Character } from 'three/addons/misc/MD2Character.js';
+ * @deprecated Strictly for game/XR creation; deprecated in Rusty3JS (video-creation engine). Use GLTFStudioImporter + Sequencer + WalkCycleGenerator (rusty3js/scene, rusty3js/animation).
  */
 class MD2Character {
 
@@ -22,6 +24,8 @@ class MD2Character {
 	 * Constructs a new MD2 character.
 	 */
 	constructor() {
+
+		warnGameOnlyDeprecated( 'MD2Character' );
 
 		/**
 		 * The mesh scale.

@@ -95,3 +95,40 @@ export {
 	CITY_STYLES,
 	buildProceduralCity
 } from './ProceduralCityGenerator.js';
+
+export {
+	setModelingWasmBridge,
+	getModelingWasmBridge,
+	createModelingWasmBridge,
+	subdivideMesh,
+	bevelMesh,
+	createBeveledBoxGeometry,
+	smoothMesh,
+	solidifyMesh,
+	displaceMesh,
+	ModifierStack
+} from './GeometryModifiers.js';
+
+export {
+	GREASE_PENCIL_BRUSHES,
+	GreasePencilStroke,
+	GreasePencil3D
+} from './GreasePencil3D.js';
+
+export {
+	analyzeMeshTopology,
+	generateCleanUVs,
+	repairMeshTopology,
+	createQuadSphere,
+	createQuadLoft,
+	createQuadLathe,
+	createQuadExtrude,
+	createQuadTube,
+	mirrorSymmetryMesh
+} from './TopologyTools.js';
+
+export {
+	STUDIO_ASSET_TEMPLATES,
+	buildStudioAsset,
+	prepareAI3DAsset
+} from './AgentAssetBuilder.js';
