@@ -9,6 +9,7 @@ mod audio;
 mod baking;
 mod metrics;
 mod modeling;
+mod music;
 mod physics;
 mod probes;
 mod procedural;
@@ -20,6 +21,7 @@ pub use audio::*;
 pub use baking::*;
 pub use metrics::*;
 pub use modeling::*;
+pub use music::*;
 pub use physics::*;
 pub use probes::*;
 pub use procedural::*;
@@ -28,7 +30,7 @@ pub use sdf::*;
 /// ABI version returned to JavaScript bridge for compatibility checks.
 #[no_mangle]
 pub extern "C" fn rusty3js_wasm_version() -> u32 {
-    500 // v0.5.0
+    600 // v0.6.0
 }
 
 /// Allocates `size` bytes aligned to 8 bytes in WASM linear memory.

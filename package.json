@@ -1,6 +1,6 @@
 {
   "name": "rusty3js",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Offline cinematic 3D & 2D video-creation engine built on Three.js (WebGPU / WebGL) + Rust/WASM SIMD128",
   "type": "module",
   "main": "./build/three.cjs",
@@ -8,7 +8,8 @@
   "bin": {
     "rusty3js-render": "./bin/rusty3js-render.mjs",
     "rusty3js-init": "./bin/rusty3js-init.mjs",
-    "rusty3js-qa": "./bin/rusty3js-qa.mjs"
+    "rusty3js-qa": "./bin/rusty3js-qa.mjs",
+    "rusty3js-musicvideo": "./bin/rusty3js-musicvideo.mjs"
   },
   "exports": {
     ".": {

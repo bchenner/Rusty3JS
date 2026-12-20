@@ -1726,3 +1726,48 @@ export declare function formatPreflightHTMLReport(
 	report: PreflightShotQAReport,
 	options?: { title?: string }
 ): string;
+
+// ---------------------------------------------------------------------------
+// VideoFrameBridge (`examples/jsm/offline/VideoFrameBridge.js`, Node-only)
+// ---------------------------------------------------------------------------
+
+export interface ProbedMediaInfo {
+	filePath: string;
+	width: number;
+	height: number;
+	fps: number;
+	duration: number;
+	frameCount: number;
+	hasVideo: boolean;
+	hasAudio: boolean;
+}
+
+export declare function probeMedia(
+	filePath: string,
+	options?: { ffprobePath?: string }
+): ProbedMediaInfo;
+
+export declare function extractAudioToWav(
+	inputPath: string,
+	outWavPath: string,
+	options?: { sampleRate?: number; channels?: 1 | 2; ffmpegPath?: string }
+): { wavPath: string; sampleRate: number; channels: number; bytes: number };
+
+export declare function extractVideoFrames(
+	inputPath: string,
+	outDir: string,
+	options?: {
+		fps?: number;
+		width?: number | null;
+		height?: number | null;
+		format?: 'jpg' | 'png';
+		quality?: number;
+		maxSeconds?: number | null;
+		ffmpegPath?: string;
+	}
+): { outDir: string; format: string; fps: number; frameCount: number; pattern: string };
+
+export declare function createVideoClipServer(
+	clipMap: Record<string, { dir: string; format?: string }>,
+	options?: { host?: string; port?: number }
+): Promise<{ url: string; port: number; close: () => Promise<void> }>;

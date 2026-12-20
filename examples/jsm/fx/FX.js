@@ -24,3 +24,10 @@ export {
 	CLOTH_GARMENT_PRESETS,
 	attachCharacterCloth
 } from './CharacterClothAttachment.js';
+
+export {
+	BeatGrid,
+	analyzeBeatGrid,
+	setBeatGridWasmBridge,
+	getBeatGridWasmBridge
+} from './BeatGridAnalyzer.js';

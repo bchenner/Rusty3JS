@@ -32,6 +32,7 @@ import {
 	bakeHighToLowNormalMap,
 	generateSeamlessPBRTextureSet
 } from '../../examples/jsm/scene/MeshTextureBaker.js';
+import { analyzeBeatGrid } from '../../examples/jsm/fx/BeatGridAnalyzer.js';
 import { Box3, BoxGeometry, DirectionalLight, Mesh, MeshStandardMaterial, Scene, SphereGeometry, Vector3 } from 'three';
 
 function makeTestFrame( width, height, seedOffset = 0 ) {
@@ -60,7 +61,7 @@ function makeTestFrame( width, height, seedOffset = 0 ) {
 
 describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 
-	it( 'loads rusty3js_core.wasm automatically in Node.js and reports all 25 kernels', async () => {
+	it( 'loads rusty3js_core.wasm automatically in Node.js and reports all 26 kernels', async () => {
 
 		const ok = await initRustyWasm();
 		assert.equal( ok, true );
@@ -69,9 +70,9 @@ describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 		const info = getRustyWasmInfo();
 		assert.equal( info.ready, true );
 		assert.equal( info.enabled, true );
-		assert.equal( info.version, 500 );
+		assert.equal( info.version, 600 );
 		assert.ok( info.memoryBytes > 0 );
-		assert.equal( info.kernels.length, 25 );
+		assert.equal( info.kernels.length, 26 );
 		assert.deepEqual( info.kernels, KERNEL_NAMES );
 
 	} );
@@ -561,6 +562,44 @@ describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 		texW.dispose();
 		lowGeo.dispose();
 		hiGeo.dispose();
+
+	} );
+
+	it( 'matches pure JS numerically for v0.6.0 Music Beat-Grid Analyzer (analyzeBeatGrid)', () => {
+
+		const sampleRate = 44100;
+		const duration = 12.0;
+		const bpmTarget = 124;
+		const beatPeriod = 60 / bpmTarget;
+		const numSamples = Math.floor( sampleRate * duration );
+		const pcm = new Float32Array( numSamples );
+
+		for ( let i = 0; i < numSamples; i ++ ) {
+
+			const t = i / sampleRate;
+			const local = t % beatPeriod;
+			const beatNum = Math.floor( t / beatPeriod );
+			const isDownbeat = ( beatNum % 4 ) === 0;
+			const env = Math.exp( - local * 26.0 );
+			const pitch = 52 + 88 * Math.exp( - local * 42.0 );
+			const kick = ( isDownbeat ? 0.92 : 0.68 ) * env * Math.sin( 2 * Math.PI * pitch * local );
+			const hihat = ( ( local > beatPeriod * 0.5 && local < beatPeriod * 0.5 + 0.025 ) ? 0.18 * Math.sin( i * 1.9 ) : 0 );
+			pcm[ i ] = kick + hihat;
+
+		}
+
+		setRustyWasmEnabled( false );
+		const gridJS = analyzeBeatGrid( pcm, sampleRate );
+
+		setRustyWasmEnabled( true );
+		const gridW = analyzeBeatGrid( pcm, sampleRate );
+
+		assert.equal( gridJS.backend, 'js' );
+		assert.equal( gridW.backend, 'wasm' );
+		assert.ok( Math.abs( gridW.bpm - bpmTarget ) <= 1.5, `WASM BPM ${ gridW.bpm } too far from ${ bpmTarget }` );
+		assert.ok( Math.abs( gridW.bpm - gridJS.bpm ) <= 0.25, `WASM (${ gridW.bpm }) vs JS (${ gridJS.bpm }) BPM drift` );
+		assert.ok( Math.abs( gridW.beats.length - gridJS.beats.length ) <= 1, 'Beat count parity mismatch' );
+		assert.ok( gridW.bars.length >= 4, 'Should detect bars cleanly' );
 
 	} );
 

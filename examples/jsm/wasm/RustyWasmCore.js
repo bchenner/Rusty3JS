@@ -40,7 +40,8 @@ const KERNEL_NAMES = Object.freeze( [
 	'sdf_mesh_surface_nets',
 	'bake_mesh_ao_bent_thickness',
 	'bake_high_to_low_normal',
-	'generate_seamless_pbr_maps'
+	'generate_seamless_pbr_maps',
+	'analyze_beat_grid_f32'
 ] );
 
 /**
@@ -1941,6 +1942,93 @@ function wasmGenerateSeamlessPBRMaps( width, height, presetId, seed, scale, norm
 
 }
 
+/**
+ * Rust/WASM accelerated music beat-grid, BPM, downbeat & spectral-flux analyzer (`music.rs`).
+ *
+ * @param {Float32Array} pcm - Mono PCM audio samples in `[-1, 1]`.
+ * @param {number} sampleRate - Sample rate in Hz.
+ * @param {Object} [params={}] - `{ hopSize = 512, fftSize = 1024, minBpm = 68, maxBpm = 185, beatsPerBar = 4 }`.
+ * @return {?{ bpm: number, confidence: number, downbeatOffset: number, frameRate: number, flux: Float32Array, lowFlux: Float32Array, energy: Float32Array, beats: Float32Array }} Beat grid buffers or `null`.
+ */
+function wasmAnalyzeBeatGrid( pcm, sampleRate, params = {} ) {
+
+	if ( ! ( pcm instanceof Float32Array ) || pcm.length < 64 ) return null;
+	const exp = _getExports();
+	if ( ! exp || typeof exp.analyze_beat_grid_f32 !== 'function' ) return null;
+
+	const hopSize = Math.max( 64, ( params.hopSize || 512 ) | 0 );
+	const fftSize = Math.max( 128, ( params.fftSize || 1024 ) | 0 );
+	const minBpm = params.minBpm !== undefined ? params.minBpm : 68;
+	const maxBpm = params.maxBpm !== undefined ? params.maxBpm : 185;
+	const beatsPerBar = ( params.beatsPerBar || 4 ) >>> 0;
+
+	const numSamples = pcm.length;
+	const numFrames = numSamples >= fftSize ? Math.floor( ( numSamples - fftSize ) / hopSize ) + 1 : 1;
+	const duration = numSamples / sampleRate;
+	const maxBeats = Math.max( 16, Math.ceil( duration * ( maxBpm / 60 ) ) + 32 );
+
+	const pcmBytes = numSamples * 4;
+	const frameBytes = numFrames * 4;
+	const beatsBytes = maxBeats * 4;
+	const metaBytes = 6 * 4;
+
+	const pPcm = _alloc( exp, pcmBytes );
+	const pFlux = _alloc( exp, frameBytes );
+	const pEnergy = _alloc( exp, frameBytes );
+	const pLow = _alloc( exp, frameBytes );
+	const pBeats = _alloc( exp, beatsBytes );
+	const pMeta = _alloc( exp, metaBytes );
+
+	try {
+
+		new Float32Array( exp.memory.buffer, pPcm, numSamples ).set( pcm );
+
+		const writtenFrames = exp.analyze_beat_grid_f32(
+			pPcm, numSamples, sampleRate, hopSize, fftSize,
+			minBpm, maxBpm, beatsPerBar,
+			pFlux, pEnergy, pLow, pBeats, maxBeats, pMeta
+		);
+
+		if ( writtenFrames === 0 ) return null;
+
+		const memBuf = exp.memory.buffer;
+		const meta = new Float32Array( memBuf, pMeta, 6 );
+		const beatCount = Math.min( maxBeats, Math.max( 0, Math.round( meta[ 2 ] ) ) );
+
+		const flux = new Float32Array( writtenFrames );
+		const energy = new Float32Array( writtenFrames );
+		const lowFlux = new Float32Array( writtenFrames );
+		const beats = new Float32Array( beatCount );
+
+		flux.set( new Float32Array( memBuf, pFlux, writtenFrames ) );
+		energy.set( new Float32Array( memBuf, pEnergy, writtenFrames ) );
+		lowFlux.set( new Float32Array( memBuf, pLow, writtenFrames ) );
+		if ( beatCount > 0 ) beats.set( new Float32Array( memBuf, pBeats, beatCount ) );
+
+		return {
+			bpm: meta[ 0 ],
+			confidence: meta[ 1 ],
+			downbeatOffset: Math.round( meta[ 3 ] ),
+			frameRate: meta[ 4 ],
+			flux,
+			lowFlux,
+			energy,
+			beats
+		};
+
+	} finally {
+
+		_dealloc( exp, pMeta, metaBytes );
+		_dealloc( exp, pBeats, beatsBytes );
+		_dealloc( exp, pLow, frameBytes );
+		_dealloc( exp, pEnergy, frameBytes );
+		_dealloc( exp, pFlux, frameBytes );
+		_dealloc( exp, pPcm, pcmBytes );
+
+	}
+
+}
+
 export {
 	KERNEL_NAMES,
 	initRustyWasm,
@@ -1970,5 +2058,6 @@ export {
 	wasmSdfMeshSurfaceNets,
 	wasmBakeMeshAOBentThickness,
 	wasmBakeHighToLowNormal,
-	wasmGenerateSeamlessPBRMaps
+	wasmGenerateSeamlessPBRMaps,
+	wasmAnalyzeBeatGrid
 };

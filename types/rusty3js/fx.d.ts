@@ -608,3 +608,109 @@ export declare function attachCharacterCloth(
 	physicsWorld?: PhysicsWorld | null,
 	options?: AttachCharacterClothOptions
 ): AttachedCharacterClothHandle;
+
+// ---------------------------------------------------------------------------
+// BeatGridAnalyzer (`examples/jsm/fx/BeatGridAnalyzer.js`)
+// ---------------------------------------------------------------------------
+
+export interface BeatGridDropEvent {
+	time: number;
+	barIndex: number;
+	energyJump: number;
+	strength: number;
+}
+
+export interface BeatGridSection {
+	label: 'intro' | 'verse' | 'buildup' | 'drop' | 'chorus' | 'outro' | string;
+	start: number;
+	end: number;
+	energy: number;
+}
+
+export interface BeatGridSample {
+	time: number;
+	beatIndex: number;
+	beatPhase: number;
+	beatKick: number;
+	barIndex: number;
+	beatInBar: number;
+	downbeatKick: number;
+	isDrop: boolean;
+	dropKick: number;
+	energy: number;
+	onset: number;
+	bassFlux: number;
+	section: string;
+}
+
+export interface BeatGridInitData {
+	bpm: number;
+	confidence?: number;
+	beatsPerBar?: number;
+	downbeatOffset?: number;
+	duration: number;
+	frameRate?: number;
+	backend?: 'wasm' | 'js' | 'synthetic' | string;
+	beats: ArrayLike<number>;
+	bars: ArrayLike<number>;
+	drops?: BeatGridDropEvent[];
+	sections?: BeatGridSection[];
+	onsetCurve?: ArrayLike<number>;
+	energyCurve?: ArrayLike<number>;
+	bassFluxCurve?: ArrayLike<number>;
+}
+
+export interface BeatGridAnalyzeOptions {
+	minBpm?: number;
+	maxBpm?: number;
+	fftSize?: number;
+	hopSize?: number;
+	beatsPerBar?: number;
+	useWasm?: boolean;
+}
+
+export type BeatGridWasmBridgeFn = (
+	samples: Float32Array,
+	sampleRate: number,
+	options?: BeatGridAnalyzeOptions
+) => Record<string, unknown> | null;
+
+export declare function setBeatGridWasmBridge( bridge: BeatGridWasmBridgeFn | null ): void;
+export declare function getBeatGridWasmBridge(): BeatGridWasmBridgeFn | null;
+
+export declare class BeatGrid {
+	readonly isBeatGrid: true;
+	bpm: number;
+	confidence: number;
+	beatsPerBar: number;
+	downbeatOffset: number;
+	duration: number;
+	frameRate: number;
+	backend: string;
+	beats: number[];
+	bars: number[];
+	drops: BeatGridDropEvent[];
+	sections: BeatGridSection[];
+	onsetCurve: Float32Array;
+	energyCurve: Float32Array;
+	bassFluxCurve: Float32Array;
+
+	constructor( data: BeatGridInitData );
+
+	static fromWavBuffer( buffer: ArrayBuffer | ArrayBufferView, options?: BeatGridAnalyzeOptions ): BeatGrid;
+	static fromJSON( json: string | BeatGridInitData ): BeatGrid;
+
+	getBeatTime( beatNumber: number ): number;
+	getBarTime( barNumber: number ): number;
+	snapToNearestBeat( timeSeconds: number, maxDeltaSeconds?: number ): number;
+	sample( timeSeconds: number, target?: Partial<BeatGridSample> | null ): BeatGridSample;
+	snapToBeat( timeSeconds: number, maxDeltaSeconds?: number ): number;
+	snapToBar( timeSeconds: number, maxDeltaSeconds?: number ): number;
+	toJSON(): BeatGridInitData;
+}
+
+export declare function analyzeBeatGrid(
+	samples: Float32Array | ArrayLike<number>,
+	sampleRate: number,
+	options?: BeatGridAnalyzeOptions
+): BeatGrid;

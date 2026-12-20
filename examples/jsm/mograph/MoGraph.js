@@ -26,3 +26,14 @@ export {
 	KINETIC_ANIMATIONS,
 	KineticText3D
 } from './KineticText3D.js';
+
+export {
+	LYRIC_EDIT_STYLES,
+	parseLyrics,
+	LyricVideoDirector
+} from './LyricVideoDirector.js';
+
+export {
+	SPECTRUM_MODES,
+	AudioSpectrumVisualizer
+} from './AudioSpectrumVisualizer.js';

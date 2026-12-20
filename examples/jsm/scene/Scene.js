@@ -158,3 +158,18 @@ export {
 	bakeHighToLowNormalMap,
 	generateSeamlessPBRTextureSet
 } from './MeshTextureBaker.js';
+
+export {
+	VELOCITY_MODES,
+	computeVelocitySourceTime,
+	resolveClipFrame,
+	synthesizeProceduralPlateRGBA,
+	VideoPlateClip
+} from './VideoPlateClip.js';
+
+export {
+	CUT_MODES,
+	planBeatSyncedEdit,
+	validateMusicVideoRecipe,
+	compileMusicVideo
+} from './MusicVideoComposer.js';

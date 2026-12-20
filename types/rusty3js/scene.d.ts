@@ -2390,3 +2390,195 @@ export declare function generateSeamlessPBRTextureSet(
 	presetName?: SeamlessTexturePresetName | string,
 	options?: GenerateSeamlessPBRTextureSetOptions
 ): SeamlessPBRTextureSetResult;
+
+// ---------------------------------------------------------------------------
+// VideoPlateClip (`examples/jsm/scene/VideoPlateClip.js`)
+// ---------------------------------------------------------------------------
+
+export type VelocityModeName = 'NORMAL' | 'BEAT_RAMP' | 'SLOW_MO' | 'HALF_TIME' | 'PULSE_FREEZE';
+
+export interface VelocityModeConfig {
+	readonly name: VelocityModeName;
+	readonly baseSpeed: number;
+	readonly beatBoost: number;
+	readonly dropBoost: number;
+}
+
+export declare const VELOCITY_MODES: Readonly<Record<VelocityModeName, VelocityModeConfig>>;
+
+export interface VelocitySourceTimeOptions {
+	velocityMode?: VelocityModeName | string;
+	bpm?: number;
+	trimStart?: number;
+	clipDuration?: number;
+	wrapMode?: 'loop' | 'ping-pong' | 'clamp';
+}
+
+export declare function computeVelocitySourceTime(
+	localTime: number,
+	options?: VelocitySourceTimeOptions
+): number;
+
+export interface VideoClipDescriptor {
+	id?: string;
+	src?: string;
+	fps?: number;
+	duration?: number;
+	frameCount?: number;
+	trimStart?: number;
+	wrapMode?: 'loop' | 'ping-pong' | 'clamp';
+	velocityMode?: VelocityModeName | string;
+	matteClipId?: string | null;
+	format?: 'jpg' | 'png' | string;
+}
+
+export declare function resolveClipFrame(
+	clip: VideoClipDescriptor,
+	localTime: number,
+	bpm?: number
+): { sourceTime: number; frameIndex: number };
+
+export declare function synthesizeProceduralPlateRGBA(
+	width: number,
+	height: number,
+	timeSeconds: number,
+	beatState?: Record<string, unknown> | null,
+	variant?: number
+): Uint8Array;
+
+export interface VideoPlateClipOptions {
+	width?: number;
+	height?: number;
+	fit?: 'cover' | 'contain';
+	zBackground?: number;
+	zForeground?: number;
+	beatZoomAmount?: number;
+	dimBackground?: number;
+	frameLoader?: ( ( clipId: string, frameIndex: number ) => Promise<unknown> | unknown ) | null;
+	maxCacheEntries?: number;
+}
+
+export declare class VideoPlateClip implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isVideoPlateClip: true;
+	name: string;
+	type: 'VideoPlateClip' | string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	quaternion: QuaternionLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	plateWidth: number;
+	plateHeight: number;
+	fit: 'cover' | 'contain';
+	beatZoomAmount: number;
+	dimBackground: number;
+	backgroundMaterial: MaterialLike;
+	backgroundMesh: MeshLike;
+	foregroundMaterial: MaterialLike;
+	foregroundMesh: MeshLike;
+
+	constructor( options?: VideoPlateClipOptions );
+
+	setFrame( frameSource: unknown, matteSource?: unknown ): this;
+	loadClipFrame( clipId: string, frameIndex: number, matteClipId?: string | null ): Promise<this>;
+	evaluate(
+		beatState?: Record<string, unknown> | null,
+		options?: { zoomBoost?: number; panX?: number; panY?: number; dim?: number }
+	): this;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// MusicVideoComposer (`examples/jsm/scene/MusicVideoComposer.js`)
+// ---------------------------------------------------------------------------
+
+export type MusicVideoCutMode = 'ENERGY_ADAPTIVE' | 'EVERY_BAR' | 'EVERY_2_BARS' | 'EVERY_BEAT' | 'DROP_STACCATO';
+
+export declare const CUT_MODES: ReadonlyArray<MusicVideoCutMode>;
+
+export interface PlannedBeatCut {
+	index: number;
+	clipId: string;
+	clip: VideoClipDescriptor;
+	start: number;
+	end: number;
+	barIndex: number;
+	section: string;
+	isDropCut: boolean;
+	velocityMode: string;
+	flashStrength: number;
+	zoomBoost: number;
+}
+
+export declare function planBeatSyncedEdit(
+	beatGrid: Record<string, unknown>,
+	clips: ReadonlyArray<VideoClipDescriptor>,
+	options?: { cutMode?: MusicVideoCutMode | string; duration?: number; defaultVelocity?: VelocityModeName | string }
+): PlannedBeatCut[];
+
+export interface MusicVideoRecipe {
+	title?: string;
+	width?: number;
+	height?: number;
+	fps?: number;
+	duration?: number | null;
+	bpm?: number | null;
+	style?: string;
+	styleOverrides?: Record<string, unknown>;
+	cutMode?: MusicVideoCutMode | string;
+	velocityMode?: VelocityModeName | string;
+	fxPreset?: string;
+	fx?: Record<string, unknown>;
+	visualizer?: string | false | Record<string, unknown> | null;
+	dimBackground?: number;
+	beatZoomAmount?: number;
+	textBehindSubject?: boolean;
+	clips?: VideoClipDescriptor[];
+	lyrics?: unknown;
+	audio?: string | { src?: string } | null;
+	beatGrid?: Record<string, unknown> | null;
+	clipServerUrl?: string;
+}
+
+export interface MusicVideoRecipeValidation {
+	valid: boolean;
+	errors: string[];
+	warnings: string[];
+	normalized: Required<Pick<MusicVideoRecipe, 'title' | 'width' | 'height' | 'fps' | 'style' | 'cutMode' | 'velocityMode' | 'fxPreset'>> & MusicVideoRecipe | null;
+}
+
+export declare function validateMusicVideoRecipe( recipe: unknown ): MusicVideoRecipeValidation;
+
+export interface CompiledMusicVideo {
+	recipe: MusicVideoRecipe;
+	scene: Object3DLike;
+	camera: CameraLike;
+	beatGrid: Record<string, unknown>;
+	cuts: PlannedBeatCut[];
+	videoPlate: VideoPlateClip;
+	lyricDirector: Object3DLike;
+	visualizer: Object3DLike | null;
+	duration: number;
+	totalFrames: number;
+	evaluateTime( timeSeconds: number ): Record<string, unknown>;
+	evaluateFrame( frameIndex: number ): Record<string, unknown>;
+	prepareFrameAsync( frameIndex: number ): Promise<Record<string, unknown>>;
+	dispose(): void;
+}
+
+export declare function compileMusicVideo(
+	recipeJson: MusicVideoRecipe,
+	options?: {
+		beatGrid?: Record<string, unknown> | null;
+		audioDriver?: Record<string, unknown> | null;
+		pcm?: Float32Array;
+		sampleRate?: number;
+		frameLoader?: ( ( clipId: string, frameIndex: number ) => Promise<unknown> | unknown ) | null;
+		proceduralFallback?: boolean;
+	}
+): CompiledMusicVideo;

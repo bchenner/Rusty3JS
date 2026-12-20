@@ -344,3 +344,33 @@ export declare function wasmGenerateSeamlessPBRMaps(
 	baseG: number,
 	baseB: number
 ): { albedoRGBA: Uint8Array; normalRGBA: Uint8Array; roughRGBA: Uint8Array; aoRGBA: Uint8Array } | null;
+
+export interface WasmBeatGridOptions {
+	minBpm?: number;
+	maxBpm?: number;
+	fftSize?: number;
+	hopSize?: number;
+	beatsPerBar?: number;
+}
+
+export interface WasmBeatGridResult {
+	bpm: number;
+	confidence: number;
+	downbeatOffset: number;
+	beatPeriodFrames: number;
+	beatsPerBar: number;
+	frameRate: number;
+	duration: number;
+	frameCount: number;
+	beats: Float32Array;
+	bars: Float32Array;
+	onsetCurve: Float32Array;
+	energyCurve: Float32Array;
+	bassFluxCurve: Float32Array;
+}
+
+export declare function wasmAnalyzeBeatGrid(
+	samples: Float32Array,
+	sampleRate: number,
+	options?: WasmBeatGridOptions
+): WasmBeatGridResult | null;

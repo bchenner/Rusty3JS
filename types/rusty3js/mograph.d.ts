@@ -761,3 +761,178 @@ export declare class KineticText3D implements GroupLike {
 	getWordMeshes(): MeshLike[];
 	dispose(): void;
 }
+
+// ---------------------------------------------------------------------------
+// LyricVideoDirector (`examples/jsm/mograph/LyricVideoDirector.js`)
+// ---------------------------------------------------------------------------
+
+export type LyricEditStyleName =
+	| 'VIRAL_KINETIC'
+	| 'NEON_SABER'
+	| 'GLITCH_VHS'
+	| 'LIQUID_WAVE'
+	| 'HANDWRITTEN_LOFI'
+	| 'KARAOKE_SWEEP'
+	| 'EDITORIAL_MAGAZINE'
+	| 'THREE_D_FLY';
+
+export interface LyricEditStyleConfig {
+	readonly id: LyricEditStyleName;
+	readonly label: string;
+	readonly fontFamily: string;
+	readonly fontWeight: string;
+	readonly fontSizeRatio: number;
+	readonly textColor: string;
+	readonly accentColor: string;
+	readonly pillColor: string | null;
+	readonly strokeColor: string;
+	readonly strokeWidth: number;
+	readonly glowColor: string;
+	readonly glowBlur: number;
+	readonly uppercase: boolean;
+	readonly beatPop: number;
+	readonly driftPx: number;
+	readonly layout: string;
+	readonly renderMode: string;
+	readonly unspokenColor?: string;
+}
+
+export declare const LYRIC_EDIT_STYLES: Readonly<Record<LyricEditStyleName, LyricEditStyleConfig>>;
+
+export interface LyricWordTiming {
+	word: string;
+	start: number;
+	end: number;
+	emphasis: boolean;
+}
+
+export interface LyricLineCue {
+	id?: string;
+	start: number;
+	end: number;
+	text: string;
+	words: LyricWordTiming[];
+	style?: LyricEditStyleName | string | null;
+	position?: string | null;
+	bar?: number;
+}
+
+export type LyricInputSource =
+	| string
+	| LyricLineCue[]
+	| { segments?: Array<Record<string, unknown>>; words?: Array<Record<string, unknown>>; lines?: LyricLineCue[] };
+
+export declare function parseLyrics(
+	input: LyricInputSource,
+	options?: { beatGrid?: Record<string, unknown> | null; defaultLineDuration?: number }
+): LyricLineCue[];
+
+export interface LyricVideoDirectorOptions {
+	lyrics?: LyricInputSource;
+	style?: LyricEditStyleName | string;
+	styleOverrides?: Partial<LyricEditStyleConfig>;
+	beatGrid?: Record<string, unknown> | null;
+	canvasWidth?: number;
+	canvasHeight?: number;
+	planeWidth?: number;
+	planeHeight?: number;
+	zIndex?: number;
+}
+
+export interface LyricEvaluationState {
+	time: number;
+	activeCue: LyricLineCue | null;
+	activeCueIndex: number;
+	activeWordIndex: number;
+	lineProgress: number;
+	scale: number;
+	opacity: number;
+	driftX: number;
+	driftY: number;
+	rotationZ: number;
+	style: string;
+}
+
+export declare class LyricVideoDirector implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isLyricVideoDirector: true;
+	name: string;
+	type: 'LyricVideoDirector' | string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	quaternion: QuaternionLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	styleName: string;
+	style: LyricEditStyleConfig;
+	cues: LyricLineCue[];
+	mesh: MeshLike;
+	material: MaterialLike;
+	texture: TextureLike;
+
+	constructor( options?: LyricVideoDirectorOptions );
+
+	setLyrics( input: LyricInputSource, beatGrid?: Record<string, unknown> | null ): this;
+	setStyle( styleName: LyricEditStyleName | string, overrides?: Partial<LyricEditStyleConfig> ): this;
+	evaluate( timeSeconds: number, beatState?: Record<string, unknown> | null ): LyricEvaluationState;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// AudioSpectrumVisualizer (`examples/jsm/mograph/AudioSpectrumVisualizer.js`)
+// ---------------------------------------------------------------------------
+
+export type SpectrumVisualizerMode = 'RADIAL_RING' | 'LINEAR_BARS' | 'MIRROR_WAVE' | 'ORBIT_HALO';
+
+export declare const SPECTRUM_MODES: ReadonlyArray<SpectrumVisualizerMode>;
+
+export interface AudioSpectrumVisualizerOptions {
+	mode?: SpectrumVisualizerMode | string;
+	barCount?: number;
+	radius?: number;
+	width?: number;
+	barWidth?: number;
+	maxBarHeight?: number;
+	colorStart?: ColorRepresentation;
+	colorEnd?: ColorRepresentation;
+	opacity?: number;
+}
+
+export declare class AudioSpectrumVisualizer implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isAudioSpectrumVisualizer: true;
+	name: string;
+	type: 'AudioSpectrumVisualizer' | string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	quaternion: QuaternionLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	mode: SpectrumVisualizerMode;
+	barCount: number;
+	radius: number;
+	spanWidth: number;
+	barWidth: number;
+	maxBarHeight: number;
+	colorStart: ColorLike;
+	colorEnd: ColorLike;
+	material: MaterialLike;
+	mesh: InstancedMeshLike;
+
+	constructor( options?: AudioSpectrumVisualizerOptions );
+
+	evaluate(
+		timeSeconds: number,
+		beatState?: Record<string, unknown> | null,
+		audioSample?: Partial<AudioBandSample> | null
+	): this;
+	dispose(): void;
+}

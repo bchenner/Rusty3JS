@@ -2170,3 +2170,94 @@ export declare function applyMaterialLayer<TMaterial extends MaterialLike = Mesh
 	material: TMaterial,
 	layerConfig: SubstrateLayerSpec
 ): { material: TMaterial; uniforms: Record<string, unknown> };
+
+// ---------------------------------------------------------------------------
+// MusicVideoFXNode (`examples/jsm/tsl/display/MusicVideoFXNode.js`)
+// ---------------------------------------------------------------------------
+
+export type MusicVideoFXPresetName =
+	| 'CLEAN_POP'
+	| 'HYPERPOP_GLITCH'
+	| 'RETRO_VHS'
+	| 'NEON_CLUB'
+	| 'DREAMY_LIQUID'
+	| 'INDIE_FILM'
+	| 'HYPE_DROP';
+
+export interface MusicVideoFXPresetConfig {
+	readonly id: MusicVideoFXPresetName;
+	readonly zoomPunch: number;
+	readonly rgbSplit: number;
+	readonly glitchAmount: number;
+	readonly vhsScanlines: number;
+	readonly liquidWarp: number;
+	readonly flashOnCut: number;
+	readonly lightLeakStrength: number;
+	readonly lightLeakTint: readonly [ number, number, number ];
+	readonly grainAmount: number;
+	readonly vignetteAmount: number;
+}
+
+export declare const MUSIC_VIDEO_FX_PRESETS: Readonly<Record<MusicVideoFXPresetName, MusicVideoFXPresetConfig>>;
+
+export interface MusicVideoFXOptions {
+	preset?: MusicVideoFXPresetName | string;
+	uvNode?: TSLNodeLike | null;
+	time?: number | TSLNodeLike;
+	zoomPunch?: number | TSLNodeLike;
+	rgbSplit?: number | TSLNodeLike;
+	glitchAmount?: number | TSLNodeLike;
+	vhsScanlines?: number | TSLNodeLike;
+	liquidWarp?: number | TSLNodeLike;
+	flashAmount?: number | TSLNodeLike;
+	flashColor?: Vec3Input | ColorInput | TSLNodeLike;
+	lightLeakStrength?: number | TSLNodeLike;
+	lightLeakTint?: Vec3Input | ColorInput | TSLNodeLike;
+	grainAmount?: number | TSLNodeLike;
+	vignetteAmount?: number | TSLNodeLike;
+}
+
+export declare class MusicVideoFXNode implements TSLNodeLike {
+	static readonly type: 'MusicVideoFXNode';
+
+	readonly isNode: true;
+	readonly isMusicVideoFXNode: true;
+	presetName: string;
+	inputNode: TSLNodeLike;
+	uvNode: TSLNodeLike | null;
+	time: TSLUniformNode<number> | TSLNodeLike;
+	zoomPunch: TSLUniformNode<number> | TSLNodeLike;
+	rgbSplit: TSLUniformNode<number> | TSLNodeLike;
+	glitchAmount: TSLUniformNode<number> | TSLNodeLike;
+	vhsScanlines: TSLUniformNode<number> | TSLNodeLike;
+	liquidWarp: TSLUniformNode<number> | TSLNodeLike;
+	flashAmount: TSLUniformNode<number> | TSLNodeLike;
+	flashColor: TSLUniformNode<Vector3Like> | TSLNodeLike;
+	lightLeakStrength: TSLUniformNode<number> | TSLNodeLike;
+	lightLeakTint: TSLUniformNode<Vector3Like> | TSLNodeLike;
+	grainAmount: TSLUniformNode<number> | TSLNodeLike;
+	vignetteAmount: TSLUniformNode<number> | TSLNodeLike;
+
+	constructor( inputNode: TSLNodeLike, options?: MusicVideoFXOptions );
+
+	setPreset( presetName: MusicVideoFXPresetName | string ): this;
+	syncBeat( beatState?: Record<string, unknown>, cutFlash?: number ): this;
+	setup(): TSLNodeLike;
+	[ key: string ]: unknown;
+}
+
+export declare function musicVideoFX(
+	inputNode: TSLNodeLike,
+	options?: MusicVideoFXOptions
+): MusicVideoFXNode;
+
+export declare function compositeBehindSubjectNode(
+	bgVideoNode: TSLNodeLike,
+	lyricOverlayNode: TSLNodeLike,
+	subjectMatteNode: TSLNodeLike,
+	options?: {
+		matteThreshold?: number | TSLNodeLike;
+		matteSoftness?: number | TSLNodeLike;
+		lyricOpacity?: number | TSLNodeLike;
+	}
+): TSLNodeLike;

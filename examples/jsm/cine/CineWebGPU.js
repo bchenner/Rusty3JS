@@ -118,3 +118,9 @@ export {
 	createLayeredMaterial,
 	applyMaterialLayer
 } from '../tsl/materials/LayeredMaterialNode.js';
+export {
+	MUSIC_VIDEO_FX_PRESETS,
+	MusicVideoFXNode,
+	musicVideoFX,
+	compositeBehindSubjectNode
+} from '../tsl/display/MusicVideoFXNode.js';

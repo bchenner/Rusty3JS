@@ -78,7 +78,8 @@ const NODE_OFFLINE_MODULES = [
 	'examples/jsm/offline/BlueprintAudioScorer.js',
 	'examples/jsm/offline/CaptionBurner.js',
 	'examples/jsm/offline/RenderQueue.js',
-	'examples/jsm/offline/FrameQualityMetrics.js'
+	'examples/jsm/offline/FrameQualityMetrics.js',
+	'examples/jsm/offline/VideoFrameBridge.js'
 ];
 
 /**

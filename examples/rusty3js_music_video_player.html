@@ -1,0 +1,620 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rusty3JS v0.6 — Beat-Synced Music Video &amp; Kinetic Lyric Editor (WebGPU)</title>
+<style>
+	* { box-sizing: border-box; }
+	:root {
+		--bg: #05060b;
+		--surface: rgba(10, 12, 20, 0.86);
+		--border: rgba(255, 255, 255, 0.14);
+		--text: #edf2fa;
+		--muted: #9aa7bf;
+		--accent: #ff2e63;
+		--cyan: #00e5ff;
+		--gold: #ffe047;
+	}
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		background: var(--bg);
+		color: var(--text);
+		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+		overflow: hidden;
+	}
+	#stage {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		background: var(--bg);
+	}
+	canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	#badge {
+		position: fixed;
+		top: 14px;
+		left: 16px;
+		max-width: calc(100vw - 32px);
+		padding: 9px 14px;
+		border-radius: 10px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		backdrop-filter: blur(12px);
+		font-size: 13px;
+		font-weight: 700;
+		z-index: 20;
+	}
+	#badge .sub {
+		display: block;
+		margin-top: 3px;
+		font-size: 11px;
+		font-weight: 400;
+		color: var(--muted);
+		font-family: ui-monospace, Consolas, monospace;
+	}
+	#hud {
+		position: fixed;
+		left: 16px;
+		right: 16px;
+		bottom: 16px;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 10px 14px;
+		border-radius: 12px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		backdrop-filter: blur(12px);
+		font-size: 12px;
+		z-index: 20;
+	}
+	#hud .row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+	#hud .group {
+		display: flex;
+		align-items: center;
+		gap: 5px;
+		flex-wrap: wrap;
+	}
+	#hud .label {
+		font-size: 10px;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.08em;
+		color: var(--muted);
+		margin-right: 4px;
+	}
+	#hud button {
+		appearance: none;
+		border: 1px solid rgba(255, 255, 255, 0.16);
+		background: rgba(255, 255, 255, 0.06);
+		color: #e2e8f4;
+		padding: 4px 8px;
+		border-radius: 6px;
+		cursor: pointer;
+		font-size: 11px;
+	}
+	#hud button:hover {
+		background: rgba(255, 255, 255, 0.14);
+	}
+	#hud button.active {
+		background: var(--accent);
+		border-color: #ff6b92;
+		color: #fff;
+		font-weight: 600;
+	}
+	#hud button.fx.active {
+		background: #0088cc;
+		border-color: var(--cyan);
+	}
+	#scrubber {
+		flex: 1 1 200px;
+		accent-color: var(--gold);
+		cursor: pointer;
+		height: 6px;
+	}
+	#frameLabel {
+		font-variant-numeric: tabular-nums;
+		color: #cbd5e7;
+		font-family: ui-monospace, Consolas, monospace;
+		font-size: 11px;
+	}
+	#statusBanner {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 24px;
+		text-align: center;
+		font-size: 14px;
+		color: var(--muted);
+		background: var(--bg);
+		z-index: 30;
+	}
+	#statusBanner.error {
+		color: #ff7b89;
+	}
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../src/Three.WebGPU.js",
+    "three/webgpu": "../src/Three.WebGPU.js",
+    "three/tsl": "../src/Three.TSL.js",
+    "three/addons/": "./jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="statusBanner">Initializing Rusty3JS WebGPU Music Video Engine&hellip;</div>
+<div id="stage"></div>
+<div id="badge">
+	<span id="badgeTitle">Rusty3JS v0.6 Music Video &amp; Lyric Engine</span>
+	<span class="sub" id="badgeMeta">WebGPU TSL Post-FX + Beat-Grid Director</span>
+</div>
+<div id="hud">
+	<div class="row">
+		<div class="group">
+			<button id="btnPrev" title="Previous frame">&lsaquo;</button>
+			<button id="btnPlay" title="Play / Pause">Pause</button>
+			<button id="btnNext" title="Next frame">&rsaquo;</button>
+		</div>
+		<input id="scrubber" type="range" min="0" max="239" value="0" step="1" aria-label="Timeline frame scrubber" />
+		<span id="frameLabel">Frame 000 / 240 &middot; Bar 1 &middot; Beat 1</span>
+	</div>
+	<div class="row">
+		<div class="group" id="styleButtons"><span class="label">Lyric Style</span></div>
+	</div>
+	<div class="row">
+		<div class="group" id="fxButtons"><span class="label">Video FX</span></div>
+	</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import { pass } from 'three/tsl';
+import { initRustyWasm } from 'three/addons/wasm/RustyWasmCore.js';
+import { compileMusicVideo } from 'three/addons/scene/MusicVideoComposer.js';
+import { LYRIC_EDIT_STYLES } from 'three/addons/mograph/LyricVideoDirector.js';
+import {
+	MUSIC_VIDEO_FX_PRESETS,
+	musicVideoFX
+} from 'three/addons/tsl/display/MusicVideoFXNode.js';
+
+const params = new URLSearchParams( location.search );
+const recipeUrl = ( params.get( 'recipe' ) || '' ).trim();
+const clipBaseParam = ( params.get( 'clipBase' ) || '' ).trim().replace( /\/$/, '' );
+const hideHud = (
+	params.get( 'headless' ) === '1' ||
+	params.get( 'hud' ) === '0' ||
+	navigator.webdriver === true
+);
+
+const statusEl = document.getElementById( 'statusBanner' );
+const badgeEl = document.getElementById( 'badge' );
+const hudEl = document.getElementById( 'hud' );
+
+if ( hideHud ) {
+
+	badgeEl.style.display = 'none';
+	hudEl.style.display = 'none';
+
+}
+
+function showFatalError( err ) {
+
+	const message = err && err.message ? err.message : String( err );
+	statusEl.style.display = 'flex';
+	statusEl.classList.add( 'error' );
+	statusEl.textContent = `Music Video Player Error: ${ message }`;
+	console.error( '[Rusty3JS Music Video Player]', err );
+
+}
+
+function createBuiltInDemoRecipe() {
+
+	return {
+		title: 'Rusty3JS v0.6 — Midnight Pulse Demo',
+		width: 1280,
+		height: 720,
+		fps: 30,
+		duration: 8.0,
+		bpm: 124,
+		style: 'VIRAL_KINETIC',
+		cutMode: 'ENERGY_ADAPTIVE',
+		velocityMode: 'BEAT_RAMP',
+		fxPreset: 'NEON_CLUB',
+		visualizer: { mode: 'RADIAL_RING', barCount: 52 },
+		dimBackground: 0.14,
+		beatZoomAmount: 0.055,
+		lyrics: [
+			'[00:00.20]<00:00.20>Feel <00:00.68>the <00:01.00>*BASSLINE* <00:01.60>kick',
+			'[00:02.10]<00:02.10>City <00:02.55>lights <00:03.00>begin <00:03.40>to <00:03.70>*GLOW*',
+			'[00:04.05]<00:04.05>Every <00:04.50>frame <00:04.95>locked <00:05.35>to <00:05.65>*THE* <00:05.90>*BEAT*',
+			'[00:06.15]<00:06.15>Drop <00:06.55>the <00:06.90>*NEON* <00:07.35>afterglow'
+		].join( '\n' )
+	};
+
+}
+
+function createHttpFrameLoader( baseUrl, clipFormats ) {
+
+	const inflight = new Map();
+
+	return async function loadFrame( clipId, frameIndex ) {
+
+		const fmt = ( clipFormats && clipFormats[ clipId ] ) || 'jpg';
+		const safeFrame = Math.max( 0, Math.floor( frameIndex ) );
+		const url = `${ baseUrl }/clips/${ encodeURIComponent( clipId ) }/${ safeFrame }.${ fmt }`;
+
+		if ( inflight.has( url ) ) return inflight.get( url );
+
+		const promise = ( async () => {
+
+			const resp = await fetch( url );
+
+			if ( ! resp.ok ) {
+
+				throw new Error( `Clip frame HTTP ${ resp.status } for ${ url }` );
+
+			}
+
+			const blob = await resp.blob();
+
+			if ( typeof createImageBitmap === 'function' ) {
+
+				return await createImageBitmap( blob );
+
+			}
+
+			const objUrl = URL.createObjectURL( blob );
+
+			try {
+
+				return await new Promise( ( resolve, reject ) => {
+
+					const img = new Image();
+					img.onload = () => resolve( img );
+					img.onerror = ( e ) => reject( e );
+					img.src = objUrl;
+
+				} );
+
+			} finally {
+
+				URL.revokeObjectURL( objUrl );
+
+			}
+
+		} )();
+
+		inflight.set( url, promise );
+
+		try {
+
+			return await promise;
+
+		} finally {
+
+			inflight.delete( url );
+
+		}
+
+	};
+
+}
+
+async function boot() {
+
+	// 1. Optional Rust/WASM warmup
+	try {
+
+		await initRustyWasm();
+
+	} catch {
+
+		// Pure-JS fallback stays active seamlessly
+
+	}
+
+	// 2. Load recipe JSON or built-in demo showcase
+	let rawRecipe = null;
+
+	if ( recipeUrl ) {
+
+		const resp = await fetch( recipeUrl );
+
+		if ( ! resp.ok ) {
+
+			throw new Error( `Failed to fetch recipe "${ recipeUrl }" (HTTP ${ resp.status }).` );
+
+		}
+
+		rawRecipe = await resp.json();
+
+	} else {
+
+		rawRecipe = createBuiltInDemoRecipe();
+
+	}
+
+	// Apply URL parameter overrides (handy for instant style/FX preview & still sweeps)
+	const overrideW = params.has( 'w' ) ? Math.max( 160, Math.floor( Number( params.get( 'w' ) ) ) || 1280 ) : null;
+	const overrideH = params.has( 'h' ) ? Math.max( 90, Math.floor( Number( params.get( 'h' ) ) ) || 720 ) : null;
+	const overrideStyle = params.get( 'style' ) ? params.get( 'style' ).trim().toUpperCase() : null;
+	const overrideFx = params.get( 'fx' ) ? params.get( 'fx' ).trim().toUpperCase() : null;
+	const overrideVis = params.get( 'visualizer' ) ? params.get( 'visualizer' ).trim().toUpperCase() : null;
+
+	const recipeInput = Object.assign( {}, rawRecipe );
+	if ( overrideW !== null ) recipeInput.width = overrideW;
+	if ( overrideH !== null ) recipeInput.height = overrideH;
+	if ( overrideStyle && LYRIC_EDIT_STYLES[ overrideStyle ] ) recipeInput.style = overrideStyle;
+	if ( overrideFx && MUSIC_VIDEO_FX_PRESETS[ overrideFx ] ) recipeInput.fxPreset = overrideFx;
+	if ( overrideVis ) recipeInput.visualizer = overrideVis === 'NONE' ? false : overrideVis;
+
+	// Determine frame loader if clipBase is supplied via URL or recipe metadata
+	const clipBase = clipBaseParam || ( recipeInput.clipServerUrl ? String( recipeInput.clipServerUrl ).replace( /\/$/, '' ) : '' );
+	const clipFormats = {};
+
+	if ( Array.isArray( recipeInput.clips ) ) {
+
+		for ( let i = 0; i < recipeInput.clips.length; i ++ ) {
+
+			const c = recipeInput.clips[ i ];
+			if ( c && c.id ) clipFormats[ c.id ] = c.format || 'jpg';
+
+		}
+
+	}
+
+	const frameLoader = clipBase ? createHttpFrameLoader( clipBase, clipFormats ) : null;
+
+	// 3. Compile MusicVideoComposer stage
+	const mv = compileMusicVideo( recipeInput, {
+		frameLoader,
+		proceduralFallback: ! frameLoader
+	} );
+
+	const width = mv.recipe.width;
+	const height = mv.recipe.height;
+	const fps = mv.recipe.fps;
+	const totalFrames = mv.totalFrames;
+
+	// 4. Initialize WebGPU Renderer & RenderPipeline with MusicVideoFXNode
+	const renderer = new THREE.WebGPURenderer( { antialias: true } );
+	await renderer.init();
+	renderer.setPixelRatio( 1 );
+	renderer.setSize( width, height, false );
+	renderer.toneMapping = THREE.NoToneMapping;
+	renderer.toneMappingExposure = 1.0;
+
+	const stage = document.getElementById( 'stage' );
+	stage.appendChild( renderer.domElement );
+
+	const scenePass = pass( mv.scene, mv.camera );
+	const fxNode = musicVideoFX( scenePass.getTextureNode( 'output' ), Object.assign( {
+		preset: mv.recipe.fxPreset
+	}, mv.recipe.fx || {} ) );
+
+	const renderPipeline = new THREE.RenderPipeline( renderer, fxNode );
+	renderPipeline.outputColorTransform = true;
+
+	let lastEval = null;
+	let currentFrame = 0;
+	let playing = ! hideHud;
+
+	async function prepareFrame( frameIndex ) {
+
+		const safeFrame = ( ( Math.floor( frameIndex ) % totalFrames ) + totalFrames ) % totalFrames;
+		lastEval = await mv.prepareFrameAsync( safeFrame );
+		fxNode.syncBeat( lastEval.beatState, lastEval.cutFlash );
+		return lastEval;
+
+	}
+
+	function renderFrameSync( frameIndex ) {
+
+		const safeFrame = ( ( Math.floor( frameIndex ) % totalFrames ) + totalFrames ) % totalFrames;
+
+		if ( ! lastEval || Math.abs( lastEval.time - ( safeFrame / fps ) ) > 0.0005 ) {
+
+			lastEval = mv.evaluateFrame( safeFrame );
+			fxNode.syncBeat( lastEval.beatState, lastEval.cutFlash );
+
+		}
+
+		renderPipeline.render();
+		currentFrame = safeFrame;
+
+		if ( ! hideHud ) updateHud( safeFrame, lastEval );
+
+	}
+
+	// Warm up frame 0 so WGSL shaders compile before headless capture starts
+	await prepareFrame( 0 );
+	renderFrameSync( 0 );
+	statusEl.style.display = 'none';
+
+	// 5. Interactive HUD Wiring
+	const badgeTitleEl = document.getElementById( 'badgeTitle' );
+	const badgeMetaEl = document.getElementById( 'badgeMeta' );
+	const scrubberEl = document.getElementById( 'scrubber' );
+	const frameLabelEl = document.getElementById( 'frameLabel' );
+	const btnPlay = document.getElementById( 'btnPlay' );
+	const btnPrev = document.getElementById( 'btnPrev' );
+	const btnNext = document.getElementById( 'btnNext' );
+	const styleButtonsEl = document.getElementById( 'styleButtons' );
+	const fxButtonsEl = document.getElementById( 'fxButtons' );
+
+	function updateHud( f, ev ) {
+
+		scrubberEl.max = String( Math.max( 0, totalFrames - 1 ) );
+		scrubberEl.value = String( f );
+		const b = ev && ev.beatState ? ev.beatState : { barIndex: 0, beatInBar: 0, energy: 0 };
+		frameLabelEl.textContent = `Frame ${ String( f ).padStart( 3, '0' ) } / ${ totalFrames } · Bar ${ ( b.barIndex || 0 ) + 1 } · Beat ${ ( b.beatInBar || 0 ) + 1 }`;
+		badgeMetaEl.textContent = `${ mv.beatGrid.bpm.toFixed( 1 ) } BPM · ${ width }x${ height } @ ${ fps }fps · Style: ${ mv.lyricDirector.styleName } · FX: ${ fxNode.presetName }`;
+
+	}
+
+	function setStyle( styleName ) {
+
+		if ( ! LYRIC_EDIT_STYLES[ styleName ] ) return;
+		mv.lyricDirector.setStyle( styleName );
+		lastEval = null;
+		renderFrameSync( currentFrame );
+		for ( const btn of styleButtonsEl.querySelectorAll( 'button' ) ) {
+
+			btn.classList.toggle( 'active', btn.dataset.style === styleName );
+
+		}
+
+	}
+
+	function setFxPreset( fxName ) {
+
+		if ( ! MUSIC_VIDEO_FX_PRESETS[ fxName ] ) return;
+		fxNode.setPreset( fxName );
+		lastEval = null;
+		renderFrameSync( currentFrame );
+		for ( const btn of fxButtonsEl.querySelectorAll( 'button' ) ) {
+
+			btn.classList.toggle( 'active', btn.dataset.fx === fxName );
+
+		}
+
+	}
+
+	if ( ! hideHud ) {
+
+		badgeTitleEl.textContent = mv.recipe.title;
+
+		for ( const key of Object.keys( LYRIC_EDIT_STYLES ) ) {
+
+			const btn = document.createElement( 'button' );
+			btn.textContent = key;
+			btn.dataset.style = key;
+			btn.classList.toggle( 'active', key === mv.lyricDirector.styleName );
+			btn.addEventListener( 'click', () => setStyle( key ) );
+			styleButtonsEl.appendChild( btn );
+
+		}
+
+		for ( const key of Object.keys( MUSIC_VIDEO_FX_PRESETS ) ) {
+
+			const btn = document.createElement( 'button' );
+			btn.className = 'fx';
+			btn.textContent = key;
+			btn.dataset.fx = key;
+			btn.classList.toggle( 'active', key === fxNode.presetName );
+			btn.addEventListener( 'click', () => setFxPreset( key ) );
+			fxButtonsEl.appendChild( btn );
+
+		}
+
+		scrubberEl.addEventListener( 'input', async () => {
+
+			playing = false;
+			btnPlay.textContent = 'Play';
+			const f = Number( scrubberEl.value ) || 0;
+			await prepareFrame( f );
+			renderFrameSync( f );
+
+		} );
+
+		btnPlay.addEventListener( 'click', () => {
+
+			playing = ! playing;
+			btnPlay.textContent = playing ? 'Pause' : 'Play';
+
+		} );
+
+		btnPrev.addEventListener( 'click', async () => {
+
+			playing = false;
+			btnPlay.textContent = 'Play';
+			const f = ( currentFrame - 1 + totalFrames ) % totalFrames;
+			await prepareFrame( f );
+			renderFrameSync( f );
+
+		} );
+
+		btnNext.addEventListener( 'click', async () => {
+
+			playing = false;
+			btnPlay.textContent = 'Play';
+			const f = ( currentFrame + 1 ) % totalFrames;
+			await prepareFrame( f );
+			renderFrameSync( f );
+
+		} );
+
+		let lastTick = performance.now();
+		let accumSec = 0;
+
+		async function loop( now ) {
+
+			const dt = Math.min( 0.1, ( now - lastTick ) / 1000 );
+			lastTick = now;
+
+			if ( playing ) {
+
+				accumSec += dt;
+				const step = 1 / fps;
+
+				if ( accumSec >= step ) {
+
+					accumSec %= step;
+					const nextF = ( currentFrame + 1 ) % totalFrames;
+					await prepareFrame( nextF );
+					renderFrameSync( nextF );
+
+				}
+
+			}
+
+			requestAnimationFrame( loop );
+
+		}
+
+		requestAnimationFrame( loop );
+
+	}
+
+	// 6. Expose deterministic offline capture API for HeadlessRunner & WebCodecsRecorder
+	window.__rusty3js = {
+		width,
+		height,
+		fps,
+		totalFrames,
+		canvas: renderer.domElement,
+		prepareFrame,
+		renderFrameSync,
+		setStyle,
+		setFxPreset,
+		musicVideo: mv,
+		fxNode
+	};
+	window.RUSTY3JS_READY = true;
+
+}
+
+boot().catch( showFatalError );
+</script>
+</body>
+</html>
