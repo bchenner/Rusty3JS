@@ -466,6 +466,7 @@ export interface ShotSpec {
 	layers?: unknown[];
 	variants?: Record<string, string>;
 	stepFps?: number | null;
+	warmUpFrames?: number | null;
 	set?: string | Record<string, unknown> | null;
 	quality?: ManifestQualityConfig;
 	meta?: unknown;
@@ -478,6 +479,7 @@ export interface ShotManifest {
 	fps: number;
 	renderer?: OfflineRendererBackend | string;
 	quality?: ManifestQualityConfig;
+	warmUpFrames?: number | null;
 	sets?: Array<string | { id?: string; name?: string; [ key: string ]: unknown }>;
 	shots: ShotSpec[];
 }
@@ -495,6 +497,7 @@ export interface NormalizedShot {
 	layers: unknown[];
 	variants: Record<string, string>;
 	stepFps: number | null;
+	warmUpFrames: number;
 	set: string | Record<string, unknown> | null;
 	quality: NormalizedManifestQuality;
 	meta: unknown;
@@ -507,6 +510,7 @@ export interface NormalizedShotManifest {
 	fps: number;
 	renderer: OfflineRendererBackend;
 	quality: NormalizedManifestQuality;
+	warmUpFrames: number;
 	sets: Array<string | Record<string, unknown>>;
 	shots: NormalizedShot[];
 	durationInFrames: number;
@@ -527,6 +531,7 @@ export interface ResolvedShotFrame {
 	localTime: number;
 	globalTime: number;
 	isShotCut: boolean;
+	warmUpFrames: number;
 	steppedLocalTime: number;
 }
 
@@ -542,6 +547,7 @@ export interface RenderChunkJob {
 	fromFrame: number;
 	toFrame: number;
 	frameCount: number;
+	warmUpFrames: number;
 	look: string | Record<string, unknown> | null;
 	renderer: OfflineRendererBackend;
 	width: number;

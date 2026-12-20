@@ -1982,3 +1982,235 @@ export declare function prepareAI3DAsset(
 	objectOrGeometry: Object3DLike | BufferGeometryLike | { scene: Object3DLike },
 	options?: PrepareAI3DAssetOptions
 ): PreparedAI3DAsset;
+
+// ---------------------------------------------------------------------------
+// SDFSculptor (`examples/jsm/scene/SDFSculptor.js`)
+// ---------------------------------------------------------------------------
+
+export declare const SDF_OP_STRIDE: 16;
+
+export declare const SDF_PRIMITIVES: Readonly<{
+	SPHERE: 0;
+	BOX: 1;
+	CAPSULE: 2;
+	CYLINDER: 3;
+	TORUS: 4;
+	ELLIPSOID: 5;
+	CONE: 6;
+	PLANE: 7;
+	SHELL_MODIFIER: 8;
+}>;
+
+export declare const SDF_COMBINATORS: Readonly<{
+	UNION: 0;
+	SUBTRACT: 1;
+	INTERSECT: 2;
+	SMOOTH_UNION: 3;
+	SMOOTH_SUBTRACT: 4;
+	SMOOTH_INTERSECT: 5;
+	CHAMFER_UNION: 6;
+	CHAMFER_SUBTRACT: 7;
+}>;
+
+export type SDFPresetName = 'SCIFI_HELMET' | 'MODERN_LOUNGE_CHAIR' | 'ORGANIC_ARCH_PAVILION';
+
+export interface SDFWasmBridge {
+	sampleGrid?(
+		ops: Float32Array,
+		opCount: number,
+		minX: number,
+		minY: number,
+		minZ: number,
+		maxX: number,
+		maxY: number,
+		maxZ: number,
+		nx: number,
+		ny: number,
+		nz: number
+	): Float32Array | null;
+	meshSurfaceNets?(
+		ops: Float32Array,
+		opCount: number,
+		minX: number,
+		minY: number,
+		minZ: number,
+		maxX: number,
+		maxY: number,
+		maxZ: number,
+		nx: number,
+		ny: number,
+		nz: number
+	): { positions: Float32Array; normals: Float32Array; indices: Uint32Array } | null;
+}
+
+export interface SDFBuildOptions {
+	resolution?: number | [ number, number, number ];
+	bounds?: Box3Like | [ number, number, number, number, number, number ] | null;
+	padding?: number;
+	uvs?: boolean;
+	useWasm?: boolean;
+}
+
+export interface SDFBuildResult {
+	geometry: BufferGeometryLike;
+	vertexCount: number;
+	triangleCount: number;
+	quadCount: number;
+	backend: 'wasm' | 'js';
+	elapsedMs: number;
+	bounds: Box3Like;
+	resolution: [ number, number, number ];
+}
+
+export declare function setSDFWasmBridge( bridge: SDFWasmBridge | null ): void;
+export declare function getSDFWasmBridge(): SDFWasmBridge | null;
+export declare function createSDFWasmBridge( exportsOrGetter: unknown ): Required<SDFWasmBridge>;
+
+export declare class SDFSculptor {
+	readonly isSDFSculptor: true;
+	readonly ops: Array<Record<string, unknown>>;
+
+	constructor();
+	static fromJSON( json: Record<string, unknown> | Array<Record<string, unknown>> ): SDFSculptor;
+
+	sphere( params?: Record<string, unknown> ): this;
+	box( params?: Record<string, unknown> ): this;
+	roundedBox( params?: Record<string, unknown> ): this;
+	capsule( params?: Record<string, unknown> ): this;
+	cylinder( params?: Record<string, unknown> ): this;
+	torus( params?: Record<string, unknown> ): this;
+	ellipsoid( params?: Record<string, unknown> ): this;
+	cone( params?: Record<string, unknown> ): this;
+	plane( params?: Record<string, unknown> ): this;
+	shell( thicknessOrParams?: number | Record<string, unknown> ): this;
+	clear(): this;
+	clone(): SDFSculptor;
+	evaluatePoint( x: number, y: number, z: number ): number;
+	encodeOps( options?: { padding?: number } ): { ops: Float32Array; opCount: number; autoBounds: Box3Like };
+	build( options?: SDFBuildOptions ): SDFBuildResult;
+	bakeSDFVolume( options?: { resolution?: number | [ number, number, number ]; bounds?: Box3Like | null; padding?: number } ): {
+		texture: Record<string, unknown>;
+		data: Float32Array;
+		bounds: Box3Like;
+		resolution: [ number, number, number ];
+		backend: 'wasm' | 'js';
+	};
+}
+
+export declare const SDF_SCULPT_PRESETS: Readonly<Record<SDFPresetName, Readonly<Record<string, unknown>>>>;
+export declare function buildSDFPreset(
+	presetName: SDFPresetName | string,
+	options?: SDFBuildOptions
+): SDFBuildResult & { preset: SDFPresetName; sculptor: SDFSculptor };
+
+// ---------------------------------------------------------------------------
+// PCGScatterVolume (`examples/jsm/scene/PCGScatterVolume.js`)
+// ---------------------------------------------------------------------------
+
+export interface PCGSpeciesConfig {
+	minDistance?: number;
+	maxCount?: number;
+	priority?: number;
+	minSlopeDeg?: number;
+	maxSlopeDeg?: number;
+	minAltitude?: number;
+	maxAltitude?: number;
+	scaleRange?: readonly [ number, number ];
+	alignToNormal?: number;
+	randomYaw?: boolean;
+	sinkOffset?: number;
+	densityMask?: ( ( x: number, z: number ) => number ) | null;
+	noiseDensity?: CreateNoise2DOptions | null;
+	avoidSpecies?: ReadonlyArray<{ name: string; radius: number }>;
+	preferNearSpecies?: ReadonlyArray<{ name: string; minRadius?: number; maxRadius: number }>;
+	scatterInArea?: boolean;
+	seedOffset?: number;
+	geometry?: BufferGeometryLike | null;
+	material?: MaterialLike | null;
+	mesh?: MeshLike | null;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+}
+
+export interface PCGPlacementInstance {
+	position: Vector3Like;
+	quaternion: QuaternionLike;
+	scale: Vector3Like;
+	normal: Vector3Like;
+	matrix: Matrix4Like;
+	species: string;
+	source: 'scatter' | 'spline';
+}
+
+export interface PCGEvaluationResult {
+	species: Record<string, PCGPlacementInstance[]>;
+	totalCount: number;
+	rejected: {
+		spline: number;
+		corridor: number;
+		zone: number;
+		slope: number;
+		altitude: number;
+		avoid: number;
+		preferNear: number;
+		density: number;
+	};
+	bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
+}
+
+export declare class PCGScatterVolume {
+	readonly isPCGScatterVolume: true;
+	bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
+	seed: number | string;
+	terrain: Object3DLike | Record<string, unknown> | null;
+
+	constructor( options?: {
+		bounds?: ScatterBounds2D;
+		seed?: number | string;
+		terrain?: Object3DLike | Record<string, unknown> | null;
+		heightFn?: ( ( x: number, z: number ) => number ) | null;
+		normalFn?: ( ( x: number, z: number, target: Vector3Like ) => Vector3Like ) | null;
+		raycastHeight?: number;
+	} );
+
+	addSpecies( name: string, config?: PCGSpeciesConfig ): this;
+	excludeSpline(
+		curveOrPoints: Record<string, unknown> | ReadonlyArray<Vector3Like | [ number, number, number ]>,
+		width?: number,
+		options?: { segments?: number; falloff?: number; species?: string[] }
+	): this;
+	includeAlongSpline(
+		speciesName: string,
+		curveOrPoints: Record<string, unknown> | ReadonlyArray<Vector3Like | [ number, number, number ]>,
+		options?: {
+			spacing?: number;
+			sideOffset?: number | 'both';
+			offset?: number;
+			jitter?: number;
+			alignToTangent?: boolean;
+			yawOffset?: number;
+			startOffset?: number;
+			endTrim?: number;
+			ignoreExclusions?: boolean;
+			segments?: number;
+		}
+	): this;
+	excludeCameraCorridor(
+		cameraPosOrKeyframes: Vector3Like | [ number, number, number ] | ReadonlyArray<{ position: Vector3Like | [ number, number, number ]; target: Vector3Like | [ number, number, number ] }>,
+		targetPosOrRadius?: Vector3Like | [ number, number, number ] | number,
+		corridorRadius?: number,
+		options?: { cameraClearance?: number; targetClearance?: number; species?: string[] }
+	): this;
+	excludeZone(
+		centerOrBox: Vector3Like | [ number, number, number ] | Box3Like | ScatterBounds2D,
+		radius?: number | { species?: string[] },
+		options?: { species?: string[] }
+	): this;
+	sampleSurface( x: number, z: number ): { y: number; normal: Vector3Like; slopeDeg: number };
+	evaluate(): PCGEvaluationResult;
+	buildInstancedMeshes( evaluatedResult?: PCGEvaluationResult | null ): {
+		group: GroupLike;
+		meshes: Record<string, Object3DLike>;
+		result: PCGEvaluationResult;
+	};
+}

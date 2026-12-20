@@ -26,6 +26,7 @@ import { buildTerrain } from '../../examples/jsm/scene/TerrainGenerator.js';
 import { subdivideMesh, smoothMesh, displaceMesh } from '../../examples/jsm/scene/GeometryModifiers.js';
 import { PhysicsWorld, ClothBody, RigidBody } from '../../examples/jsm/fx/PhysicsWorld.js';
 import { IrradianceProbeVolume } from '../../examples/jsm/cine/IrradianceProbeVolume.js';
+import { buildSDFPreset } from '../../examples/jsm/scene/SDFSculptor.js';
 import { Box3, BoxGeometry, DirectionalLight, Mesh, MeshStandardMaterial, Scene, Vector3 } from 'three';
 
 function makeTestFrame( width, height, seedOffset = 0 ) {
@@ -54,7 +55,7 @@ function makeTestFrame( width, height, seedOffset = 0 ) {
 
 describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 
-	it( 'loads rusty3js_core.wasm automatically in Node.js and reports all 20 kernels', async () => {
+	it( 'loads rusty3js_core.wasm automatically in Node.js and reports all 22 kernels', async () => {
 
 		const ok = await initRustyWasm();
 		assert.equal( ok, true );
@@ -63,9 +64,9 @@ describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 		const info = getRustyWasmInfo();
 		assert.equal( info.ready, true );
 		assert.equal( info.enabled, true );
-		assert.equal( info.version, 300 );
+		assert.equal( info.version, 400 );
 		assert.ok( info.memoryBytes > 0 );
-		assert.equal( info.kernels.length, 20 );
+		assert.equal( info.kernels.length, 22 );
 		assert.deepEqual( info.kernels, KERNEL_NAMES );
 
 	} );
@@ -447,6 +448,34 @@ describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 		floor.geometry.dispose();
 		roomMat.dispose();
 		floorMat.dispose();
+
+	} );
+
+	it( 'matches pure-JS SDFSculptor Dual Surface Nets mesh extraction automatically via RustyWasmCore', () => {
+
+		setRustyWasmEnabled( false );
+		const jsBuilt = buildSDFPreset( 'SCIFI_HELMET', { resolution: [ 24, 24, 24 ], uvs: false } );
+		setRustyWasmEnabled( true );
+		const wasmBuilt = buildSDFPreset( 'SCIFI_HELMET', { resolution: [ 24, 24, 24 ], uvs: false } );
+
+		assert.equal( jsBuilt.backend, 'js' );
+		assert.equal( wasmBuilt.backend, 'wasm' );
+		assert.equal( wasmBuilt.vertexCount, jsBuilt.vertexCount );
+		assert.equal( wasmBuilt.triangleCount, jsBuilt.triangleCount );
+
+		const jsPos = jsBuilt.geometry.getAttribute( 'position' ).array;
+		const wPos = wasmBuilt.geometry.getAttribute( 'position' ).array;
+		let maxDiff = 0;
+
+		for ( let i = 0; i < jsPos.length; i ++ ) {
+
+			maxDiff = Math.max( maxDiff, Math.abs( wPos[ i ] - jsPos[ i ] ) );
+
+		}
+
+		assert.ok( maxDiff < 1e-4, `SDFSculptor WASM vs JS maxPosDiff ${ maxDiff } exceeded 1e-4` );
+		jsBuilt.geometry.dispose();
+		wasmBuilt.geometry.dispose();
 
 	} );
 

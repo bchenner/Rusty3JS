@@ -275,3 +275,31 @@ export declare function wasmXpbdStepCloth( state: Record<string, unknown> ): boo
 export declare function wasmXpbdStepRigidBodies( state: Record<string, unknown> ): boolean;
 
 export declare function wasmBakeIrradianceProbesSH( params: Record<string, unknown> ): Float32Array | null;
+
+export declare function wasmSdfSampleGrid(
+	ops: Float32Array,
+	opCount: number,
+	minX: number,
+	minY: number,
+	minZ: number,
+	maxX: number,
+	maxY: number,
+	maxZ: number,
+	nx: number,
+	ny: number,
+	nz: number
+): Float32Array | null;
+
+export declare function wasmSdfMeshSurfaceNets(
+	ops: Float32Array,
+	opCount: number,
+	minX: number,
+	minY: number,
+	minZ: number,
+	maxX: number,
+	maxY: number,
+	maxZ: number,
+	nx: number,
+	ny: number,
+	nz: number
+): { positions: Float32Array; normals: Float32Array; indices: Uint32Array } | null;

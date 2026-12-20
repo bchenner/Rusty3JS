@@ -35,7 +35,9 @@ const KERNEL_NAMES = Object.freeze( [
 	'recompute_smooth_normals',
 	'xpbd_step_cloth',
 	'xpbd_step_rigid_bodies',
-	'bake_irradiance_probes_sh'
+	'bake_irradiance_probes_sh',
+	'sdf_sample_grid',
+	'sdf_mesh_surface_nets'
 ] );
 
 /**
@@ -1540,6 +1542,179 @@ function wasmBakeIrradianceProbesSH( params ) {
 
 }
 
+/**
+ * Rust/WASM accelerated 3D CSG SDF grid sampler (`sdf.rs`).
+ *
+ * @param {Float32Array} ops - Encoded SDF operation bytecode (`opCount * 16` floats).
+ * @param {number} opCount - Number of operations.
+ * @param {number} minX - Bounds minimum X.
+ * @param {number} minY - Bounds minimum Y.
+ * @param {number} minZ - Bounds minimum Z.
+ * @param {number} maxX - Bounds maximum X.
+ * @param {number} maxY - Bounds maximum Y.
+ * @param {number} maxZ - Bounds maximum Z.
+ * @param {number} nx - Grid resolution X.
+ * @param {number} ny - Grid resolution Y.
+ * @param {number} nz - Grid resolution Z.
+ * @return {?Float32Array} Flat texel-centered SDF volume (`nx * ny * nz`) or `null`.
+ */
+function wasmSdfSampleGrid( ops, opCount, minX, minY, minZ, maxX, maxY, maxZ, nx, ny, nz ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.sdf_sample_grid !== 'function' ) return null;
+
+	const total = ( nx | 0 ) * ( ny | 0 ) * ( nz | 0 );
+	if ( total <= 0 || opCount <= 0 || ! ( ops instanceof Float32Array ) ) return null;
+
+	const opsBytes = ops.byteLength;
+	const outBytes = total * 4;
+	const ptrOps = _alloc( exp, opsBytes );
+	const ptrOut = _alloc( exp, outBytes );
+
+	try {
+
+		new Float32Array( exp.memory.buffer, ptrOps, ops.length ).set( ops );
+
+		const written = exp.sdf_sample_grid(
+			ptrOps, opCount | 0,
+			minX, minY, minZ,
+			maxX, maxY, maxZ,
+			nx | 0, ny | 0, nz | 0,
+			ptrOut
+		);
+
+		if ( written !== total ) return null;
+
+		const result = new Float32Array( total );
+		result.set( new Float32Array( exp.memory.buffer, ptrOut, total ) );
+		return result;
+
+	} finally {
+
+		_dealloc( exp, ptrOut, outBytes );
+		_dealloc( exp, ptrOps, opsBytes );
+
+	}
+
+}
+
+/**
+ * Rust/WASM accelerated Dual Surface Nets watertight all-quad SDF mesher (`sdf.rs`).
+ * Automatically retries with exact buffer sizing if output exceeds initial capacity heuristic.
+ *
+ * @param {Float32Array} ops - Encoded SDF operation bytecode (`opCount * 16` floats).
+ * @param {number} opCount - Number of operations.
+ * @param {number} minX - Bounds minimum X.
+ * @param {number} minY - Bounds minimum Y.
+ * @param {number} minZ - Bounds minimum Z.
+ * @param {number} maxX - Bounds maximum X.
+ * @param {number} maxY - Bounds maximum Y.
+ * @param {number} maxZ - Bounds maximum Z.
+ * @param {number} nx - Grid cell count X (`>= 2`).
+ * @param {number} ny - Grid cell count Y (`>= 2`).
+ * @param {number} nz - Grid cell count Z (`>= 2`).
+ * @return {?{ positions: Float32Array, normals: Float32Array, indices: Uint32Array }} Extracted mesh buffers or `null`.
+ */
+function wasmSdfMeshSurfaceNets( ops, opCount, minX, minY, minZ, maxX, maxY, maxZ, nx, ny, nz ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.sdf_mesh_surface_nets !== 'function' ) return null;
+
+	if ( opCount <= 0 || nx < 2 || ny < 2 || nz < 2 || ! ( ops instanceof Float32Array ) ) return null;
+
+	const cellCount = nx * ny * nz;
+	let maxVerts = Math.max( 4096, Math.min( cellCount, Math.ceil( 6 * Math.pow( cellCount, 2 / 3 ) ) ) );
+	let maxIndices = maxVerts * 6;
+
+	const opsBytes = ops.byteLength;
+	const countsBytes = 8;
+	const ptrOps = _alloc( exp, opsBytes );
+	const ptrCounts = _alloc( exp, countsBytes );
+
+	let posBytes = maxVerts * 3 * 4;
+	let idxBytes = maxIndices * 4;
+	let ptrPos = _alloc( exp, posBytes );
+	let ptrNorm = _alloc( exp, posBytes );
+	let ptrIdx = _alloc( exp, idxBytes );
+
+	try {
+
+		new Float32Array( exp.memory.buffer, ptrOps, ops.length ).set( ops );
+
+		let ok = exp.sdf_mesh_surface_nets(
+			ptrOps, opCount | 0,
+			minX, minY, minZ,
+			maxX, maxY, maxZ,
+			nx | 0, ny | 0, nz | 0,
+			maxVerts, maxIndices,
+			ptrPos, ptrNorm, ptrIdx, ptrCounts
+		);
+
+		let counts = new Uint32Array( exp.memory.buffer, ptrCounts, 2 );
+		let vCount = counts[ 0 ];
+		let iCount = counts[ 1 ];
+
+		if ( ok === 0 && ( vCount > maxVerts || iCount > maxIndices ) ) {
+
+			_dealloc( exp, ptrIdx, idxBytes );
+			_dealloc( exp, ptrNorm, posBytes );
+			_dealloc( exp, ptrPos, posBytes );
+			ptrPos = 0;
+			ptrNorm = 0;
+			ptrIdx = 0;
+
+			maxVerts = vCount;
+			maxIndices = iCount;
+			posBytes = maxVerts * 3 * 4;
+			idxBytes = maxIndices * 4;
+
+			ptrPos = _alloc( exp, posBytes );
+			ptrNorm = _alloc( exp, posBytes );
+			ptrIdx = _alloc( exp, idxBytes );
+
+			ok = exp.sdf_mesh_surface_nets(
+				ptrOps, opCount | 0,
+				minX, minY, minZ,
+				maxX, maxY, maxZ,
+				nx | 0, ny | 0, nz | 0,
+				maxVerts, maxIndices,
+				ptrPos, ptrNorm, ptrIdx, ptrCounts
+			);
+
+			counts = new Uint32Array( exp.memory.buffer, ptrCounts, 2 );
+			vCount = counts[ 0 ];
+			iCount = counts[ 1 ];
+
+		}
+
+		if ( ok !== 1 ) return null;
+
+		const positions = new Float32Array( vCount * 3 );
+		const normals = new Float32Array( vCount * 3 );
+		const indices = new Uint32Array( iCount );
+
+		if ( vCount > 0 && iCount > 0 ) {
+
+			positions.set( new Float32Array( exp.memory.buffer, ptrPos, vCount * 3 ) );
+			normals.set( new Float32Array( exp.memory.buffer, ptrNorm, vCount * 3 ) );
+			indices.set( new Uint32Array( exp.memory.buffer, ptrIdx, iCount ) );
+
+		}
+
+		return { positions, normals, indices };
+
+	} finally {
+
+		if ( ptrIdx ) _dealloc( exp, ptrIdx, idxBytes );
+		if ( ptrNorm ) _dealloc( exp, ptrNorm, posBytes );
+		if ( ptrPos ) _dealloc( exp, ptrPos, posBytes );
+		_dealloc( exp, ptrCounts, countsBytes );
+		_dealloc( exp, ptrOps, opsBytes );
+
+	}
+
+}
+
 export {
 	KERNEL_NAMES,
 	initRustyWasm,
@@ -1564,5 +1739,7 @@ export {
 	wasmRecomputeSmoothNormals,
 	wasmXpbdStepCloth,
 	wasmXpbdStepRigidBodies,
-	wasmBakeIrradianceProbesSH
+	wasmBakeIrradianceProbesSH,
+	wasmSdfSampleGrid,
+	wasmSdfMeshSurfaceNets
 };

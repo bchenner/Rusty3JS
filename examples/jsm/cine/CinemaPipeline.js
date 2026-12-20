@@ -11,6 +11,7 @@ import { pass, renderOutput, texture } from 'three/tsl';
 
 import { RectAreaLightTexturesLib } from '../lights/RectAreaLightTexturesLib.js';
 import { CinematicGI } from '../lighting/CinematicGI.js';
+import { contactShadows } from '../tsl/display/ScreenSpaceContactShadowsNode.js';
 import { volumetricFog } from '../tsl/display/VolumetricFogNode.js';
 import { sunShafts } from '../tsl/display/ScreenSpaceSunShaftsNode.js';
 import { bokehDoF } from '../tsl/display/BokehDoFNode.js';
@@ -183,6 +184,7 @@ class CinemaPipeline {
 	 * @param {Camera} camera - Active `CineCamera` or `PerspectiveCamera`.
 	 * @param {Object} [options={}] - Pipeline feature toggles, presets, and node options.
 	 * @param {('none'|'preview'|'studio'|'ultra'|boolean|Object)} [options.gi='none'] - Hybrid GI preset or `CinematicGI` config object.
+	 * @param {(boolean|Object)} [options.contactShadows=false] - Enable UE5 `ScreenSpaceContactShadowsNode` or pass its options.
 	 * @param {(boolean|Object)} [options.volumetricFog=false] - Enable `VolumetricFogNode` or pass its options.
 	 * @param {(boolean|Object)} [options.sunShafts=false] - Enable `ScreenSpaceSunShaftsNode` or pass its options.
 	 * @param {(boolean|Object)} [options.bokehDoF=false] - Enable `BokehDoFNode` or pass its options.
@@ -200,6 +202,10 @@ class CinemaPipeline {
 	 * @param {(boolean|Object)} [options.accumulator=false] - Enable `OfflineAccumulatorWebGPU` or pass its options.
 	 * @param {?(Vector3|Array<number>|Object)} [options.sunDirection=null] - Optional initial world-space sun direction for `sunShafts`.
 	 * @param {number} [options.fps=30] - Sequence framerate for single-pass `renderFrame()` time computation.
+	 * @param {number} [options.warmUpFrames=0] - UE5 Movie Render Queue style default warm-up frame count executed automatically after `notifyCameraCut()` before capturing frame 0.
+	 * @param {?function(number, number, number, CinemaPipeline): void} [options.onWarmUpTick=null] - Optional callback `( warmUpIndex, totalWarmUpFrames, dtSeconds, pipeline )` called on each warm-up frame (ideal for stepping `PhysicsWorld` cloth/soft-bodies).
+	 * @param {('hold'|'preroll')} [options.warmUpMode='hold'] - Time stepping mode when invoking `updateSceneFn` during warm-up (`'hold'` holds cut time while settling simulation; `'preroll'` advances negative pre-roll ticks up to the cut frame).
+	 * @param {boolean} [options.warmUpRenderPass=true] - When `true`, renders warm-up passes so temporal GI/denoiser buffers settle prior to frame 0.
 	 * @param {?Object} [options.passOptions=null] - Optional render target options forwarded to `pass()`.
 	 */
 	constructor( renderer, scene, camera, options = {} ) {
@@ -276,6 +282,15 @@ class CinemaPipeline {
 		this._ownedTextures = new Set();
 		this._currentFrameIndex = 0;
 		this._fps = opts.fps !== undefined ? opts.fps : 30;
+		this.warmUpFrames = Number.isFinite( opts.warmUpFrames ) && opts.warmUpFrames > 0
+			? Math.floor( opts.warmUpFrames )
+			: 0;
+		this.onWarmUpTick = typeof opts.onWarmUpTick === 'function' ? opts.onWarmUpTick : null;
+		this.warmUpMode = opts.warmUpMode === 'preroll' ? 'preroll' : 'hold';
+		this._warmUpRenderPass = opts.warmUpRenderPass !== undefined ? Boolean( opts.warmUpRenderPass ) : true;
+		this._pendingWarmUpFrames = 0;
+		this._pendingWarmUpTick = null;
+		this._lastWarmUpStats = { warmUpFramesExecuted: 0, warmUpRenderPasses: 0 };
 		this._disposed = false;
 
 		const passOptions = opts.passOptions !== undefined ? opts.passOptions : null;
@@ -303,6 +318,28 @@ class CinemaPipeline {
 		}
 
 		const depthNode = scenePass.getTextureNode( 'depth' );
+
+		// 1b. Optional UE5 ScreenSpaceContactShadowsNode (linear HDR, uses pass depth)
+		const contactShadowsOpts = _resolveFeatureOptions( opts.contactShadows, false );
+		let contactShadowsNode = null;
+
+		if ( contactShadowsOpts !== null ) {
+
+			contactShadowsNode = contactShadows( chain, depthNode, camera, contactShadowsOpts );
+
+			if ( contactShadowsOpts.light ) {
+
+				contactShadowsNode.syncLight( contactShadowsOpts.light );
+
+			} else if ( this.lightRig ) {
+
+				contactShadowsNode.syncLight( this.lightRig );
+
+			}
+
+			chain = contactShadowsNode;
+
+		}
 
 		// 2. Optional VolumetricFogNode (linear HDR, uses pass depth)
 		const fogOpts = _resolveFeatureOptions( opts.volumetricFog, false );
@@ -465,6 +502,7 @@ class CinemaPipeline {
 		this.nodes = {
 			scenePass,
 			gi: giInstance,
+			contactShadows: contactShadowsNode,
 			volumetricFog: volumetricFogNode,
 			sunShafts: sunShaftsNode,
 			bokehDoF: bokehDoFNode,
@@ -525,6 +563,13 @@ class CinemaPipeline {
 					if ( this.nodes.gi !== null ) {
 
 						this.nodes.gi.applySubSampleSeed( sampleIdx, giFrameSeed );
+
+					}
+
+					if ( this.nodes.contactShadows !== null ) {
+
+						this.nodes.contactShadows.syncCamera( this.camera );
+						this.nodes.contactShadows.setFrame( giFrameSeed + sampleIdx );
 
 					}
 
@@ -690,6 +735,18 @@ class CinemaPipeline {
 			volumetricFog: this.nodes.volumetricFog
 		} );
 
+		if ( this.nodes.contactShadows !== null ) {
+
+			this.nodes.contactShadows.syncCamera( this.camera );
+
+			if ( this.lightRig ) {
+
+				this.nodes.contactShadows.syncLight( this.lightRig );
+
+			}
+
+		}
+
 		if ( this.nodes.bokehDoF !== null ) {
 
 			this.nodes.bokehDoF.syncCamera( this.camera );
@@ -842,11 +899,16 @@ class CinemaPipeline {
 	}
 
 	/**
-	 * Flushes temporal GI / SVGF denoiser history buffers across camera cuts or shot transitions.
+	 * Flushes temporal GI / SVGF denoiser history buffers across camera cuts or shot transitions,
+	 * and optionally arms UE5 Movie Render Queue style auto warm-up frames executed automatically
+	 * on the next `renderFrame()` before capturing frame 0.
 	 *
+	 * @param {Object} [options={}] - Optional camera-cut warm-up overrides.
+	 * @param {number} [options.warmUpFrames] - Override warm-up frame count for this shot cut (defaults to `this.warmUpFrames`).
+	 * @param {?function(number, number, number, CinemaPipeline): void} [options.onWarmUpTick] - Optional per-cut warm-up tick callback.
 	 * @return {CinemaPipeline} A reference to this pipeline.
 	 */
-	notifyCameraCut() {
+	notifyCameraCut( options = {} ) {
 
 		if ( this.nodes.gi !== null ) {
 
@@ -854,7 +916,112 @@ class CinemaPipeline {
 
 		}
 
+		const opts = options || {};
+		const rawCount = opts.warmUpFrames !== undefined ? opts.warmUpFrames : this.warmUpFrames;
+		const count = Number.isFinite( rawCount ) && rawCount > 0 ? Math.floor( rawCount ) : 0;
+
+		if ( count > 0 ) {
+
+			this._pendingWarmUpFrames = count;
+			this._pendingWarmUpTick = typeof opts.onWarmUpTick === 'function' ? opts.onWarmUpTick : null;
+
+		}
+
 		return this;
+
+	}
+
+	/**
+	 * Executes UE5 Movie Render Queue style silent warm-up frames prior to a shot cut so
+	 * XPBD cloth/soft-body physics, spring secondary motion, and temporal GI/SVGF denoisers
+	 * settle cleanly before the first captured frame.
+	 *
+	 * @param {number} [count=this.warmUpFrames] - Number of warm-up ticks to execute.
+	 * @param {?function(number, number, ?Object): void} [updateSceneFn=null] - Optional scene update callback invoked per warm-up tick with `{ isWarmUp: true, warmUpIndex, warmUpCount, dt }`.
+	 * @param {Object} [options={}] - Warm-up execution options.
+	 * @param {number} [options.baseFrame=this._currentFrameIndex] - Target cut frame index.
+	 * @param {('hold'|'preroll')} [options.mode=this.warmUpMode] - `'hold'` evaluates at `baseFrame`; `'preroll'` steps `[ baseFrame - count .. baseFrame - 1 ]`.
+	 * @param {boolean} [options.renderPass=this._warmUpRenderPass] - Whether to render a throwaway GPU pass per warm-up frame.
+	 * @param {?function(number, number, number, CinemaPipeline): void} [options.onWarmUpTick] - Optional per-tick callback override.
+	 * @return {{ warmUpFramesExecuted: number, warmUpRenderPasses: number }} Warm-up execution summary.
+	 */
+	warmUpShotCut( count = this.warmUpFrames, updateSceneFn = null, options = {} ) {
+
+		const total = Number.isFinite( count ) && count > 0 ? Math.floor( count ) : 0;
+		const opts = options || {};
+		const tickCallback = typeof opts.onWarmUpTick === 'function'
+			? opts.onWarmUpTick
+			: ( this._pendingWarmUpTick || this.onWarmUpTick );
+
+		this._pendingWarmUpFrames = 0;
+		this._pendingWarmUpTick = null;
+
+		if ( total <= 0 ) {
+
+			this._lastWarmUpStats = { warmUpFramesExecuted: 0, warmUpRenderPasses: 0 };
+			return { warmUpFramesExecuted: 0, warmUpRenderPasses: 0 };
+
+		}
+
+		const fps = Math.max( 1e-4, this._fps );
+		const dt = 1 / fps;
+		const baseFrame = Number.isFinite( opts.baseFrame ) ? opts.baseFrame : this._currentFrameIndex;
+		const mode = opts.mode === 'preroll' || ( opts.mode === undefined && this.warmUpMode === 'preroll' )
+			? 'preroll'
+			: 'hold';
+		const shouldRenderPass = opts.renderPass !== undefined ? Boolean( opts.renderPass ) : this._warmUpRenderPass;
+
+		let warmUpRenderPasses = 0;
+
+		for ( let w = 0; w < total; w ++ ) {
+
+			const warmUpFrame = mode === 'preroll' ? baseFrame - ( total - w ) : baseFrame;
+			const warmUpTime = warmUpFrame / fps;
+
+			if ( typeof tickCallback === 'function' ) {
+
+				tickCallback( w, total, dt, this );
+
+			}
+
+			if ( typeof updateSceneFn === 'function' ) {
+
+				updateSceneFn( warmUpTime, warmUpFrame, {
+					isWarmUp: true,
+					warmUpIndex: w,
+					warmUpCount: total,
+					dt
+				} );
+
+			}
+
+			this.syncFrame( warmUpFrame );
+
+			if ( shouldRenderPass ) {
+
+				if ( this._samplePipeline !== null ) {
+
+					this._samplePipeline.render();
+					warmUpRenderPasses ++;
+
+				} else if ( this.renderPipeline !== null ) {
+
+					this.renderPipeline.render();
+					warmUpRenderPasses ++;
+
+				}
+
+			}
+
+		}
+
+		const summary = {
+			warmUpFramesExecuted: total,
+			warmUpRenderPasses
+		};
+		this._lastWarmUpStats = summary;
+
+		return summary;
 
 	}
 
@@ -878,6 +1045,23 @@ class CinemaPipeline {
 		if ( this.nodes.cinePost !== null && this.nodes.cinePost.frameSeed && this.nodes.cinePost.frameSeed.isUniformNode ) {
 
 			this.nodes.cinePost.frameSeed.value = frameIndex;
+
+		}
+
+		if ( this.nodes.contactShadows !== null ) {
+
+			this.nodes.contactShadows.syncCamera( this.camera );
+			this.nodes.contactShadows.setFrame( frameIndex );
+
+			if ( opts.contactShadowLight !== undefined && opts.contactShadowLight !== null ) {
+
+				this.nodes.contactShadows.syncLight( opts.contactShadowLight );
+
+			} else if ( opts.sunDirection !== undefined && opts.sunDirection !== null ) {
+
+				this.nodes.contactShadows.syncLight( opts.sunDirection );
+
+			}
 
 		}
 
@@ -1019,6 +1203,18 @@ class CinemaPipeline {
 
 		this._currentFrameIndex = frameIndex | 0;
 
+		let warmUpExecuted = 0;
+
+		if ( this._pendingWarmUpFrames > 0 ) {
+
+			const warmUpResult = this.warmUpShotCut( this._pendingWarmUpFrames, updateSceneFn, {
+				baseFrame: frameIndex,
+				renderPass: this._warmUpRenderPass
+			} );
+			warmUpExecuted = warmUpResult.warmUpFramesExecuted;
+
+		}
+
 		if ( this.nodes.cinePost !== null && this.nodes.cinePost.frameSeed && this.nodes.cinePost.frameSeed.isUniformNode ) {
 
 			this.nodes.cinePost.frameSeed.value = frameIndex;
@@ -1035,6 +1231,12 @@ class CinemaPipeline {
 				frameIndex,
 				updateScene: typeof updateSceneFn === 'function' ? updateSceneFn : undefined,
 				renderSample: () => {
+
+					if ( this.nodes.contactShadows !== null ) {
+
+						this.nodes.contactShadows.syncCamera( this.camera );
+
+					}
 
 					if ( this.nodes.volumetricFog !== null ) {
 
@@ -1058,6 +1260,12 @@ class CinemaPipeline {
 			if ( hasLUT ) {
 
 				this._renderAccumulatedLUTResolve( outputTarget );
+
+			}
+
+			if ( warmUpExecuted > 0 && stats && typeof stats === 'object' ) {
+
+				stats.warmUpFramesExecuted = warmUpExecuted;
 
 			}
 
@@ -1088,10 +1296,18 @@ class CinemaPipeline {
 
 		}
 
-		return {
+		const result = {
 			samples: 1,
 			frameIndex
 		};
+
+		if ( warmUpExecuted > 0 ) {
+
+			result.warmUpFramesExecuted = warmUpExecuted;
+
+		}
+
+		return result;
 
 	}
 
@@ -1180,6 +1396,7 @@ class CinemaPipeline {
 
 		this.nodes.scenePass = null;
 		this.nodes.gi = null;
+		this.nodes.contactShadows = null;
 		this.nodes.volumetricFog = null;
 		this.nodes.sunShafts = null;
 		this.nodes.bokehDoF = null;

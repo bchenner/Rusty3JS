@@ -1,0 +1,591 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rusty3JS v0.4 — UE5 Contact Shadows, STBN, Substrate Layered Materials, Rust SDF Sculptor &amp; PCG Set-Dressing (WebGPU)</title>
+<style>
+	* { box-sizing: border-box; }
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		background: #0b0d14;
+		color: #f3efe8;
+		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+		overflow: hidden;
+	}
+	#stage {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+	}
+	canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	#hud {
+		position: fixed;
+		top: 14px;
+		left: 16px;
+		padding: 10px 14px;
+		border-radius: 10px;
+		background: rgba(11, 13, 20, 0.84);
+		border: 1px solid rgba(255, 255, 255, 0.14);
+		backdrop-filter: blur(10px);
+		font-size: 12px;
+		line-height: 1.5;
+		z-index: 20;
+	}
+	#hud b { color: #f6c478; }
+	#hud .meta { color: #a8b2c2; font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../src/Three.WebGPU.js",
+    "three/webgpu": "../src/Three.WebGPU.js",
+    "three/tsl": "../src/Three.TSL.js",
+    "three/addons/": "./jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="stage"></div>
+<div id="hud">
+	<div><b>Rusty3JS v0.4 UE5 Cinema Pack</b> &mdash; Contact Shadows + STBN + Substrate Slabs + Rust SDF Sculptor + PCG Sightline Set-Dressing</div>
+	<div class="meta" id="meta">Initializing WebGPU + Rust/WASM&hellip;</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import { initRustyWasm, isRustyWasmReady } from 'three/addons/wasm/RustyWasmCore.js';
+import { CineCamera } from 'three/addons/cine/CineCamera.js';
+import { createCinemaPipeline } from 'three/addons/cine/CinemaPipeline.js';
+import { createLayeredMaterial } from 'three/addons/tsl/materials/LayeredMaterialNode.js';
+import { physicalSky } from 'three/addons/tsl/display/PhysicalSkyNode.js';
+import { createStudioEnvironmentTexture } from 'three/addons/environments/StudioHDRIEnvironment.js';
+import { createBeveledBoxGeometry } from 'three/addons/scene/GeometryModifiers.js';
+import { buildSDFPreset } from 'three/addons/scene/SDFSculptor.js';
+import { PCGScatterVolume } from 'three/addons/scene/PCGScatterVolume.js';
+
+const params = new URLSearchParams( location.search );
+const hideHud = (
+	params.get( 'headless' ) === '1' ||
+	params.get( 'hud' ) === '0' ||
+	navigator.webdriver === true
+);
+const width = Math.max( 160, Math.floor( Number( params.get( 'w' ) || 1280 ) ) );
+const height = Math.max( 90, Math.floor( Number( params.get( 'h' ) || 720 ) ) );
+const agxLook = ( params.get( 'look' ) || 'PUNCHY' ).toUpperCase();
+const enableContactShadows = params.get( 'contactShadows' ) !== '0';
+const fps = 30;
+const TOTAL_FRAMES = 60;
+
+if ( hideHud ) {
+
+	document.getElementById( 'hud' ).style.display = 'none';
+
+}
+
+function courtyardHeight( x, z ) {
+
+	const r = Math.hypot( x, z );
+	if ( r <= 5.8 ) return 0.0;
+	const blend = Math.min( 1.0, ( r - 5.8 ) / 5.2 );
+	const smooth = blend * blend * ( 3.0 - 2.0 * blend );
+	const hills = (
+		Math.sin( x * 0.24 + 0.5 ) * Math.cos( z * 0.22 - 0.3 ) * 0.95 +
+		Math.sin( ( x + z ) * 0.14 ) * 0.55 +
+		0.35
+	);
+	return hills * smooth;
+
+}
+
+function buildCourtyardTerrainMesh( material ) {
+
+	const geo = new THREE.PlaneGeometry( 36, 36, 96, 96 );
+	geo.rotateX( - Math.PI * 0.5 );
+	const pos = geo.attributes.position;
+
+	for ( let i = 0; i < pos.count; i ++ ) {
+
+		const x = pos.getX( i );
+		const z = pos.getZ( i );
+		pos.setY( i, courtyardHeight( x, z ) );
+
+	}
+
+	geo.computeVertexNormals();
+	const mesh = new THREE.Mesh( geo, material );
+	mesh.receiveShadow = true;
+	return mesh;
+
+}
+
+function buildWalkwayRibbon( curve, widthVal, material ) {
+
+	const segs = 72;
+	const pts = curve.getSpacedPoints( segs );
+	const positions = [];
+	const normals = [];
+	const uvs = [];
+	const indices = [];
+
+	for ( let i = 0; i <= segs; i ++ ) {
+
+		const p = pts[ i ];
+		const prev = pts[ Math.max( 0, i - 1 ) ];
+		const next = pts[ Math.min( segs, i + 1 ) ];
+		const tx = next.x - prev.x;
+		const tz = next.z - prev.z;
+		const len = Math.hypot( tx, tz ) || 1;
+		const rx = - tz / len;
+		const rz = tx / len;
+
+		const lx = p.x - rx * widthVal * 0.5;
+		const lz = p.z - rz * widthVal * 0.5;
+		const rxp = p.x + rx * widthVal * 0.5;
+		const rzp = p.z + rz * widthVal * 0.5;
+
+		positions.push(
+			lx, courtyardHeight( lx, lz ) + 0.025, lz,
+			rxp, courtyardHeight( rxp, rzp ) + 0.025, rzp
+		);
+		normals.push( 0, 1, 0, 0, 1, 0 );
+		uvs.push( 0, i / segs * 6, 1, i / segs * 6 );
+
+		if ( i < segs ) {
+
+			const a = i * 2;
+			const b = a + 1;
+			const c = a + 2;
+			const d = a + 3;
+			indices.push( a, c, b, b, c, d );
+
+		}
+
+	}
+
+	const geo = new THREE.BufferGeometry();
+	geo.setAttribute( 'position', new THREE.Float32BufferAttribute( positions, 3 ) );
+	geo.setAttribute( 'normal', new THREE.Float32BufferAttribute( normals, 3 ) );
+	geo.setAttribute( 'uv', new THREE.Float32BufferAttribute( uvs, 2 ) );
+	geo.setIndex( indices );
+	geo.computeVertexNormals();
+
+	const mesh = new THREE.Mesh( geo, material );
+	mesh.receiveShadow = true;
+	return mesh;
+
+}
+
+async function boot() {
+
+	// 1. Initialize Rust/WASM SIMD128 acceleration in browser
+	await initRustyWasm();
+
+	// 2. WebGPU Renderer (NoToneMapping because Blender 4.x AgX runs inside CinemaPipeline)
+	const renderer = new THREE.WebGPURenderer( { antialias: true } );
+	renderer.setPixelRatio( 1 );
+	renderer.setSize( width, height, false );
+	renderer.shadowMap.enabled = true;
+	renderer.shadowMap.type = THREE.PCFShadowMap;
+	renderer.toneMapping = THREE.NoToneMapping;
+	renderer.outputColorSpace = THREE.SRGBColorSpace;
+	await renderer.init();
+
+	document.getElementById( 'stage' ).appendChild( renderer.domElement );
+
+	// 3. Scene + Physical Golden-Hour Sky + Studio Environment + Warm Atmospheric Fog
+	const scene = new THREE.Scene();
+	const skyNode = physicalSky( { preset: 'GOLDEN_HOUR', exposure: 0.72 } );
+	scene.backgroundNode = skyNode;
+	scene.fog = new THREE.FogExp2( 0xd8a87e, 0.014 );
+
+	const envHandle = createStudioEnvironmentTexture( renderer, 'GOLDEN_HOUR', {
+		exposure: 1.05
+	} );
+	scene.environment = envHandle.texture;
+	scene.environmentIntensity = 0.88;
+
+	// 4. Locked Cinema Tripod Camera (zero shake)
+	const camera = new CineCamera( {
+		focalLength: 40,
+		sensorPreset: 'FULL_FRAME',
+		aspect: width / height,
+		fStop: 4.0,
+		focusDistance: 7.4
+	} );
+	const camPos = new THREE.Vector3( 0.25, 1.95, 7.35 );
+	const lookTarget = new THREE.Vector3( 0.0, 1.08, - 0.45 );
+	camera.position.copy( camPos );
+	camera.lookAt( lookTarget );
+	camera.updateProjectionMatrix();
+
+	// 5. Golden-Hour Directional Key Sun + Cool Sky Hemisphere + Rim Accent
+	const sunLight = new THREE.DirectionalLight( 0xffe0b2, 3.8 );
+	sunLight.position.set( 8.5, 6.2, 5.2 );
+	sunLight.castShadow = true;
+	sunLight.shadow.mapSize.set( 2048, 2048 );
+	sunLight.shadow.camera.near = 1.0;
+	sunLight.shadow.camera.far = 32.0;
+	sunLight.shadow.camera.left = - 12;
+	sunLight.shadow.camera.right = 12;
+	sunLight.shadow.camera.top = 12;
+	sunLight.shadow.camera.bottom = - 12;
+	sunLight.shadow.bias = - 0.0004;
+	sunLight.shadow.normalBias = 0.025;
+	scene.add( sunLight );
+
+	const hemiLight = new THREE.HemisphereLight( 0xb8cef0, 0x4b3f35, 0.95 );
+	scene.add( hemiLight );
+
+	const rimLight = new THREE.DirectionalLight( 0x86b6ff, 1.15 );
+	rimLight.position.set( - 7.0, 4.2, - 5.5 );
+	scene.add( rimLight );
+
+	// 6. UE5 Substrate Layered Materials (Fine-Grained Wet Cobblestone + Museum Patina Bronze + Car Paint + Clay)
+	const matWetCourtyard = createLayeredMaterial( 'WET_COBBLESTONE_COAT', {
+		base: { color: '#454a4d', roughness: 0.84, metalness: 0.0 },
+		noiseScale: 1.85
+	} );
+	const matWalkwayStone = createLayeredMaterial( 'WET_COBBLESTONE_COAT', {
+		base: { color: '#69655d', roughness: 0.72, metalness: 0.0 },
+		noiseScale: 2.6
+	} );
+	const matBronzePatina = createLayeredMaterial( 'WEATHERED_BRONZE_PATINA', {
+		base: { color: '#6b4a2b', roughness: 0.34, metalness: 0.92, ior: 1.5 },
+		noiseScale: 3.1
+	} );
+	matBronzePatina.setLayerAmount( 'patina', 0.44 );
+	matBronzePatina.setLayerAmount( 'dust', 0.16 );
+
+	const matCarPaint = createLayeredMaterial( 'CAR_PAINT_METALLIC', {
+		noiseScale: 2.4
+	} );
+	const matDustyClay = createLayeredMaterial( 'DUSTY_STUDIO_CLAY', {
+		noiseScale: 2.6
+	} );
+	const matChippedSteel = createLayeredMaterial( 'CHIPPED_PAINT_METAL', {
+		noiseScale: 2.2
+	} );
+	const matFrostedPlinth = createLayeredMaterial( 'FROSTED_GLASS_COAT', {
+		base: { color: '#c8d6de', roughness: 0.28, metalness: 0.05, ior: 1.52 },
+		noiseScale: 2.0
+	} );
+
+	const terrainMesh = buildCourtyardTerrainMesh( matWetCourtyard );
+	scene.add( terrainMesh );
+
+	// Curved stone walkway spline (drives BOTH visible path AND UE5 PCG exclusion/bollard placement)
+	const walkwayCurve = new THREE.CatmullRomCurve3( [
+		new THREE.Vector3( 6.6, 0, 7.8 ),
+		new THREE.Vector3( 3.9, 0, 3.8 ),
+		new THREE.Vector3( 0.0, 0, 2.35 ),
+		new THREE.Vector3( - 4.2, 0, - 0.8 ),
+		new THREE.Vector3( - 8.2, 0, - 6.8 )
+	] );
+	scene.add( buildWalkwayRibbon( walkwayCurve, 1.85, matWalkwayStone ) );
+
+	// Central circular gallery plinth slab with stepped rim
+	const galleryDiscGeo = new THREE.CylinderGeometry( 4.15, 4.35, 0.14, 72 );
+	const galleryDisc = new THREE.Mesh( galleryDiscGeo, matWalkwayStone );
+	galleryDisc.position.set( 0, 0.07, - 0.6 );
+	galleryDisc.receiveShadow = true;
+	galleryDisc.castShadow = true;
+	scene.add( galleryDisc );
+
+	// 7. Rust/WASM Smooth-Boolean SDF Hero Sculptures (Watertight All-Quad Dual Surface Nets!)
+	// 7a. Center Hero: ORGANIC_ARCH_PAVILION (Weathered Bronze + Verdigris Patina)
+	const pavilionBuilt = buildSDFPreset( 'ORGANIC_ARCH_PAVILION', { resolution: [ 52, 44, 38 ] } );
+	pavilionBuilt.geometry.computeBoundingBox();
+	const pavMesh = new THREE.Mesh( pavilionBuilt.geometry, matBronzePatina );
+	pavMesh.scale.setScalar( 1.58 );
+	pavMesh.position.set( 0.0, 0.14 - pavilionBuilt.geometry.boundingBox.min.y * 1.58 - 0.008, - 1.25 );
+	pavMesh.castShadow = true;
+	pavMesh.receiveShadow = true;
+	scene.add( pavMesh );
+
+	// 7b. Left Hero: SCIFI_HELMET on Frosted Plinth (Metallic Crimson Automotive Clearcoat)
+	const helmetPlinth = new THREE.Mesh( createBeveledBoxGeometry( 1.06, 0.72, 1.06, 3, 0.04 ), matFrostedPlinth );
+	helmetPlinth.position.set( - 2.18, 0.14 + 0.36, 0.12 );
+	helmetPlinth.castShadow = true;
+	helmetPlinth.receiveShadow = true;
+	scene.add( helmetPlinth );
+
+	const helmetBuilt = buildSDFPreset( 'SCIFI_HELMET', { resolution: [ 46, 46, 48 ] } );
+	helmetBuilt.geometry.computeBoundingBox();
+	const helmetMesh = new THREE.Mesh( helmetBuilt.geometry, matCarPaint );
+	helmetMesh.scale.setScalar( 0.96 );
+	helmetMesh.position.set( - 2.18, 0.14 + 0.72 - helmetBuilt.geometry.boundingBox.min.y * 0.96 - 0.006, 0.12 );
+	helmetMesh.rotation.y = 0.48;
+	helmetMesh.castShadow = true;
+	helmetMesh.receiveShadow = true;
+	scene.add( helmetMesh );
+
+	// 7c. Right Hero: MODERN_LOUNGE_CHAIR (Dusty Studio Terracotta Clay — shows crisp chair-leg contact shadows!)
+	const chairBuilt = buildSDFPreset( 'MODERN_LOUNGE_CHAIR', { resolution: [ 46, 46, 46 ] } );
+	chairBuilt.geometry.computeBoundingBox();
+	const chairMesh = new THREE.Mesh( chairBuilt.geometry, matDustyClay );
+	chairMesh.scale.setScalar( 1.42 );
+	chairMesh.position.set( 2.15, 0.14 - chairBuilt.geometry.boundingBox.min.y * 1.42 - 0.006, 0.22 );
+	chairMesh.rotation.y = - 0.52;
+	chairMesh.castShadow = true;
+	chairMesh.receiveShadow = true;
+	scene.add( chairMesh );
+
+	// 8. UE5 PCGScatterVolume — Spline Exclusions, Roadside Lanterns, Sightline Protection & Hierarchical Boulders/Trees
+	const boulderGeo = new THREE.DodecahedronGeometry( 0.56, 2 );
+	boulderGeo.scale( 1.32, 0.62, 1.08 );
+
+	// Sculpted organic cypress silhouette (tapered lathe canopy instead of sharp cone!)
+	const cypressProfile = [
+		new THREE.Vector2( 0.12, 0.0 ),
+		new THREE.Vector2( 0.14, 0.45 ),
+		new THREE.Vector2( 0.54, 0.65 ),
+		new THREE.Vector2( 0.62, 1.25 ),
+		new THREE.Vector2( 0.46, 2.15 ),
+		new THREE.Vector2( 0.22, 3.05 ),
+		new THREE.Vector2( 0.02, 3.55 )
+	];
+	const treeGeo = new THREE.LatheGeometry( cypressProfile, 16 );
+	const matCypress = createLayeredMaterial( {
+		base: { color: '#274230', roughness: 0.84, metalness: 0.0 },
+		layers: [
+			{ type: 'dust', amount: 0.22, color: '#4d6b47', roughness: 0.88, slopeMin: 0.2, slopeMax: 0.85, noiseScale: 2.5 }
+		]
+	} );
+
+	// Shrub cluster geometry
+	const shrubGeo = new THREE.IcosahedronGeometry( 0.38, 2 );
+	shrubGeo.scale( 1.25, 0.68, 1.15 );
+	shrubGeo.translate( 0, 0.22, 0 );
+	const matShrub = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0x3b5932,
+		roughness: 0.86,
+		metalness: 0.0
+	} );
+
+	// Refined architectural bollard lantern geometry (fluted post + cap)
+	const bollardProfile = [
+		new THREE.Vector2( 0.11, 0.0 ),
+		new THREE.Vector2( 0.09, 0.08 ),
+		new THREE.Vector2( 0.08, 0.56 ),
+		new THREE.Vector2( 0.12, 0.60 ),
+		new THREE.Vector2( 0.10, 0.72 ),
+		new THREE.Vector2( 0.13, 0.76 ),
+		new THREE.Vector2( 0.0, 0.80 )
+	];
+	const bollardGeo = new THREE.LatheGeometry( bollardProfile, 14 );
+	const matBollard = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0x3a322a,
+		emissive: 0xffb866,
+		emissiveIntensity: 0.95,
+		roughness: 0.32,
+		metalness: 0.72
+	} );
+
+	const pcgVolume = new PCGScatterVolume( {
+		bounds: { minX: - 15, maxX: 15, minZ: - 15, maxZ: 12 },
+		seed: 404,
+		heightFn: courtyardHeight
+	} )
+		.excludeSpline( walkwayCurve, 2.9 )
+		.excludeZone( new THREE.Vector3( 0, 0, - 0.6 ), 4.95 )
+		.excludeCameraCorridor( camPos, lookTarget, 2.35, {
+			cameraClearance: 3.0,
+			targetClearance: 4.2
+		} )
+		.addSpecies( 'boulder', {
+			minDistance: 2.9,
+			maxCount: 26,
+			priority: 30,
+			maxSlopeDeg: 32,
+			scaleRange: [ 0.78, 1.45 ],
+			alignToNormal: 0.65,
+			sinkOffset: 0.18,
+			geometry: boulderGeo,
+			material: matChippedSteel
+		} )
+		.addSpecies( 'cypress', {
+			minDistance: 2.7,
+			maxCount: 38,
+			priority: 20,
+			maxSlopeDeg: 28,
+			scaleRange: [ 0.82, 1.48 ],
+			alignToNormal: 0.1,
+			sinkOffset: 0.1,
+			avoidSpecies: [ { name: 'boulder', radius: 1.5 } ],
+			geometry: treeGeo,
+			material: matCypress
+		} )
+		.addSpecies( 'shrub', {
+			minDistance: 0.95,
+			maxCount: 42,
+			priority: 10,
+			maxSlopeDeg: 36,
+			scaleRange: [ 0.72, 1.22 ],
+			alignToNormal: 0.4,
+			sinkOffset: 0.08,
+			preferNearSpecies: [ { name: 'boulder', minRadius: 0.55, maxRadius: 2.1 } ],
+			geometry: shrubGeo,
+			material: matShrub
+		} )
+		.addSpecies( 'bollard', {
+			scatterInArea: false,
+			scaleRange: [ 1.0, 1.0 ],
+			alignToNormal: 0.05,
+			sinkOffset: 0.02,
+			geometry: bollardGeo,
+			material: matBollard
+		} )
+		.includeAlongSpline( 'bollard', walkwayCurve, {
+			spacing: 3.4,
+			sideOffset: 'both',
+			offset: 1.25,
+			startOffset: 1.4,
+			endTrim: 1.2,
+			alignToTangent: true
+		} );
+
+	const pcgBuilt = pcgVolume.buildInstancedMeshes();
+	scene.add( pcgBuilt.group );
+
+	// 9. Unified CinemaPipeline: UE5 Screen-Space Contact Shadows (STBN) + Blender AgX PUNCHY + MRQ Auto Warm-Up!
+	let warmUpTicksRun = 0;
+	const pipeline = createCinemaPipeline( renderer, scene, camera, {
+		contactShadows: enableContactShadows ? {
+			light: sunLight,
+			intensity: 0.56,
+			maxDistance: 0.34,
+			thickness: 0.18,
+			bias: 0.058,
+			softness: 0.82,
+			fadeDistance: 22.0,
+			steps: 24,
+			useSTBN: true,
+			shadowColor: '#1a2030'
+		} : false,
+		agx: { look: agxLook, exposure: 0.96 },
+		cinePost: {
+			halationStrength: 0.10,
+			halationThreshold: 1.55,
+			grainIntensity: 0.006,
+			vignetteIntensity: 0.14
+		},
+		warmUpFrames: 4,
+		onWarmUpTick: () => {
+
+			warmUpTicksRun ++;
+
+		},
+		fps
+	} );
+
+	// Arm UE5 MRQ auto warm-up on initial cut
+	pipeline.notifyCameraCut();
+
+	function evaluateAtFrame( frameIndex ) {
+
+		const t = Math.max( 0, frameIndex / fps );
+		helmetMesh.rotation.y = 0.52 + Math.sin( t * 0.7 ) * 0.18;
+
+	}
+
+	function renderFrameSync( frameIndex, target = null ) {
+
+		evaluateAtFrame( frameIndex );
+		pipeline.renderFrame( frameIndex, null, target );
+
+	}
+
+	async function renderFrame( frameIndex ) {
+
+		renderFrameSync( frameIndex, null );
+		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	}
+
+	const startFrame = params.has( 'frame' ) ? Math.max( 0, Math.floor( Number( params.get( 'frame' ) ) || 0 ) ) : 0;
+	await renderFrame( startFrame );
+
+	document.getElementById( 'meta' ).textContent =
+		`WASM=${ isRustyWasmReady() ? 'ON' : 'OFF' } | SDF=${ pavilionBuilt.backend } (${ pavilionBuilt.quadCount + helmetBuilt.quadCount + chairBuilt.quadCount } quads) | PCG=${ pcgBuilt.result.totalCount } props (blocked ${ pcgBuilt.result.rejected.corridor } sightline) | SSCS=${ enableContactShadows ? 'ON (STBN)' : 'OFF' } | WarmUp=${ warmUpTicksRun } | AgX=${ agxLook }`;
+
+	window.renderFrame = renderFrame;
+	window.__rusty3js = {
+		width,
+		height,
+		fps,
+		durationInFrames: TOTAL_FRAMES,
+		canvas: renderer.domElement,
+		renderer,
+		scene,
+		camera,
+		pipeline,
+		sdfStats: {
+			pavilion: { backend: pavilionBuilt.backend, quads: pavilionBuilt.quadCount, ms: pavilionBuilt.elapsedMs },
+			helmet: { backend: helmetBuilt.backend, quads: helmetBuilt.quadCount, ms: helmetBuilt.elapsedMs },
+			chair: { backend: chairBuilt.backend, quads: chairBuilt.quadCount, ms: chairBuilt.elapsedMs }
+		},
+		pcgStats: pcgBuilt.result,
+		warmUpTicksRun,
+		renderFrameSync: ( f ) => renderFrameSync( f, null ),
+		capturePng: async ( f ) => {
+
+			const rt = new THREE.RenderTarget( width, height );
+			renderFrameSync( f, rt );
+			const px = await renderer.readRenderTargetPixelsAsync( rt, 0, 0, width, height );
+			const stride = px.length / height;
+			const c2 = Object.assign( document.createElement( 'canvas' ), { width, height } );
+			const ctx = c2.getContext( '2d' );
+			const img = ctx.createImageData( width, height );
+
+			for ( let y = 0; y < height; y ++ ) {
+
+				img.data.set( px.subarray( y * stride, y * stride + width * 4 ), y * width * 4 );
+
+			}
+
+			ctx.putImageData( img, 0, 0 );
+			rt.dispose();
+			return c2.toDataURL( 'image/png' );
+
+		}
+	};
+	window.RUSTY3JS_READY = true;
+
+	if ( ! hideHud ) {
+
+		let f = startFrame;
+
+		function tick() {
+
+			f = ( f + 1 ) % TOTAL_FRAMES;
+			renderFrame( f ).then( () => requestAnimationFrame( tick ) );
+
+		}
+
+		requestAnimationFrame( tick );
+
+	}
+
+}
+
+boot().catch( ( err ) => {
+
+	console.error( err );
+	document.getElementById( 'meta' ).textContent = 'Error: ' + err.message;
+	if ( hideHud ) throw err;
+
+} );
+</script>
+</body>
+</html>

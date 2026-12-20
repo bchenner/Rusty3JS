@@ -11,6 +11,7 @@ mod modeling;
 mod physics;
 mod probes;
 mod procedural;
+mod sdf;
 
 use std::alloc::{alloc, dealloc, Layout};
 
@@ -20,11 +21,12 @@ pub use modeling::*;
 pub use physics::*;
 pub use probes::*;
 pub use procedural::*;
+pub use sdf::*;
 
 /// ABI version returned to JavaScript bridge for compatibility checks.
 #[no_mangle]
 pub extern "C" fn rusty3js_wasm_version() -> u32 {
-    300 // v0.3.0
+    400 // v0.4.0
 }
 
 /// Allocates `size` bytes aligned to 8 bytes in WASM linear memory.

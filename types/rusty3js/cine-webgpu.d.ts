@@ -1638,6 +1638,7 @@ export declare function sunShafts(
 
 export interface CinemaPipelineOptions {
 	gi?: 'none' | 'preview' | 'studio' | 'ultra' | CinematicGIOptions | boolean;
+	contactShadows?: boolean | ScreenSpaceContactShadowsOptions;
 	volumetricFog?: boolean | VolumetricFogOptions;
 	sunShafts?: boolean | ScreenSpaceSunShaftsOptions;
 	bokehDoF?: boolean | BokehDoFOptions;
@@ -1658,12 +1659,17 @@ export interface CinemaPipelineOptions {
 	accumulator?: boolean | Record<string, unknown>;
 	sunDirection?: Vec3Input | null;
 	fps?: number;
+	warmUpFrames?: number;
+	onWarmUpTick?: ( ( warmUpIndex: number, totalWarmUpFrames: number, dtSeconds: number, pipeline: CinemaPipeline ) => void ) | null;
+	warmUpMode?: 'hold' | 'preroll';
+	warmUpRenderPass?: boolean;
 	passOptions?: RenderTargetOptionsLike | null;
 }
 
 export interface CinemaPipelineNodes {
 	scenePass: TSLNodeLike | null;
 	gi: CinematicGI | null;
+	contactShadows: ScreenSpaceContactShadowsNode | null;
 	volumetricFog: VolumetricFogNode | null;
 	sunShafts: ScreenSpaceSunShaftsNode | null;
 	bokehDoF: BokehDoFNode | null;
@@ -1694,15 +1700,24 @@ export declare class CinemaPipeline {
 	outputNode: TSLNodeLike;
 	irradianceVolume: Record<string, unknown> | null;
 
+	warmUpFrames: number;
+	onWarmUpTick: ( ( warmUpIndex: number, totalWarmUpFrames: number, dtSeconds: number, pipeline: CinemaPipeline ) => void ) | null;
+	warmUpMode: 'hold' | 'preroll';
+
 	constructor( renderer: WebGPURendererLike, scene: SceneLike, camera: CameraLike, options?: CinemaPipelineOptions );
 
 	setLook( presetName: string ): this;
 	setAgXLook( lookName: AgXLookName | string ): this;
 	setLens( profileName: string, overrides?: Record<string, unknown> ): this;
 	setLUT( presetOrTexture: string | Data3DTextureLike | { texture: Data3DTextureLike } | null, intensity?: number ): this;
-	notifyCameraCut(): this;
-	syncFrame( frameIndex: number, options?: { sunDirection?: Vec3Input; sunPosition?: Vec3Input } ): this;
-	renderFrame( frameIndex: number, updateSceneFn?: ( time: number ) => void, outputTarget?: unknown ): void;
+	notifyCameraCut( options?: { warmUpFrames?: number; onWarmUpTick?: ( warmUpIndex: number, totalWarmUpFrames: number, dtSeconds: number, pipeline: CinemaPipeline ) => void } ): this;
+	warmUpShotCut(
+		count?: number,
+		updateSceneFn?: ( ( timeSeconds: number, frameFloat: number, sample?: Record<string, unknown> | null ) => void ) | null,
+		options?: { baseFrame?: number; mode?: 'hold' | 'preroll'; renderPass?: boolean; onWarmUpTick?: ( warmUpIndex: number, totalWarmUpFrames: number, dtSeconds: number, pipeline: CinemaPipeline ) => void }
+	): { warmUpFramesExecuted: number; warmUpRenderPasses: number };
+	syncFrame( frameIndex: number, options?: { sunDirection?: Vec3Input; sunPosition?: Vec3Input; contactShadowLight?: unknown } ): this;
+	renderFrame( frameIndex: number, updateSceneFn?: ( ( time: number, frame?: number, sample?: Record<string, unknown> | null ) => void ) | null, outputTarget?: unknown ): Record<string, unknown>;
 	dispose(): void;
 }
 
@@ -1956,3 +1971,184 @@ export declare function applyIrradianceVolumeToScene(
 	volume: Record<string, unknown>,
 	options?: IrradianceVolumeSampleOptions & { filter?: ( mesh: MeshLike ) => boolean }
 ): { appliedCount: number; materials: MeshPhysicalNodeMaterialLike[] };
+
+// ---------------------------------------------------------------------------
+// BlueNoiseSTBN (`examples/jsm/tsl/display/BlueNoiseSTBN.js`)
+// ---------------------------------------------------------------------------
+
+export interface STBNTileOptions {
+	size?: number;
+	depth?: number;
+	seed?: number;
+	cache?: boolean;
+}
+
+export interface STBNTileResult {
+	data: Uint8Array;
+	size: number;
+	depth: number;
+	seed: number;
+}
+
+export interface SampleSTBNOptions {
+	texture?: Data3DTextureLike | TSLNodeLike | null;
+	size?: number;
+	depth?: number;
+	seed?: number;
+	resolution?: Vec2Input | TSLNodeLike | null;
+}
+
+export declare function generateSTBNTile( options?: STBNTileOptions ): STBNTileResult;
+export declare function createSTBNTexture( options?: STBNTileOptions ): Data3DTextureLike;
+export declare function sampleSTBN(
+	screenUVNode?: TSLNodeLike | null,
+	frameIndexNode?: number | TSLNodeLike | null,
+	options?: SampleSTBNOptions
+): TSLNodeLike;
+export declare function interleavedGradientNoise(
+	pixelCoordNode?: TSLNodeLike | null,
+	frameIndexNode?: number | TSLNodeLike | null
+): TSLNodeLike;
+
+// ---------------------------------------------------------------------------
+// ScreenSpaceContactShadowsNode (`examples/jsm/tsl/display/ScreenSpaceContactShadowsNode.js`)
+// ---------------------------------------------------------------------------
+
+export interface ScreenSpaceContactShadowsOptions {
+	lightDirection?: Vec3Input | TSLNodeLike;
+	light?: unknown;
+	maxDistance?: number | TSLNodeLike;
+	thickness?: number | TSLNodeLike;
+	bias?: number | TSLNodeLike;
+	intensity?: number | TSLNodeLike;
+	fadeDistance?: number | TSLNodeLike;
+	softness?: number | TSLNodeLike;
+	shadowColor?: Vec3Input | ColorInput | TSLNodeLike;
+	frameIndex?: number | TSLNodeLike;
+	steps?: number;
+	useSTBN?: boolean;
+	resolution?: Vec2Input | TSLNodeLike;
+	reversedDepth?: boolean;
+}
+
+export declare class ScreenSpaceContactShadowsNode implements TSLNodeLike {
+	readonly isNode: true;
+	readonly isScreenSpaceContactShadowsNode: true;
+	colorNode: TSLNodeLike;
+	depthNode: TSLNodeLike | null;
+	camera: CameraLike | null;
+	steps: number;
+	useSTBN: boolean;
+	lightDirection: TSLUniformNode<Vector3Like> | TSLNodeLike;
+	maxDistance: TSLUniformNode<number> | TSLNodeLike;
+	thickness: TSLUniformNode<number> | TSLNodeLike;
+	bias: TSLUniformNode<number> | TSLNodeLike;
+	intensity: TSLUniformNode<number> | TSLNodeLike;
+	fadeDistance: TSLUniformNode<number> | TSLNodeLike;
+	softness: TSLUniformNode<number> | TSLNodeLike;
+	shadowColor: TSLUniformNode<Vector3Like> | TSLNodeLike;
+	frameIndex: TSLUniformNode<number> | TSLNodeLike;
+
+	constructor(
+		colorNode: TSLNodeLike,
+		depthNode?: TSLNodeLike | null,
+		cameraOrOptions?: CameraLike | ScreenSpaceContactShadowsOptions | null,
+		options?: ScreenSpaceContactShadowsOptions
+	);
+
+	syncCamera( camera?: CameraLike | null ): this;
+	syncLight( light: unknown ): this;
+	setFrame( frameIndex: number ): this;
+	updateBefore( frame?: NodeFrameLike ): void;
+	setup( builder?: NodeBuilderLike ): TSLNodeLike;
+	[ key: string ]: unknown;
+}
+
+export declare function contactShadows(
+	colorNode: TSLNodeLike,
+	depthNode?: TSLNodeLike | null,
+	cameraOrOptions?: CameraLike | ScreenSpaceContactShadowsOptions | null,
+	options?: ScreenSpaceContactShadowsOptions
+): ScreenSpaceContactShadowsNode;
+
+// ---------------------------------------------------------------------------
+// LayeredMaterialNode (`examples/jsm/tsl/materials/LayeredMaterialNode.js`)
+// ---------------------------------------------------------------------------
+
+export type SubstratePresetName =
+	| 'CAR_PAINT_METALLIC'
+	| 'WEATHERED_BRONZE_PATINA'
+	| 'WET_COBBLESTONE_COAT'
+	| 'CHIPPED_PAINT_METAL'
+	| 'DUSTY_STUDIO_CLAY'
+	| 'FROSTED_GLASS_COAT';
+
+export type SubstrateLayerType = 'paint' | 'coat' | 'dust' | 'wet' | 'patina' | 'wear' | 'rust' | 'moss';
+
+export interface SubstrateLayerSpec {
+	type: SubstrateLayerType;
+	amount?: number;
+	color?: ColorInput | Vec3Input;
+	roughness?: number;
+	metalness?: number;
+	ior?: number;
+	thickness?: number;
+	absorption?: Vec3Input | ColorInput;
+	porosity?: number;
+	slopeMin?: number;
+	slopeMax?: number;
+	noiseScale?: number;
+	noiseContrast?: number;
+	threshold?: number;
+}
+
+export interface SubstrateMaterialConfig {
+	name?: string;
+	energyCompensation?: boolean;
+	noiseScale?: number;
+	base?: {
+		color?: ColorInput | Vec3Input;
+		roughness?: number;
+		metalness?: number;
+		clearcoat?: number;
+		clearcoatRoughness?: number;
+		ior?: number;
+	};
+	layers?: ReadonlyArray<SubstrateLayerSpec>;
+	side?: number;
+	transparent?: boolean;
+	opacity?: number;
+}
+
+export interface LayeredMaterialNodesResult {
+	colorNode: TSLNodeLike;
+	roughnessNode: TSLNodeLike;
+	metalnessNode: TSLNodeLike;
+	clearcoatNode: TSLNodeLike;
+	clearcoatRoughnessNode: TSLNodeLike;
+	iorNode: TSLNodeLike;
+	energyCompensationNode: TSLNodeLike;
+	uniforms: Record<string, TSLUniformNode<unknown>>;
+	layerUniforms: Array<Record<string, unknown>>;
+	presetName: string | null;
+}
+
+export declare const SUBSTRATE_PRESETS: Readonly<Record<SubstratePresetName, Readonly<SubstrateMaterialConfig>>>;
+export declare function buildLayeredMaterialNodes(
+	presetOrConfig?: SubstratePresetName | SubstrateMaterialConfig | string,
+	overrides?: Partial<SubstrateMaterialConfig>
+): LayeredMaterialNodesResult;
+export declare function createLayeredMaterial(
+	presetOrConfig?: SubstratePresetName | SubstrateMaterialConfig | string,
+	overrides?: Partial<SubstrateMaterialConfig>
+): MeshPhysicalNodeMaterialLike & {
+	layeredPreset: string | null;
+	layeredUniforms: Record<string, TSLUniformNode<unknown>>;
+	layerUniforms: Array<Record<string, unknown>>;
+	energyCompensationNode: TSLNodeLike;
+	setLayerAmount( indexOrType: number | SubstrateLayerType | string, amount: number ): MeshPhysicalNodeMaterialLike;
+};
+export declare function applyMaterialLayer<TMaterial extends MaterialLike = MeshPhysicalNodeMaterialLike>(
+	material: TMaterial,
+	layerConfig: SubstrateLayerSpec
+): { material: TMaterial; uniforms: Record<string, unknown> };

@@ -101,3 +101,19 @@ export {
 	applyIrradianceVolume,
 	applyIrradianceVolumeToScene
 } from '../tsl/lighting/IrradianceVolumeNode.js';
+export {
+	generateSTBNTile,
+	createSTBNTexture,
+	sampleSTBN,
+	interleavedGradientNoise
+} from '../tsl/display/BlueNoiseSTBN.js';
+export {
+	ScreenSpaceContactShadowsNode,
+	contactShadows
+} from '../tsl/display/ScreenSpaceContactShadowsNode.js';
+export {
+	SUBSTRATE_PRESETS,
+	buildLayeredMaterialNodes,
+	createLayeredMaterial,
+	applyMaterialLayer
+} from '../tsl/materials/LayeredMaterialNode.js';

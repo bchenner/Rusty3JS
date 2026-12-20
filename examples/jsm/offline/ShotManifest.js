@@ -282,6 +282,29 @@ function validateShotManifest( manifest ) {
 	// Global quality settings
 	const quality = _validateQuality( manifest.quality, DEFAULT_MANIFEST_QUALITY, 'Manifest "quality"', errors );
 
+	// Optional UE5 Movie Render Queue style global warm-up frames before shot cuts
+	let warmUpFrames = 0;
+
+	if ( manifest.warmUpFrames !== undefined && manifest.warmUpFrames !== null ) {
+
+		if ( ! Number.isInteger( manifest.warmUpFrames ) || manifest.warmUpFrames < 0 ) {
+
+			errors.push( 'Manifest "warmUpFrames" must be a non-negative integer.' );
+
+		} else {
+
+			warmUpFrames = manifest.warmUpFrames;
+
+			if ( warmUpFrames > 300 ) {
+
+				warnings.push( `Manifest "warmUpFrames" (${ warmUpFrames }) is very high and may increase offline render time.` );
+
+			}
+
+		}
+
+	}
+
 	// Optional sets list
 	const sets = [];
 	const knownSetIds = new Set();
@@ -596,6 +619,29 @@ function validateShotManifest( manifest ) {
 			// Optional per-shot quality overrides
 			const shotQuality = _validateQuality( rawShot.quality, quality, `${ shotLabel } ("${ id || i }").quality`, errors );
 
+			// Optional per-shot UE5 MRQ warm-up frames (inherits manifest warmUpFrames when omitted)
+			let shotWarmUpFrames = warmUpFrames;
+
+			if ( rawShot.warmUpFrames !== undefined && rawShot.warmUpFrames !== null ) {
+
+				if ( ! Number.isInteger( rawShot.warmUpFrames ) || rawShot.warmUpFrames < 0 ) {
+
+					errors.push( `${ shotLabel } ("${ id || i }").warmUpFrames must be a non-negative integer.` );
+
+				} else {
+
+					shotWarmUpFrames = rawShot.warmUpFrames;
+
+					if ( shotWarmUpFrames > 300 ) {
+
+						warnings.push( `${ shotLabel } ("${ id || i }").warmUpFrames (${ shotWarmUpFrames }) is very high and may increase offline render time.` );
+
+					}
+
+				}
+
+			}
+
 			// Compute exact inclusive frame range [ startFrame, endFrame ]
 			const startFrame = frameCursor;
 			const endFrame = durationFrames > 0 ? frameCursor + durationFrames - 1 : frameCursor;
@@ -616,6 +662,7 @@ function validateShotManifest( manifest ) {
 				layers,
 				variants,
 				stepFps,
+				warmUpFrames: shotWarmUpFrames,
 				set: shotSet,
 				quality: shotQuality,
 				meta: rawShot.meta !== undefined ? _cloneJson( rawShot.meta ) : null
@@ -642,6 +689,7 @@ function validateShotManifest( manifest ) {
 		fps,
 		renderer,
 		quality,
+		warmUpFrames,
 		sets,
 		shots: normalizedShots,
 		durationInFrames,
@@ -763,6 +811,7 @@ function resolveShotAtFrame( normalizedManifest, frameIndex ) {
 	const steppedLocalTime = shot.stepFps !== null && shot.stepFps > 0
 		? Math.floor( localTime * shot.stepFps ) / shot.stepFps
 		: localTime;
+	const shotWarmUp = Number.isInteger( shot.warmUpFrames ) && shot.warmUpFrames > 0 ? shot.warmUpFrames : 0;
 
 	return {
 		shot,
@@ -771,6 +820,7 @@ function resolveShotAtFrame( normalizedManifest, frameIndex ) {
 		localTime,
 		globalTime,
 		isShotCut,
+		warmUpFrames: isShotCut ? shotWarmUp : 0,
 		steppedLocalTime
 	};
 
@@ -830,6 +880,10 @@ function createShotManifestPlan( normalizedManifest, options = {} ) {
 
 			const paddedIdx = String( chunkIndex ).padStart( 3, '0' );
 			const chunkId = `chunk_${ paddedIdx }_${ safeShotSlug }_${ cursor }_${ chunkEnd }`;
+			const isShotStart = cursor === shot.startFrame;
+			const chunkWarmUp = isShotStart && Number.isInteger( shot.warmUpFrames ) && shot.warmUpFrames > 0
+				? shot.warmUpFrames
+				: 0;
 
 			chunks.push( {
 				chunkId,
@@ -839,6 +893,7 @@ function createShotManifestPlan( normalizedManifest, options = {} ) {
 				fromFrame: cursor,
 				toFrame: chunkEnd,
 				frameCount: chunkEnd - cursor + 1,
+				warmUpFrames: chunkWarmUp,
 				look: shot.look,
 				renderer: manifest.renderer,
 				width: manifest.width,

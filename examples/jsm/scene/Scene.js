@@ -132,3 +132,19 @@ export {
 	buildStudioAsset,
 	prepareAI3DAsset
 } from './AgentAssetBuilder.js';
+
+export {
+	SDF_OP_STRIDE,
+	SDF_PRIMITIVES,
+	SDF_COMBINATORS,
+	setSDFWasmBridge,
+	getSDFWasmBridge,
+	createSDFWasmBridge,
+	SDFSculptor,
+	SDF_SCULPT_PRESETS,
+	buildSDFPreset
+} from './SDFSculptor.js';
+
+export {
+	PCGScatterVolume
+} from './PCGScatterVolume.js';
