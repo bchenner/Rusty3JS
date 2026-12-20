@@ -64,7 +64,16 @@
       "types": "./types/rusty3js/mograph.d.ts",
       "import": "./examples/jsm/mograph/MoGraph.js"
     },
-    "./mograph/*": "./examples/jsm/mograph/*"
+    "./mograph/*": "./examples/jsm/mograph/*",
+    "./2d": {
+      "types": "./types/rusty3js/2d.d.ts",
+      "import": "./examples/jsm/2d/TwoD.js"
+    },
+    "./2d/webgpu": {
+      "types": "./types/rusty3js/2d-webgpu.d.ts",
+      "import": "./examples/jsm/2d/TwoDWebGPU.js"
+    },
+    "./2d/*": "./examples/jsm/2d/*"
   },
   "repository": {
     "type": "git",

@@ -1,0 +1,1176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rusty3JS — Native 2D / 2.5D WebGPU Explainer Studio</title>
+<style>
+	* { box-sizing: border-box; }
+	:root {
+		--bg: #070b16;
+		--surface: rgba(11, 16, 32, 0.88);
+		--border: rgba(255, 255, 255, 0.14);
+		--text: #edf2fa;
+		--muted: #93a4c0;
+		--accent: #38bdf8;
+		--gold: #fbbf24;
+	}
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		background: radial-gradient(circle at 50% 42%, #13203d 0%, #070b16 74%);
+		color: var(--text);
+		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+		overflow: hidden;
+	}
+	body {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 58px 20px 76px;
+	}
+	body.headless {
+		display: block;
+		background: #0b1020;
+		padding: 0;
+	}
+	#stage {
+		position: relative;
+		width: min(1280px, 100%);
+		max-height: 100%;
+		aspect-ratio: 16 / 9;
+		border-radius: 14px;
+		overflow: hidden;
+		background: #0b1020;
+		border: 1px solid rgba(56, 189, 248, 0.24);
+		box-shadow: 0 28px 80px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(56, 189, 248, 0.10);
+	}
+	body.headless #stage {
+		width: 100%;
+		height: 100%;
+		max-height: none;
+		aspect-ratio: auto;
+		border-radius: 0;
+		border: none;
+		box-shadow: none;
+	}
+	canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	#badge {
+		position: fixed;
+		top: 12px;
+		left: 50%;
+		transform: translateX(-50%);
+		padding: 7px 14px;
+		border-radius: 9px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		backdrop-filter: blur(10px);
+		font-size: 12px;
+		font-weight: 600;
+		letter-spacing: 0.03em;
+		text-align: center;
+		white-space: nowrap;
+		z-index: 20;
+	}
+	#badge .sub {
+		display: block;
+		margin-top: 2px;
+		font-size: 11px;
+		font-weight: 400;
+		color: var(--muted);
+	}
+	#hud {
+		position: fixed;
+		left: 50%;
+		bottom: 12px;
+		transform: translateX(-50%);
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 10px;
+		flex-wrap: wrap;
+		width: min(760px, calc(100vw - 24px));
+		padding: 9px 14px;
+		border-radius: 11px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		backdrop-filter: blur(12px);
+		font-size: 12px;
+		z-index: 20;
+	}
+	#hud .group {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+	#hud button {
+		appearance: none;
+		border: 1px solid rgba(255, 255, 255, 0.16);
+		background: rgba(255, 255, 255, 0.06);
+		color: #dce3ee;
+		padding: 5px 10px;
+		border-radius: 6px;
+		cursor: pointer;
+		font-size: 12px;
+	}
+	#hud button:hover {
+		background: rgba(255, 255, 255, 0.14);
+	}
+	#scrubber {
+		flex: 1 1 220px;
+		accent-color: var(--accent);
+		cursor: pointer;
+		height: 6px;
+	}
+	#frameLabel, #beatLabel {
+		font-variant-numeric: tabular-nums;
+		color: #b7c4d8;
+	}
+	#beatLabel {
+		color: var(--gold);
+		min-width: 118px;
+		text-align: right;
+	}
+	#statusBanner {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 24px;
+		text-align: center;
+		font-size: 14px;
+		color: var(--muted);
+		background: var(--bg);
+		z-index: 30;
+	}
+	#statusBanner.error {
+		color: #ff7b89;
+	}
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../src/Three.WebGPU.js",
+    "three/webgpu": "../src/Three.WebGPU.js",
+    "three/tsl": "../src/Three.TSL.js",
+    "three/addons/": "./jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="statusBanner">Initializing Rusty3JS Native 2D / 2.5D WebGPU Explainer Studio&hellip;</div>
+<div id="badge">
+	<span id="badgeTitle">Rusty3JS 2D / 2.5D Studio &mdash; Analytic WebGPU SDF, Trim Paths, Flexbox &amp; 2D IK Puppet</span>
+	<span class="sub" id="badgeMeta">1280&times;720 &middot; Stage2D Parallax &middot; SDFShape2D &middot; FlowDiagram2D &middot; Puppet2D Lip-Sync &middot; 4&times; Motion Blur</span>
+</div>
+<div id="stage"></div>
+<div id="hud">
+	<div class="group">
+		<button id="btnPrev" title="Previous frame (Left Arrow)">&lsaquo;</button>
+		<button id="btnPlay" title="Play / Pause (Space)">Pause</button>
+		<button id="btnNext" title="Next frame (Right Arrow)">&rsaquo;</button>
+	</div>
+	<input id="scrubber" type="range" min="0" max="119" value="0" step="1" />
+	<span id="frameLabel">Frame 000 / 120 &middot; 00:00:00:00</span>
+	<span id="beatLabel">Beat 1 &middot; Intro</span>
+</div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import {
+	Stage2D,
+	SDFShape2D,
+	RichText2D,
+	FlexContainer2D,
+	FlowDiagram2D,
+	Puppet2D,
+	createSVGIcon2D
+} from 'three/addons/2d/TwoDWebGPU.js';
+import { OfflineAccumulatorWebGPU } from 'three/addons/offline/OfflineAccumulatorWebGPU.js';
+import { cinePost } from 'three/addons/cine/CineWebGPU.js';
+import {
+	synthesizeFormantSpeech,
+	analyzeVoiceoverToLipSync,
+	evaluateEasing,
+	springEvaluate
+} from 'three/addons/animation/Animation.js';
+
+const params = new URLSearchParams( window.location.search );
+const hideHud = params.has( 'headless' ) || params.get( 'hud' ) === '0';
+const width = Math.max( 320, Math.floor( Number( params.get( 'width' ) ) || 1280 ) );
+const height = Math.max( 240, Math.floor( Number( params.get( 'height' ) ) || 720 ) );
+const fps = Math.max( 1, Math.floor( Number( params.get( 'fps' ) ) || 30 ) );
+const temporalSamples = Math.max( 1, Math.min( 8, Math.floor( Number( params.get( 'samples' ) ) || 4 ) ) );
+const TOTAL_FRAMES = 120;
+const HALF_PI = Math.PI * 0.5;
+
+const statusEl = document.getElementById( 'statusBanner' );
+
+if ( hideHud ) {
+
+	document.body.classList.add( 'headless' );
+	document.getElementById( 'badge' ).style.display = 'none';
+	document.getElementById( 'hud' ).style.display = 'none';
+
+}
+
+function showFatalError( err ) {
+
+	const msg = err && err.message ? err.message : String( err );
+	statusEl.textContent = `WebGPU 2D studio failed: ${ msg }`;
+	statusEl.classList.add( 'error' );
+	statusEl.style.display = 'flex';
+	console.error( err );
+
+}
+
+function formatTimecode( frame, rate ) {
+
+	const totalSec = Math.floor( frame / rate );
+	const ff = frame % rate;
+	const ss = totalSec % 60;
+	const mm = Math.floor( totalSec / 60 ) % 60;
+	const hh = Math.floor( totalSec / 3600 );
+	const pad = ( n ) => String( n ).padStart( 2, '0' );
+	return `${ pad( hh ) }:${ pad( mm ) }:${ pad( ss ) }:${ pad( ff ) }`;
+
+}
+
+function clamp01( v ) {
+
+	return v < 0 ? 0 : ( v > 1 ? 1 : v );
+
+}
+
+function createKpiCard( {
+	width: cardW = 242,
+	height: cardH = 148,
+	borderColor = '#38bdf8',
+	fillStart = '#121d35',
+	fillEnd = '#192948'
+} ) {
+
+	const group = new THREE.Group();
+	group.userData.size2D = { width: cardW, height: cardH };
+
+	const card = new SDFShape2D( {
+		type: 'ROUNDED_RECT',
+		width: cardW,
+		height: cardH,
+		cornerRadius: 18,
+		fillColor: fillStart,
+		fillColorEnd: fillEnd,
+		gradientMode: 'linear',
+		gradientAngle: Math.PI * 0.35,
+		strokeWidth: 2,
+		strokeColor: borderColor,
+		shadowColor: '#020617',
+		shadowOpacity: 0.42,
+		shadowBlur: 20,
+		shadowOffsetX: 0,
+		shadowOffsetY: - 8
+	} );
+	group.add( card );
+
+	return { group, card };
+
+}
+
+async function boot() {
+
+	const stageHost = document.getElementById( 'stage' );
+
+	const renderer = new THREE.WebGPURenderer( {
+		antialias: true,
+		alpha: false
+	} );
+	renderer.setPixelRatio( 1 );
+	renderer.setSize( width, height, false );
+	renderer.toneMapping = THREE.NoToneMapping;
+	renderer.outputColorSpace = THREE.SRGBColorSpace;
+	stageHost.appendChild( renderer.domElement );
+
+	await renderer.init();
+
+	// -----------------------------------------------------------------------
+	// 1. Synthesize deterministic voiceover speech & derive audio lip-sync
+	// -----------------------------------------------------------------------
+	const speech = synthesizeFormantSpeech(
+		'Rusty3JS brings native GPU vector shapes, SVG trim paths, flexbox layouts, and 2D puppet animation to WebCodecs.',
+		{
+			duration: TOTAL_FRAMES / fps,
+			sampleRate: 22050,
+			pitchHz: 185,
+			seed: 2026
+		}
+	);
+	const lipSyncAnalysis = analyzeVoiceoverToLipSync( speech.samples, speech.sampleRate, {
+		windowMs: 28,
+		hopMs: 14,
+		smoothing: 0.4
+	} );
+	const speechTrack = lipSyncAnalysis.track;
+
+	// -----------------------------------------------------------------------
+	// 2. Stage2D + 2.5D ParallaxLayer2D stack (1280x720 pixel coordinates)
+	// -----------------------------------------------------------------------
+	const stage = new Stage2D( {
+		preset: 'HD_720P',
+		origin: 'center',
+		background: '#0b1020',
+		zStep: 0.08
+	} );
+
+	const skyLayer = stage.createLayer( 'sky', { zIndex: 0, depthFactor: 0.0 } );
+	const farBgLayer = stage.createLayer( 'farBg', { zIndex: 1, depthFactor: 0.35 } );
+	const midLayer = stage.createLayer( 'midStage', { zIndex: 2, depthFactor: 0.72 } );
+	const heroLayer = stage.createLayer( 'hero', { zIndex: 3, depthFactor: 1.0 } );
+	const fgLayer = stage.createLayer( 'fg', { zIndex: 4, depthFactor: 1.28 } );
+
+	// -----------------------------------------------------------------------
+	// 3. Sky & Far 2.5D Kurzgesagt Geometric Celestial Backdrop
+	// -----------------------------------------------------------------------
+	const skyGlow = new SDFShape2D( {
+		type: 'CIRCLE',
+		width: 1560,
+		height: 1560,
+		fillColor: '#1d325e',
+		fillColorEnd: '#0b1020',
+		gradientMode: 'radial',
+		opacity: 0.96
+	} );
+	skyGlow.position.set( 40, 50, 0 );
+	skyLayer.addItem( skyGlow );
+
+	const orbitalRingOuter = new SDFShape2D( {
+		type: 'RING',
+		width: 980,
+		height: 980,
+		ringThickness: 2.5,
+		fillColor: '#38bdf8',
+		opacity: 0.14
+	} );
+	orbitalRingOuter.position.set( 140, 20, 0 );
+	skyLayer.addItem( orbitalRingOuter );
+
+	const orbitalRingInner = new SDFShape2D( {
+		type: 'RING',
+		width: 640,
+		height: 640,
+		ringThickness: 2,
+		fillColor: '#f472b6',
+		opacity: 0.12
+	} );
+	orbitalRingInner.position.set( - 390, - 60, 0 );
+	skyLayer.addItem( orbitalRingInner );
+
+	const bgPlanets = [
+		{ type: 'CIRCLE', size: 170, x: - 560, y: 245, c0: '#38bdf8', c1: '#1d4ed8', mode: 'radial', opacity: 0.28 },
+		{ type: 'RING', size: 225, x: - 560, y: 245, c0: '#7dd3fc', c1: '#7dd3fc', mode: 'solid', opacity: 0.22, ringThickness: 3 },
+		{ type: 'CIRCLE', size: 210, x: 580, y: - 250, c0: '#f472b6', c1: '#4c1d95', mode: 'radial', opacity: 0.26 },
+		{ type: 'POLYGON', size: 96, x: 565, y: 255, c0: '#fbbf24', c1: '#f97316', mode: 'linear', opacity: 0.22, sides: 6 },
+		{ type: 'STAR', size: 42, x: - 280, y: 310, c0: '#fef08a', c1: '#fbbf24', mode: 'solid', opacity: 0.55, sides: 5 },
+		{ type: 'STAR', size: 32, x: 425, y: 305, c0: '#7dd3fc', c1: '#38bdf8', mode: 'solid', opacity: 0.52, sides: 4 },
+		{ type: 'STAR', size: 28, x: - 585, y: - 140, c0: '#f9a8d4', c1: '#f472b6', mode: 'solid', opacity: 0.45, sides: 4 },
+		{ type: 'STAR', size: 24, x: 605, y: 40, c0: '#6ee7b7', c1: '#10b981', mode: 'solid', opacity: 0.42, sides: 5 }
+	];
+
+	const bgPlanetNodes = [];
+
+	for ( let i = 0; i < bgPlanets.length; i ++ ) {
+
+		const spec = bgPlanets[ i ];
+		const shape = new SDFShape2D( {
+			type: spec.type,
+			width: spec.size,
+			height: spec.size,
+			fillColor: spec.c0,
+			fillColorEnd: spec.c1,
+			gradientMode: spec.mode,
+			gradientAngle: 0.65,
+			opacity: spec.opacity,
+			ringThickness: spec.ringThickness || 12,
+			polygonSides: spec.sides || 6,
+			innerRadiusRatio: 0.44
+		} );
+		shape.position.set( spec.x, spec.y, 0 );
+		farBgLayer.addItem( shape );
+		bgPlanetNodes.push( { shape, baseX: spec.x, baseY: spec.y, phase: i * 1.15, isStar: spec.type === 'STAR' } );
+
+	}
+
+	// -----------------------------------------------------------------------
+	// 4. Midground Horizon Line & Soft Ground Shadow under Puppet
+	// -----------------------------------------------------------------------
+	const horizonLine = new SDFShape2D( {
+		type: 'PILL',
+		width: 1150,
+		height: 4,
+		fillColor: '#38bdf8',
+		fillColorEnd: '#f472b6',
+		gradientMode: 'linear',
+		gradientAngle: 0,
+		opacity: 0.65
+	} );
+	horizonLine.position.set( 0, - 284, 0 );
+	midLayer.addItem( horizonLine );
+
+	const puppetShadow = new SDFShape2D( {
+		type: 'CIRCLE',
+		width: 196,
+		height: 196,
+		fillColor: '#020617',
+		fillColorEnd: '#0b1020',
+		gradientMode: 'radial',
+		opacity: 0.48,
+		shadowColor: '#020617',
+		shadowOpacity: 0.38,
+		shadowBlur: 24
+	} );
+	puppetShadow.scale.set( 1.0, 0.16, 1.0 );
+	puppetShadow.position.set( - 425, - 282, 0 );
+	midLayer.addItem( puppetShadow );
+
+	// -----------------------------------------------------------------------
+	// 5. Hero Layer — Header, Kurzgesagt Bird Puppet, Flowchart & KPI Flex Row
+	// -----------------------------------------------------------------------
+
+	// 5a. Top Left Pill Eyebrow Badge
+	const eyebrowPill = new SDFShape2D( {
+		type: 'PILL',
+		width: 248,
+		height: 36,
+		fillColor: '#0284c7',
+		fillColorEnd: '#6366f1',
+		gradientMode: 'linear',
+		gradientAngle: 0,
+		strokeWidth: 1.5,
+		strokeColor: '#7dd3fc',
+		shadowColor: '#020617',
+		shadowOpacity: 0.35,
+		shadowBlur: 14,
+		shadowOffsetY: - 4
+	} );
+	eyebrowPill.position.set( - 434, 298, 0 );
+	heroLayer.addItem( eyebrowPill );
+
+	const eyebrowText = new RichText2D(
+		[ { text: 'RUSTY3JS  2D / 2.5D', color: '#f8fafc', bold: true } ],
+		{ fontSize: 14, align: 'center', maxWidth: 230, padding: 2 }
+	);
+	eyebrowText.position.set( - 434, 298, 0 );
+	heroLayer.addItem( eyebrowText );
+
+	// 5b. Top Right Animated Multi-Path SVG Icon (Play-Spark Emblem)
+	const svgEmblem = createSVGIcon2D(
+		[
+			{ d: 'M 24 4 A 20 20 0 1 1 23.99 4 Z', strokeColor: '#38bdf8', strokeWidth: 3.4 },
+			{ d: 'M 19 15 L 34 24 L 19 33 Z', strokeColor: '#fbbf24', strokeWidth: 3.4, fillColor: '#fbbf24', opacity: 0.92 },
+			{ d: 'M 42 6 L 46 6 M 44 4 L 44 8', strokeColor: '#f472b6', strokeWidth: 2.6 }
+		],
+		{ size: 54, stagger: 0.45, lineCap: 'round' }
+	);
+	svgEmblem.position.set( 518, 294, 0 );
+	heroLayer.addItem( svgEmblem );
+
+	// 5c. Main Multi-Span RichText2D Headline with Highlight Pills & Word Reveal
+	const headline = new RichText2D(
+		[
+			{ text: 'Native ', color: '#f8fafc', bold: true },
+			{ text: 'GPU Vector 2D', color: '#071121', bold: true, highlightBg: '#38bdf8' },
+			{ text: '  +  ', color: '#64748b', bold: true },
+			{ text: 'WebCodecs', color: '#111827', bold: true, highlightBg: '#fbbf24' },
+			{ text: '  Speed', color: '#f8fafc', bold: true }
+		],
+		{
+			fontSize: 38,
+			maxWidth: 1080,
+			align: 'left',
+			padding: 8
+		}
+	);
+	headline.position.set( - 560 + headline.measuredWidth * 0.5, 232, 0 );
+	heroLayer.addItem( headline );
+
+	// 5d. Left Character Stage — Kurzgesagt-Style 2D Cutout Bird Puppet (2D IK + Lip-Sync!)
+	const birdPuppet = new Puppet2D( {
+		archetype: 'KURZGESAGT_BIRD',
+		height: 326,
+		seed: 42,
+		zStep: 0.06,
+		palette: {
+			body: '#0ea5e9',
+			bodyAccent: '#e0f2fe',
+			head: '#0284c7',
+			accent: '#fbbf24',
+			limb: '#0369a1',
+			hand: '#38bdf8',
+			leg: '#f59e0b',
+			shoe: '#ea580c',
+			mouth: '#fbbf24',
+			mouthDetail: '#9f1239'
+		}
+	} );
+	birdPuppet.position.set( - 425, - 266, 0 );
+	heroLayer.addItem( birdPuppet );
+
+	// Speech callout pill floating above the bird with center-out track-matte wipe reveal
+	const birdCalloutCard = new SDFShape2D( {
+		type: 'ROUNDED_RECT',
+		width: 266,
+		height: 76,
+		cornerRadius: 16,
+		fillColor: '#13203b',
+		fillColorEnd: '#1c2f54',
+		gradientMode: 'linear',
+		gradientAngle: 0.4,
+		strokeWidth: 2,
+		strokeColor: '#38bdf8',
+		shadowColor: '#020617',
+		shadowOpacity: 0.45,
+		shadowBlur: 18,
+		shadowOffsetY: - 6
+	} );
+	birdCalloutCard.position.set( - 425, 118, 0 );
+	heroLayer.addItem( birdCalloutCard );
+
+	const birdCalloutText = new RichText2D(
+		[
+			{ text: '2D IK Cutout Rig\n', color: '#38bdf8', bold: true },
+			{ text: 'Audio Lip-Sync + Blink', color: '#cbd5e1', scale: 0.82 }
+		],
+		{
+			fontSize: 18,
+			maxWidth: 250,
+			align: 'center',
+			lineHeight: 1.28,
+			padding: 4
+		}
+	);
+	birdCalloutText.position.set( - 425, 118, 0 );
+	heroLayer.addItem( birdCalloutText );
+
+	// 5e. Center-Right Architecture Flowchart Backing Panel + FlowDiagram2D
+	const flowPanelX = 160;
+	const flowPanelY = 44;
+
+	const flowPanel = new SDFShape2D( {
+		type: 'ROUNDED_RECT',
+		width: 770,
+		height: 252,
+		cornerRadius: 24,
+		fillColor: '#0f182d',
+		fillColorEnd: '#162442',
+		gradientMode: 'linear',
+		gradientAngle: Math.PI * 0.25,
+		strokeWidth: 2,
+		strokeColor: '#334e80',
+		shadowColor: '#020617',
+		shadowOpacity: 0.50,
+		shadowBlur: 28,
+		shadowOffsetY: - 12
+	} );
+	flowPanel.position.set( flowPanelX, flowPanelY, 0 );
+	heroLayer.addItem( flowPanel );
+
+	const flowHeader = new RichText2D(
+		[ { text: 'PURE-TIME 2D RENDER PIPELINE', color: '#7dd3fc', bold: true } ],
+		{ fontSize: 12, maxWidth: 320, align: 'left', padding: 2 }
+	);
+	flowHeader.position.set( flowPanelX - 352 + flowHeader.measuredWidth * 0.5, flowPanelY + 104, 0 );
+	heroLayer.addItem( flowHeader );
+
+	const flowDiagram = new FlowDiagram2D(
+		{
+			nodes: [
+				{
+					id: 'stage',
+					label: 'Stage2D + Camera',
+					sublabel: 'Pixel Space · Parallax',
+					x: - 246,
+					y: 44,
+					width: 204,
+					height: 74,
+					color: '#132444',
+					borderColor: '#38bdf8',
+					enterTime: 0.36
+				},
+				{
+					id: 'sdf',
+					label: 'WebGPU TSL SDF',
+					sublabel: 'Analytic AA · Shadows',
+					x: 0,
+					y: 44,
+					width: 204,
+					height: 74,
+					color: '#1e1b44',
+					borderColor: '#a78bfa',
+					enterTime: 0.68
+				},
+				{
+					id: 'stroke',
+					label: 'Stroke & SVG',
+					sublabel: 'Trim Paths · Arrows',
+					x: 246,
+					y: 44,
+					width: 204,
+					height: 74,
+					color: '#2e1639',
+					borderColor: '#f472b6',
+					enterTime: 1.00
+				},
+				{
+					id: 'encode',
+					label: 'WebCodecs HW H.264',
+					sublabel: 'Zero Base64 · BT.709 MP4',
+					x: 0,
+					y: - 64,
+					width: 300,
+					height: 70,
+					color: '#262116',
+					borderColor: '#fbbf24',
+					enterTime: 1.38
+				}
+			],
+			edges: [
+				{ from: 'stage', to: 'sdf', color: '#38bdf8', enterTime: 0.64, drawDuration: 0.34, strokeWidth: 4.5, arrowSize: 14 },
+				{ from: 'sdf', to: 'stroke', color: '#a78bfa', enterTime: 0.96, drawDuration: 0.34, strokeWidth: 4.5, arrowSize: 14 },
+				{ from: 'stroke', to: 'encode', color: '#f472b6', curvature: - 0.16, enterTime: 1.34, drawDuration: 0.42, strokeWidth: 4.5, arrowSize: 14 },
+				{ from: 'stage', to: 'encode', color: '#fbbf24', curvature: 0.16, enterTime: 1.34, drawDuration: 0.42, strokeWidth: 4.5, arrowSize: 14 }
+			]
+		},
+		{
+			cornerRadius: 14,
+			edgePadding: 4,
+			spring: { stiffness: 280, damping: 17, mass: 1 },
+			zStep: 0.04
+		}
+	);
+	flowDiagram.position.set( flowPanelX, flowPanelY, 0 );
+	heroLayer.addItem( flowDiagram );
+
+	// 5f. Bottom-Right KPI Row — Automatic FlexContainer2D HStack (770px exact alignment!)
+	const kpiRow = new FlexContainer2D( {
+		direction: 'row',
+		gap: 22,
+		alignItems: 'center',
+		justifyContent: 'center',
+		zStep: 0.02
+	} );
+
+	// KPI Card 1: Analytic SDF Radial Progress Ring
+	const kpi1 = createKpiCard( { borderColor: '#34d399' } );
+	const ringTrack = new SDFShape2D( {
+		type: 'RING',
+		width: 96,
+		height: 96,
+		ringThickness: 12,
+		fillColor: '#1e293b',
+		opacity: 0.95
+	} );
+	ringTrack.position.set( - 56, 0, 0.02 );
+	kpi1.group.add( ringTrack );
+
+	const ringGauge = new SDFShape2D( {
+		type: 'RING',
+		width: 96,
+		height: 96,
+		ringThickness: 12,
+		fillColor: '#38bdf8',
+		fillColorEnd: '#34d399',
+		gradientMode: 'linear',
+		gradientAngle: 0.8,
+		arcStart: HALF_PI,
+		arcEnd: HALF_PI
+	} );
+	ringGauge.position.set( - 56, 0, 0.04 );
+	kpi1.group.add( ringGauge );
+
+	const ringPercentText = new RichText2D(
+		[ { text: '0%', color: '#f8fafc', bold: true } ],
+		{ fontSize: 22, maxWidth: 80, align: 'center', padding: 2 }
+	);
+	ringPercentText.position.set( - 56, 0, 0.06 );
+	kpi1.group.add( ringPercentText );
+
+	const kpi1Label = new RichText2D(
+		[
+			{ text: 'GPU SDF\n', color: '#34d399', bold: true },
+			{ text: 'Crisp at\nAny Zoom', color: '#cbd5e1', scale: 0.82 }
+		],
+		{ fontSize: 17, maxWidth: 110, align: 'left', lineHeight: 1.24, padding: 2 }
+	);
+	kpi1Label.position.set( 48, 0, 0.04 );
+	kpi1.group.add( kpi1Label );
+
+	// KPI Card 2: Throughput Star Badge + Animated FPS Readout
+	const kpi2 = createKpiCard( { borderColor: '#fbbf24' } );
+	const starBadge = new SDFShape2D( {
+		type: 'STAR',
+		width: 78,
+		height: 78,
+		polygonSides: 5,
+		innerRadiusRatio: 0.48,
+		fillColor: '#fde047',
+		fillColorEnd: '#f97316',
+		gradientMode: 'linear',
+		gradientAngle: - 0.6,
+		strokeWidth: 2,
+		strokeColor: '#fef9c3'
+	} );
+	starBadge.position.set( - 64, 0, 0.03 );
+	kpi2.group.add( starBadge );
+
+	const kpi2Value = new RichText2D(
+		[ { text: '0 FPS', color: '#fbbf24', bold: true } ],
+		{ fontSize: 28, maxWidth: 130, align: 'left', padding: 2 }
+	);
+	kpi2Value.position.set( 44, 20, 0.04 );
+	kpi2.group.add( kpi2Value );
+
+	const kpi2Sub = new RichText2D(
+		[ { text: 'HW H.264\nDirect Pipe', color: '#cbd5e1' } ],
+		{ fontSize: 15, maxWidth: 130, align: 'left', lineHeight: 1.24, padding: 2 }
+	);
+	kpi2Sub.position.set( 44, - 24, 0.04 );
+	kpi2.group.add( kpi2Sub );
+
+	// KPI Card 3: Hexagon Motion Blur Badge
+	const kpi3 = createKpiCard( { borderColor: '#f472b6' } );
+	const hexBadge = new SDFShape2D( {
+		type: 'POLYGON',
+		width: 76,
+		height: 76,
+		polygonSides: 6,
+		cornerRadius: 6,
+		fillColor: '#a78bfa',
+		fillColorEnd: '#ec4899',
+		gradientMode: 'linear',
+		gradientAngle: 0.7,
+		strokeWidth: 2,
+		strokeColor: '#fbcfe8'
+	} );
+	hexBadge.position.set( - 64, 0, 0.03 );
+	kpi3.group.add( hexBadge );
+
+	const kpi3Label = new RichText2D(
+		[
+			{ text: '4x MRQ\n', color: '#f472b6', bold: true, scale: 1.24 },
+			{ text: 'Curved Shutter\nMotion Blur', color: '#cbd5e1', scale: 0.84 }
+		],
+		{ fontSize: 18, maxWidth: 130, align: 'left', lineHeight: 1.26, padding: 2 }
+	);
+	kpi3Label.position.set( 44, 0, 0.04 );
+	kpi3.group.add( kpi3Label );
+
+	kpiRow.addChild( kpi1.group );
+	kpiRow.addChild( kpi2.group );
+	kpiRow.addChild( kpi3.group );
+	kpiRow.computeLayout();
+	kpiRow.position.set( flowPanelX, - 188, 0 );
+	heroLayer.addItem( kpiRow );
+
+	// -----------------------------------------------------------------------
+	// 6. Foreground 2.5D Parallax Sparkles (depthFactor: 1.28)
+	// -----------------------------------------------------------------------
+	const fgSpecs = [
+		{ x: - 590, y: - 310, size: 18, color: '#38bdf8' },
+		{ x: 598, y: 318, size: 22, color: '#fbbf24' },
+		{ x: 605, y: - 305, size: 16, color: '#f472b6' },
+		{ x: - 595, y: 325, size: 14, color: '#34d399' }
+	];
+	const fgNodes = [];
+
+	for ( let i = 0; i < fgSpecs.length; i ++ ) {
+
+		const s = fgSpecs[ i ];
+		const dot = new SDFShape2D( {
+			type: 'CIRCLE',
+			width: s.size,
+			height: s.size,
+			fillColor: s.color,
+			opacity: 0.45
+		} );
+		dot.position.set( s.x, s.y, 0 );
+		fgLayer.addItem( dot );
+		fgNodes.push( { dot, baseX: s.x, baseY: s.y, phase: i * 1.7 } );
+
+	}
+
+	// -----------------------------------------------------------------------
+	// 7. Pure-Time Camera2D Keyframes (Smooth 4-Beat Motion-Graphics Story)
+	// -----------------------------------------------------------------------
+	stage.camera2D
+		.addKeyframe( 0.0, { x: - 24, y: 10, zoom: 1.04, rotation: 0 } )
+		.addKeyframe( 0.70, { x: 0, y: 0, zoom: 1.0, rotation: 0, easing: 'cubicOut' } )
+		.addKeyframe( 1.15, { x: 0, y: 0, zoom: 1.0, rotation: 0, easing: 'linear' } )
+		.addKeyframe( 1.80, { x: 160, y: - 44, zoom: 1.48, rotation: 0, easing: 'cubicInOut' } )
+		.addKeyframe( 2.20, { x: 160, y: - 44, zoom: 1.48, rotation: 0, easing: 'linear' } )
+		.addKeyframe( 2.80, { x: 18, y: - 56, zoom: 1.08, rotation: 0, easing: 'cubicInOut' } )
+		.addKeyframe( 3.15, { x: 18, y: - 56, zoom: 1.08, rotation: 0, easing: 'linear' } )
+		.addKeyframe( 3.78, { x: 0, y: 0, zoom: 1.0, rotation: 0, easing: 'cubicOut' } )
+		.addKeyframe( 4.0, { x: 0, y: 0, zoom: 1.0, rotation: 0, easing: 'linear' } );
+
+	// -----------------------------------------------------------------------
+	// 8. WebGPU OfflineAccumulator (4x Curved-Shutter Motion Blur + Zero Shake)
+	// -----------------------------------------------------------------------
+	const accumulator = new OfflineAccumulatorWebGPU( renderer, {
+		temporalSamples,
+		spatialSamples: 1,
+		fps,
+		shutterAngle: 180,
+		shutterCurve: 'trapezoid',
+		jitterScale: 0,
+		apertureRadius: 0,
+		useCameraAperture: false,
+		samples: 4,
+		postNode: ( hdrTex ) => cinePost( hdrTex, {
+			saturation: 1.04,
+			halationStrength: 0,
+			grainIntensity: 0.004,
+			vignetteIntensity: 0.14,
+			vignetteRoundness: 0.82,
+			vignetteSmoothness: 0.55
+		} )
+	} );
+
+	// Cached text strings so CanvasTexture only repaints when visible step changes
+	let lastRingLabel = '';
+	let lastFpsLabel = '';
+
+	function evaluateStageAtTime( t ) {
+
+		// 1. Evaluate Camera2D + 2.5D ParallaxLayer2D stack
+		stage.evaluate( t );
+
+		// 2. Background & foreground gentle ambient float
+		for ( let i = 0; i < bgPlanetNodes.length; i ++ ) {
+
+			const n = bgPlanetNodes[ i ];
+			n.shape.position.y = n.baseY + Math.sin( t * 1.1 + n.phase ) * 7;
+
+			if ( n.isStar ) {
+
+				n.shape.rotation.z = t * 0.45 + n.phase;
+
+			}
+
+		}
+
+		for ( let i = 0; i < fgNodes.length; i ++ ) {
+
+			const n = fgNodes[ i ];
+			n.dot.position.y = n.baseY + Math.cos( t * 1.3 + n.phase ) * 6;
+
+		}
+
+		// 3. Header pill, SVG icon & RichText2D typewriter reveal (Beat 1)
+		const badgeP = evaluateEasing( 'cubicOut', clamp01( t / 0.45 ) );
+		eyebrowPill.setClipReveal( badgeP, 'left-to-right' );
+		eyebrowText.setOpacity( badgeP );
+
+		const titleP = clamp01( ( t - 0.05 ) / 0.78 );
+		headline.setRevealProgress( titleP, 'word' );
+
+		const iconP = evaluateEasing( 'cubicOut', clamp01( ( t - 0.20 ) / 0.95 ) );
+		svgEmblem.setTrim( 0, iconP );
+		svgEmblem.rotation.z = Math.sin( t * 1.5 ) * 0.06;
+
+		// 4. Bird callout track-matte wipe + puppet 2D IK gesture & audio lip-sync
+		const calloutP = evaluateEasing( 'cubicOut', clamp01( ( t - 0.35 ) / 0.48 ) );
+		birdCalloutCard.setClipReveal( calloutP, 'center-out' );
+		birdCalloutText.setOpacity( clamp01( ( calloutP - 0.2 ) / 0.8 ) );
+
+		let gesture = 'idle';
+		let expression = 'happy';
+
+		if ( t < 1.15 ) {
+
+			gesture = 'wave';
+			expression = 'happy';
+
+		} else if ( t < 3.15 ) {
+
+			gesture = 'present_right';
+			expression = t < 2.2 ? 'focused' : 'happy';
+
+		} else {
+
+			gesture = 'wave';
+			expression = 'happy';
+
+		}
+
+		birdPuppet.evaluate( t, {
+			gesture,
+			expression,
+			lipSyncTrack: speechTrack,
+			autoBlink: true
+		} );
+
+		// 5. Flowchart panel track-matte wipe + FlowDiagram2D spring pop-ins & trim arrows
+		const panelP = evaluateEasing( 'cubicOut', clamp01( ( t - 0.18 ) / 0.48 ) );
+		flowPanel.setClipReveal( panelP, 'left-to-right' );
+		flowHeader.setOpacity( panelP );
+		flowDiagram.evaluate( t );
+
+		// 6. KPI Row — Staggered Spring Entrance + Live SDF Ring Gauge & Animated FPS Counter
+		const kpiCards = [ kpi1.group, kpi2.group, kpi3.group ];
+		const kpiEnterTimes = [ 1.85, 2.02, 2.18 ];
+
+		for ( let i = 0; i < kpiCards.length; i ++ ) {
+
+			const elapsed = t - kpiEnterTimes[ i ];
+
+			if ( elapsed <= 0 ) {
+
+				kpiCards[ i ].visible = false;
+				kpiCards[ i ].scale.set( 0.001, 0.001, 1 );
+
+			} else {
+
+				const s = Math.max( 0.001, springEvaluate( elapsed, {
+					from: 0,
+					to: 1,
+					stiffness: 260,
+					damping: 17,
+					mass: 1
+				} ) );
+				kpiCards[ i ].visible = true;
+				kpiCards[ i ].scale.set( s, s, 1 );
+
+			}
+
+		}
+
+		// Live SDF Ring progress arc (0% -> 94%)
+		const gaugeT = evaluateEasing( 'cubicOut', clamp01( ( t - 2.05 ) / 1.05 ) );
+		const gaugeFrac = gaugeT * 0.94;
+		ringGauge.setProgress( gaugeFrac, HALF_PI );
+		const pctStr = `${ Math.round( gaugeFrac * 100 ) }%`;
+
+		if ( pctStr !== lastRingLabel ) {
+
+			lastRingLabel = pctStr;
+			ringPercentText.setContent( [ { text: pctStr, color: '#f8fafc', bold: true } ] );
+
+		}
+
+		// Live FPS counter (0 -> 83 FPS) + rotating star & hex badges
+		const fpsT = evaluateEasing( 'cubicOut', clamp01( ( t - 2.18 ) / 0.95 ) );
+		const fpsStr = `${ Math.round( fpsT * 83 ) } FPS`;
+
+		if ( fpsStr !== lastFpsLabel ) {
+
+			lastFpsLabel = fpsStr;
+			kpi2Value.setContent( [ { text: fpsStr, color: '#fbbf24', bold: true } ] );
+
+		}
+
+		starBadge.rotation.z = t * 0.55;
+		hexBadge.rotation.z = - t * 0.42;
+
+		stage.scene.updateMatrixWorld( true );
+
+	}
+
+	function beatLabelForTime( t ) {
+
+		if ( t < 1.15 ) return 'Beat 1 · Intro';
+		if ( t < 2.25 ) return 'Beat 2 · Flowchart';
+		if ( t < 3.20 ) return 'Beat 3 · SDF KPIs';
+		return 'Beat 4 · Hero Wide';
+
+	}
+
+	const scrubberEl = document.getElementById( 'scrubber' );
+	const frameLabelEl = document.getElementById( 'frameLabel' );
+	const beatLabelEl = document.getElementById( 'beatLabel' );
+
+	function renderFrameSync( frameIndex, target = null ) {
+
+		const safeFrame = ( ( Math.floor( frameIndex ) % TOTAL_FRAMES ) + TOTAL_FRAMES ) % TOTAL_FRAMES;
+
+		accumulator.renderFrameSync( {
+			scene: stage.scene,
+			camera: stage.camera,
+			frameIndex: safeFrame,
+			updateScene: ( sampleTime ) => {
+
+				const clampedTime = THREE.MathUtils.clamp( sampleTime, 0, TOTAL_FRAMES / fps );
+				evaluateStageAtTime( clampedTime );
+
+			},
+			outputTarget: target
+		} );
+
+		if ( ! hideHud ) {
+
+			const t = safeFrame / fps;
+			scrubberEl.value = String( safeFrame );
+			frameLabelEl.textContent = `Frame ${ String( safeFrame ).padStart( 3, '0' ) } / ${ TOTAL_FRAMES } · ${ formatTimecode( safeFrame, fps ) }`;
+			beatLabelEl.textContent = beatLabelForTime( t );
+
+		}
+
+	}
+
+	// Hide banner & warm up WebGPU shaders before exposing capture readiness
+	statusEl.style.display = 'none';
+
+	const initialFrame = params.has( 'frame' )
+		? Math.max( 0, Math.min( TOTAL_FRAMES - 1, Math.floor( Number( params.get( 'frame' ) ) || 0 ) ) )
+		: 105;
+
+	renderFrameSync( initialFrame, null );
+	await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	window.renderFrame = async ( frameIndex ) => {
+
+		renderFrameSync( frameIndex, null );
+		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	};
+
+	window.__rusty3js = {
+		width,
+		height,
+		fps,
+		durationInFrames: TOTAL_FRAMES,
+		canvas: renderer.domElement,
+		stage,
+		accumulator,
+		renderFrameSync: ( frame ) => renderFrameSync( frame, null ),
+		capturePng: async ( frame ) => {
+
+			const rt = new THREE.RenderTarget( width, height );
+			renderFrameSync( frame, rt );
+			const px = await renderer.readRenderTargetPixelsAsync( rt, 0, 0, width, height );
+			const stride = px.length / height;
+			const c2 = Object.assign( document.createElement( 'canvas' ), { width, height } );
+			const ctx = c2.getContext( '2d' );
+			const img = ctx.createImageData( width, height );
+
+			for ( let y = 0; y < height; y ++ ) {
+
+				img.data.set( px.subarray( y * stride, y * stride + width * 4 ), y * width * 4 );
+
+			}
+
+			ctx.putImageData( img, 0, 0 );
+			rt.dispose();
+			return c2.toDataURL( 'image/png' );
+
+		}
+	};
+
+	window.RUSTY3JS_READY = true;
+
+	if ( ! hideHud ) {
+
+		let currentFrame = initialFrame;
+		let playing = true;
+		const btnPlay = document.getElementById( 'btnPlay' );
+
+		function setPlaying( next ) {
+
+			playing = Boolean( next );
+			btnPlay.textContent = playing ? 'Pause' : 'Play';
+
+		}
+
+		btnPlay.onclick = () => setPlaying( ! playing );
+
+		document.getElementById( 'btnPrev' ).onclick = () => {
+
+			setPlaying( false );
+			currentFrame = ( currentFrame - 1 + TOTAL_FRAMES ) % TOTAL_FRAMES;
+			renderFrameSync( currentFrame, null );
+
+		};
+
+		document.getElementById( 'btnNext' ).onclick = () => {
+
+			setPlaying( false );
+			currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+			renderFrameSync( currentFrame, null );
+
+		};
+
+		scrubberEl.addEventListener( 'input', () => {
+
+			setPlaying( false );
+			currentFrame = Number( scrubberEl.value ) || 0;
+			renderFrameSync( currentFrame, null );
+
+		} );
+
+		window.addEventListener( 'keydown', ( event ) => {
+
+			if ( event.code === 'Space' ) {
+
+				event.preventDefault();
+				setPlaying( ! playing );
+
+			} else if ( event.code === 'ArrowLeft' ) {
+
+				event.preventDefault();
+				setPlaying( false );
+				currentFrame = ( currentFrame - 1 + TOTAL_FRAMES ) % TOTAL_FRAMES;
+				renderFrameSync( currentFrame, null );
+
+			} else if ( event.code === 'ArrowRight' ) {
+
+				event.preventDefault();
+				setPlaying( false );
+				currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+				renderFrameSync( currentFrame, null );
+
+			}
+
+		} );
+
+		let lastTick = performance.now();
+
+		function animate( now ) {
+
+			requestAnimationFrame( animate );
+
+			if ( playing && now - lastTick >= 1000 / fps ) {
+
+				lastTick = now;
+				currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+				renderFrameSync( currentFrame, null );
+
+			}
+
+		}
+
+		requestAnimationFrame( animate );
+
+	}
+
+}
+
+boot().catch( ( err ) => {
+
+	showFatalError( err );
+
+	if ( hideHud ) {
+
+		throw err;
+
+	}
+
+} );
+</script>
+</body>
+</html>

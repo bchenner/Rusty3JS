@@ -12,7 +12,7 @@
 
 Three.js is engineered for real-time 60 fps browser games. **Rusty3JS** preserves Three.js's speed, portability, and WebGPU/TSL ecosystem while adding UE5 Movie Render Queue–style visual fidelity, deterministic studio animation & film-grammar direction, zero-asset procedural worlds/sets/materials, Cinema 4D–style MoGraph, strict TypeScript `.d.ts` declarations, and GPU-direct hardware video capture tailored specifically for **offline animated films, explainers, and video pipelines**.
 
-### Architecture Across 9 Typed Subpaths
+### Architecture Across 11 Typed Subpaths
 
 Every subpath ships matching TypeScript `.d.ts` declarations in `types/rusty3js/` (validated under strict TypeScript).
 
@@ -26,6 +26,7 @@ Every subpath ships matching TypeScript `.d.ts` declarations in `types/rusty3js/
 | **Skin SSS & Stylized NPR** | `rusty3js/stylized` | Jimenez 2-pass `SeparableSSSNode` (`SKIN`, `MARBLE`, `WAX`, `JADE`, `FOLIAGE`), `StylizedToonNodeMaterial`, screen-space `halftoneShadow` & `crossHatchShadow`, depth/normal/objectId `inkOutline` with organic wobble, `comicChromaticPrint`, and geometric `CurvatureMask` edge-wear/cavity/dust generator. |
 | **Deterministic FX & Audio Reactive** | `rusty3js/fx` | Pure-time `DeterministicParticles` (6 presets: dust motes, rain, snow, embers, fireflies, comic speed lines), `AudioReactiveDriver` (WAV parser + FFT/RMS envelope driver), and `MotionRibbon` trails. |
 | **3D Motion Graphics (MoGraph)** | `rusty3js/mograph` | Cinema 4D–style `Cloner` (5 modes: `LINEAR`, `RADIAL`, `GRID`, `SPLINE`, `HONEYCOMB`) with `FalloffField`, `PlainEffector`, `StepEffector`, `NoiseEffector`, `AudioEffector`, `AnimatedSplineTube`, `ProgressArc3D`, `Callout3D`, `BarChart3D`, `TitleCard3D` (5 broadcast styles), and `KineticText3D` (3 layouts × 5 animations). |
+| **Native 2D & 2.5D Motion Graphics** | `rusty3js/2d`<br>`rusty3js/2d/webgpu` | Pixel-space `Stage2D` (`STAGE_PRESETS`, `'center'`/`'top-left'` origin), `Camera2D` (`screenToWorld`/`worldToScreen`, `fitToBounds`, log-space zoom keyframes), `ParallaxLayer2D`, resolution-independent WebGPU TSL `SDFShape2D` (`ROUNDED_RECT`, `CIRCLE`, `PILL`, `RING`, `POLYGON`, `STAR` with solid/linear/radial gradients, strokes, GPU drop shadows, radial arc progress, and UV track-matte `setClipReveal`), W3C `parseSVGPathData`, `StrokePath2D` Trim Paths (`setTrim`), `createArrow2D`, `createSVGIcon2D`, multi-span `RichText2D` (inline highlight pills + typewriter reveal), `FlexContainer2D` (HStack/VStack flexbox), `FlowDiagram2D` (perimeter-clipped arrows + spring pop-in), and `Puppet2D` (3 flat-vector cutout archetypes with exact `solveIK2D`, `AutoBlink`, and `LipSyncTrack`). |
 
 ---
 
@@ -70,7 +71,7 @@ All benchmarks were executed strictly one GPU instance at a time on real headles
 
 ## Quickstart
 
-### Package Exports (All 9 Subpaths + Upstream Three.js)
+### Package Exports (All 11 Subpaths + Upstream Three.js)
 
 ```javascript
 import * as THREE from 'rusty3js';
@@ -102,6 +103,8 @@ import { compileMovieBlueprint, buildFurnishedStudio, buildExteriorWorld, buildR
 import { separableSSS, createStylizedToonMaterial, halftoneShadow, inkOutline, curvatureWearNode } from 'rusty3js/stylized';
 import { DeterministicParticles, AudioReactiveDriver, MotionRibbon } from 'rusty3js/fx';
 import { Cloner, StepEffector, BarChart3D, TitleCard3D, KineticText3D } from 'rusty3js/mograph';
+import { Stage2D, StrokePath2D, createArrow2D, createSVGIcon2D, RichText2D, FlexContainer2D, FlowDiagram2D, Puppet2D } from 'rusty3js/2d';
+import { SDFShape2D, createSDFShapeMaterial } from 'rusty3js/2d/webgpu';
 ```
 
 ### Three Studio CLIs (`rusty3js-render`, `rusty3js-init`, `rusty3js-qa`)
@@ -129,7 +132,8 @@ node examples/rusty3js_benchmark_suite.mjs --frames 45 --out benchmark_results_v
 
 Launch a local dev server (`npm run preview` or any static server from repo root) and open:
 
-- **`examples/rusty3js_studio_hub.html`** — **Studio Hub & WebGPU Lookdev Playground:** Interactive browser hub linking all 10 Rusty3JS apps plus live WebGPU lookdev preview across presets, lenses, LUTs, and studio materials.
+- **`examples/rusty3js_studio_hub.html`** — **Studio Hub & WebGPU Lookdev Playground:** Interactive browser hub linking all 11 Rusty3JS apps plus live WebGPU lookdev preview across presets, lenses, LUTs, and studio materials.
+- **`examples/rusty3js_2d_explainer.html`** — **Native 2D / 2.5D WebGPU Explainer Studio:** Kurzgesagt / Motion Canvas–style 4-beat `1280×720` showcase combining `Stage2D` parallax, analytic WebGPU `SDFShape2D` cards/rings/stars/drop-shadows/track-mattes, `FlowDiagram2D` trim-path arrows, `FlexContainer2D` KPI layout, multi-span `RichText2D`, `createSVGIcon2D`, and an audio lip-synced `Puppet2D` bird rendered at 4× curved-shutter motion blur.
 - **`examples/rusty3js_lighting_studio.html`** — **Calibrated Cinema Lighting Studio:** Physically calibrated Rembrandt, Pixar Window GI, and Noir Chiaroscuro reference bay (`AreaLightShadowRig` softbox shadows, feathered `StudioHDRIEnvironment` scrims, beveled `RoundedBoxGeometry` architecture, Macbeth ColorChecker & chrome/18%-grey calibration spheres, verified with `LightingMetrics`).
 - **`examples/rusty3js_directors_cut.html`** — **Director's Cut v0.2 (6-Shot WebGPU Flagship):** Coastal sunset bay (`PhysicalSky` + `VolumetricClouds` + Gerstner Water + Caustics), sunlit studio explainer host, nocturnal Hitchcock dolly-zoom neon boulevard, Cinema 4D MoGraph stage, Spider-Verse stepped-on-2s rooftop action, and live 4-way AOV split screen (`examples/rusty3js_directors_cut_manifest.json`).
 - **`examples/rusty3js_vertical_explainer.html`** — **Vertical 9:16 Explainer Short Showcase:** Three vertical shots tailored for Reels/Shorts/TikTok (`EXPLAINER_DESK_STUDIO`, 9:16 MoGraph data stage, and `PODCAST_LOUNGE` two-hander with 180-degree OTS blocking & Kodak 2383; `examples/rusty3js_vertical_explainer_manifest.json`).
@@ -149,7 +153,7 @@ Launch a local dev server (`npm run preview` or any static server from repo root
 # Install devDependencies (set PUPPETEER_SKIP_DOWNLOAD=1 to use system Chrome)
 npm install
 
-# Run all 507 Rusty3JS Node unit, WGSL shader compilation, and strict TypeScript 6 declaration tests
+# Run all 572 Rusty3JS Node unit, WGSL shader compilation, and strict TypeScript 6 declaration tests
 node --import ./test/rusty3js/loader.mjs --test test/rusty3js/*.test.mjs
 
 # Lint core, addons, editor, CLIs, showcases, and tests

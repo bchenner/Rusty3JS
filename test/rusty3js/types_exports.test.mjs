@@ -52,6 +52,16 @@ const BARRELS = [
 		name: 'mograph',
 		jsPath: 'examples/jsm/mograph/MoGraph.js',
 		dtsFile: 'mograph.d.ts'
+	},
+	{
+		name: '2d',
+		jsPath: 'examples/jsm/2d/TwoD.js',
+		dtsFile: '2d.d.ts'
+	},
+	{
+		name: '2d-webgpu',
+		jsPath: 'examples/jsm/2d/TwoDWebGPU.js',
+		dtsFile: '2d-webgpu.d.ts'
 	}
 ];
 
@@ -365,7 +375,7 @@ async function loadRuntimeExports( relPath ) {
 
 describe( 'Rusty3JS TypeScript Declarations (Phase 32)', () => {
 
-	it( 'all 10 declaration files exist and have balanced delimiters and valid syntax', () => {
+	it( 'all 12 declaration files exist and have balanced delimiters and valid syntax', () => {
 
 		const allDtsFiles = [ ...BARRELS.map( ( b ) => b.dtsFile ), 'index.d.ts' ];
 
@@ -467,7 +477,7 @@ describe( 'Rusty3JS TypeScript Declarations (Phase 32)', () => {
 
 	} );
 
-	it( 'cine-webgpu.d.ts and offline-webgpu.d.ts re-export their base declarations cleanly', () => {
+	it( 'cine-webgpu.d.ts, offline-webgpu.d.ts, and 2d-webgpu.d.ts re-export their base declarations cleanly', () => {
 
 		const cineWebGPU = parseDtsExports( path.join( TYPES_DIR, 'cine-webgpu.d.ts' ) );
 		assert.ok(
@@ -481,9 +491,15 @@ describe( 'Rusty3JS TypeScript Declarations (Phase 32)', () => {
 			'offline-webgpu.d.ts must re-export from ./offline(.js)'
 		);
 
+		const twoDWebGPU = parseDtsExports( path.join( TYPES_DIR, '2d-webgpu.d.ts' ) );
+		assert.ok(
+			twoDWebGPU.starReExports.some( ( s ) => s === './2d' || s === './2d.js' ),
+			'2d-webgpu.d.ts must re-export from ./2d(.js)'
+		);
+
 	} );
 
-	it( 'index.d.ts references all 9 subpath declaration modules', () => {
+	it( 'index.d.ts references all 11 subpath declaration modules', () => {
 
 		const indexPath = path.join( TYPES_DIR, 'index.d.ts' );
 		const stripped = stripComments( readFileSync( indexPath, 'utf8' ) );
@@ -502,7 +518,7 @@ describe( 'Rusty3JS TypeScript Declarations (Phase 32)', () => {
 
 	} );
 
-	it( 'all 10 .d.ts files pass strict TypeScript compiler validation when typescript is installed', async () => {
+	it( 'all 12 .d.ts files pass strict TypeScript compiler validation when typescript is installed', async () => {
 
 		let ts = null;
 
