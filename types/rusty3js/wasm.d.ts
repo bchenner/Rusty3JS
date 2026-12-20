@@ -415,3 +415,73 @@ export declare function wasmExtractScenePalette(
 	width: number,
 	height: number
 ): WasmScenePaletteResult | null;
+
+export interface WasmVoronoiFractureResult {
+	positions: Float32Array;
+	normals: Float32Array;
+	uvs: Float32Array;
+	shardOffsets: Uint32Array;
+	shardCounts: Uint32Array;
+	centroids: Float32Array;
+	volumes: Float32Array;
+	vertexCount: number;
+}
+
+export declare function wasmFractureVoronoiBox(
+	sx: number,
+	sy: number,
+	sz: number,
+	seeds: Float32Array | ArrayLike<number>,
+	seedCount: number
+): WasmVoronoiFractureResult | null;
+
+export declare function wasmMatchFrameColor(
+	srcRGBA: RGBAByteBuffer,
+	targetStats6: Float32Array | ArrayLike<number>,
+	width: number,
+	height: number,
+	strength?: number
+): Uint8Array | null;
+
+export declare function wasmSortSplatsByDepth(
+	positions: Float32Array | ArrayLike<number>,
+	count: number,
+	camX: number,
+	camY: number,
+	camZ: number,
+	fwdX: number,
+	fwdY: number,
+	fwdZ: number
+): Uint32Array | null;
+
+export interface WasmSmartMaterialResult {
+	albedoRGBA: Uint8Array;
+	roughRGBA: Uint8Array;
+	metalRGBA: Uint8Array;
+	ormRGBA: Uint8Array;
+}
+
+export declare function wasmBakeSmartMaterialMaps(
+	width: number,
+	height: number,
+	aoRGBA: RGBAByteBuffer | null,
+	curvRGBA: RGBAByteBuffer | null,
+	params21: Float32Array | ArrayLike<number>,
+	seed?: number
+): WasmSmartMaterialResult | null;
+
+export interface WasmFluidSmokeState {
+	nx: number;
+	ny: number;
+	dt: number;
+	vorticity: number;
+	buoyancy: number;
+	dissipation: number;
+	u: Float32Array;
+	v: Float32Array;
+	dens: Float32Array;
+	temp: Float32Array;
+	solid?: Uint8Array | null;
+}
+
+export declare function wasmStepFluidSmoke2D( state: WasmFluidSmokeState ): boolean;

@@ -129,3 +129,30 @@ export {
 	EnvironmentalLyricNode,
 	environmentalLyricComposite
 } from '../tsl/display/EnvironmentalLyricNode.js';
+export {
+	FIRE_SMOKE_PRESETS,
+	volumetricFireSmokeMaterial,
+	VolumetricFireEmitter
+} from '../tsl/display/VolumetricFireSmokeNode.js';
+export {
+	BLEND_MODES,
+	SPLIT_LAYOUTS,
+	blendLayersNode,
+	chromaKeyDespillNode,
+	multiPanelCompositeNode,
+	VideoCompositorNode,
+	videoCompositor
+} from '../tsl/display/VideoCompositorNode.js';
+export {
+	createHoldoutMaterial,
+	ShadowCatcherCompositeNode,
+	shadowCatcherCompositeNode,
+	ShadowCatcherStage
+} from '../tsl/display/ShadowCatcherHoldout.js';
+export {
+	HAIR_SHADER_PRESETS,
+	EYE_SHADER_PRESETS,
+	createAnisotropicHairMaterial,
+	createExpressiveEyeMaterial,
+	buildExpressiveEyePair
+} from '../tsl/materials/HeroCharacterShaders.js';

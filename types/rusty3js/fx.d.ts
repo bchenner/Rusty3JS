@@ -714,3 +714,318 @@ export declare function analyzeBeatGrid(
 	sampleRate: number,
 	options?: BeatGridAnalyzeOptions
 ): BeatGrid;
+
+// ---------------------------------------------------------------------------
+// VoronoiFracture (`examples/jsm/fx/VoronoiFracture.js`)
+// ---------------------------------------------------------------------------
+
+export type FracturePatternName =
+	| 'UNIFORM'
+	| 'RADIAL_IMPACT'
+	| 'BRICK_GRID'
+	| 'SHATTER_GLASS'
+	| 'CLUSTERED';
+
+export declare const FRACTURE_PATTERNS: Readonly<Record<FracturePatternName, FracturePatternName>>;
+
+export type FractureWasmBridgeFn = (
+	sx: number,
+	sy: number,
+	sz: number,
+	seeds: Float32Array,
+	seedCount: number
+) => {
+	positions: Float32Array;
+	normals: Float32Array;
+	uvs: Float32Array;
+	shardOffsets: Uint32Array;
+	shardCounts: Uint32Array;
+	centroids: Float32Array;
+	volumes: Float32Array;
+	vertexCount: number;
+} | null;
+
+export declare function setFractureWasmBridge( fn: FractureWasmBridgeFn | null ): void;
+export declare function getFractureWasmBridge(): FractureWasmBridgeFn | null;
+
+export interface GenerateVoronoiSeedsOptions {
+	pattern?: FracturePatternName | string;
+	seed?: number;
+	impactPoint?: ParticleVec3Input;
+	jitter?: number;
+	clusterCount?: number;
+	spread?: number;
+}
+
+export declare function generateVoronoiSeeds(
+	boxSize?: ParticleVec3Input,
+	count?: number,
+	options?: GenerateVoronoiSeedsOptions
+): Float32Array;
+
+export interface VoronoiShardDescriptor {
+	index: number;
+	geometry: BufferGeometryLike;
+	centroid: Vector3Like;
+	volume: number;
+	mass: number;
+	halfExtents: Vector3Like;
+}
+
+export interface FractureBoxVoronoiOptions extends GenerateVoronoiSeedsOptions {
+	size?: ParticleVec3Input;
+	shardCount?: number;
+	seeds?: Float32Array | ArrayLike<number>;
+	density?: number;
+	useWasm?: boolean;
+}
+
+export interface FractureBoxVoronoiResult {
+	shards: VoronoiShardDescriptor[];
+	totalTriangles: number;
+	backend: 'wasm' | 'js' | string;
+}
+
+export declare function fractureBoxVoronoi( options?: FractureBoxVoronoiOptions ): FractureBoxVoronoiResult;
+
+export interface FracturedBodyOptions extends FractureBoxVoronoiOptions {
+	material?: MaterialLike | null;
+	interiorMaterial?: MaterialLike | null;
+	color?: ColorRepresentation;
+	interiorColor?: ColorRepresentation;
+	triggerTime?: number;
+	impulseStrength?: number;
+	explosionTime?: number;
+	explosionForce?: number;
+	explosionRadius?: number;
+	impactPoint?: ParticleVec3Input;
+	gravity?: number;
+	groundY?: number | null;
+	restitution?: number;
+	drag?: number;
+	spinSpeed?: number;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+}
+
+export interface FracturedBodyEvaluation {
+	time: number;
+	exploded: boolean;
+	elapsed: number;
+	activeShards: number;
+}
+
+export declare class FracturedBody implements Object3DLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isFracturedBody: true;
+	name: string;
+	type: string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	quaternion: QuaternionLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	shards: Array<VoronoiShardDescriptor & { mesh: MeshLike }>;
+	triggerTime: number;
+
+	constructor( options?: FracturedBodyOptions );
+
+	evaluate( timeSeconds: number ): this;
+	attachToPhysicsWorld( physicsWorld: PhysicsWorld, options?: Record<string, unknown> ): RigidBody[];
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// ActionVFXRig (`examples/jsm/fx/ActionVFXRig.js`)
+// ---------------------------------------------------------------------------
+
+export type ActionVFXPresetName =
+	| 'SWORD_SLASH'
+	| 'SHOCKWAVE_RING'
+	| 'ENERGY_BEAM'
+	| 'LIGHTNING_BOLT'
+	| 'IMPACT_BURST';
+
+export interface ActionVFXPresetConfig {
+	readonly id: ActionVFXPresetName;
+	readonly label: string;
+	readonly duration: number;
+	readonly color: number;
+	readonly coreColor: number;
+	readonly outerColor: number;
+	readonly [ key: string ]: unknown;
+}
+
+export declare const ACTION_VFX_PRESETS: Readonly<Record<ActionVFXPresetName, ActionVFXPresetConfig>>;
+
+export interface ActionVFXRigOptions {
+	preset?: ActionVFXPresetName | string;
+	triggerTime?: number;
+	duration?: number;
+	loop?: boolean;
+	loopPeriod?: number;
+	scale?: number;
+	color?: ColorRepresentation;
+	coreColor?: ColorRepresentation;
+	outerColor?: ColorRepresentation;
+	origin?: ParticleVec3Input;
+	target?: ParticleVec3Input;
+	radius?: number;
+	arcAngle?: number;
+	seed?: number;
+	intensity?: number;
+	audioDriver?: { evaluate( time: number ): Record<string, number> } | null;
+}
+
+export interface ActionVFXEvaluation {
+	time: number;
+	active: boolean;
+	progress: number;
+	intensity: number;
+	preset: ActionVFXPresetName | string;
+}
+
+export declare class ActionVFXRig implements Object3DLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isActionVFXRig: true;
+	name: string;
+	type: string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	quaternion: QuaternionLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	presetName: ActionVFXPresetName | string;
+	triggerTime: number;
+	duration: number;
+
+	constructor( options?: ActionVFXRigOptions );
+
+	evaluate( timeSeconds: number ): this;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// FluidSmokeGrid (`examples/jsm/fx/FluidSmokeGrid.js`)
+// ---------------------------------------------------------------------------
+
+export type FluidPresetName =
+	| 'RISING_SMOKE'
+	| 'INK_IN_WATER'
+	| 'CAMPFIRE_TURBULENCE'
+	| 'WIND_TUNNEL_WAKE';
+
+export interface FluidPresetConfig {
+	readonly id: FluidPresetName;
+	readonly label: string;
+	readonly vorticity: number;
+	readonly buoyancy: number;
+	readonly dissipation: number;
+	readonly colorLow: readonly [ number, number, number ];
+	readonly colorHigh: readonly [ number, number, number ];
+	readonly [ key: string ]: unknown;
+}
+
+export declare const FLUID_PRESETS: Readonly<Record<FluidPresetName, FluidPresetConfig>>;
+
+export type FluidWasmBridgeFn = ( state: {
+	nx: number;
+	ny: number;
+	dt: number;
+	vorticity: number;
+	buoyancy: number;
+	dissipation: number;
+	u: Float32Array;
+	v: Float32Array;
+	dens: Float32Array;
+	temp: Float32Array;
+	solid?: Uint8Array | null;
+} ) => boolean;
+
+export declare function setFluidWasmBridge( fn: FluidWasmBridgeFn | null ): void;
+export declare function getFluidWasmBridge(): FluidWasmBridgeFn | null;
+
+export interface FluidEmitterConfig {
+	x?: number;
+	y?: number;
+	radius?: number;
+	density?: number;
+	temperature?: number;
+	vx?: number;
+	vy?: number;
+	swirl?: number;
+	pulseFreq?: number;
+}
+
+export interface FluidSmokeGridOptions {
+	preset?: FluidPresetName | string;
+	nx?: number;
+	ny?: number;
+	width?: number;
+	height?: number;
+	fixedDt?: number;
+	vorticity?: number;
+	buoyancy?: number;
+	dissipation?: number;
+	colorLow?: ColorRepresentation | readonly [ number, number, number ];
+	colorHigh?: ColorRepresentation | readonly [ number, number, number ];
+	opacity?: number;
+	emitters?: FluidEmitterConfig[];
+	useWasm?: boolean;
+}
+
+export interface FluidSmokeEvaluation {
+	time: number;
+	steps: number;
+	backend: 'wasm' | 'js' | string;
+	totalDensity: number;
+	maxSpeed: number;
+}
+
+export declare class FluidSmokeGrid implements Object3DLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isFluidSmokeGrid: true;
+	name: string;
+	type: string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	quaternion: QuaternionLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	readonly nx: number;
+	readonly ny: number;
+	fixedDt: number;
+	vorticity: number;
+	buoyancy: number;
+	dissipation: number;
+	u: Float32Array;
+	v: Float32Array;
+	dens: Float32Array;
+	temp: Float32Array;
+	solid: Uint8Array;
+	textureData: Uint8Array;
+	texture: Record<string, unknown>;
+	mesh: MeshLike;
+
+	constructor( options?: FluidSmokeGridOptions );
+
+	addEmitter( config?: FluidEmitterConfig ): this;
+	addObstacleCircle( cx: number, cy: number, radius: number ): this;
+	reset(): this;
+	step( dt?: number ): this;
+	evaluate( timeSeconds: number ): this;
+	updateTexture(): this;
+	dispose(): void;
+}

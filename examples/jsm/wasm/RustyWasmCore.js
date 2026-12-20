@@ -44,7 +44,12 @@ const KERNEL_NAMES = Object.freeze( [
 	'analyze_beat_grid_f32',
 	'track_frame_motion_rgba',
 	'extract_subject_matte_rgba',
-	'extract_scene_palette_rgba'
+	'extract_scene_palette_rgba',
+	'fracture_voronoi_box',
+	'match_frame_color_rgba',
+	'sort_splats_by_depth',
+	'bake_smart_material_maps',
+	'step_fluid_smoke_2d'
 ] );
 
 /**
@@ -2178,6 +2183,314 @@ function wasmExtractScenePalette( rgba, width, height ) {
 
 }
 
+/**
+ * Rust/WASM accelerated exact 3D Voronoi box fracture (`vfx.rs`).
+ *
+ * @param {number} sx - Box width.
+ * @param {number} sy - Box height.
+ * @param {number} sz - Box depth.
+ * @param {Float32Array} seeds - Flat `[x0, y0, z0, ...]` Voronoi seed coordinates.
+ * @param {number} seedCount - Number of Voronoi cells.
+ * @return {?{
+ *   positions: Float32Array,
+ *   normals: Float32Array,
+ *   uvs: Float32Array,
+ *   shardOffsets: Uint32Array,
+ *   shardCounts: Uint32Array,
+ *   centroids: Float32Array,
+ *   volumes: Float32Array,
+ *   vertexCount: number
+ * }} Fractured shard geometry buffers or `null`.
+ */
+function wasmFractureVoronoiBox( sx, sy, sz, seeds, seedCount ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.fracture_voronoi_box !== 'function' ) return null;
+
+	const n = seedCount >>> 0;
+	if ( n === 0 || ! seeds || seeds.length < n * 3 ) return null;
+
+	const maxVerts = Math.min( 400000, Math.max( 1024, n * 384 ) );
+	const seedBytes = n * 3 * 4;
+	const posBytes = maxVerts * 3 * 4;
+	const uvBytes = maxVerts * 2 * 4;
+	const metaU32Bytes = n * 4;
+	const centBytes = n * 3 * 4;
+
+	const pSeeds = _alloc( exp, seedBytes );
+	const pPos = _alloc( exp, posBytes );
+	const pNorm = _alloc( exp, posBytes );
+	const pUv = _alloc( exp, uvBytes );
+	const pOff = _alloc( exp, metaU32Bytes );
+	const pCnt = _alloc( exp, metaU32Bytes );
+	const pCent = _alloc( exp, centBytes );
+	const pVol = _alloc( exp, metaU32Bytes );
+
+	try {
+
+		new Float32Array( exp.memory.buffer, pSeeds, n * 3 ).set( seeds.subarray ? seeds.subarray( 0, n * 3 ) : seeds );
+		const vCount = exp.fracture_voronoi_box(
+			Number( sx ) || 1,
+			Number( sy ) || 1,
+			Number( sz ) || 1,
+			pSeeds, n, maxVerts,
+			pPos, pNorm, pUv, pOff, pCnt, pCent, pVol
+		) >>> 0;
+
+		const positions = new Float32Array( vCount * 3 );
+		const normals = new Float32Array( vCount * 3 );
+		const uvs = new Float32Array( vCount * 2 );
+		const shardOffsets = new Uint32Array( n );
+		const shardCounts = new Uint32Array( n );
+		const centroids = new Float32Array( n * 3 );
+		const volumes = new Float32Array( n );
+
+		positions.set( new Float32Array( exp.memory.buffer, pPos, vCount * 3 ) );
+		normals.set( new Float32Array( exp.memory.buffer, pNorm, vCount * 3 ) );
+		uvs.set( new Float32Array( exp.memory.buffer, pUv, vCount * 2 ) );
+		shardOffsets.set( new Uint32Array( exp.memory.buffer, pOff, n ) );
+		shardCounts.set( new Uint32Array( exp.memory.buffer, pCnt, n ) );
+		centroids.set( new Float32Array( exp.memory.buffer, pCent, n * 3 ) );
+		volumes.set( new Float32Array( exp.memory.buffer, pVol, n ) );
+
+		return { positions, normals, uvs, shardOffsets, shardCounts, centroids, volumes, vertexCount: vCount };
+
+	} finally {
+
+		_dealloc( exp, pVol, metaU32Bytes );
+		_dealloc( exp, pCent, centBytes );
+		_dealloc( exp, pCnt, metaU32Bytes );
+		_dealloc( exp, pOff, metaU32Bytes );
+		_dealloc( exp, pUv, uvBytes );
+		_dealloc( exp, pNorm, posBytes );
+		_dealloc( exp, pPos, posBytes );
+		_dealloc( exp, pSeeds, seedBytes );
+
+	}
+
+}
+
+/**
+ * Rust/WASM accelerated Reinhard statistical color transfer (`vfx.rs`).
+ *
+ * @param {Uint8Array|Uint8ClampedArray} srcRGBA - Source RGBA frame buffer.
+ * @param {Float32Array|Array<number>} targetStats6 - Target `[meanL, meanA, meanB, stdL, stdA, stdB]`.
+ * @param {number} width - Frame width.
+ * @param {number} height - Frame height.
+ * @param {number} [strength=0.85] - Blend factor `[0, 1]`.
+ * @return {?Uint8Array} Color-matched RGBA buffer or `null`.
+ */
+function wasmMatchFrameColor( srcRGBA, targetStats6, width, height, strength = 0.85 ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.match_frame_color_rgba !== 'function' ) return null;
+
+	const w = width >>> 0;
+	const h = height >>> 0;
+	const bytes = w * h * 4;
+	if ( w === 0 || h === 0 || ! srcRGBA || srcRGBA.length < bytes || ! targetStats6 || targetStats6.length < 6 ) return null;
+
+	const statBytes = 6 * 4;
+	const pSrc = _alloc( exp, bytes );
+	const pStats = _alloc( exp, statBytes );
+	const pOut = _alloc( exp, bytes );
+
+	try {
+
+		new Uint8Array( exp.memory.buffer, pSrc, bytes ).set( srcRGBA.subarray ? srcRGBA.subarray( 0, bytes ) : srcRGBA );
+		new Float32Array( exp.memory.buffer, pStats, 6 ).set( targetStats6.subarray ? targetStats6.subarray( 0, 6 ) : targetStats6 );
+
+		const ok = exp.match_frame_color_rgba( pSrc, w, h, pStats, Number( strength ), pOut );
+		if ( ! ok ) return null;
+
+		const out = new Uint8Array( bytes );
+		out.set( new Uint8Array( exp.memory.buffer, pOut, bytes ) );
+		return out;
+
+	} finally {
+
+		_dealloc( exp, pOut, bytes );
+		_dealloc( exp, pStats, statBytes );
+		_dealloc( exp, pSrc, bytes );
+
+	}
+
+}
+
+/**
+ * Rust/WASM accelerated O(N) 16-bit radix depth sort for 3D Gaussian splats (`vfx.rs`).
+ *
+ * @param {Float32Array} positions - Flat `[x0, y0, z0, ...]` splat positions.
+ * @param {number} count - Splat count.
+ * @param {number} camX - Camera world X.
+ * @param {number} camY - Camera world Y.
+ * @param {number} camZ - Camera world Z.
+ * @param {number} fwdX - Camera forward unit X.
+ * @param {number} fwdY - Camera forward unit Y.
+ * @param {number} fwdZ - Camera forward unit Z.
+ * @return {?Uint32Array} Back-to-front sorted splat indices or `null`.
+ */
+function wasmSortSplatsByDepth( positions, count, camX, camY, camZ, fwdX, fwdY, fwdZ ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.sort_splats_by_depth !== 'function' ) return null;
+
+	const n = count >>> 0;
+	if ( n === 0 || ! positions || positions.length < n * 3 ) return null;
+
+	const posBytes = n * 3 * 4;
+	const outBytes = n * 4;
+	const pPos = _alloc( exp, posBytes );
+	const pOut = _alloc( exp, outBytes );
+
+	try {
+
+		new Float32Array( exp.memory.buffer, pPos, n * 3 ).set( positions.subarray ? positions.subarray( 0, n * 3 ) : positions );
+		exp.sort_splats_by_depth( pPos, n, camX, camY, camZ, fwdX, fwdY, fwdZ, pOut );
+
+		const order = new Uint32Array( n );
+		order.set( new Uint32Array( exp.memory.buffer, pOut, n ) );
+		return order;
+
+	} finally {
+
+		_dealloc( exp, pOut, outBytes );
+		_dealloc( exp, pPos, posBytes );
+
+	}
+
+}
+
+/**
+ * Rust/WASM accelerated Substance Painter–style Smart Material layered PBR baker (`vfx.rs`).
+ *
+ * @param {number} width - Texture width.
+ * @param {number} height - Texture height.
+ * @param {?Uint8Array} aoRGBA - Optional baked AO RGBA buffer (`null` = uniform 255).
+ * @param {?Uint8Array} curvRGBA - Optional baked curvature RGBA buffer (`null` = neutral 128).
+ * @param {Float32Array} params21 - 21-float Smart Material layer parameters.
+ * @param {number} [seed=42] - Deterministic noise seed.
+ * @return {?{ albedoRGBA: Uint8Array, roughRGBA: Uint8Array, metalRGBA: Uint8Array, ormRGBA: Uint8Array }} Baked 4-map PBR set or `null`.
+ */
+function wasmBakeSmartMaterialMaps( width, height, aoRGBA, curvRGBA, params21, seed = 42 ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.bake_smart_material_maps !== 'function' ) return null;
+
+	const w = width >>> 0;
+	const h = height >>> 0;
+	const bytes = w * h * 4;
+	if ( w === 0 || h === 0 || ! params21 || params21.length < 21 ) return null;
+
+	const hasAo = Boolean( aoRGBA && aoRGBA.length >= bytes );
+	const hasCurv = Boolean( curvRGBA && curvRGBA.length >= bytes );
+	const paramBytes = 21 * 4;
+
+	const pAo = hasAo ? _alloc( exp, bytes ) : 0;
+	const pCurv = hasCurv ? _alloc( exp, bytes ) : 0;
+	const pParams = _alloc( exp, paramBytes );
+	const pAlb = _alloc( exp, bytes );
+	const pRough = _alloc( exp, bytes );
+	const pMetal = _alloc( exp, bytes );
+	const pOrm = _alloc( exp, bytes );
+
+	try {
+
+		if ( hasAo ) new Uint8Array( exp.memory.buffer, pAo, bytes ).set( aoRGBA.subarray ? aoRGBA.subarray( 0, bytes ) : aoRGBA );
+		if ( hasCurv ) new Uint8Array( exp.memory.buffer, pCurv, bytes ).set( curvRGBA.subarray ? curvRGBA.subarray( 0, bytes ) : curvRGBA );
+		new Float32Array( exp.memory.buffer, pParams, 21 ).set( params21.subarray ? params21.subarray( 0, 21 ) : params21 );
+
+		const ok = exp.bake_smart_material_maps( w, h, pAo, pCurv, pParams, seed >>> 0, pAlb, pRough, pMetal, pOrm );
+		if ( ! ok ) return null;
+
+		const albedoRGBA = new Uint8Array( bytes );
+		const roughRGBA = new Uint8Array( bytes );
+		const metalRGBA = new Uint8Array( bytes );
+		const ormRGBA = new Uint8Array( bytes );
+
+		albedoRGBA.set( new Uint8Array( exp.memory.buffer, pAlb, bytes ) );
+		roughRGBA.set( new Uint8Array( exp.memory.buffer, pRough, bytes ) );
+		metalRGBA.set( new Uint8Array( exp.memory.buffer, pMetal, bytes ) );
+		ormRGBA.set( new Uint8Array( exp.memory.buffer, pOrm, bytes ) );
+		return { albedoRGBA, roughRGBA, metalRGBA, ormRGBA };
+
+	} finally {
+
+		_dealloc( exp, pOrm, bytes );
+		_dealloc( exp, pMetal, bytes );
+		_dealloc( exp, pRough, bytes );
+		_dealloc( exp, pAlb, bytes );
+		_dealloc( exp, pParams, paramBytes );
+		if ( pCurv ) _dealloc( exp, pCurv, bytes );
+		if ( pAo ) _dealloc( exp, pAo, bytes );
+
+	}
+
+}
+
+/**
+ * Rust/WASM accelerated Jos Stam Stable Fluids + Vorticity Confinement 2D smoke solver (`vfx.rs`).
+ *
+ * Updates `u`, `v`, `dens`, and `temp` `Float32Array` grids in place.
+ *
+ * @param {Object} state - `{ nx, ny, dt, vorticity, buoyancy, dissipation, u, v, dens, temp, solid }`.
+ * @return {boolean} `true` when stepped via Rust/WASM, `false` to trigger JS fallback.
+ */
+function wasmStepFluidSmoke2D( state ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.step_fluid_smoke_2d !== 'function' || ! state ) return false;
+
+	const nx = state.nx >>> 0;
+	const ny = state.ny >>> 0;
+	const n = nx * ny;
+	if ( nx < 4 || ny < 4 || ! state.u || state.u.length < n ) return false;
+
+	const fBytes = n * 4;
+	const hasSolid = Boolean( state.solid && state.solid.length >= n );
+
+	const pU = _alloc( exp, fBytes );
+	const pV = _alloc( exp, fBytes );
+	const pD = _alloc( exp, fBytes );
+	const pT = _alloc( exp, fBytes );
+	const pS = hasSolid ? _alloc( exp, n ) : 0;
+
+	try {
+
+		new Float32Array( exp.memory.buffer, pU, n ).set( state.u.subarray( 0, n ) );
+		new Float32Array( exp.memory.buffer, pV, n ).set( state.v.subarray( 0, n ) );
+		new Float32Array( exp.memory.buffer, pD, n ).set( state.dens.subarray( 0, n ) );
+		new Float32Array( exp.memory.buffer, pT, n ).set( state.temp.subarray( 0, n ) );
+		if ( hasSolid ) new Uint8Array( exp.memory.buffer, pS, n ).set( state.solid.subarray( 0, n ) );
+
+		const ok = exp.step_fluid_smoke_2d(
+			nx, ny,
+			Number( state.dt ) || ( 1 / 60 ),
+			Number( state.vorticity ) || 0,
+			Number( state.buoyancy ) || 0,
+			Number( state.dissipation ) || 0,
+			pU, pV, pD, pT, pS
+		);
+		if ( ! ok ) return false;
+
+		state.u.set( new Float32Array( exp.memory.buffer, pU, n ) );
+		state.v.set( new Float32Array( exp.memory.buffer, pV, n ) );
+		state.dens.set( new Float32Array( exp.memory.buffer, pD, n ) );
+		state.temp.set( new Float32Array( exp.memory.buffer, pT, n ) );
+		return true;
+
+	} finally {
+
+		if ( pS ) _dealloc( exp, pS, n );
+		_dealloc( exp, pT, fBytes );
+		_dealloc( exp, pD, fBytes );
+		_dealloc( exp, pV, fBytes );
+		_dealloc( exp, pU, fBytes );
+
+	}
+
+}
+
 export {
 	KERNEL_NAMES,
 	initRustyWasm,
@@ -2211,5 +2524,10 @@ export {
 	wasmAnalyzeBeatGrid,
 	wasmTrackFrameMotion,
 	wasmExtractSubjectMatte,
-	wasmExtractScenePalette
+	wasmExtractScenePalette,
+	wasmFractureVoronoiBox,
+	wasmMatchFrameColor,
+	wasmSortSplatsByDepth,
+	wasmBakeSmartMaterialMaps,
+	wasmStepFluidSmoke2D
 };

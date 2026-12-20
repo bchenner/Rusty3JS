@@ -60,3 +60,17 @@ export {
 	formatPreflightConsoleTable,
 	formatPreflightHTMLReport
 } from './PreflightShotQA.js';
+
+export {
+	DEFAULT_REGRESSION_THRESHOLDS,
+	compareFrameRegression,
+	evaluateVisualRegressionSuite,
+	formatRegressionConsoleTable,
+	formatRegressionHTMLReport
+} from './VisualRegressionQA.js';
+
+export {
+	ATTENUATION_MODELS,
+	computeSpatialGains,
+	mixSpatialAudioScene
+} from './SpatialAudioMixer.js';

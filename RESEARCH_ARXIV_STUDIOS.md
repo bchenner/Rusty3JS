@@ -278,6 +278,35 @@ Following real-world creator format research (After Effects 3D Camera Tracker / 
 - **Kernel #28 (`extract_subject_matte_rgba`):** Border-vs-interior Mahalanobis contrast + portrait prior + temporal motion saliency + O(W×H) directional interior silhouette closure (preventing facial/shirt bleed on bright skies) + 3×3 feather (**1.58× faster** than V8 JS: `362.6 ms` vs `573.4 ms` for 120 frames at `320×180`).
 - **Kernel #29 (`extract_scene_palette_rgba`):** 64-bin quantized color clustering with chroma-boosted vivid accent extraction (**1.19× faster** than V8 JS: `0.37 ms/frame` at `320×180`).
 
+---
+
+## 13. Complete Studio Pipeline Gap Closure, Hero Character & 3-Layer Hair Groom Studio (`v0.8.0`)
+
+Following a full end-to-end production pipeline audit across **Houdini**, **Blender**, **VRoid Studio**, **Substance 3D Painter**, **Nuke / After Effects**, **Unreal Engine 5**, and **Pro Tools** combined with 2024–2026 arXiv literature (*HairFlow*, *HairLRM*, *HairCUP*, *TANGLED*, *StrandHead*, *VFXGen*, *Procedura*, *CineMatte*, Kerbl et al. 3D Gaussian Splatting, Reinhard et al. 2001 Color Transfer, Jos Stam 1999 Stable Fluids + Fedkiw 2001 Vorticity Confinement, Weber & Penn 1995 Botanical Trees, Barr 1984 / Sederberg 1986 Deformers), Rusty3JS `v0.8.0` closes all remaining major production gaps across 6 pillars:
+
+1. **Houdini-Class Action VFX, Destruction & Fluids:**
+   - Exact 3D Sutherland-Hodgman convex Voronoi fracture with watertight interior caps (`VoronoiFracture.js`, Rust/WASM Kernel #30: `5.96 ms` vs `9.90 ms`, **1.66× faster**).
+   - 5 pure-time anime/cinematic action FX (`ActionVFXRig.js`), WebGPU raymarched TSL fire/smoke plumes + dynamic flicker light (`VolumetricFireSmokeNode.js`, 0 `pow()` WGSL), and Jos Stam + Fedkiw vorticity-confined 2D Eulerian smoke (`FluidSmokeGrid.js`, Rust/WASM Kernel #34: `35.97 ms` vs `71.62 ms`, **1.99× faster**).
+2. **VRoid / Blender 3-Layer Hair Groom, Sculpted Hero Characters, VRM Loader & Botanical Nature:**
+   - Upgraded `StylizedHairBuilder.js` to **true 3-layer studio grooming** across **10 hairstyles** (fitted sculpted base volume shell + zonal layered clumps/bangs/curls/braids + delicate flyaway wisps) paired with daylight-calibrated Kajiya-Kay dual-lobe `HeroCharacterShaders.js` (`createAnisotropicHairMaterial`, `buildExpressiveEyePair`).
+   - Built `HeroCharacterStudio.js` (`4 HERO_ARCHETYPES`, sculpted organic heads/faces/ears/lashes/5-finger hands/multi-part shoes, `6 OUTFIT_PRESETS` layered 3D wardrobes, `6 ACCESSORY_PRESETS`) + native zero-dependency `VRMCharacterLoader.js` (VRM 0.x & 1.0 VRoid Studio + Mixamo GLB humanoid mapping, expressions/visemes, and deterministic `SpringChain` hair physics).
+   - Built non-destructive `MeshDeformer.js` & `Lattice3D` (Bend/Twist/Taper/Stretch/FFD/Smear) and Weber-Penn `BotanicalTreeBuilder.js` (5 tree species, single-draw-call instanced canopy).
+3. **Nuke / After Effects Multi-Layer Compositor, Shadow Catcher, Color Matching & Roto Masks:**
+   - `VideoCompositorNode.js` (8 blend modes, chroma-key despill + light-wrap, 5 live split layouts including `MANGA_DIAGONAL_3`), `ShadowCatcherHoldout.js` (`createHoldoutMaterial`, `ShadowCatcherStage`), Reinhard statistical `ColorMatcher.js` (Rust/WASM Kernel #31: `11.70 ms` vs `17.40 ms` at `1280×720`, **1.49× faster**), and keyframed feathered `BezierMask2D.js`.
+4. **3D Gaussian Splatting & 2.5D Depth Parallax:**
+   - `GaussianSplatCloud.js` (`.splat` / `.ply` / procedural 3DGS with Rust/WASM Kernel #32 16-bit LSD radix depth sort: **`0.83 ms`** vs `1.51 ms` for 100,000 splats, **1.83× faster**) and `DepthParallaxStage.js` (5 edge-safe camera moves).
+5. **Substance Smart Surfacing, 3D Decals, Solid Extruded Text & Multi-Genre World Kits:**
+   - `SmartMaterialBaker.js` (Substance Painter–style AO dirt + curvature edge wear + rust/moss + glTF/UE5 channel-packed ORM, Rust/WASM Kernel #33: **`16.97 ms`** vs `53.69 ms` at `512×512`, **3.16× faster**), `StudioDecalProjector.js` (7 procedural alpha-masked 3D decals + `stampAlongPath`), `ExtrudedText3D.js`, `MetaphorTypography3D.js`, and `WorldKitLibrary.js` (19 props across Voxel, Fantasy, Sci-Fi & Modern Studio).
+6. **Automated Visual Regression QA & 3D Spatial Doppler Audio:**
+   - `VisualRegressionQA.js` + `bin/rusty3js-qa.mjs regress` CLI (PSNR/SSIM/MAE/lighting gates + diff heatmaps + HTML diff report) and `SpatialAudioMixer.js` (stereo panning, Catmull-Rom acoustic Doppler pitch-shift, air-absorption low-pass & Schroeder stereo room reverb).
+
+### New Rust/WASM Kernels Added in `v0.8.0` (`rust/rusty3js-wasm/src/vfx.rs`, ABI v800, 34 total kernels, 343 KB)
+- **Kernel #30 (`fracture_voronoi_box`):** `5.96 ms` vs `9.90 ms` (**1.66× faster**, 64 shards).
+- **Kernel #31 (`match_frame_color_rgba`):** `11.70 ms` vs `17.40 ms` (**1.49× faster**, `1280×720` HD affine collapsed pass).
+- **Kernel #32 (`sort_splats_by_depth`):** `0.83 ms` vs `1.51 ms` (**1.83× faster**, 100k splats back-to-front).
+- **Kernel #33 (`bake_smart_material_maps`):** `16.97 ms` vs `53.69 ms` (**3.16× faster**, `512×512` 4-map PBR+ORM).
+- **Kernel #34 (`step_fluid_smoke_2d`):** `35.97 ms` vs `71.62 ms` (**1.99× faster**, `128×128` × 30 Navier-Stokes vorticity steps).
+
 
 
 

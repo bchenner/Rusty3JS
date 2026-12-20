@@ -1,4 +1,4 @@
-# Rusty3JS (`v0.2.0`) — Engine Architecture & Completed Roadmap
+# Rusty3JS (`v0.8.0`) — Engine Architecture & Completed Roadmap
 
 **Base:** Three.js `r188dev` (`2d050a4b7`)  
 **Goal:** UE5-class cinematic visual quality, studio animation ergonomics, declarative JSON-to-Cinema assembly, and fast set building at Three.js speeds — tailored specifically for **deterministic offline animation video rendering** (not real-time games).
@@ -27,7 +27,7 @@ Benchmark Suite v2 (`960×540` on Intel UHD) further verified `OfflineAccumulato
 
 ## Core Architecture: Deterministic Frame Pipeline
 
-Every Rusty3JS subsystem across all **9 typed subpath exports** evaluates as a pure function of `(frameIndex, subSampleIndex)`:
+Every Rusty3JS subsystem across all **12 typed subpath exports** evaluates as a pure function of `(frameIndex, subSampleIndex)`:
 
 1. **Worlds, Sets & Declarative Blueprints (`rusty3js/scene`, `editor/`)** — `MovieBlueprint` JSON-to-Cinema compiler, one-call `InteriorDecorator` & `ExteriorDecorator`, `ArchitecturalKit`, `TerrainGenerator`, `StudioPropKit`, `SceneLayerStack`, `ProceduralScatter`, `KitPlacement`, `AssetInspector`, `GreyboxSetAdapter`, and **Rusty3JS Set Editor v2**.
 2. **Animation, Performance & Crowds (`rusty3js/animation`, `rusty3js/fx`, `rusty3js/mograph`)** — Pure-time `Sequencer`, `DialogueChoreographer`, `StylizedCharacterBuilder`, `WalkCycleGenerator`, `PoseLibrary`, `RigRetargeter`, `FacialRig` (ARKit 52), `LipSyncTrack`, `IKRig`, `Constraints`, 240 Hz `SpringChain`, `SquashStretchModifier`, `MotionCurves`, `TimeRemapper`, `CrowdInstancer`, `CrowdDirector`, `DeterministicParticles`, `AudioReactiveDriver`, `MotionRibbon`, and Cinema 4D–style `Cloner` + Effectors + `TitleCard3D` / `KineticText3D`.
@@ -115,7 +115,21 @@ Every Rusty3JS subsystem across all **9 typed subpath exports** evaluates as a p
 
 ### Act XIV — Photometric Lighting Calibration & Native 2D / 2.5D Motion Graphics Engine (Phases 53–54)
 - [x] **Phase 53 — Tripod Zero-Shake Lock & Photometric Studio Lighting:** Eliminated static-shot camera jitter (`Sampling.js`, `OfflineAccumulator.js`, `CinemaPipeline.js`, `CinematicGI.js`; `52.6–55.0 dB` static frame stability), built `LightingMetrics.js` (`LIGHTING_TARGETS`, `evaluateLightingQuality`, `auditSceneAlbedos`), upgraded `StudioHDRIEnvironment.js` softbox scrims & `StudioLightRig.js` Key:Fill ratios, and shipped calibrated `examples/rusty3js_lighting_studio.html` (`REMBRANDT_SCULPT` A, `PIXAR_WINDOW_GI` A, `NOIR_CHIAROSCURO` A+).
-- [x] **Phase 54 — Native 2D & 2.5D Motion Graphics (`rusty3js/2d` & `rusty3js/2d/webgpu`):** Built `Stage2D.js` (`STAGE_PRESETS`, `ParallaxLayer2D`, `Camera2D`, `Stage2D`), WebGPU TSL `SDFShape2D.js` (`SDF_SHAPE_TYPES`, `SDF_GRADIENT_MODES`, `createSDFShapeMaterial`, `SDFShape2D` with zero `pow()`/NaN WGSL hazards), `StrokePath2D.js` (W3C `parseSVGPathData`, Trim Paths, `createArrow2D`, `createSVGIcon2D`), `LayoutAndText2D.js` (`RichText2D`, `FlexContainer2D`, `FlowDiagram2D`), `Puppet2D.js` (`PUPPET_2D_ARCHETYPES`, `solveIK2D`, `Puppet2D`), strict TypeScript declarations (`types/rusty3js/2d.d.ts`, `2d-webgpu.d.ts`), and `examples/rusty3js_2d_explainer.html`.
+- [x] **Phase 54 — Native 2D & 2.5D Motion Graphics (`rusty3js/2d` & `rusty3js/2d/webgpu`):** Built `Stage2D.js`, `SDFShape2D.js`, `StrokePath2D.js`, `LayoutAndText2D.js`, `Puppet2D.js`, strict TypeScript declarations, and `examples/rusty3js_2d_explainer.html`.
+
+### Act XV — Rust/WASM Core, Blender/UE5 Parity, UV Baking & Multi-Format Lyric Suite (`v0.3.0–v0.7.0`)
+- [x] **v0.3.0 — Blender Parity, XPBD Physics & 3D Bounce-Light Probes:** `GeometryModifiers.js`, `GreasePencil3D.js`, `TopologyTools.js`, `AgentAssetBuilder.js`, `PhysicsWorld.js`, `IrradianceProbeVolume.js`, `AgXColorNode.js`, `OpenPBR` Kulla-Conty compensation, and formal game/XR deprecation (`RustyDeprecation.js`).
+- [x] **v0.4.0 — UE5 Visual Fidelity Pack:** `ScreenSpaceContactShadowsNode.js`, `BlueNoiseSTBN.js`, `LayeredMaterialNode.js` (Substrate), `PCGScatterVolume.js`, `SDFSculptor.js` (Rust/WASM Dual Surface Nets), and MRQ `warmUpFrames`.
+- [x] **v0.5.0 — Studio Production Suite:** Rust/WASM BVH `MeshTextureBaker.js`, `CharacterLocomotion.js`, `ExpressiveGazeRig.js`, `CharacterClothAttachment.js`, `GoboLightProjector.js`, `AutoLightingTuner.js`, `PreflightShotQA.js`, and `shorelineFoamNode`.
+- [x] **v0.6.0–v0.7.0 — 9-Format Music Video & Environmental Lyric Suite:** Rust/WASM `BeatGridAnalyzer.js`, `VideoMotionTracker.js` (LK optical-flow + RANSAC, directional-closure matte, scene palette), `LyricVideoDirector.js` (14 styles), `DiegeticLyric3D.js`, `EnvironmentalLyricNode.js`, `MusicVideoFXNode.js`, `LyricWorld3DStage.js`, `LyricFormatTemplates.js` (9 formats including `AMV_KHANTRAST`), `VideoFrameBridge.js`, and `rusty3js-musicvideo` CLI.
+
+### Act XVI — Complete Studio VFX, Hero Character & 3-Layer Hair Studio, VRM Loader, Compositor, 3DGS & Visual Regression QA (`v0.8.0`)
+- [x] **Pillar 1 — Action VFX, Voronoi Destruction, Fluids & Volumetric Fire:** Rust/WASM `VoronoiFracture.js` (exact 3D convex shattering + `FracturedBody`), `ActionVFXRig.js` (5 anime/cinematic FX presets), Rust/WASM `FluidSmokeGrid.js` (Jos Stam Stable Fluids + vorticity confinement + solid obstacles), and `VolumetricFireSmokeNode.js` (`VolumetricFireEmitter`, 0 `pow()` WGSL).
+- [x] **Pillar 2 — Hero Character Studio, 3-Layer Hair Groom, VRM Loader, Deformers & Botanical Trees:** `HeroCharacterStudio.js` (4 sculpted organic archetypes × 6 layered 3D outfits + 6 accessories), upgraded 3-layer VRoid/Blender `StylizedHairBuilder.js` (10 studio hairstyles with fitted base volume shell + zonal clumps + flyaways), calibrated daylight Kajiya-Kay `HeroCharacterShaders.js` (hair + refractive eyes), native zero-dependency `VRMCharacterLoader.js` (VRM 0.x & 1.0 VRoid / Mixamo GLB + deterministic `SpringChain` hair), `MeshDeformer.js` & `Lattice3D` (Bend/Twist/Taper/Stretch/FFD/Smear), and `BotanicalTreeBuilder.js` (Weber-Penn recursive branching + instanced foliage across 5 species).
+- [x] **Pillar 3 — Multi-Layer WebGPU Compositor, Shadow Catcher, Color Matching & Roto Masks:** `VideoCompositorNode.js` (8 blend modes, chroma-key despill + light-wrap, 5 live split layouts including `MANGA_DIAGONAL_3`), `ShadowCatcherHoldout.js` (`createHoldoutMaterial`, `ShadowCatcherStage`), Rust/WASM `ColorMatcher.js` (Reinhard statistical transfer), and `BezierMask2D.js` (keyframed feathered cubic Bézier roto masks).
+- [x] **Pillar 4 — 3D Gaussian Splatting & 2.5D Depth Parallax:** `GaussianSplatCloud.js` (`.splat` / `.ply` / procedural 3DGS with sub-ms Rust/WASM 16-bit LSD radix depth sort) and `DepthParallaxStage.js` (5 edge-safe camera moves).
+- [x] **Pillar 5 — Solid Extruded 3D Text, Metaphor Typography, World Kits, Smart Materials & 3D Decals:** `ExtrudedText3D.js`, `MetaphorTypography3D.js`, `WorldKitLibrary.js` (19 multi-genre props), Rust/WASM `SmartMaterialBaker.js` (AO dirt + curvature edge wear + rust/moss + glTF/UE5 ORM), and `StudioDecalProjector.js` (7 alpha-masked 3D decals + `stampAlongPath`).
+- [x] **Pillar 6 — Automated Visual Regression QA & 3D Spatial Audio:** `VisualRegressionQA.js` + `bin/rusty3js-qa.mjs regress` CLI (PSNR/SSIM/MAE/lighting + diff heatmaps + HTML report), `SpatialAudioMixer.js` (stereo panning + acoustic Doppler + air absorption + Schroeder reverb), and flagship 4-shot `examples/rusty3js_v08_master_showcase.html` (**714/714 tests passing**, **34 Rust/WASM SIMD128 kernels**, ABI v800).
 
 ---
 

@@ -1,0 +1,933 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rusty3JS v0.8.0 — Master Studio Pipeline Showcase (WebGPU + 34 Rust/WASM Kernels)</title>
+<style>
+	* { box-sizing: border-box; }
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		background: #080b12;
+		color: #f3f1ec;
+		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+		overflow: hidden;
+	}
+	#stage {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+	}
+	canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	#hud {
+		position: fixed;
+		top: 14px;
+		left: 16px;
+		padding: 10px 14px;
+		border-radius: 10px;
+		background: rgba(10, 14, 22, 0.86);
+		border: 1px solid rgba(255, 255, 255, 0.14);
+		backdrop-filter: blur(10px);
+		font-size: 12px;
+		line-height: 1.5;
+		z-index: 20;
+	}
+	#hud b { color: #ffcf6d; }
+	#hud .meta { color: #a7b4c9; font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../src/Three.WebGPU.js",
+    "three/webgpu": "../src/Three.WebGPU.js",
+    "three/tsl": "../src/Three.TSL.js",
+    "three/addons/": "./jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="stage"></div>
+<div id="hud">
+	<div><b>Rusty3JS v0.8.0 Master Studio Showcase</b> &mdash; Press 1-4 to switch bays</div>
+	<div class="meta" id="meta">Initializing WebGPU + 34 Rust/WASM SIMD128 kernels&hellip;</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import { pass, texture } from 'three/tsl';
+
+import { initRustyWasm, isRustyWasmReady, getRustyWasmInfo } from 'three/addons/wasm/RustyWasmCore.js';
+import { createStudioEnvironmentTexture } from 'three/addons/environments/StudioHDRIEnvironment.js';
+import { physicalSky } from 'three/addons/tsl/display/PhysicalSkyNode.js';
+import { createBeveledBoxGeometry } from 'three/addons/scene/GeometryModifiers.js';
+
+import { FracturedBody } from 'three/addons/fx/VoronoiFracture.js';
+import { ActionVFXRig } from 'three/addons/fx/ActionVFXRig.js';
+import { FluidSmokeGrid } from 'three/addons/fx/FluidSmokeGrid.js';
+import { VolumetricFireEmitter } from 'three/addons/tsl/display/VolumetricFireSmokeNode.js';
+
+import { buildHeroCharacter } from 'three/addons/animation/HeroCharacterStudio.js';
+import { createAnisotropicHairMaterial, buildExpressiveEyePair } from 'three/addons/tsl/materials/HeroCharacterShaders.js';
+import { Lattice3D, MeshDeformer } from 'three/addons/animation/MeshDeformer.js';
+import { buildBotanicalTree } from 'three/addons/scene/BotanicalTreeBuilder.js';
+import { applySmartMaterialToMesh } from 'three/addons/scene/SmartMaterialBaker.js';
+import { StudioDecalProjector } from 'three/addons/scene/StudioDecalProjector.js';
+
+import { createProceduralSplatScene, GaussianSplatCloud } from 'three/addons/scene/GaussianSplatCloud.js';
+import { ExtrudedText3D } from 'three/addons/mograph/ExtrudedText3D.js';
+import { buildWorldKitProp } from 'three/addons/scene/WorldKitLibrary.js';
+
+import { synthesizeProceduralDepthMap, DepthParallaxStage } from 'three/addons/scene/DepthParallaxStage.js';
+import { ShadowCatcherStage } from 'three/addons/tsl/display/ShadowCatcherHoldout.js';
+import { BezierMask2D } from 'three/addons/2d/BezierMask2D.js';
+import { matchFrameColor } from 'three/addons/scene/ColorMatcher.js';
+import { multiPanelCompositeNode, videoCompositor } from 'three/addons/tsl/display/VideoCompositorNode.js';
+
+const params = new URLSearchParams( location.search );
+const hideHud = (
+	params.get( 'headless' ) === '1' ||
+	params.get( 'hud' ) === '0' ||
+	navigator.webdriver === true
+);
+const width = Math.max( 160, Math.floor( Number( params.get( 'w' ) || 1280 ) ) );
+const height = Math.max( 90, Math.floor( Number( params.get( 'h' ) || 720 ) ) );
+const fps = 30;
+const TOTAL_FRAMES = 4;
+
+if ( hideHud ) {
+
+	document.getElementById( 'hud' ).style.display = 'none';
+
+}
+
+function makePaintedArtworkTexture( w, h, mode = 'sunset' ) {
+
+	const rgba = new Uint8Array( w * h * 4 );
+
+	for ( let y = 0; y < h; y ++ ) {
+
+		const v = y / ( h - 1 );
+
+		for ( let x = 0; x < w; x ++ ) {
+
+			const u = x / ( w - 1 );
+			const o = ( y * w + x ) * 4;
+
+			if ( mode === 'sunset' ) {
+
+				// Smooth anti-aliased anime golden-hour sunset over twilight peaks & lake reflection
+				const dx = u - 0.34;
+				const dy = v - 0.34;
+				const sunDist = Math.sqrt( dx * dx + dy * dy );
+				const sunCore = Math.exp( - sunDist * sunDist * 260.0 );
+				const sunGlow = Math.exp( - sunDist * 5.2 );
+
+				let r = 34 + 215 * Math.pow( Math.max( 0, 1 - v * 0.9 ), 0.9 ) + sunGlow * 120 + sunCore * 255;
+				let g = 28 + 112 * Math.pow( Math.max( 0, 1 - v ), 1.15 ) + sunGlow * 95 + sunCore * 220;
+				let b = 82 + 95 * Math.sin( v * Math.PI ) + sunGlow * 28 + sunCore * 140;
+
+				// Soft drifting sunset clouds
+				const cloud = Math.sin( u * 18 + Math.sin( v * 14 ) ) * Math.cos( v * 22 - u * 6 );
+				if ( v < 0.50 && cloud > 0.35 ) {
+
+					const cw = Math.min( 1, ( cloud - 0.35 ) * 1.4 );
+					r += cw * 42;
+					g += cw * 26;
+					b += cw * 18;
+
+				}
+
+				// Layered distant & near mountain ridges (smooth antialiased transitions)
+				const ridgeFar = 0.56 + 0.06 * Math.sin( u * 9.5 + 0.7 ) + 0.03 * Math.cos( u * 21.0 );
+				const ridgeNear = 0.64 + 0.055 * Math.sin( u * 13.0 + 2.2 ) + 0.025 * Math.sin( u * 29.0 );
+				const farMask = Math.max( 0, Math.min( 1, ( v - ridgeFar ) * 65 ) );
+				const nearMask = Math.max( 0, Math.min( 1, ( v - ridgeNear ) * 65 ) );
+
+				r = r * ( 1 - farMask ) + 68 * farMask;
+				g = g * ( 1 - farMask ) + 44 * farMask;
+				b = b * ( 1 - farMask ) + 86 * farMask;
+
+				r = r * ( 1 - nearMask ) + 24 * nearMask;
+				g = g * ( 1 - nearMask ) + 22 * nearMask;
+				b = b * ( 1 - nearMask ) + 48 * nearMask;
+
+				// Shimmering sunset water reflection below v = 0.74
+				if ( v > 0.74 ) {
+
+					const shimmer = Math.exp( - Math.pow( ( u - 0.34 ) * 5.2, 2 ) ) * ( 0.65 + 0.35 * Math.sin( v * 160 + u * 24 ) );
+					r = 26 + shimmer * 225;
+					g = 28 + shimmer * 145;
+					b = 62 + shimmer * 60;
+
+				}
+
+				rgba[ o ] = Math.max( 0, Math.min( 255, Math.round( r ) ) );
+				rgba[ o + 1 ] = Math.max( 0, Math.min( 255, Math.round( g ) ) );
+				rgba[ o + 2 ] = Math.max( 0, Math.min( 255, Math.round( b ) ) );
+
+			} else {
+
+				// Smooth cool cyber-aurora plate to be Reinhard color-matched to warm sunset
+				const wave = 0.5 + 0.5 * Math.sin( u * 10.0 + v * 5.0 ) * Math.cos( v * 8.0 - u * 4.0 );
+				const ring = Math.exp( - Math.pow( Math.hypot( u - 0.72, v - 0.48 ) - 0.22, 2 ) * 48 );
+				const grid = ( ( Math.abs( ( u * 12 ) % 1 - 0.5 ) > 0.47 ) || ( Math.abs( ( v * 8 ) % 1 - 0.5 ) > 0.47 ) ) ? 28 : 0;
+				rgba[ o ] = Math.min( 255, Math.round( 24 + wave * 34 + ring * 78 + grid * 0.4 ) );
+				rgba[ o + 1 ] = Math.min( 255, Math.round( 84 + v * 65 + wave * 42 + ring * 145 + grid * 0.8 ) );
+				rgba[ o + 2 ] = Math.min( 255, Math.round( 175 + ( 1 - u ) * 55 + ring * 65 + grid ) );
+
+			}
+
+			rgba[ o + 3 ] = 255;
+
+		}
+
+	}
+
+	const tex = new THREE.DataTexture( rgba, w, h, THREE.RGBAFormat, THREE.UnsignedByteType );
+	tex.colorSpace = THREE.SRGBColorSpace;
+	tex.flipY = true;
+	tex.needsUpdate = true;
+	return { texture: tex, rgba, width: w, height: h };
+
+}
+
+function makeSilkBannerTexture() {
+
+	const w = 256;
+	const h = 512;
+	const data = new Uint8Array( w * h * 4 );
+
+	for ( let y = 0; y < h; y ++ ) {
+
+		const v = y / ( h - 1 );
+
+		for ( let x = 0; x < w; x ++ ) {
+
+			const u = x / ( w - 1 );
+			const o = ( y * w + x ) * 4;
+			const border = ( u < 0.09 || u > 0.91 || v < 0.06 || v > 0.94 );
+			const diamond = ( Math.abs( u - 0.5 ) * 1.6 + Math.abs( v - 0.48 ) ) < 0.24;
+			const weave = 0.93 + 0.07 * Math.sin( x * 0.9 ) * Math.cos( y * 0.9 );
+
+			let r = 178, g = 34, b = 46; // Royal crimson silk
+
+			if ( border || diamond ) {
+
+				r = 242;
+				g = 192;
+				b = 72; // Woven gold trim & crest
+
+			} else if ( Math.abs( u - 0.5 ) < 0.045 ) {
+
+				r = 225;
+				g = 165;
+				b = 58;
+
+			}
+
+			data[ o ] = Math.min( 255, Math.round( r * weave ) );
+			data[ o + 1 ] = Math.min( 255, Math.round( g * weave ) );
+			data[ o + 2 ] = Math.min( 255, Math.round( b * weave ) );
+			data[ o + 3 ] = 255;
+
+		}
+
+	}
+
+	const tex = new THREE.DataTexture( data, w, h, THREE.RGBAFormat, THREE.UnsignedByteType );
+	tex.colorSpace = THREE.SRGBColorSpace;
+	tex.needsUpdate = true;
+	return tex;
+
+}
+
+function makeFloorGridTexture( baseHex = 0x161b26, lineHex = 0x263147 ) {
+
+	const size = 256;
+	const data = new Uint8Array( size * size * 4 );
+	const base = new THREE.Color( baseHex );
+	const line = new THREE.Color( lineHex );
+
+	for ( let y = 0; y < size; y ++ ) {
+
+		for ( let x = 0; x < size; x ++ ) {
+
+			const edge = ( x < 3 || y < 3 || Math.abs( x - 128 ) < 2 || Math.abs( y - 128 ) < 2 );
+			const c = edge ? line : base;
+			const o = ( y * size + x ) * 4;
+			data[ o ] = Math.round( c.r * 255 );
+			data[ o + 1 ] = Math.round( c.g * 255 );
+			data[ o + 2 ] = Math.round( c.b * 255 );
+			data[ o + 3 ] = 255;
+
+		}
+
+	}
+
+	const tex = new THREE.DataTexture( data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType );
+	tex.wrapS = THREE.RepeatWrapping;
+	tex.wrapT = THREE.RepeatWrapping;
+	tex.repeat.set( 12, 12 );
+	tex.colorSpace = THREE.SRGBColorSpace;
+	tex.needsUpdate = true;
+	return tex;
+
+}
+
+async function boot() {
+
+	await initRustyWasm();
+	const wasmInfo = getRustyWasmInfo();
+
+	const renderer = new THREE.WebGPURenderer( { antialias: true } );
+	renderer.setPixelRatio( 1 );
+	renderer.setSize( width, height, false );
+	renderer.shadowMap.enabled = true;
+	renderer.shadowMap.type = THREE.PCFShadowMap;
+	renderer.toneMapping = THREE.ACESFilmicToneMapping;
+	renderer.toneMappingExposure = 1.12;
+	await renderer.init();
+
+	document.getElementById( 'stage' ).appendChild( renderer.domElement );
+
+	const envDay = createStudioEnvironmentTexture( renderer, 'GOLDEN_HOUR' ).texture;
+	const envNight = createStudioEnvironmentTexture( renderer, 'NIGHT_NEON' ).texture;
+	const envStudio = createStudioEnvironmentTexture( renderer, 'SOFTBOX_GALLERY' ).texture;
+
+	const aspect = width / height;
+	const floorTexDark = makeFloorGridTexture( 0x171d2a, 0x2a3954 );
+	const floorTexWarm = makeFloorGridTexture( 0x45403b, 0x5c544b );
+
+	// =========================================================================
+	// SHOT 1 (Frame 0): Action VFX, Voronoi Destruction, Volumetric Fire & Fluid Smoke
+	// =========================================================================
+	const scene1 = new THREE.Scene();
+	scene1.backgroundNode = physicalSky( {
+		sunPosition: new THREE.Vector3( - 0.55, 0.04, - 0.85 ).normalize(),
+		turbidity: 8.5,
+		rayleigh: 3.4,
+		mieCoefficient: 0.012,
+		mieDirectionalG: 0.88
+	} );
+	scene1.environment = envNight;
+	scene1.environmentIntensity = 0.72;
+
+	const cam1 = new THREE.PerspectiveCamera( 44, aspect, 0.1, 140 );
+	cam1.position.set( 0.25, 2.35, 9.2 );
+	cam1.lookAt( 0.0, 1.45, 0.0 );
+
+	const key1 = new THREE.DirectionalLight( 0x9ec8ff, 1.75 );
+	key1.position.set( - 6, 9, 6 );
+	key1.castShadow = true;
+	key1.shadow.mapSize.set( 1024, 1024 );
+	key1.shadow.camera.near = 1;
+	key1.shadow.camera.far = 28;
+	key1.shadow.camera.left = - 9;
+	key1.shadow.camera.right = 9;
+	key1.shadow.camera.top = 9;
+	key1.shadow.camera.bottom = - 4;
+	scene1.add( key1 );
+
+	const rim1 = new THREE.DirectionalLight( 0xff8d3d, 2.35 );
+	rim1.position.set( 6, 4.5, - 4 );
+	scene1.add( rim1 );
+	scene1.add( new THREE.HemisphereLight( 0x485e92, 0x241712, 0.82 ) );
+
+	const ground1 = new THREE.Mesh(
+		new THREE.PlaneGeometry( 44, 44 ),
+		new THREE.MeshStandardMaterial( { map: floorTexDark, roughness: 0.36, metalness: 0.24 } )
+	);
+	ground1.rotation.x = - Math.PI / 2;
+	ground1.receiveShadow = true;
+	scene1.add( ground1 );
+
+	// Atmospheric distant stone ruin silhouettes framing the arena
+	const ruinMat = new THREE.MeshStandardMaterial( { color: 0x222838, roughness: 0.78, metalness: 0.1 } );
+	for ( const [ rx, rh, rz ] of [ [ - 6.4, 4.2, - 5.2 ], [ - 4.2, 2.8, - 6.4 ], [ 5.8, 3.8, - 5.5 ], [ 3.8, 2.3, - 6.2 ] ] ) {
+
+		const col = new THREE.Mesh( createBeveledBoxGeometry( 0.9, rh, 0.9, 0.08 ), ruinMat );
+		col.position.set( rx, rh * 0.5, rz );
+		col.castShadow = true;
+		col.receiveShadow = true;
+		scene1.add( col );
+
+	}
+
+	// 1A. Voronoi Shattering Stone Wall (Rust/WASM fractured — caught mid-explosion inside frame!)
+	const wallBody = new FracturedBody( {
+		size: [ 2.6, 2.2, 0.55 ],
+		shardCount: 24,
+		pattern: 'RADIAL_IMPACT',
+		triggerTime: 0.6,
+		impulseStrength: 5.4,
+		gravity: 8.2,
+		groundY: 0.0,
+		color: 0x566278,
+		interiorColor: 0xff6b26,
+		seed: 42
+	} );
+	wallBody.position.set( - 2.05, 1.25, 0.25 );
+	wallBody.rotation.y = 0.28;
+	wallBody.evaluate( 0.80 );
+	scene1.add( wallBody );
+
+	// 1B. Volumetric TSL Fire Plume + Embers + Dynamic Fire PointLight
+	const firePlume = new VolumetricFireEmitter( {
+		preset: 'BONFIRE_PLUME',
+		radius: 1.05,
+		height: 2.85,
+		sliceCount: 8,
+		emberCount: 48,
+		enableLight: true,
+		lightIntensity: 9.5,
+		lightDistance: 16.0
+	} );
+	firePlume.position.set( 2.05, 0.05, 0.15 );
+	firePlume.evaluate( 1.4 );
+	scene1.add( firePlume );
+
+	const stoneMat = new THREE.MeshStandardMaterial( { color: 0x2e323d, roughness: 0.82, metalness: 0.06 } );
+	for ( let i = 0; i < 8; i ++ ) {
+
+		const a = ( i / 8 ) * Math.PI * 2;
+		const rock = new THREE.Mesh( new THREE.DodecahedronGeometry( 0.26 + ( i % 3 ) * 0.05, 0 ), stoneMat );
+		rock.position.set( 2.05 + Math.cos( a ) * 0.82, 0.16, 0.15 + Math.sin( a ) * 0.82 );
+		rock.scale.set( 1.15, 0.65, 1.0 );
+		rock.castShadow = true;
+		rock.receiveShadow = true;
+		scene1.add( rock );
+
+	}
+
+	// 1C. Navier-Stokes Stable Fluids 2D Smoke Plume rising cleanly behind fire (Rust/WASM accelerated)
+	const fluidSmoke = new FluidSmokeGrid( {
+		preset: 'RISING_SMOKE',
+		nx: 96,
+		ny: 96,
+		width: 4.8,
+		height: 5.2,
+		opacity: 0.86
+	} );
+	fluidSmoke.position.set( 2.05, 2.75, - 1.15 );
+	fluidSmoke.evaluate( 1.35 );
+	scene1.add( fluidSmoke );
+
+	// 1D. ActionVFXRig — Katana Sword Slash + Lightning Bolt + Ground Shockwave Ring
+	const slashVfx = new ActionVFXRig( {
+		preset: 'SWORD_SLASH',
+		triggerTime: 0.0,
+		duration: 1.0,
+		scale: 1.65,
+		color: 0x38e8ff,
+		coreColor: 0xffffff,
+		outerColor: 0x1b6cff
+	} );
+	slashVfx.position.set( - 0.05, 1.45, 1.55 );
+	slashVfx.rotation.set( 0.18, - 0.12, - 0.24 );
+	slashVfx.evaluate( 0.42 );
+	scene1.add( slashVfx );
+
+	const shockVfx = new ActionVFXRig( {
+		preset: 'SHOCKWAVE_RING',
+		triggerTime: 0.0,
+		duration: 1.0,
+		scale: 2.35,
+		color: 0xffaa33
+	} );
+	shockVfx.position.set( - 1.65, 0.08, 0.45 );
+	shockVfx.evaluate( 0.46 );
+	scene1.add( shockVfx );
+
+	const boltVfx = new ActionVFXRig( {
+		preset: 'LIGHTNING_BOLT',
+		triggerTime: 0.0,
+		duration: 1.0,
+		origin: [ - 2.6, 3.65, - 0.4 ],
+		target: [ 1.4, 2.0, 0.2 ],
+		color: 0x8ef9ff,
+		seed: 19
+	} );
+	boltVfx.evaluate( 0.45 );
+	scene1.add( boltVfx );
+
+	// =========================================================================
+	// SHOT 2 (Frame 1): Pixar Hero Character (Anisotropic Hair + Expressive Eyes) +
+	//                   Botanical Cherry Blossom + Smart Material Crate + Decals + Silk Banner
+	// =========================================================================
+	const scene2 = new THREE.Scene();
+	scene2.backgroundNode = physicalSky( {
+		sunPosition: new THREE.Vector3( 0.65, 0.30, 0.68 ).normalize(),
+		turbidity: 2.6,
+		rayleigh: 1.85,
+		mieCoefficient: 0.005,
+		mieDirectionalG: 0.82
+	} );
+	scene2.environment = envDay;
+	scene2.environmentIntensity = 0.92;
+
+	const cam2 = new THREE.PerspectiveCamera( 36, aspect, 0.1, 140 );
+	cam2.position.set( 0.15, 1.48, 5.15 );
+	cam2.lookAt( 0.05, 1.18, 0.2 );
+
+	const sun2 = new THREE.DirectionalLight( 0xffe4be, 3.0 );
+	sun2.position.set( 6.5, 9.5, 6.0 );
+	sun2.castShadow = true;
+	sun2.shadow.mapSize.set( 1024, 1024 );
+	sun2.shadow.camera.left = - 7;
+	sun2.shadow.camera.right = 7;
+	sun2.shadow.camera.top = 7;
+	sun2.shadow.camera.bottom = - 3;
+	scene2.add( sun2 );
+	scene2.add( new THREE.DirectionalLight( 0x8cc0ff, 1.05 ).translateX( - 6 ).translateY( 4 ).translateZ( - 3 ) );
+	scene2.add( new THREE.HemisphereLight( 0xd4e6ff, 0x5c4a38, 0.88 ) );
+
+	const ground2 = new THREE.Mesh(
+		new THREE.PlaneGeometry( 44, 44 ),
+		new THREE.MeshStandardMaterial( { map: floorTexWarm, roughness: 0.68, metalness: 0.04 } )
+	);
+	ground2.rotation.x = - Math.PI / 2;
+	ground2.receiveShadow = true;
+	scene2.add( ground2 );
+
+	// 2A. Sculpted HeroCharacterStudio Duo — 3-Layer VRoid/Blender Hair + Kajiya-Kay Anisotropic Shader + Layered 3D Outfits!
+	const hairMatCrimson = createAnisotropicHairMaterial( 'CRIMSON_HERO', {
+		lightDirection: [ 0.55, 0.72, 0.42 ]
+	} );
+	const eyePairBlue = buildExpressiveEyePair( {
+		preset: 'OCEAN_BLUE',
+		eyeRadius: 0.029,
+		separation: 0.098,
+		lightDirection: [ 0.55, 0.72, 0.42 ]
+	} );
+	const heroLeft = buildHeroCharacter( {
+		archetype: 'ANIME_HERO',
+		outfit: 'ANIME_JACKET',
+		hairStyle: 'ANIME_SPIKY',
+		hairMaterial: hairMatCrimson,
+		eyePair: eyePairBlue,
+		accessories: [ 'HEADPHONES' ],
+		seed: 17
+	} );
+	heroLeft.root.position.set( - 0.55, 0.0, 0.62 );
+	heroLeft.root.rotation.y = 0.22;
+	heroLeft.setExpression( 'happy', 0.85 );
+	heroLeft.evaluate( 0.65, { windStrength: 0.32 } );
+	scene2.add( heroLeft.root );
+
+	const hairMatGold = createAnisotropicHairMaterial( 'GOLDEN_SUNSET', {
+		lightDirection: [ 0.55, 0.72, 0.42 ]
+	} );
+	const eyePairEmerald = buildExpressiveEyePair( {
+		preset: 'EMERALD_BRIGHT',
+		eyeRadius: 0.029,
+		separation: 0.098,
+		lightDirection: [ 0.55, 0.72, 0.42 ]
+	} );
+	const heroRight = buildHeroCharacter( {
+		archetype: 'PIXAR_ADVENTURER',
+		outfit: 'STREETWEAR_HOODIE',
+		hairStyle: 'WAVY_SHOULDER',
+		hairMaterial: hairMatGold,
+		eyePair: eyePairEmerald,
+		accessories: [ 'GLASSES_ROUND' ],
+		seed: 29
+	} );
+	heroRight.root.position.set( 0.52, 0.0, 0.38 );
+	heroRight.root.rotation.y = - 0.24;
+	heroRight.setExpression( 'happy', 0.9 );
+	heroRight.evaluate( 0.85, { windStrength: 0.28 } );
+	scene2.add( heroRight.root );
+
+	// 2B. Weber-Penn Botanical Cherry Blossom Tree framing the left side
+	const cherryTree = buildBotanicalTree( 'CHERRY_BLOSSOM', {
+		seed: 23,
+		scale: 0.62
+	} );
+	cherryTree.position.set( - 2.45, 0.0, - 0.85 );
+	cherryTree.evaluate( 0.8 );
+	scene2.add( cherryTree );
+
+	// 2C. Substance-style Rust/WASM Smart Material Beveled Relic Crate + Crisp 3D Decals
+	const crateMesh = new THREE.Mesh(
+		createBeveledBoxGeometry( 1.15, 1.15, 1.15, 0.08 ),
+		new THREE.MeshStandardMaterial()
+	);
+	crateMesh.position.set( 2.05, 0.575, 0.25 );
+	crateMesh.rotation.y = - 0.36;
+	crateMesh.castShadow = true;
+	crateMesh.receiveShadow = true;
+	applySmartMaterialToMesh( crateMesh, 'PAINTED_CHIPPED_METAL', {
+		width: 256,
+		height: 256,
+		bakeMeshAO: true,
+		aoSamples: 8,
+		seed: 19
+	} );
+	scene2.add( crateMesh );
+	crateMesh.updateMatrixWorld( true );
+
+	const decalProj = new StudioDecalProjector( { defaultTarget: crateMesh } );
+	const frontNormal = new THREE.Vector3( 0, 0, 1 ).applyEuler( crateMesh.rotation ).normalize();
+	const frontPos = crateMesh.position.clone().addScaledVector( frontNormal, 0.58 );
+	decalProj.stampDecal( {
+		preset: 'GRAFFITI_TAG',
+		text: 'R3JS',
+		position: frontPos,
+		normal: frontNormal,
+		width: 0.90,
+		height: 0.58,
+		seed: 11
+	} );
+	const topPos = crateMesh.position.clone().add( new THREE.Vector3( 0, 0.58, 0 ) );
+	decalProj.stampDecal( {
+		preset: 'WARNING_STRIPE',
+		position: topPos,
+		normal: [ 0, 1, 0 ],
+		width: 0.84,
+		height: 0.26
+	} );
+	scene2.add( decalProj );
+
+	// 2D. MeshDeformer + Lattice3D Non-Destructive Sculpted Crimson & Gold Silk Banner on Brass Pole
+	const poleMat = new THREE.MeshStandardMaterial( { color: 0xc8a44d, metalness: 0.85, roughness: 0.25 } );
+	const pole = new THREE.Mesh( new THREE.CylinderGeometry( 0.045, 0.05, 3.25, 16 ), poleMat );
+	pole.position.set( 1.28, 1.62, - 1.25 );
+	pole.castShadow = true;
+	scene2.add( pole );
+	const crossBar = new THREE.Mesh( new THREE.CylinderGeometry( 0.032, 0.032, 1.35, 12 ), poleMat );
+	crossBar.rotation.z = Math.PI / 2;
+	crossBar.position.set( 1.92, 3.16, - 1.25 );
+	scene2.add( crossBar );
+
+	const bannerGeo = new THREE.BoxGeometry( 1.18, 2.05, 0.05, 12, 24, 2 );
+	const bannerMat = new THREE.MeshStandardMaterial( {
+		map: makeSilkBannerTexture(),
+		roughness: 0.42,
+		metalness: 0.22
+	} );
+	const bannerMesh = new THREE.Mesh( bannerGeo, bannerMat );
+	bannerMesh.position.set( 1.92, 2.12, - 1.25 );
+	bannerMesh.castShadow = true;
+	const ffdLattice = new Lattice3D( 3, 4, 3 );
+	ffdLattice.setControlOffset( 2, 0, 2, 0.42, 0.06, 0.34 );
+	ffdLattice.setControlOffset( 0, 1, 0, - 0.18, 0.0, - 0.26 );
+	const deformer = new MeshDeformer( bannerMesh );
+	deformer.addModifier( { name: 'bend', mode: 'BEND', axis: 'y', angle: 0.36 } );
+	deformer.addModifier( { name: 'twist', mode: 'TWIST', axis: 'y', angle: 0.42 } );
+	deformer.addModifier( { name: 'ffd', mode: 'LATTICE_FFD', lattice: ffdLattice } );
+	deformer.evaluate( 0.5 );
+	scene2.add( bannerMesh );
+
+	// =========================================================================
+	// SHOT 3 (Frame 2): 3D Gaussian Splat Cloud + Solid Extruded 3D Text + World Kits
+	// =========================================================================
+	const scene3 = new THREE.Scene();
+	scene3.background = new THREE.Color( 0x0e1526 );
+	scene3.environment = envStudio;
+	scene3.environmentIntensity = 1.05;
+	scene3.fog = new THREE.FogExp2( 0x0e1526, 0.022 );
+
+	const cam3 = new THREE.PerspectiveCamera( 42, aspect, 0.1, 140 );
+	cam3.position.set( 0.0, 2.65, 10.6 );
+	cam3.lookAt( 0.0, 1.85, 0.0 );
+
+	const key3 = new THREE.DirectionalLight( 0xfff3dc, 3.2 );
+	key3.position.set( 4, 10, 9 );
+	key3.castShadow = true;
+	key3.shadow.mapSize.set( 1024, 1024 );
+	scene3.add( key3 );
+	scene3.add( new THREE.DirectionalLight( 0x55d0ff, 1.65 ).translateX( - 7 ).translateY( 5 ).translateZ( 4 ) );
+	scene3.add( new THREE.DirectionalLight( 0xff5ce0, 1.35 ).translateX( 6 ).translateY( 4 ).translateZ( - 4 ) );
+	scene3.add( new THREE.HemisphereLight( 0x6f89bd, 0x1b2030, 0.85 ) );
+
+	const ground3 = new THREE.Mesh(
+		new THREE.PlaneGeometry( 44, 44 ),
+		new THREE.MeshStandardMaterial( { map: floorTexDark, roughness: 0.22, metalness: 0.38 } )
+	);
+	ground3.rotation.x = - Math.PI / 2;
+	ground3.receiveShadow = true;
+	scene3.add( ground3 );
+
+	// Subtle curved studio cyclorama glow wall behind stage
+	const backdrop3 = new THREE.Mesh(
+		new THREE.CylinderGeometry( 14, 14, 10, 48, 1, true, Math.PI * 0.72, Math.PI * 0.56 ),
+		new THREE.MeshStandardMaterial( { color: 0x151e34, roughness: 0.75, metalness: 0.1, side: THREE.BackSide } )
+	);
+	backdrop3.position.set( 0, 5, 2 );
+	scene3.add( backdrop3 );
+
+	// 3A. Solid Beveled Metallic 3D Extruded Title — 100% UNOBSTRUCTED above the props!
+	const title3D = new ExtrudedText3D( 'RUSTY 3JS', {
+		materialPreset: 'CHROME_GOLD',
+		animation: 'SPRING_POP',
+		size: 0.92,
+		depth: 0.36,
+		bevelSize: 0.032,
+		bevelThickness: 0.04,
+		startTime: 0.0,
+		stagger: 0.04
+	} );
+	title3D.position.set( 0.0, 3.85, - 0.65 );
+	title3D.evaluate( 1.25 );
+	scene3.add( title3D );
+
+	// 3B. Luminous 3D Gaussian Splat Cloud on clean right podium (sorted via Rust/WASM 16-bit radix sort!)
+	const splatData = createProceduralSplatScene( {
+		preset: 'NEON_GARDEN',
+		count: 2200,
+		radius: 1.18,
+		seed: 42
+	} );
+	const splatCloud = new GaussianSplatCloud( splatData, {
+		splatScale: 0.72,
+		opacityMultiplier: 0.96
+	} );
+	splatCloud.position.set( 3.15, 0.95, 0.35 );
+	cam3.updateMatrixWorld( true );
+	splatCloud.evaluate( 0.4, cam3 );
+	scene3.add( splatCloud );
+
+	// 3C. Multi-Genre WorldKitLibrary Props spaced cleanly left-to-right with zero overlap!
+	const voxelPortal = buildWorldKitProp( 'VOXEL_BLOCK', 'NETHER_PORTAL', { scale: 0.50 } );
+	voxelPortal.position.set( - 3.95, 0.0, 0.15 );
+	voxelPortal.rotation.y = 0.25;
+	scene3.add( voxelPortal );
+
+	const studioCam = buildWorldKitProp( 'MODERN_STUDIO', 'CINEMA_CAMERA_PROP', { scale: 0.82 } );
+	studioCam.position.set( - 2.25, 0.0, 0.85 );
+	studioCam.rotation.y = 0.55;
+	scene3.add( studioCam );
+
+	const fantasyPedestal = buildWorldKitProp( 'FANTASY_MEDIEVAL', 'CRYSTAL_PEDESTAL', { scale: 0.78 } );
+	fantasyPedestal.position.set( - 0.65, 0.0, 0.45 );
+	scene3.add( fantasyPedestal );
+
+	const scifiCore = buildWorldKitProp( 'SCIFI_CORRIDOR', 'ENERGY_CORE', { scale: 0.74 } );
+	scifiCore.position.set( 1.05, 0.0, 0.35 );
+	scene3.add( scifiCore );
+
+	// =========================================================================
+	// SHOT 4 (Frame 3): Live WebGPU Multi-Layer Video Compositor (MANGA_DIAGONAL_3)
+	//                   + DepthParallaxStage + ShadowCatcherStage + BezierMask2D + ColorMatcher
+	// =========================================================================
+
+	// Panel A (Left): Smooth 768x432 2.5D DepthParallaxStage driven by sunset artwork + relief depth
+	const artSunset = makePaintedArtworkTexture( 768, 432, 'sunset' );
+	const artCool = makePaintedArtworkTexture( 768, 432, 'cool' );
+	const depthBytes = synthesizeProceduralDepthMap( 128, 72, 'PORTRAIT_CENTER' );
+
+	const scene4A = new THREE.Scene();
+	scene4A.background = new THREE.Color( 0x161224 );
+	const parallaxStage = new DepthParallaxStage( {
+		colorSource: artSunset.texture,
+		depthSource: { data: depthBytes, width: 128, height: 72 },
+		aspect: 16 / 9,
+		segmentsX: 48,
+		segmentsY: 27,
+		depthScale: 0.85,
+		move: 'ORBIT_ARC',
+		duration: 3.0,
+		amplitude: 0.9
+	} );
+	scene4A.add( parallaxStage );
+	const cam4A = parallaxStage.getCamera();
+	parallaxStage.evaluate( 1.35, cam4A );
+
+	// Panel B (Center): ShadowCatcherStage with sunlit floor & crisp grounded shadow under chrome sculpture
+	const scene4B = new THREE.Scene();
+	scene4B.background = new THREE.Color( 0x1c273b );
+	scene4B.environment = envStudio;
+	scene4B.environmentIntensity = 1.15;
+	const cam4B = new THREE.PerspectiveCamera( 38, aspect, 0.1, 80 );
+	cam4B.position.set( 0.0, 2.35, 7.2 );
+	cam4B.lookAt( 0.0, 0.95, 0.0 );
+
+	const key4B = new THREE.DirectionalLight( 0xfff3de, 3.2 );
+	key4B.position.set( 3.5, 8, 5 );
+	key4B.castShadow = true;
+	scene4B.add( key4B );
+	scene4B.add( new THREE.HemisphereLight( 0xb5d2ff, 0x2c364f, 1.0 ) );
+
+	const plateBack4B = new THREE.Mesh(
+		new THREE.PlaneGeometry( 18, 18 ),
+		new THREE.MeshStandardMaterial( { color: 0xd8e0ec, roughness: 0.62, metalness: 0.08 } )
+	);
+	plateBack4B.rotation.x = - Math.PI / 2;
+	plateBack4B.position.y = - 0.015;
+	plateBack4B.receiveShadow = true;
+	scene4B.add( plateBack4B );
+
+	const scStage = new ShadowCatcherStage( {
+		size: 14,
+		floorMode: 'SHADOW_ONLY',
+		shadowOpacity: 0.65
+	} );
+	scene4B.add( scStage );
+
+	const chromeKnot = new THREE.Mesh(
+		new THREE.TorusKnotGeometry( 0.56, 0.19, 110, 22 ),
+		new THREE.MeshPhysicalMaterial( {
+			color: 0xe6f3ff,
+			metalness: 0.96,
+			roughness: 0.08,
+			clearcoat: 1.0
+		} )
+	);
+	chromeKnot.position.set( 0, 1.12, 0 );
+	chromeKnot.castShadow = true;
+	scene4B.add( chromeKnot );
+
+	// Panel C (Right): Reinhard Rust/WASM Color-Matched Plate + Centered Solid 3D "V0.8" Emblem
+	const matchedRes = matchFrameColor( artCool.rgba, artSunset.rgba, artCool.width, artCool.height, { strength: 0.88 } );
+	const matchedTex = new THREE.DataTexture( matchedRes.rgba, artCool.width, artCool.height, THREE.RGBAFormat, THREE.UnsignedByteType );
+	matchedTex.colorSpace = THREE.SRGBColorSpace;
+	matchedTex.flipY = true;
+	matchedTex.needsUpdate = true;
+
+	const scene4C = new THREE.Scene();
+	scene4C.background = matchedTex;
+	scene4C.environment = envDay;
+	const cam4C = new THREE.PerspectiveCamera( 42, aspect, 0.1, 80 );
+	cam4C.position.set( 0, 0.5, 6.2 );
+	cam4C.lookAt( 0, 0.4, 0 );
+	scene4C.add( new THREE.DirectionalLight( 0xffdfa8, 3.0 ).translateX( 4 ).translateY( 6 ).translateZ( 5 ) );
+	scene4C.add( new THREE.HemisphereLight( 0xffd8b2, 0x22263a, 0.95 ) );
+
+	const badge3D = new ExtrudedText3D( 'V0.8', {
+		materialPreset: 'CHROME_GOLD',
+		animation: 'WAVE',
+		size: 0.62,
+		depth: 0.26
+	} );
+	// Positioned dead-center in scene4C (MultiPanelCompositeNode centers each panel's UV cleanly!)
+	badge3D.position.set( 0.0, 0.42, 0.0 );
+	badge3D.rotation.y = - 0.14;
+	badge3D.evaluate( 0.6 );
+	scene4C.add( badge3D );
+
+	// Animated BezierMask2D star accent positioned on Panel A's sunset sun
+	const rotoMask = BezierMask2D.fromPreset( 'STAR', {
+		width: 256,
+		height: 256,
+		cx: 0.16,
+		cy: 0.34,
+		rx: 0.13,
+		ry: 0.22,
+		feather: 8,
+		useCanvas: false
+	} );
+	rotoMask.evaluate( 0.0 );
+
+	const pass4A = pass( scene4A, cam4A );
+	const pass4B = pass( scene4B, cam4B );
+	const pass4C = pass( scene4C, cam4C );
+
+	const mangaSplit = multiPanelCompositeNode( [ pass4A, pass4B, pass4C ], {
+		layout: 'MANGA_DIAGONAL_3',
+		gutterWidth: 0.015,
+		gutterColor: [ 0.97, 0.96, 0.93 ],
+		diagonalSlant: 0.14
+	} );
+
+	const comp4 = videoCompositor( mangaSplit );
+	comp4.addLayer( texture( artSunset.texture ), {
+		name: 'rotoGlow',
+		blendMode: 'SCREEN',
+		opacity: 0.32,
+		maskNode: texture( rotoMask.texture )
+	} );
+
+	const renderPipeline4 = new THREE.RenderPipeline( renderer );
+	renderPipeline4.outputNode = comp4;
+
+	const shotMeta = [
+		'Shot 1: Voronoi Destruction (WASM) + Volumetric TSL Fire + ActionVFX Sword/Lightning + Navier-Stokes Smoke',
+		'Shot 2: Pixar Hero (Kajiya-Kay Hair + Expressive Eyes) + Cherry Blossom + Smart Material + 3D Decals + Silk Banner',
+		'Shot 3: 3D Gaussian Splat Cloud (WASM Radix Sort) + Solid Metallic ExtrudedText3D + Multi-Genre World Kits',
+		'Shot 4: Live WebGPU Manga 3-Panel Compositor + 2.5D Depth Parallax + Shadow Catcher + Bezier Roto + Reinhard Color Match'
+	];
+
+	function renderShotSync( frameIndex ) {
+
+		const shotIdx = Math.max( 0, Math.min( 3, Math.floor( frameIndex ) % 4 ) );
+		document.getElementById( 'meta' ).textContent =
+			`WASM=${ isRustyWasmReady() ? `ON (${ wasmInfo.kernels.length } kernels, ABI v${ wasmInfo.version })` : 'OFF' } | ${ shotMeta[ shotIdx ] }`;
+
+		if ( shotIdx === 0 ) {
+
+			renderer.render( scene1, cam1 );
+
+		} else if ( shotIdx === 1 ) {
+
+			renderer.render( scene2, cam2 );
+
+		} else if ( shotIdx === 2 ) {
+
+			splatCloud.updateForCamera( cam3 );
+			renderer.render( scene3, cam3 );
+
+		} else {
+
+			renderPipeline4.render();
+
+		}
+
+	}
+
+	async function renderFrame( frameIndex ) {
+
+		renderShotSync( frameIndex );
+		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	}
+
+	const startShot = params.has( 'shot' )
+		? Math.max( 0, Math.min( 3, ( Math.floor( Number( params.get( 'shot' ) ) ) || 1 ) - 1 ) )
+		: ( params.has( 'frame' ) ? Math.max( 0, Math.min( 3, Math.floor( Number( params.get( 'frame' ) ) ) || 0 ) ) : 0 );
+
+	await renderFrame( startShot );
+
+	window.addEventListener( 'keydown', ( e ) => {
+
+		if ( e.key >= '1' && e.key <= '4' ) {
+
+			renderFrame( Number( e.key ) - 1 );
+
+		}
+
+	} );
+
+	window.renderFrame = renderFrame;
+	window.__rusty3js = {
+		width,
+		height,
+		fps,
+		durationInFrames: TOTAL_FRAMES,
+		canvas: renderer.domElement,
+		renderer,
+		renderFrameSync: ( f ) => renderShotSync( f )
+	};
+	window.RUSTY3JS_READY = true;
+
+}
+
+boot().catch( ( err ) => {
+
+	console.error( err );
+	document.getElementById( 'meta' ).textContent = 'Error: ' + err.message;
+	if ( hideHud ) throw err;
+
+} );
+</script>
+</body>
+</html>

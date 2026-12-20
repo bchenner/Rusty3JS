@@ -42,3 +42,20 @@ export {
 	DIEGETIC_PLACEMENTS,
 	DiegeticLyric3D
 } from './DiegeticLyric3D.js';
+
+export {
+	TYPOGRAPHY_METAPHORS,
+	TYPOGRAPHY_TRANSITIONS,
+	METAPHOR_TEXT_MATERIALS,
+	createMetaphorMaterial,
+	findPortalAperture,
+	MetaphorText3D,
+	TypographyFlowRig
+} from './MetaphorTypography3D.js';
+
+export {
+	TEXT_3D_MATERIALS,
+	TEXT_3D_ANIMATIONS,
+	buildGlyphGeometry,
+	ExtrudedText3D
+} from './ExtrudedText3D.js';

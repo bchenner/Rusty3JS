@@ -2843,3 +2843,456 @@ export declare function createFormatRecipe(
 	formatName: LyricFormatPresetName | string,
 	inputs?: MusicVideoRecipe & { aspect?: string }
 ): MusicVideoRecipe;
+
+// ---------------------------------------------------------------------------
+// BotanicalTreeBuilder (`examples/jsm/scene/BotanicalTreeBuilder.js`)
+// ---------------------------------------------------------------------------
+
+export type BotanicalTreePresetName =
+	| 'OAK_HERO'
+	| 'CHERRY_BLOSSOM'
+	| 'PINE_ALPINE'
+	| 'WEEPING_WILLOW'
+	| 'PALM_COASTAL';
+
+export interface BotanicalTreePresetConfig {
+	readonly id: BotanicalTreePresetName;
+	readonly label: string;
+	readonly trunkHeight: number;
+	readonly trunkRadius: number;
+	readonly levels: number;
+	readonly [ key: string ]: unknown;
+}
+
+export declare const BOTANICAL_TREE_PRESETS: Readonly<Record<BotanicalTreePresetName, BotanicalTreePresetConfig>>;
+
+export interface BotanicalTreeOptions {
+	preset?: BotanicalTreePresetName | string;
+	seed?: number;
+	scale?: number;
+	trunkHeight?: number;
+	trunkRadius?: number;
+	levels?: number;
+	leafCount?: number;
+	barkColor?: ColorRepresentation;
+	leafColor?: ColorRepresentation;
+	leafColorAccent?: ColorRepresentation;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+	windStrength?: number;
+}
+
+export interface BotanicalTreeHandle extends GroupLike {
+	readonly isBotanicalTree: true;
+	preset: BotanicalTreePresetName | string;
+	trunkMesh: MeshLike;
+	foliageMesh: InstancedMeshLike | null;
+	stats: {
+		preset: string;
+		seed: number;
+		branchCount: number;
+		trunkVertexCount: number;
+		trunkTriangleCount: number;
+		leafInstanceCount: number;
+		totalInstancedTriangles: number;
+		height: number;
+		canopyRadius: number;
+	};
+	evaluate( timeSeconds?: number, windOptions?: { strength?: number; direction?: SceneVec3Input } ): this;
+	dispose(): void;
+}
+
+export declare function buildBotanicalTree(
+	presetOrOptions?: BotanicalTreePresetName | string | BotanicalTreeOptions,
+	overrides?: BotanicalTreeOptions
+): BotanicalTreeHandle;
+
+// ---------------------------------------------------------------------------
+// ColorMatcher (`examples/jsm/scene/ColorMatcher.js`)
+// ---------------------------------------------------------------------------
+
+export type ColorMatchWasmBridgeFn = (
+	srcRGBA: Uint8Array | Uint8ClampedArray,
+	targetStats6: Float32Array,
+	width: number,
+	height: number,
+	strength: number
+) => Uint8Array | null;
+
+export declare function setColorMatchWasmBridge( fn: ColorMatchWasmBridgeFn | null ): void;
+export declare function getColorMatchWasmBridge(): ColorMatchWasmBridgeFn | null;
+
+export interface FrameColorStats {
+	meanL: number;
+	meanA: number;
+	meanB: number;
+	stdL: number;
+	stdA: number;
+	stdB: number;
+	packed: Float32Array;
+	pixelCount: number;
+}
+
+export declare function computeColorStats(
+	rgba: Uint8Array | Uint8ClampedArray,
+	width: number,
+	height: number
+): FrameColorStats;
+
+export interface MatchFrameColorOptions {
+	strength?: number;
+	useWasm?: boolean;
+	refWidth?: number;
+	refHeight?: number;
+}
+
+export interface MatchFrameColorResult {
+	rgba: Uint8Array;
+	backend: 'wasm' | 'js' | string;
+	sourceStats: FrameColorStats;
+	targetStats: FrameColorStats;
+}
+
+export declare function matchFrameColor(
+	srcRGBA: Uint8Array | Uint8ClampedArray,
+	refStatsOrRGBA: FrameColorStats | Uint8Array | Uint8ClampedArray,
+	width: number,
+	height: number,
+	options?: MatchFrameColorOptions
+): MatchFrameColorResult;
+
+// ---------------------------------------------------------------------------
+// GaussianSplatCloud (`examples/jsm/scene/GaussianSplatCloud.js`)
+// ---------------------------------------------------------------------------
+
+export type SplatSortWasmBridgeFn = (
+	positions: Float32Array,
+	count: number,
+	camX: number,
+	camY: number,
+	camZ: number,
+	fwdX: number,
+	fwdY: number,
+	fwdZ: number
+) => Uint32Array | null;
+
+export declare function setSplatSortWasmBridge( fn: SplatSortWasmBridgeFn | null ): void;
+export declare function getSplatSortWasmBridge(): SplatSortWasmBridgeFn | null;
+
+export interface GaussianSplatData {
+	count: number;
+	positions: Float32Array;
+	scales: Float32Array;
+	rotations: Float32Array;
+	colors: Float32Array;
+	opacities: Float32Array;
+}
+
+export declare function parseSplatBuffer( arrayBuffer: ArrayBuffer | ArrayBufferView ): GaussianSplatData;
+export declare function parseGaussianPly( arrayBufferOrText: ArrayBuffer | ArrayBufferView | string ): GaussianSplatData;
+
+export interface ProceduralSplatSceneOptions {
+	preset?: 'NEON_GARDEN' | 'STUDIO_SCULPTURE' | 'CRYSTAL_CAVERN' | string;
+	count?: number;
+	seed?: number;
+	radius?: number;
+}
+
+export declare function createProceduralSplatScene( options?: ProceduralSplatSceneOptions ): GaussianSplatData;
+
+export declare function sortSplatsByDepth(
+	positions: Float32Array,
+	count: number,
+	cameraPos: Vector3Like | readonly [ number, number, number ],
+	cameraForward: Vector3Like | readonly [ number, number, number ],
+	options?: { useWasm?: boolean }
+): { order: Uint32Array; backend: 'wasm' | 'js' | string };
+
+export interface GaussianSplatCloudOptions {
+	splatScale?: number;
+	opacityMultiplier?: number;
+	alphaCutoff?: number;
+	sortThresholdDeg?: number;
+	useWasm?: boolean;
+}
+
+export declare class GaussianSplatCloud implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isGaussianSplatCloud: true;
+	name: string;
+	type: string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	quaternion: QuaternionLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	splatCount: number;
+	splatScale: number;
+	opacityMultiplier: number;
+	lastSortBackend: string;
+	instancedMesh: InstancedMeshLike | null;
+
+	constructor( splatData?: GaussianSplatData | null, options?: GaussianSplatCloudOptions );
+
+	setSplatData( data: GaussianSplatData ): this;
+	updateForCamera( camera: CameraLike ): this;
+	evaluate( timeSeconds: number, camera?: CameraLike | null ): this;
+	getBounds( target?: Box3Like ): Box3Like;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// DepthParallaxStage (`examples/jsm/scene/DepthParallaxStage.js`)
+// ---------------------------------------------------------------------------
+
+export type ParallaxCameraMoveName =
+	| 'DOLLY_PUSH'
+	| 'ORBIT_ARC'
+	| 'CRANE_RISE'
+	| 'KEN_BURNS_DRIFT'
+	| 'VERTIGO_PULL';
+
+export declare const PARALLAX_CAMERA_MOVES: Readonly<Record<ParallaxCameraMoveName, ParallaxCameraMoveName>>;
+
+export declare function synthesizeProceduralDepthMap(
+	width: number,
+	height: number,
+	mode?: 'PORTRAIT_CENTER' | 'CORRIDOR_TUNNEL' | 'LANDSCAPE_HORIZON' | string
+): Uint8Array;
+
+export interface DepthParallaxStageOptions {
+	colorSource?: TextureLike | Record<string, unknown> | null;
+	depthSource?: TextureLike | Float32Array | Uint8Array | { data: Float32Array | Uint8Array; width: number; height: number } | null;
+	width?: number;
+	height?: number;
+	aspect?: number;
+	segmentsX?: number;
+	segmentsY?: number;
+	depthScale?: number;
+	move?: ParallaxCameraMoveName | string;
+	duration?: number;
+	amplitude?: number;
+	fov?: number;
+	edgeSafeMargin?: number;
+}
+
+export declare class DepthParallaxStage implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isDepthParallaxStage: true;
+	name: string;
+	type: string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	quaternion: QuaternionLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	mesh: MeshLike;
+	camera: CameraLike;
+	move: ParallaxCameraMoveName | string;
+	depthScale: number;
+
+	constructor( options?: DepthParallaxStageOptions );
+
+	setColorSource( colorSource: TextureLike | Record<string, unknown> ): this;
+	setDepthMap( depthSource: TextureLike | Float32Array | Uint8Array | { data: Float32Array | Uint8Array; width: number; height: number } ): this;
+	setMove( move: ParallaxCameraMoveName | string ): this;
+	getCamera(): CameraLike;
+	evaluate( timeSeconds: number, targetCamera?: CameraLike | null ): { time: number; progress: number; move: string; cameraPosition: [ number, number, number ] };
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// WorldKitLibrary (`examples/jsm/scene/WorldKitLibrary.js`)
+// ---------------------------------------------------------------------------
+
+export type WorldKitThemeName =
+	| 'VOXEL_BLOCK'
+	| 'FANTASY_MEDIEVAL'
+	| 'SCIFI_CORRIDOR'
+	| 'MODERN_STUDIO';
+
+export declare const WORLD_KIT_THEMES: Readonly<Record<WorldKitThemeName, ReadonlyArray<string>>>;
+
+export interface WorldKitPropOptions {
+	scale?: number;
+	color?: ColorRepresentation;
+	accentColor?: ColorRepresentation;
+	seed?: number;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+}
+
+export declare function buildVoxelProp( type: string, options?: WorldKitPropOptions ): GroupLike;
+export declare function buildFantasyProp( type: string, options?: WorldKitPropOptions ): GroupLike;
+export declare function buildSciFiProp( type: string, options?: WorldKitPropOptions ): GroupLike;
+export declare function buildStudioEquipProp( type: string, options?: WorldKitPropOptions ): GroupLike;
+export declare function buildWorldKitProp( theme: WorldKitThemeName | string, type: string, options?: WorldKitPropOptions ): GroupLike;
+export declare function listWorldKitProps( theme?: WorldKitThemeName | string ): string[] | Record<string, string[]>;
+
+// ---------------------------------------------------------------------------
+// SmartMaterialBaker (`examples/jsm/scene/SmartMaterialBaker.js`)
+// ---------------------------------------------------------------------------
+
+export type SmartMaterialPresetName =
+	| 'PAINTED_CHIPPED_METAL'
+	| 'WEATHERED_BRICK_MOSS'
+	| 'RUSTED_INDUSTRIAL_STEEL'
+	| 'DUSTY_ANCIENT_STONE'
+	| 'SCUFFED_PLASTIC_PROP'
+	| 'MOSSY_WOOD_PLANK';
+
+export interface SmartMaterialPresetConfig {
+	readonly id: SmartMaterialPresetName;
+	readonly label: string;
+	readonly baseColor: readonly [ number, number, number ];
+	readonly edgeWearColor: readonly [ number, number, number ];
+	readonly dirtColor: readonly [ number, number, number ];
+	readonly baseRoughness: number;
+	readonly baseMetalness: number;
+	readonly [ key: string ]: unknown;
+}
+
+export declare const SMART_MATERIAL_PRESETS: Readonly<Record<SmartMaterialPresetName, SmartMaterialPresetConfig>>;
+
+export type SmartMaterialWasmBridgeFn = (
+	width: number,
+	height: number,
+	aoRGBA: Uint8Array | null,
+	curvRGBA: Uint8Array | null,
+	params21: Float32Array,
+	seed: number
+) => {
+	albedoRGBA: Uint8Array;
+	roughRGBA: Uint8Array;
+	metalRGBA: Uint8Array;
+	ormRGBA: Uint8Array;
+} | null;
+
+export declare function setSmartMaterialWasmBridge( fn: SmartMaterialWasmBridgeFn | null ): void;
+export declare function getSmartMaterialWasmBridge(): SmartMaterialWasmBridgeFn | null;
+
+export interface BakeSmartMaterialOptions {
+	preset?: SmartMaterialPresetName | string;
+	width?: number;
+	height?: number;
+	aoRGBA?: Uint8Array | Uint8ClampedArray | null;
+	curvRGBA?: Uint8Array | Uint8ClampedArray | null;
+	seed?: number;
+	edgeWearStrength?: number;
+	dirtStrength?: number;
+	grungeStrength?: number;
+	heightLayerStrength?: number;
+	useWasm?: boolean;
+	overrides?: Record<string, unknown>;
+}
+
+export interface BakedSmartMaterialResult {
+	width: number;
+	height: number;
+	preset: SmartMaterialPresetName | string;
+	backend: 'wasm' | 'js' | string;
+	albedoRGBA: Uint8Array;
+	roughRGBA: Uint8Array;
+	metalRGBA: Uint8Array;
+	ormRGBA: Uint8Array;
+	albedoTexture: TextureLike;
+	roughTexture: TextureLike;
+	metalTexture: TextureLike;
+	ormTexture: TextureLike;
+	dispose(): void;
+}
+
+export declare function bakeSmartMaterialMaps( options?: BakeSmartMaterialOptions ): BakedSmartMaterialResult;
+
+export declare function applySmartMaterialToMesh(
+	mesh: MeshLike,
+	presetName?: SmartMaterialPresetName | string,
+	options?: BakeSmartMaterialOptions & { bakeMeshAO?: boolean; aoSamples?: number }
+): { material: MaterialLike; maps: BakedSmartMaterialResult; dispose(): void };
+
+// ---------------------------------------------------------------------------
+// StudioDecalProjector (`examples/jsm/scene/StudioDecalProjector.js`)
+// ---------------------------------------------------------------------------
+
+export type DecalPresetName =
+	| 'GRAFFITI_TAG'
+	| 'SCORCH_BLAST'
+	| 'WALL_CRACK'
+	| 'MUD_SPLATTER'
+	| 'WARNING_STRIPE'
+	| 'FOOTPRINT_PAIR'
+	| 'NEON_POSTER';
+
+export interface DecalPresetConfig {
+	readonly id: DecalPresetName;
+	readonly label: string;
+	readonly primaryColor: readonly [ number, number, number ];
+	readonly secondaryColor: readonly [ number, number, number ];
+	readonly roughness: number;
+	readonly [ key: string ]: unknown;
+}
+
+export declare const DECAL_PRESETS: Readonly<Record<DecalPresetName, DecalPresetConfig>>;
+
+export interface CreateDecalTextureOptions {
+	size?: number;
+	seed?: number;
+	text?: string;
+	primaryColor?: ColorRepresentation | readonly [ number, number, number ];
+	secondaryColor?: ColorRepresentation | readonly [ number, number, number ];
+}
+
+export declare function createDecalTexture(
+	presetName?: DecalPresetName | string,
+	options?: CreateDecalTextureOptions
+): TextureLike & { image: { data: Uint8Array; width: number; height: number } };
+
+export interface StampDecalOptions extends CreateDecalTextureOptions {
+	preset?: DecalPresetName | string;
+	targetMesh?: MeshLike | null;
+	position?: SceneVec3Input;
+	normal?: SceneVec3Input;
+	size?: number;
+	width?: number;
+	height?: number;
+	depth?: number;
+	rotation?: number;
+	opacity?: number;
+	roughness?: number;
+	metalness?: number;
+	emissiveIntensity?: number;
+	polygonOffsetFactor?: number;
+	texture?: TextureLike | null;
+}
+
+export declare class StudioDecalProjector implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isStudioDecalProjector: true;
+	name: string;
+	type: string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	quaternion: QuaternionLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	decals: MeshLike[];
+
+	constructor( options?: { defaultTarget?: MeshLike | null; maxDecals?: number } );
+
+	stampDecal( options?: StampDecalOptions ): MeshLike;
+	stampAlongPath( points: ReadonlyArray<SceneVec3Input>, options?: StampDecalOptions & { spacing?: number; alternateFlip?: boolean } ): MeshLike[];
+	clear(): this;
+	dispose(): void;
+}

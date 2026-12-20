@@ -65,3 +65,31 @@ export {
 } from './SecondaryMotionPresets.js';
 export { CharacterLocomotion } from './CharacterLocomotion.js';
 export { ExpressiveGazeRig } from './ExpressiveGazeRig.js';
+export {
+	HAIR_STYLES,
+	buildHairStrandGeometry,
+	StylizedHairRig,
+	buildStylizedHair
+} from './StylizedHairBuilder.js';
+export {
+	DEFORM_MODES,
+	Lattice3D,
+	MeshDeformer
+} from './MeshDeformer.js';
+export {
+	CHARACTER_ARCHETYPES as HERO_ARCHETYPES,
+	OUTFIT_PRESETS,
+	ACCESSORY_PRESETS,
+	buildSculptedHead,
+	buildLayeredOutfit,
+	buildAccessory,
+	buildHeroCharacter
+} from './HeroCharacterStudio.js';
+export {
+	VRM_HUMANOID_BONES,
+	VRM_EXPRESSION_MAP,
+	parseVRMExtensions,
+	createVRMCharacterHandle,
+	loadVRMCharacter,
+	upgradeVRMHairMaterials
+} from './VRMCharacterLoader.js';

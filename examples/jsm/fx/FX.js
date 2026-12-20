@@ -31,3 +31,24 @@ export {
 	setBeatGridWasmBridge,
 	getBeatGridWasmBridge
 } from './BeatGridAnalyzer.js';
+
+export {
+	FRACTURE_PATTERNS,
+	setFractureWasmBridge,
+	getFractureWasmBridge,
+	generateVoronoiSeeds,
+	fractureBoxVoronoi,
+	FracturedBody
+} from './VoronoiFracture.js';
+
+export {
+	ACTION_VFX_PRESETS,
+	ActionVFXRig
+} from './ActionVFXRig.js';
+
+export {
+	FLUID_PRESETS,
+	setFluidWasmBridge,
+	getFluidWasmBridge,
+	FluidSmokeGrid
+} from './FluidSmokeGrid.js';

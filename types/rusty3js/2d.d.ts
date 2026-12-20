@@ -963,3 +963,103 @@ export declare class Puppet2D implements GroupLike {
 	remove( ...objects: Object3DLike[] ): this;
 	traverse( callback: ( object: Object3DLike ) => void ): void;
 }
+
+// ---------------------------------------------------------------------------
+// BezierMask2D — Animated Bézier Roto Masks (`examples/jsm/2d/BezierMask2D.js`)
+// ---------------------------------------------------------------------------
+
+export type MaskShapePresetName =
+	| 'ELLIPSE'
+	| 'ROUNDED_RECT'
+	| 'STAR'
+	| 'DIAGONAL_WIPE'
+	| 'DIAMOND';
+
+export declare const MASK_SHAPE_PRESETS: Readonly<Record<MaskShapePresetName, MaskShapePresetName>>;
+
+export interface BezierMaskKnot {
+	x: number;
+	y: number;
+	inX?: number;
+	inY?: number;
+	outX?: number;
+	outY?: number;
+}
+
+export declare function evaluateCubicBezier2D(
+	p0: Point2D,
+	p1: Point2D,
+	p2: Point2D,
+	p3: Point2D,
+	t: number,
+	target?: Point2D
+): Point2D;
+
+export declare function sampleClosedMaskContour(
+	knots: ReadonlyArray<BezierMaskKnot>,
+	segmentsPerSpan?: number
+): Float32Array;
+
+export interface PresetMaskKnotsOptions {
+	cx?: number;
+	cy?: number;
+	rx?: number;
+	ry?: number;
+	width?: number;
+	height?: number;
+	cornerRadius?: number;
+	points?: number;
+	innerRatio?: number;
+	angleDeg?: number;
+	progress?: number;
+}
+
+export declare function createPresetMaskKnots(
+	presetName: MaskShapePresetName | string,
+	options?: PresetMaskKnotsOptions
+): BezierMaskKnot[];
+
+export interface BezierMask2DOptions {
+	width?: number;
+	height?: number;
+	knots?: ReadonlyArray<BezierMaskKnot>;
+	feather?: number;
+	invert?: boolean;
+	opacity?: number;
+	segmentsPerSpan?: number;
+	useCanvas?: boolean;
+}
+
+export interface BezierMaskEvaluation {
+	time: number;
+	coverage: number;
+	inverted: boolean;
+	feather: number;
+	texture: Record<string, unknown>;
+}
+
+export declare class BezierMask2D {
+	readonly isBezierMask2D: true;
+	readonly width: number;
+	readonly height: number;
+	feather: number;
+	invert: boolean;
+	opacity: number;
+	segmentsPerSpan: number;
+	maskRGBA: Uint8Array;
+	texture: Record<string, unknown>;
+
+	constructor( options?: BezierMask2DOptions );
+
+	static fromPreset(
+		presetName: MaskShapePresetName | string,
+		options?: BezierMask2DOptions & PresetMaskKnotsOptions
+	): BezierMask2D;
+
+	addKeyframe( timeSeconds: number, knots: ReadonlyArray<BezierMaskKnot> ): this;
+	clearKeyframes(): this;
+	interpolateKnots( timeSeconds: number ): BezierMaskKnot[];
+	evaluate( timeSeconds?: number ): this;
+	pointInMask( nx: number, ny: number ): boolean;
+	dispose(): void;
+}

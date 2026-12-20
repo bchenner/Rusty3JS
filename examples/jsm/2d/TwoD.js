@@ -34,3 +34,11 @@ export {
 	solveIK2D,
 	Puppet2D
 } from './Puppet2D.js';
+
+export {
+	MASK_SHAPE_PRESETS,
+	evaluateCubicBezier2D,
+	sampleClosedMaskContour,
+	createPresetMaskKnots,
+	BezierMask2D
+} from './BezierMask2D.js';

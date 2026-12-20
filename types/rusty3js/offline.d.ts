@@ -1809,3 +1809,181 @@ export declare function extractVideoSubjectMattes(
 		ffmpegPath?: string;
 	}
 ): { outDir: string; format: 'png'; fps: number; frameCount: number; backend: string };
+
+// ---------------------------------------------------------------------------
+// VisualRegressionQA (`examples/jsm/offline/VisualRegressionQA.js`)
+// ---------------------------------------------------------------------------
+
+export interface RegressionThresholds {
+	readonly minPSNR: number;
+	readonly minSSIM: number;
+	readonly maxMAE: number;
+	readonly maxChangedPercent: number;
+	readonly minLightingScore: number;
+	readonly allowBlank: boolean;
+}
+
+export declare const DEFAULT_REGRESSION_THRESHOLDS: Readonly<RegressionThresholds>;
+
+export interface RegressionFrameInput {
+	rgba: Uint8Array | Uint8ClampedArray;
+	width: number;
+	height: number;
+	label?: string;
+}
+
+export interface CompareFrameRegressionOptions {
+	label?: string;
+	thresholds?: Partial<RegressionThresholds>;
+	generateHeatmap?: boolean;
+	heatmapGain?: number;
+	diffThreshold?: number;
+	runLightingCheck?: boolean;
+}
+
+export interface FrameRegressionResult {
+	name: string;
+	status: 'PASS' | 'WARN' | 'FAIL' | string;
+	passed: boolean;
+	width: number;
+	height: number;
+	mse: number;
+	psnr: number;
+	ssim: number;
+	minBlockSSIM: number;
+	mae: number;
+	maxAbsDiff: number;
+	changedPercent: number;
+	isBlank: boolean;
+	lightingScore: number | null;
+	baselineLightingScore: number | null;
+	lightingDelta: number | null;
+	lightingGrade: string | null;
+	failures: string[];
+	warnings: string[];
+	diffHeatmapRGBA: Uint8ClampedArray | null;
+}
+
+export declare function compareFrameRegression(
+	baselineFrame: RegressionFrameInput,
+	candidateFrame: RegressionFrameInput,
+	options?: CompareFrameRegressionOptions
+): FrameRegressionResult;
+
+export interface RegressionFramePair {
+	label?: string;
+	baseline: RegressionFrameInput;
+	candidate: RegressionFrameInput;
+}
+
+export interface VisualRegressionSuiteReport {
+	passed: boolean;
+	total: number;
+	passCount: number;
+	warnCount: number;
+	failCount: number;
+	meanPSNR: number;
+	meanSSIM: number;
+	results: FrameRegressionResult[];
+	failures: string[];
+	warnings: string[];
+}
+
+export declare function evaluateVisualRegressionSuite(
+	pairs: ReadonlyArray<RegressionFramePair>,
+	options?: CompareFrameRegressionOptions
+): VisualRegressionSuiteReport;
+
+export declare function formatRegressionConsoleTable( report: VisualRegressionSuiteReport ): string;
+
+export declare function formatRegressionHTMLReport(
+	report: VisualRegressionSuiteReport,
+	options?: { title?: string; imageBase64Map?: Record<string, { baseline?: string; candidate?: string; diff?: string }> }
+): string;
+
+// ---------------------------------------------------------------------------
+// SpatialAudioMixer (`examples/jsm/offline/SpatialAudioMixer.js`)
+// ---------------------------------------------------------------------------
+
+export type AttenuationModelName = 'INVERSE' | 'LINEAR' | 'EXPONENTIAL';
+
+export declare const ATTENUATION_MODELS: Readonly<Record<AttenuationModelName, AttenuationModelName>>;
+
+export interface SpatialGainOptions {
+	refDistance?: number;
+	maxDistance?: number;
+	rolloff?: number;
+	attenuationModel?: AttenuationModelName | string;
+	panPower?: number;
+	airAbsorption?: number;
+}
+
+export interface SpatialGainResult {
+	leftGain: number;
+	rightGain: number;
+	distance: number;
+	pan: number;
+	attenuation: number;
+	itdSeconds: number;
+	lowpassCutoffHz: number;
+}
+
+export declare function computeSpatialGains(
+	listenerPos: Vector3Like | readonly [ number, number, number ],
+	listenerRight: Vector3Like | readonly [ number, number, number ],
+	listenerForward: Vector3Like | readonly [ number, number, number ],
+	sourcePos: Vector3Like | readonly [ number, number, number ],
+	options?: SpatialGainOptions
+): SpatialGainResult;
+
+export interface SpatialAudioSourceSpec extends SpatialGainOptions {
+	id?: string;
+	samples: Float32Array;
+	sampleRate?: number;
+	startTime?: number;
+	volume?: number;
+	gain?: number;
+	loop?: boolean;
+	model?: AttenuationModelName | string;
+	doppler?: boolean;
+	dopplerScale?: number;
+	reverbSend?: number;
+	positionTrack?:
+		| Vector3Like
+		| readonly [ number, number, number ]
+		| ( ( timeSeconds: number ) => Vector3Like | readonly [ number, number, number ] );
+	position?:
+		| Vector3Like
+		| readonly [ number, number, number ]
+		| ( ( timeSeconds: number ) => Vector3Like | readonly [ number, number, number ] );
+}
+
+export interface SpatialAudioListenerPose {
+	position: Vector3Like | readonly [ number, number, number ];
+	right?: Vector3Like | readonly [ number, number, number ];
+	forward?: Vector3Like | readonly [ number, number, number ];
+	up?: Vector3Like | readonly [ number, number, number ];
+}
+
+export interface MixSpatialAudioSceneOptions {
+	duration: number;
+	sampleRate?: number;
+	bitDepth?: 16 | 32;
+	speedOfSound?: number;
+	reverbMix?: number;
+	reverbDecay?: number;
+	listenerTrack?: SpatialAudioListenerPose | ( ( timeSeconds: number ) => SpatialAudioListenerPose );
+	listener?: SpatialAudioListenerPose | ( ( timeSeconds: number ) => SpatialAudioListenerPose );
+	sources: ReadonlyArray<SpatialAudioSourceSpec>;
+}
+
+export interface SpatialAudioMixResult {
+	left: Float32Array;
+	right: Float32Array;
+	wavBuffer: Uint8Array;
+	sampleRate: number;
+	duration: number;
+	peakDb: number;
+}
+
+export declare function mixSpatialAudioScene( options?: MixSpatialAudioSceneOptions ): SpatialAudioMixResult;

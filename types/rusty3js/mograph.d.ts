@@ -1039,3 +1039,284 @@ export declare class DiegeticLyric3D implements GroupLike {
 	};
 	dispose(): void;
 }
+
+// ---------------------------------------------------------------------------
+// ExtrudedText3D (`examples/jsm/mograph/ExtrudedText3D.js`)
+// ---------------------------------------------------------------------------
+
+export type Text3DMaterialPresetName =
+	| 'CHROME_GOLD'
+	| 'BRUSHED_STEEL'
+	| 'NEON_EMISSIVE'
+	| 'STONE_MONOLITH'
+	| 'FROSTED_CRYSTAL'
+	| 'ANIME_CRIMSON';
+
+export type Text3DAnimationName =
+	| 'STATIC'
+	| 'SPRING_POP'
+	| 'WAVE'
+	| 'BEAT_BOUNCE'
+	| 'SHATTER_EXPLODE';
+
+export interface Text3DMaterialPresetConfig {
+	readonly id: Text3DMaterialPresetName;
+	readonly color: number;
+	readonly metalness: number;
+	readonly roughness: number;
+	readonly emissive?: number;
+	readonly emissiveIntensity?: number;
+	readonly [ key: string ]: unknown;
+}
+
+export declare const TEXT_3D_MATERIALS: Readonly<Record<Text3DMaterialPresetName, Text3DMaterialPresetConfig>>;
+export declare const TEXT_3D_ANIMATIONS: Readonly<Record<Text3DAnimationName, Text3DAnimationName>>;
+
+export interface BuildGlyphGeometryOptions {
+	size?: number;
+	depth?: number;
+	bevelEnabled?: boolean;
+	bevelSize?: number;
+	bevelThickness?: number;
+	bevelSegments?: number;
+	curveSegments?: number;
+	center?: boolean;
+}
+
+export declare function buildGlyphGeometry(
+	char: string,
+	options?: BuildGlyphGeometryOptions
+): BufferGeometryLike & { userData?: Record<string, unknown> };
+
+export interface ExtrudedText3DOptions extends BuildGlyphGeometryOptions {
+	materialPreset?: Text3DMaterialPresetName | string;
+	material?: MaterialLike | null;
+	sideMaterial?: MaterialLike | null;
+	animation?: Text3DAnimationName | string;
+	letterSpacing?: number;
+	lineHeight?: number;
+	align?: 'left' | 'center' | 'right';
+	startTime?: number;
+	stagger?: number;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+	seed?: number;
+}
+
+export interface ExtrudedTextEvaluation {
+	time: number;
+	letterCount: number;
+	activeCount: number;
+	animation: Text3DAnimationName | string;
+}
+
+export declare class ExtrudedText3D implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isExtrudedText3D: true;
+	name: string;
+	type: string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	quaternion: QuaternionLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	text: string;
+	letterMeshes: MeshLike[];
+	totalWidth: number;
+	totalHeight: number;
+	animation: Text3DAnimationName | string;
+	materialPreset: Text3DMaterialPresetName | string;
+
+	constructor( text?: string, options?: ExtrudedText3DOptions );
+
+	setText( newText: string ): this;
+	setMaterialPreset( name: Text3DMaterialPresetName | string ): this;
+	evaluate( timeSeconds: number, beatState?: Record<string, unknown> | null ): this;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// MetaphorTypography3D (`examples/jsm/mograph/MetaphorTypography3D.js`)
+// ---------------------------------------------------------------------------
+
+export type TypographyMetaphorName =
+	| 'STATIC'
+	| 'CAGE_COMPRESS'
+	| 'EXHALE_CALM'
+	| 'MELT_BLEED'
+	| 'OVERTHINK_ECHO'
+	| 'GRAVITY_SPAGHETTI'
+	| 'CLIFF_BRIDGE'
+	| 'PARABOLIC_VAULT'
+	| 'PATH_FLOW'
+	| 'FLOATING_LANTERNS';
+
+export type TypographyTransitionName =
+	| 'THROUGH_LETTER_PORTAL'
+	| 'STEM_WIPE'
+	| 'PIVOT_BRIDGE'
+	| 'SHARD_MORPH'
+	| 'CAMERA_RAIL';
+
+export type MetaphorTextMaterialName =
+	| 'OBSIDIAN_NEON'
+	| 'CRYSTAL_SERIF'
+	| 'CRIMSON_LIQUID'
+	| 'CHROME_PRISM'
+	| 'SOLAR_GOLD'
+	| 'COMIC_CYAN';
+
+export interface MetaphorTextMaterialConfig {
+	readonly id: MetaphorTextMaterialName;
+	readonly physical: boolean;
+	readonly color: number;
+	readonly metalness: number;
+	readonly roughness: number;
+	readonly emissive: number;
+	readonly emissiveIntensity: number;
+	readonly clearcoat?: number;
+	readonly clearcoatRoughness?: number;
+	readonly transparent?: boolean;
+	readonly opacity?: number;
+}
+
+export declare const TYPOGRAPHY_METAPHORS: Readonly<Record<TypographyMetaphorName, TypographyMetaphorName>>;
+export declare const TYPOGRAPHY_TRANSITIONS: Readonly<Record<TypographyTransitionName, TypographyTransitionName>>;
+export declare const METAPHOR_TEXT_MATERIALS: Readonly<Record<MetaphorTextMaterialName, MetaphorTextMaterialConfig>>;
+
+export declare function createMetaphorMaterial(
+	preset?: MetaphorTextMaterialName | string | Partial<MetaphorTextMaterialConfig>
+): MaterialLike;
+
+export interface GlyphPortalAperture {
+	x: number;
+	y: number;
+	radiusX: number;
+	radiusY: number;
+	radius: number;
+}
+
+export declare function findPortalAperture(
+	shapes: ReadonlyArray<Record<string, unknown>>,
+	offsetX?: number,
+	offsetY?: number
+): GlyphPortalAperture | null;
+
+export interface MetaphorText3DOptions {
+	font?: Record<string, unknown> | null;
+	materialPreset?: MetaphorTextMaterialName | string | Partial<MetaphorTextMaterialConfig>;
+	material?: MaterialLike | null;
+	accentMaterial?: MaterialLike | null;
+	accentWords?: ReadonlyArray<string | number>;
+	size?: number;
+	depth?: number;
+	bevelSize?: number;
+	bevelThickness?: number;
+	bevelSegments?: number;
+	curveSegments?: number;
+	letterSpacing?: number;
+	lineHeight?: number;
+	align?: 'left' | 'center' | 'right';
+	metaphor?: TypographyMetaphorName | string;
+	startTime?: number;
+	stagger?: number;
+	echoCount?: number;
+	curve?: CurveLike<Vector3Like> | null;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+}
+
+export interface MetaphorGlyphRecord {
+	char: string;
+	word: string;
+	wordIndex: number;
+	charIndex: number;
+	lineIndex: number;
+	mesh: MeshLike;
+	geometry: BufferGeometryLike;
+	baseX: number;
+	baseY: number;
+	baseZ: number;
+	width: number;
+	height: number;
+	aperture: GlyphPortalAperture | null;
+}
+
+export declare class MetaphorText3D implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isMetaphorText3D: true;
+	name: string;
+	type: string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	quaternion: QuaternionLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	text: string;
+	metaphor: TypographyMetaphorName | string;
+	glyphs: MetaphorGlyphRecord[];
+	glyphMeshes: MeshLike[];
+	echoRings: GroupLike[];
+	pivotGroup: GroupLike;
+	totalWidth: number;
+	totalHeight: number;
+
+	constructor( text?: string, options?: MetaphorText3DOptions );
+
+	setText( newText: string ): this;
+	findGlyph( charOrIndex: string | number ): MetaphorGlyphRecord | null;
+	getPortalWorldTransform(
+		charOrIndex: string | number,
+		outCenter?: Vector3Like,
+		outNormal?: Vector3Like
+	): { center: Vector3Like; normal: Vector3Like; radius: number; glyph: MetaphorGlyphRecord } | null;
+	evaluate(
+		timeSeconds: number,
+		beatState?: Record<string, unknown> | null,
+		params?: Record<string, unknown>
+	): Record<string, unknown>;
+	dispose(): void;
+}
+
+export declare class TypographyFlowRig {
+	static computeThroughLetterPortal(
+		textRig: MetaphorText3D,
+		charOrIndex: string | number,
+		progress: number,
+		outCamPos: Vector3Like,
+		outCamTarget: Vector3Like,
+		options?: Record<string, unknown>
+	): Record<string, unknown>;
+	static computeStemWipe(
+		wipeObject: Object3DLike,
+		progress: number,
+		camera: Object3DLike,
+		options?: Record<string, unknown>
+	): Record<string, unknown>;
+	static computeWordMorph(
+		sourceRig: MetaphorText3D,
+		targetRig: MetaphorText3D,
+		progress: number,
+		options?: Record<string, unknown>
+	): Record<string, unknown>;
+	static syncMirrorReflection(
+		sourceRig: MetaphorText3D,
+		mirrorRig: MetaphorText3D,
+		waterY?: number,
+		timeSeconds?: number
+	): void;
+	static sampleCameraRail(
+		waypoints: ReadonlyArray<Record<string, unknown>>,
+		progress: number,
+		outPos: Vector3Like,
+		outTarget: Vector3Like
+	): Record<string, unknown>;
+}

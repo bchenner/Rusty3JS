@@ -32,12 +32,19 @@ import {
 	formatPreflightConsoleTable,
 	formatPreflightHTMLReport
 } from '../examples/jsm/offline/PreflightShotQA.js';
+import {
+	DEFAULT_REGRESSION_THRESHOLDS,
+	evaluateVisualRegressionSuite,
+	formatRegressionConsoleTable,
+	formatRegressionHTMLReport
+} from '../examples/jsm/offline/VisualRegressionQA.js';
 
 const USAGE = [
 	'Usage:',
-	'  rusty3js-qa check     <media.mp4>               [--min-fps 24] [--require-bt709] [--require-audio] [--sample-frames 5] [--max-clipped 0.15] [--max-crushed 0.35] [--json]',
-	'  rusty3js-qa compare   <imageA.png> <imageB.png> [--min-psnr 38] [--min-ssim 0.96] [--diff heatmap.png] [--gain 6] [--json]',
-	'  rusty3js-qa preflight <stillsDir|img1.png,...>  [--target STUDIO_PORTRAIT] [--min-score 55] [--html report.html] [--json]'
+	'  rusty3js-qa check     <media.mp4>                   [--min-fps 24] [--require-bt709] [--require-audio] [--sample-frames 5] [--max-clipped 0.15] [--max-crushed 0.35] [--json]',
+	'  rusty3js-qa compare   <imageA.png> <imageB.png>     [--min-psnr 38] [--min-ssim 0.96] [--diff heatmap.png] [--gain 6] [--json]',
+	'  rusty3js-qa preflight <stillsDir|img1.png,...>      [--target STUDIO_PORTRAIT] [--min-score 55] [--html report.html] [--json]',
+	'  rusty3js-qa regress   <baselineDir> <candidateDir>  [--min-psnr 34] [--min-ssim 0.94] [--diff-dir diffs] [--html report.html] [--json]'
 ].join( '\n' );
 
 const argv = process.argv.slice( 2 );
@@ -868,6 +875,114 @@ function runPreflight( targetInput ) {
 
 }
 
+function runRegress( baselineDir, candidateDir ) {
+
+	const jsonOut = hasFlag( '--json' );
+	const minPSNR = parseNumericOpt( '--min-psnr', DEFAULT_REGRESSION_THRESHOLDS.minPSNR, { min: 0 } );
+	const minSSIM = parseNumericOpt( '--min-ssim', DEFAULT_REGRESSION_THRESHOLDS.minSSIM );
+	const maxMAE = parseNumericOpt( '--max-mae', DEFAULT_REGRESSION_THRESHOLDS.maxMAE, { min: 0 } );
+	const diffDir = getOpt( '--diff-dir', undefined );
+	const htmlPath = getOpt( '--html', undefined );
+
+	const absBase = path.resolve( baselineDir );
+	const absCand = path.resolve( candidateDir );
+
+	if ( ! existsSync( absBase ) ) throw new Error( `Baseline directory not found: ${ absBase }` );
+	if ( ! existsSync( absCand ) ) throw new Error( `Candidate directory not found: ${ absCand }` );
+
+	const baseFiles = readdirSync( absBase ).filter( ( f ) => /\.(png|jpe?g|webp)$/i.test( f ) ).sort();
+	if ( baseFiles.length === 0 ) throw new Error( `No baseline images found in "${ absBase }".` );
+
+	const pairs = [];
+
+	for ( let i = 0; i < baseFiles.length; i ++ ) {
+
+		const file = baseFiles[ i ];
+		const bPath = path.join( absBase, file );
+		const cPath = path.join( absCand, file );
+
+		if ( ! existsSync( cPath ) ) {
+
+			throw new Error( `Missing candidate image "${ file }" in "${ absCand }".` );
+
+		}
+
+		const bInfo = probeMedia( bPath );
+		const cInfo = probeMedia( cPath );
+		const bRGBA = decodeRawRGBAFrame( bPath, bInfo.width, bInfo.height );
+		const cRGBA = decodeRawRGBAFrame( cPath, cInfo.width, cInfo.height );
+
+		let baseDataUrl = null;
+		let candDataUrl = null;
+
+		if ( htmlPath ) {
+
+			const ext = path.extname( file ).toLowerCase();
+			const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'image/png';
+			baseDataUrl = `data:${ mime };base64,${ readFileSync( bPath ).toString( 'base64' ) }`;
+			candDataUrl = `data:${ mime };base64,${ readFileSync( cPath ).toString( 'base64' ) }`;
+
+		}
+
+		pairs.push( {
+			name: file,
+			baseline: { name: file, rgba: bRGBA, width: bInfo.width, height: bInfo.height, dataUrl: baseDataUrl },
+			candidate: { name: file, rgba: cRGBA, width: cInfo.width, height: cInfo.height, dataUrl: candDataUrl }
+		} );
+
+	}
+
+	const report = evaluateVisualRegressionSuite( pairs, { minPSNR, minSSIM, maxMAE } );
+
+	if ( diffDir ) {
+
+		const absDiff = path.resolve( diffDir );
+		mkdirSync( absDiff, { recursive: true } );
+
+		for ( let i = 0; i < report.results.length; i ++ ) {
+
+			const r = report.results[ i ];
+			if ( r.diffHeatmapRGBA && r.width > 0 && r.height > 0 ) {
+
+				const outPng = path.join( absDiff, `${ path.basename( r.name, path.extname( r.name ) ) }_diff.png` );
+				writeRGBAPng( r.diffHeatmapRGBA, r.width, r.height, outPng );
+
+			}
+
+		}
+
+	}
+
+	if ( htmlPath ) {
+
+		const absHtml = path.resolve( htmlPath );
+		mkdirSync( path.dirname( absHtml ), { recursive: true } );
+		writeFileSync( absHtml, formatRegressionHTMLReport( report, { title: `Rusty3JS Visual Regression — ${ path.basename( absCand ) }` } ), 'utf8' );
+
+	}
+
+	if ( jsonOut ) {
+
+		const clean = Object.assign( {}, report, {
+			results: report.results.map( ( r ) => Object.assign( {}, r, {
+				diffHeatmapRGBA: undefined,
+				baselineDataUrl: undefined,
+				candidateDataUrl: undefined
+			} ) )
+		} );
+		console.log( JSON.stringify( clean, null, 2 ) );
+
+	} else {
+
+		console.log( formatRegressionConsoleTable( report ) );
+		if ( htmlPath ) console.log( `  HTML Diff Report: ${ path.resolve( htmlPath ) }` );
+
+	}
+
+	return report.passed ? 0 : 1;
+
+}
+
 // Validate CLI subcommand and positional arguments
 if ( mode === 'check' || mode === 'preflight' ) {
 
@@ -878,7 +993,7 @@ if ( mode === 'check' || mode === 'preflight' ) {
 
 	}
 
-} else if ( mode === 'compare' ) {
+} else if ( mode === 'compare' || mode === 'regress' ) {
 
 	if ( ! argv[ 1 ] || ! argv[ 2 ] || argv[ 1 ].startsWith( '--' ) || argv[ 2 ].startsWith( '--' ) ) {
 
@@ -898,7 +1013,9 @@ try {
 
 	const exitCode = mode === 'check'
 		? runCheck( argv[ 1 ] )
-		: ( mode === 'preflight' ? runPreflight( argv[ 1 ] ) : runCompare( argv[ 1 ], argv[ 2 ] ) );
+		: ( mode === 'preflight'
+			? runPreflight( argv[ 1 ] )
+			: ( mode === 'regress' ? runRegress( argv[ 1 ], argv[ 2 ] ) : runCompare( argv[ 1 ], argv[ 2 ] ) ) );
 
 	process.exit( exitCode );
 

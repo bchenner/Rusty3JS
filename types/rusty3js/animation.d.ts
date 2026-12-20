@@ -2117,3 +2117,354 @@ export declare class ExpressiveGazeRig {
 	clearCues(): this;
 	evaluate( timeSeconds: number ): ExpressiveGazeState;
 }
+
+// ---------------------------------------------------------------------------
+// StylizedHairBuilder (`examples/jsm/animation/StylizedHairBuilder.js`)
+// ---------------------------------------------------------------------------
+
+export type HairStyleName =
+	| 'ANIME_SPIKY'
+	| 'PIXAR_SWEPT_BOB'
+	| 'HERO_PONYTAIL'
+	| 'LONG_FLOWING'
+	| 'SIDE_PART_SHORT'
+	| 'TWIN_TAILS'
+	| 'BRAIDED_CROWN'
+	| 'CURLY_AFRO_PUFF'
+	| 'WAVY_SHOULDER'
+	| 'HIGH_BUN_UPDO';
+
+export interface HairStylePresetConfig {
+	readonly id: HairStyleName;
+	readonly label: string;
+	readonly strandCount: number;
+	readonly segments: number;
+	readonly color: number;
+	readonly [ key: string ]: unknown;
+}
+
+export declare const HAIR_STYLES: Readonly<Record<HairStyleName, HairStylePresetConfig>>;
+
+export interface HairStrandGeometryOptions {
+	baseWidth?: number;
+	tipWidth?: number;
+	thickness?: number;
+	segments?: number;
+	profile?: 'diamond' | 'ribbon' | 'crescent' | string;
+	twist?: number;
+	taperPower?: number;
+	strandId?: number;
+}
+
+export declare function buildHairStrandGeometry(
+	curvePoints: ReadonlyArray<Vector3Like | readonly [ number, number, number ]>,
+	options?: HairStrandGeometryOptions
+): Record<string, unknown>;
+
+export interface StylizedHairOptions {
+	style?: HairStyleName | string;
+	headRadius?: number;
+	color?: ColorRepresentation;
+	highlightColor?: ColorRepresentation;
+	material?: MaterialLike | null;
+	strandCount?: number;
+	segments?: number;
+	scale?: number;
+	windStrength?: number;
+	windDirection?: Vector3Like | readonly [ number, number, number ];
+	seed?: number;
+	castShadow?: boolean;
+	receiveShadow?: boolean;
+}
+
+export interface StylizedHairEvaluateOptions {
+	windStrength?: number;
+	windDirection?: Vector3Like | readonly [ number, number, number ];
+	headVelocity?: Vector3Like | readonly [ number, number, number ];
+	turbulence?: number;
+}
+
+export declare class StylizedHairRig implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isStylizedHairRig: true;
+	name: string;
+	type: string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	quaternion: QuaternionLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	styleName: HairStyleName | string;
+	strands: Array<{ mesh: MeshLike; basePosition: Vector3Like; length: number; stiffness: number }>;
+	strandMeshes: MeshLike[];
+
+	constructor( options?: StylizedHairOptions );
+
+	evaluate( timeSeconds?: number, options?: StylizedHairEvaluateOptions ): this;
+	dispose(): void;
+}
+
+export declare function buildStylizedHair( options?: StylizedHairOptions ): StylizedHairRig;
+
+// ---------------------------------------------------------------------------
+// MeshDeformer & Lattice3D (`examples/jsm/animation/MeshDeformer.js`)
+// ---------------------------------------------------------------------------
+
+export type DeformModeName =
+	| 'BEND'
+	| 'TWIST'
+	| 'TAPER'
+	| 'STRETCH'
+	| 'SMEAR_MOTION'
+	| 'LATTICE_FFD';
+
+export declare const DEFORM_MODES: Readonly<Record<DeformModeName, DeformModeName>>;
+
+export declare class Lattice3D {
+	readonly isLattice3D: true;
+	readonly nx: number;
+	readonly ny: number;
+	readonly nz: number;
+	bounds: Box3Like;
+	offsets: Float32Array;
+
+	constructor( nx?: number, ny?: number, nz?: number, bounds?: Box3Like | null );
+
+	setBounds( boxOrMin: Box3Like | Vector3Like | readonly [ number, number, number ], max?: Vector3Like | readonly [ number, number, number ] ): this;
+	setControlOffset( ix: number, iy: number, iz: number, dx: number, dy?: number, dz?: number ): this;
+	addControlOffset( ix: number, iy: number, iz: number, dx: number, dy?: number, dz?: number ): this;
+	getControlOffset( ix: number, iy: number, iz: number, target?: Vector3Like ): Vector3Like;
+	reset(): this;
+	evaluateOffset( u: number, v: number, w: number, target?: Vector3Like ): Vector3Like;
+	evaluatePoint( u: number, v: number, w: number, target?: Vector3Like ): Vector3Like;
+	clone(): Lattice3D;
+}
+
+export interface MeshDeformModifierConfig {
+	name?: string;
+	mode: DeformModeName | string;
+	enabled?: boolean;
+	axis?: 'x' | 'y' | 'z';
+	angle?: number;
+	factor?: number;
+	amount?: number;
+	velocity?: Vector3Like | readonly [ number, number, number ];
+	smearLength?: number;
+	waveFrequency?: number;
+	waveSpeed?: number;
+	lattice?: Lattice3D | null;
+	recomputeNormals?: boolean;
+	evaluateParams?: ( ( timeSeconds: number ) => Record<string, unknown> ) | null;
+}
+
+export interface MeshDeformerOptions {
+	recomputeNormals?: boolean;
+	modifiers?: MeshDeformModifierConfig[];
+}
+
+export declare class MeshDeformer {
+	readonly isMeshDeformer: true;
+	geometry: Record<string, unknown>;
+	mesh: MeshLike | null;
+	modifiers: MeshDeformModifierConfig[];
+	recomputeNormals: boolean;
+
+	constructor( geometryOrMesh: MeshLike | Record<string, unknown>, options?: MeshDeformerOptions );
+
+	addModifier( config: MeshDeformModifierConfig ): this;
+	getModifier( indexOrName: number | string ): MeshDeformModifierConfig | null;
+	removeModifier( indexOrName: number | string ): boolean;
+	setModifierEnabled( indexOrName: number | string, enabled: boolean ): boolean;
+	clearModifiers(): this;
+	evaluate( timeSeconds?: number, dynamicOverrides?: Record<string, unknown> | null ): this;
+	resetToRest(): this;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// HeroCharacterStudio (`examples/jsm/animation/HeroCharacterStudio.js`)
+// ---------------------------------------------------------------------------
+
+export type HeroArchetypeName =
+	| 'ANIME_HERO'
+	| 'PIXAR_ADVENTURER'
+	| 'CHIBI_STYLIZED'
+	| 'STUDIO_PROTAGONIST';
+
+export type OutfitPresetName =
+	| 'STREETWEAR_HOODIE'
+	| 'ANIME_JACKET'
+	| 'ADVENTURER_TUNIC'
+	| 'CYBER_TECHWEAR'
+	| 'STUDIO_CASUAL'
+	| 'SCHOOL_UNIFORM';
+
+export type AccessoryPresetName =
+	| 'GLASSES_ROUND'
+	| 'CYBER_VISOR'
+	| 'HEADPHONES'
+	| 'SCARF_KNIT'
+	| 'BACKPACK'
+	| 'HALO_CROWN';
+
+export declare const HERO_ARCHETYPES: Readonly<Record<HeroArchetypeName, Readonly<Record<string, unknown>>>>;
+export declare const OUTFIT_PRESETS: Readonly<Record<OutfitPresetName, Readonly<Record<string, unknown>>>>;
+export declare const ACCESSORY_PRESETS: Readonly<Record<AccessoryPresetName, Readonly<Record<string, unknown>>>>;
+
+export interface SculptedHeadOptions {
+	archetype?: HeroArchetypeName | string;
+	headRadius?: number;
+	skinColor?: ColorRepresentation;
+	eyeColor?: ColorRepresentation;
+	browColor?: ColorRepresentation;
+	eyePair?: Object3DLike | null;
+	eyeMaterial?: MaterialLike | null;
+	seed?: number;
+}
+
+export interface SculptedHeadHandle {
+	group: GroupLike;
+	headMesh: MeshLike;
+	face: Record<string, unknown>;
+	eyeAnchor: GroupLike;
+	hairAnchor: GroupLike;
+	accessoryAnchor: GroupLike;
+	headRadius: number;
+	headMetrics: Record<string, number>;
+	setExpression( name: string, weight?: number ): void;
+	setBlink( amount: number ): void;
+	setMouthOpen( amount: number ): void;
+	getExpressionState(): Record<string, unknown>;
+	lookAtTarget( target: Vector3Like | readonly [ number, number, number ] ): void;
+	dispose(): void;
+}
+
+export declare function buildSculptedHead( options?: SculptedHeadOptions ): SculptedHeadHandle;
+
+export declare function buildLayeredOutfit(
+	outfitName: OutfitPresetName | string,
+	bodyMetrics: Record<string, number>,
+	options?: Record<string, unknown>
+): Record<string, unknown>;
+
+export declare function buildAccessory(
+	accessoryName: AccessoryPresetName | string,
+	metrics?: Record<string, number>,
+	options?: Record<string, unknown>
+): { preset: string; mount: string; group: GroupLike; evaluate: ( timeSeconds?: number ) => void; dispose: () => void };
+
+export interface HeroCharacterOptions {
+	archetype?: HeroArchetypeName | string;
+	outfit?: OutfitPresetName | string;
+	hairStyle?: HairStyleName | string;
+	hairColor?: ColorRepresentation;
+	hairMaterial?: MaterialLike | null;
+	hairSecondaryMaterial?: MaterialLike | null;
+	eyePair?: Object3DLike | null;
+	eyeMaterial?: MaterialLike | null;
+	eyeColor?: ColorRepresentation;
+	skinColor?: ColorRepresentation;
+	outfitColors?: Record<string, ColorRepresentation>;
+	accessories?: ReadonlyArray<AccessoryPresetName | string>;
+	height?: number;
+	seed?: number;
+}
+
+export interface HeroCharacterHandle {
+	readonly isHeroCharacter: true;
+	archetype: HeroArchetypeName | string;
+	outfit: OutfitPresetName | string;
+	height: number;
+	footHeight: number;
+	root: GroupLike;
+	bones: Record<string, BoneLike>;
+	headHandle: SculptedHeadHandle;
+	hairRig: StylizedHairRig | null;
+	face: Record<string, unknown>;
+	targets: Record<string, Object3DLike>;
+	poles: Record<string, Object3DLike>;
+	footLocks: Record<string, unknown>;
+	setExpression( name: string, weight?: number ): void;
+	setBlink( amount: number ): void;
+	setMouthOpen( amount: number ): void;
+	getExpressionState(): Record<string, unknown>;
+	updateIK(): void;
+	resetPose(): void;
+	evaluate( timeSeconds?: number, options?: Record<string, unknown> ): HeroCharacterHandle;
+	dispose(): void;
+}
+
+export declare function buildHeroCharacter( options?: HeroCharacterOptions ): HeroCharacterHandle;
+
+// ---------------------------------------------------------------------------
+// VRMCharacterLoader (`examples/jsm/animation/VRMCharacterLoader.js`)
+// ---------------------------------------------------------------------------
+
+export declare const VRM_HUMANOID_BONES: Readonly<Record<string, ReadonlyArray<string>>>;
+export declare const VRM_EXPRESSION_MAP: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+
+export interface ParsedVRMExtensions {
+	specVersion: '1.0' | '0.0' | 'generic';
+	meta: Record<string, unknown>;
+	boneNodeIndices: Record<string, number>;
+	expressions: Record<string, Record<string, unknown>>;
+	springBoneGroups: Array<Record<string, unknown>>;
+	lookAt: Record<string, unknown> | null;
+	materialProperties: Array<Record<string, unknown>>;
+}
+
+export declare function parseVRMExtensions( gltf: Record<string, unknown> ): ParsedVRMExtensions;
+
+export interface VRMCharacterHandle {
+	readonly isVRMCharacter: true;
+	specVersion: '1.0' | '0.0' | 'generic';
+	meta: Record<string, unknown>;
+	parsed: ParsedVRMExtensions;
+	root: GroupLike;
+	bones: Record<string, Object3DLike>;
+	face: Record<string, unknown>;
+	morphMeshes: MeshLike[];
+	expressions: string[];
+	springChains: SpringChain[];
+	lookAt: Record<string, unknown> | null;
+	animations: AnimationClipLike[];
+	height: number;
+	setExpression( name: string, weight?: number ): this;
+	getExpression( name: string ): number;
+	getExpressionState(): Record<string, number>;
+	resetExpressions(): this;
+	setBlink( weight: number, rightWeight?: number ): this;
+	applyLipSync( lipSyncTrack: LipSyncTrack | Record<string, unknown>, timeSeconds: number, options?: Record<string, unknown> ): this;
+	evaluate( timeSeconds?: number, options?: Record<string, unknown> ): this;
+	upgradeHairMaterials(
+		materialOrFactory: MaterialLike | ( ( info: Record<string, unknown>, mesh: MeshLike, oldMaterial: MaterialLike ) => MaterialLike ),
+		options?: Record<string, unknown>
+	): { upgradedMeshes: MeshLike[]; upgradedMaterials: MaterialLike[]; replacedMaterials: MaterialLike[]; count: number };
+	resetPose(): this;
+	dispose(): void;
+}
+
+export declare function createVRMCharacterHandle(
+	gltf: Record<string, unknown>,
+	options?: { normalizeHeight?: number | null; faceForward?: boolean }
+): VRMCharacterHandle;
+
+export declare function loadVRMCharacter(
+	url: string,
+	options?: {
+		loader?: Record<string, unknown>;
+		onProgress?: ( event: unknown ) => void;
+		normalizeHeight?: number | null;
+		faceForward?: boolean;
+	}
+): Promise<VRMCharacterHandle>;
+
+export declare function upgradeVRMHairMaterials(
+	root: Object3DLike,
+	materialOrFactory: MaterialLike | ( ( info: Record<string, unknown>, mesh: MeshLike, oldMaterial: MaterialLike ) => MaterialLike ),
+	options?: Record<string, unknown>
+): { upgradedMeshes: MeshLike[]; upgradedMaterials: MaterialLike[]; replacedMaterials: MaterialLike[]; count: number };

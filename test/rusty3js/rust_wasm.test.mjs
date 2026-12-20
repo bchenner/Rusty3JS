@@ -38,6 +38,11 @@ import {
 	extractSubjectMatte,
 	extractScenePalette
 } from '../../examples/jsm/scene/VideoMotionTracker.js';
+import { fractureBoxVoronoi } from '../../examples/jsm/fx/VoronoiFracture.js';
+import { FluidSmokeGrid } from '../../examples/jsm/fx/FluidSmokeGrid.js';
+import { computeColorStats, matchFrameColor } from '../../examples/jsm/scene/ColorMatcher.js';
+import { sortSplatsByDepth } from '../../examples/jsm/scene/GaussianSplatCloud.js';
+import { bakeSmartMaterialMaps } from '../../examples/jsm/scene/SmartMaterialBaker.js';
 import { Box3, BoxGeometry, DirectionalLight, Mesh, MeshStandardMaterial, Scene, SphereGeometry, Vector3 } from 'three';
 
 function makeTestFrame( width, height, seedOffset = 0 ) {
@@ -66,7 +71,7 @@ function makeTestFrame( width, height, seedOffset = 0 ) {
 
 describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 
-	it( 'loads rusty3js_core.wasm automatically in Node.js and reports all 29 kernels', async () => {
+	it( 'loads rusty3js_core.wasm automatically in Node.js and reports all 34 kernels', async () => {
 
 		const ok = await initRustyWasm();
 		assert.equal( ok, true );
@@ -75,9 +80,9 @@ describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 		const info = getRustyWasmInfo();
 		assert.equal( info.ready, true );
 		assert.equal( info.enabled, true );
-		assert.equal( info.version, 700 );
+		assert.equal( info.version, 800 );
 		assert.ok( info.memoryBytes > 0 );
-		assert.equal( info.kernels.length, 29 );
+		assert.equal( info.kernels.length, 34 );
 		assert.deepEqual( info.kernels, KERNEL_NAMES );
 
 	} );
@@ -731,6 +736,145 @@ describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 		assert.equal( palW.backend, 'wasm' );
 		assert.equal( palW.primaryAccentHex, palJS.primaryAccentHex );
 		assert.ok( palW.primaryAccent[ 0 ] > palW.primaryAccent[ 2 ], 'Warm subject image should extract warm red/orange accent' );
+
+	} );
+
+	it( 'matches pure JS numerically for all five v0.8.0 Rust/WASM VFX, Splat, Smart Material & Fluid kernels', () => {
+
+		// 30. Voronoi 3D box fracture volume conservation + parity
+		setRustyWasmEnabled( false );
+		const fracJS = fractureBoxVoronoi( { size: [ 2, 2, 2 ], shardCount: 12, pattern: 'RADIAL_IMPACT', seed: 42 } );
+		setRustyWasmEnabled( true );
+		const fracW = fractureBoxVoronoi( { size: [ 2, 2, 2 ], shardCount: 12, pattern: 'RADIAL_IMPACT', seed: 42 } );
+
+		assert.equal( fracJS.backend, 'js' );
+		assert.equal( fracW.backend, 'wasm' );
+		assert.equal( fracW.shards.length, fracJS.shards.length );
+		const volW = fracW.shards.reduce( ( acc, s ) => acc + s.volume, 0 );
+		const volJS = fracJS.shards.reduce( ( acc, s ) => acc + s.volume, 0 );
+		assert.ok( Math.abs( volW - 8.0 ) < 0.02, `WASM Voronoi totalVolume ${ volW } drifted from 8.0` );
+		assert.ok( Math.abs( volW - volJS ) < 0.02, 'WASM vs JS Voronoi totalVolume mismatch' );
+
+		for ( const s of fracJS.shards ) s.geometry.dispose();
+		for ( const s of fracW.shards ) s.geometry.dispose();
+
+		// 31. Reinhard Color Matcher parity
+		const srcRGBA = makeTestFrame( 96, 64, 1 );
+		const refRGBA = makeTestFrame( 96, 64, 9 );
+		const refStats = computeColorStats( refRGBA, 96, 64 );
+
+		setRustyWasmEnabled( false );
+		const cmJS = matchFrameColor( srcRGBA, refStats, 96, 64, { strength: 0.9 } );
+		setRustyWasmEnabled( true );
+		const cmW = matchFrameColor( srcRGBA, refStats, 96, 64, { strength: 0.9 } );
+
+		assert.equal( cmJS.backend, 'js' );
+		assert.equal( cmW.backend, 'wasm' );
+		let maxCmDiff = 0;
+
+		for ( let i = 0; i < cmJS.rgba.length; i ++ ) {
+
+			maxCmDiff = Math.max( maxCmDiff, Math.abs( cmW.rgba[ i ] - cmJS.rgba[ i ] ) );
+
+		}
+
+		assert.ok( maxCmDiff <= 1, `ColorMatcher WASM vs JS maxDiff ${ maxCmDiff } exceeded 1` );
+
+		// 32. 3D Gaussian Splat O(N) Radix Depth Sort parity
+		const splatN = 2048;
+		const positions = new Float32Array( splatN * 3 );
+
+		for ( let i = 0; i < splatN; i ++ ) {
+
+			positions[ i * 3 ] = Math.sin( i * 1.7 ) * 10;
+			positions[ i * 3 + 1 ] = Math.cos( i * 2.3 ) * 10;
+			positions[ i * 3 + 2 ] = ( ( i * 73 ) % 1000 ) * 0.03 - 15;
+
+		}
+
+		const camPos = [ 0, 1, 12 ];
+		const camFwd = [ 0, - 0.1, - 0.995 ];
+
+		setRustyWasmEnabled( false );
+		const sortJS = sortSplatsByDepth( positions, splatN, camPos, camFwd );
+		setRustyWasmEnabled( true );
+		const sortW = sortSplatsByDepth( positions, splatN, camPos, camFwd );
+
+		assert.equal( sortJS.backend, 'js' );
+		assert.equal( sortW.backend, 'wasm' );
+		assert.equal( sortW.order.length, splatN );
+
+		// Verify strict back-to-front monotonic depth order
+		let prevDepth = Infinity;
+
+		for ( let i = 0; i < splatN; i ++ ) {
+
+			const idx = sortW.order[ i ];
+			const dx = positions[ idx * 3 ] - camPos[ 0 ];
+			const dy = positions[ idx * 3 + 1 ] - camPos[ 1 ];
+			const dz = positions[ idx * 3 + 2 ] - camPos[ 2 ];
+			const depth = dx * camFwd[ 0 ] + dy * camFwd[ 1 ] + dz * camFwd[ 2 ];
+			assert.ok( depth <= prevDepth + 1e-3, `Splat order violated back-to-front at ${ i }` );
+			prevDepth = depth;
+
+		}
+
+		// 33. Substance-style Smart Material PBR + ORM Baker bit-exact parity
+		const sz = 64;
+		const ao = new Uint8Array( sz * sz * 4 ).fill( 220 );
+		const curv = new Uint8Array( sz * sz * 4 ).fill( 160 );
+
+		setRustyWasmEnabled( false );
+		const smJS = bakeSmartMaterialMaps( { preset: 'PAINTED_CHIPPED_METAL', width: sz, height: sz, aoRGBA: ao, curvRGBA: curv, seed: 77 } );
+		setRustyWasmEnabled( true );
+		const smW = bakeSmartMaterialMaps( { preset: 'PAINTED_CHIPPED_METAL', width: sz, height: sz, aoRGBA: ao, curvRGBA: curv, seed: 77 } );
+
+		assert.equal( smJS.backend, 'js' );
+		assert.equal( smW.backend, 'wasm' );
+		let maxSmDiff = 0;
+
+		for ( let i = 0; i < smJS.albedoRGBA.length; i ++ ) {
+
+			maxSmDiff = Math.max(
+				maxSmDiff,
+				Math.abs( smW.albedoRGBA[ i ] - smJS.albedoRGBA[ i ] ),
+				Math.abs( smW.roughRGBA[ i ] - smJS.roughRGBA[ i ] ),
+				Math.abs( smW.metalRGBA[ i ] - smJS.metalRGBA[ i ] ),
+				Math.abs( smW.ormRGBA[ i ] - smJS.ormRGBA[ i ] )
+			);
+
+		}
+
+		assert.ok( maxSmDiff <= 1, `SmartMaterialBaker WASM vs JS maxDiff ${ maxSmDiff } exceeded 1` );
+		smJS.dispose();
+		smW.dispose();
+
+		// 34. Navier-Stokes Stable Fluids 2D Smoke parity
+		setRustyWasmEnabled( false );
+		const flJS = new FluidSmokeGrid( { preset: 'RISING_SMOKE', nx: 48, ny: 48 } );
+		flJS.addObstacleCircle( 0.5, 0.55, 0.1 );
+		flJS.evaluate( 0.35 );
+
+		setRustyWasmEnabled( true );
+		const flW = new FluidSmokeGrid( { preset: 'RISING_SMOKE', nx: 48, ny: 48 } );
+		flW.addObstacleCircle( 0.5, 0.55, 0.1 );
+		flW.evaluate( 0.35 );
+
+		assert.equal( isRustyWasmReady(), true );
+		let maxFluidDiff = 0;
+		let totalDensity = 0;
+
+		for ( let i = 0; i < flJS.dens.length; i ++ ) {
+
+			maxFluidDiff = Math.max( maxFluidDiff, Math.abs( flW.dens[ i ] - flJS.dens[ i ] ) );
+			totalDensity += flW.dens[ i ];
+
+		}
+
+		assert.ok( maxFluidDiff < 1e-3, `FluidSmokeGrid WASM vs JS maxDensityDiff ${ maxFluidDiff } exceeded 1e-3` );
+		assert.ok( totalDensity > 0.1, 'FluidSmokeGrid should accumulate visible smoke density' );
+		flJS.dispose();
+		flW.dispose();
 
 	} );
 

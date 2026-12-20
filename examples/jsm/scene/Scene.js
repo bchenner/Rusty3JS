@@ -193,3 +193,55 @@ export {
 	resolveAspectPreset,
 	createFormatRecipe
 } from './LyricFormatTemplates.js';
+
+export {
+	BOTANICAL_TREE_PRESETS,
+	buildBotanicalTree
+} from './BotanicalTreeBuilder.js';
+
+export {
+	setColorMatchWasmBridge,
+	getColorMatchWasmBridge,
+	computeColorStats,
+	matchFrameColor
+} from './ColorMatcher.js';
+
+export {
+	setSplatSortWasmBridge,
+	getSplatSortWasmBridge,
+	parseSplatBuffer,
+	parseGaussianPly,
+	createProceduralSplatScene,
+	sortSplatsByDepth,
+	GaussianSplatCloud
+} from './GaussianSplatCloud.js';
+
+export {
+	PARALLAX_CAMERA_MOVES,
+	synthesizeProceduralDepthMap,
+	DepthParallaxStage
+} from './DepthParallaxStage.js';
+
+export {
+	WORLD_KIT_THEMES,
+	buildVoxelProp,
+	buildFantasyProp,
+	buildSciFiProp,
+	buildStudioEquipProp,
+	buildWorldKitProp,
+	listWorldKitProps
+} from './WorldKitLibrary.js';
+
+export {
+	SMART_MATERIAL_PRESETS,
+	setSmartMaterialWasmBridge,
+	getSmartMaterialWasmBridge,
+	bakeSmartMaterialMaps,
+	applySmartMaterialToMesh
+} from './SmartMaterialBaker.js';
+
+export {
+	DECAL_PRESETS,
+	createDecalTexture,
+	StudioDecalProjector
+} from './StudioDecalProjector.js';

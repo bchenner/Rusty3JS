@@ -8,6 +8,7 @@ import type {
 	ColorRepresentation,
 	Data3DTextureLike,
 	DirectionalLightLike,
+	EulerObjectLike,
 	LightLike,
 	MaterialLike,
 	Matrix4Like,
@@ -17,7 +18,8 @@ import type {
 	SceneLike,
 	TextureLike,
 	Vector2Like,
-	Vector3Like
+	Vector3Like,
+	Vector3ObjectLike
 } from './cine.js';
 import type {
 	NodeBuilderLike,
@@ -2392,3 +2394,364 @@ export declare function environmentalLyricComposite(
 	lyricNode: TSLNodeLike,
 	options?: EnvironmentalLyricOptions
 ): EnvironmentalLyricNode;
+
+// ---------------------------------------------------------------------------
+// VolumetricFireSmokeNode (`examples/jsm/tsl/display/VolumetricFireSmokeNode.js`)
+// ---------------------------------------------------------------------------
+
+export type FireSmokePresetName =
+	| 'CAMPFIRE_TORCH'
+	| 'BONFIRE_PLUME'
+	| 'PLASMA_EXPLOSION'
+	| 'MAGIC_ARCANE_FIRE'
+	| 'SMOLDERING_SMOKE';
+
+export interface FireSmokePresetConfig {
+	readonly id: FireSmokePresetName;
+	readonly label: string;
+	readonly coreColor: readonly [ number, number, number ];
+	readonly midColor: readonly [ number, number, number ];
+	readonly smokeColor: readonly [ number, number, number ];
+	readonly [ key: string ]: unknown;
+}
+
+export declare const FIRE_SMOKE_PRESETS: Readonly<Record<FireSmokePresetName, FireSmokePresetConfig>>;
+
+export interface VolumetricFireMaterialOptions {
+	preset?: FireSmokePresetName | string;
+	time?: number | TSLNodeLike;
+	intensity?: number;
+	turbulence?: number;
+	riseSpeed?: number;
+	smokeRatio?: number;
+	coreColor?: Vec3ColorInput;
+	midColor?: Vec3ColorInput;
+	smokeColor?: Vec3ColorInput;
+	opacity?: number;
+}
+
+export declare function volumetricFireSmokeMaterial(
+	options?: FireSmokePresetName | string | VolumetricFireMaterialOptions,
+	presetOverrides?: VolumetricFireMaterialOptions
+): MeshBasicNodeMaterialLike & {
+	uniforms: Record<string, TSLUniformNode<unknown>>;
+	setPreset?( name: FireSmokePresetName | string ): void;
+};
+
+export interface VolumetricFireEmitterOptions extends VolumetricFireMaterialOptions {
+	radius?: number;
+	height?: number;
+	sliceCount?: number;
+	emberCount?: number;
+	enableLight?: boolean;
+	lightIntensity?: number;
+	lightDistance?: number;
+	seed?: number;
+}
+
+export declare class VolumetricFireEmitter implements Object3DLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isVolumetricFireEmitter: true;
+	name: string;
+	type: string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	presetName: FireSmokePresetName | string;
+	material: NodeMaterialLike;
+	light: LightLike | null;
+	emberMesh: MeshLike | null;
+
+	constructor( options?: VolumetricFireEmitterOptions );
+
+	setPreset( name: FireSmokePresetName | string ): this;
+	evaluate( timeSeconds: number ): this;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// HeroCharacterShaders (`examples/jsm/tsl/materials/HeroCharacterShaders.js`)
+// ---------------------------------------------------------------------------
+
+export type HairShaderPresetName =
+	| 'ANIME_JET_BLACK'
+	| 'GOLDEN_SUNSET'
+	| 'CRIMSON_HERO'
+	| 'CHESTNUT_PIXAR'
+	| 'SILVER_MYSTIC';
+
+export type EyeShaderPresetName =
+	| 'WARM_AMBER'
+	| 'OCEAN_BLUE'
+	| 'EMERALD_BRIGHT'
+	| 'CRIMSON_ANIME'
+	| 'HAZEL_PIXAR';
+
+export interface HairShaderPresetConfig {
+	readonly id: HairShaderPresetName;
+	readonly baseColor: readonly [ number, number, number ];
+	readonly primarySpecColor: readonly [ number, number, number ];
+	readonly secondarySpecColor: readonly [ number, number, number ];
+	readonly [ key: string ]: unknown;
+}
+
+export interface EyeShaderPresetConfig {
+	readonly id: EyeShaderPresetName;
+	readonly irisOuter: readonly [ number, number, number ];
+	readonly irisInner: readonly [ number, number, number ];
+	readonly scleraColor: readonly [ number, number, number ];
+	readonly [ key: string ]: unknown;
+}
+
+export declare const HAIR_SHADER_PRESETS: Readonly<Record<HairShaderPresetName, HairShaderPresetConfig>>;
+export declare const EYE_SHADER_PRESETS: Readonly<Record<EyeShaderPresetName, EyeShaderPresetConfig>>;
+
+export interface AnisotropicHairMaterialOptions {
+	preset?: HairShaderPresetName | string;
+	baseColor?: Vec3ColorInput;
+	tipColor?: Vec3ColorInput;
+	primarySpecColor?: Vec3ColorInput;
+	secondarySpecColor?: Vec3ColorInput;
+	primaryShift?: number;
+	secondaryShift?: number;
+	roughness?: number;
+	anisotropyStrength?: number;
+	rimStrength?: number;
+	lightDirection?: Vec3DirInput;
+}
+
+export declare function createAnisotropicHairMaterial(
+	options?: HairShaderPresetName | string | AnisotropicHairMaterialOptions,
+	presetOverrides?: AnisotropicHairMaterialOptions
+): MeshStandardNodeMaterialLike & { uniforms: Record<string, TSLUniformNode<unknown>> };
+
+export interface ExpressiveEyeMaterialOptions {
+	preset?: EyeShaderPresetName | string;
+	irisOuter?: Vec3ColorInput;
+	irisInner?: Vec3ColorInput;
+	scleraColor?: Vec3ColorInput;
+	pupilRadius?: number;
+	irisRadius?: number;
+	limbalRingStrength?: number;
+	causticStrength?: number;
+	catchlightStrength?: number;
+	lightDirection?: Vec3DirInput;
+}
+
+export declare function createExpressiveEyeMaterial(
+	options?: EyeShaderPresetName | string | ExpressiveEyeMaterialOptions,
+	presetOverrides?: ExpressiveEyeMaterialOptions
+): MeshPhysicalNodeMaterialLike & { uniforms: Record<string, TSLUniformNode<unknown>> };
+
+export interface ExpressiveEyePairOptions extends ExpressiveEyeMaterialOptions {
+	eyeRadius?: number;
+	separation?: number;
+	corneaScale?: number;
+}
+
+export interface ExpressiveEyePairHandle extends Object3DLike {
+	readonly isExpressiveEyePair: true;
+	leftEye: MeshLike;
+	rightEye: MeshLike;
+	material: NodeMaterialLike;
+	setPupilDilation( radius: number ): void;
+	lookAtTarget( target: Vector3Like | readonly [ number, number, number ] ): void;
+	dispose(): void;
+}
+
+export declare function buildExpressiveEyePair( options?: ExpressiveEyePairOptions ): ExpressiveEyePairHandle;
+
+// ---------------------------------------------------------------------------
+// VideoCompositorNode (`examples/jsm/tsl/display/VideoCompositorNode.js`)
+// ---------------------------------------------------------------------------
+
+export type CompositorBlendMode =
+	| 'NORMAL'
+	| 'SCREEN'
+	| 'ADD'
+	| 'MULTIPLY'
+	| 'OVERLAY'
+	| 'SOFT_LIGHT'
+	| 'LIGHTEN'
+	| 'DARKEN';
+
+export type CompositorSplitLayout =
+	| 'SIDE_BY_SIDE'
+	| 'TOP_BOTTOM'
+	| 'MANGA_DIAGONAL_3'
+	| 'QUAD_GRID'
+	| 'PIP_CORNER';
+
+export declare const BLEND_MODES: Readonly<Record<CompositorBlendMode, CompositorBlendMode>>;
+export declare const SPLIT_LAYOUTS: Readonly<Record<CompositorSplitLayout, CompositorSplitLayout>>;
+
+export interface BlendLayersOptions {
+	blendMode?: CompositorBlendMode | string;
+	opacity?: number | TSLNodeLike;
+	maskNode?: TSLNodeLike | null;
+	invertMask?: boolean;
+}
+
+export declare function blendLayersNode(
+	baseNode: TSLNodeLike,
+	topNode: TSLNodeLike,
+	options?: BlendLayersOptions
+): TSLNodeLike;
+
+export interface ChromaKeyDespillOptions {
+	keyColor?: Vec3ColorInput | TSLNodeLike;
+	similarity?: number | TSLNodeLike;
+	smoothness?: number | TSLNodeLike;
+	despill?: number | TSLNodeLike;
+	lightWrap?: number | TSLNodeLike;
+	edgeFeather?: number | TSLNodeLike;
+}
+
+export declare function chromaKeyDespillNode(
+	fgNode: TSLNodeLike,
+	bgNode?: TSLNodeLike | null,
+	options?: ChromaKeyDespillOptions
+): TSLNodeLike;
+
+export interface MultiPanelCompositeOptions {
+	layout?: CompositorSplitLayout | string;
+	borderWidth?: number | TSLNodeLike;
+	borderColor?: Vec3ColorInput | TSLNodeLike;
+	splitRatio?: number | TSLNodeLike;
+	diagonalAngle?: number | TSLNodeLike;
+	pipRect?: readonly [ number, number, number, number ];
+	uvNode?: TSLNodeLike | null;
+}
+
+export declare function multiPanelCompositeNode(
+	panelNodes: ReadonlyArray<TSLNodeLike>,
+	options?: MultiPanelCompositeOptions
+): TSLNodeLike;
+
+export interface CompositorLayerEntry {
+	name: string;
+	node: TSLNodeLike;
+	blendMode: CompositorBlendMode | string;
+	opacity: TSLUniformNode<number> | TSLNodeLike;
+	maskNode: TSLNodeLike | null;
+	enabled: boolean;
+}
+
+export declare class VideoCompositorNode implements TSLNodeLike {
+	static readonly type: 'VideoCompositorNode';
+
+	readonly isNode: true;
+	readonly isVideoCompositorNode: true;
+	baseNode: TSLNodeLike;
+	layers: CompositorLayerEntry[];
+
+	constructor( baseNode: TSLNodeLike, options?: Record<string, unknown> );
+
+	addLayer( topNode: TSLNodeLike, options?: BlendLayersOptions & { name?: string; enabled?: boolean } ): this;
+	addChromaKeyLayer( fgNode: TSLNodeLike, options?: ChromaKeyDespillOptions & { name?: string; opacity?: number; enabled?: boolean } ): this;
+	getLayer( indexOrName: number | string ): CompositorLayerEntry | null;
+	removeLayer( indexOrName: number | string ): boolean;
+	evaluate( timeSeconds: number ): this;
+	setup( builder?: NodeBuilderLike ): TSLNodeLike;
+	[ key: string ]: unknown;
+}
+
+export declare function videoCompositor(
+	baseNode: TSLNodeLike,
+	options?: Record<string, unknown>
+): VideoCompositorNode;
+
+// ---------------------------------------------------------------------------
+// ShadowCatcherHoldout (`examples/jsm/tsl/display/ShadowCatcherHoldout.js`)
+// ---------------------------------------------------------------------------
+
+export interface HoldoutMaterialOptions {
+	debugVisible?: boolean;
+	debugColor?: Vec3ColorInput;
+	debugOpacity?: number;
+}
+
+export declare function createHoldoutMaterial( options?: HoldoutMaterialOptions ): MeshBasicNodeMaterialLike;
+
+export interface ShadowCatcherCompositeOptions {
+	shadowOpacity?: number | TSLNodeLike;
+	shadowTint?: Vec3ColorInput | TSLNodeLike;
+	cgOpacity?: number | TSLNodeLike;
+	lightWrapStrength?: number | TSLNodeLike;
+	reflectionStrength?: number | TSLNodeLike;
+	uvNode?: TSLNodeLike | null;
+}
+
+export declare class ShadowCatcherCompositeNode implements TSLNodeLike {
+	static readonly type: 'ShadowCatcherCompositeNode';
+
+	readonly isNode: true;
+	readonly isShadowCatcherCompositeNode: true;
+	videoPlateNode: TSLNodeLike;
+	cgColorNode: TSLNodeLike;
+	shadowMaskNode: TSLNodeLike | null;
+	shadowOpacity: TSLUniformNode<number> | TSLNodeLike;
+	shadowTint: TSLUniformNode<Vector3Like> | TSLNodeLike;
+	cgOpacity: TSLUniformNode<number> | TSLNodeLike;
+	lightWrapStrength: TSLUniformNode<number> | TSLNodeLike;
+	reflectionStrength: TSLUniformNode<number> | TSLNodeLike;
+
+	constructor(
+		videoPlateNode: TSLNodeLike,
+		cgColorNode: TSLNodeLike,
+		shadowMaskNode?: TSLNodeLike | null,
+		options?: ShadowCatcherCompositeOptions
+	);
+
+	evaluate( timeSeconds: number ): this;
+	setup( builder?: NodeBuilderLike ): TSLNodeLike;
+	[ key: string ]: unknown;
+}
+
+export declare function shadowCatcherCompositeNode(
+	videoPlateNode: TSLNodeLike,
+	cgColorNode: TSLNodeLike,
+	shadowMaskNode?: TSLNodeLike | null,
+	options?: ShadowCatcherCompositeOptions
+): ShadowCatcherCompositeNode;
+
+export interface ShadowCatcherStageOptions {
+	size?: number;
+	floorMode?: 'SHADOW_ONLY' | 'MATTE_CATCHER' | 'REFLECTIVE_WET' | string;
+	shadowOpacity?: number;
+	shadowColor?: ColorRepresentation;
+	reflectionTint?: ColorRepresentation;
+	y?: number;
+}
+
+export declare class ShadowCatcherStage implements Object3DLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isShadowCatcherStage: true;
+	name: string;
+	type: string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	floorMesh: MeshLike;
+	holdoutMeshes: MeshLike[];
+	floorMode: string;
+
+	constructor( options?: ShadowCatcherStageOptions );
+
+	setFloorMode( mode: 'SHADOW_ONLY' | 'MATTE_CATCHER' | 'REFLECTIVE_WET' | string, options?: Record<string, unknown> ): this;
+	addHoldoutBox(
+		position?: Vec3Input,
+		size?: Vec3Input,
+		rotation?: Vec3Input,
+		options?: HoldoutMaterialOptions & { name?: string }
+	): MeshLike;
+	removeHoldoutBox( mesh: MeshLike ): boolean;
+	setHoldoutDebugVisible( visible: boolean ): this;
+	syncFromScenePalette( palette: Record<string, unknown>, options?: Record<string, unknown> ): this;
+	evaluate( timeSeconds: number ): { time: number; floorMode: string; holdoutCount: number };
+	dispose(): void;
+}
