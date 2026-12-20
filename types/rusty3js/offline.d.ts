@@ -131,6 +131,8 @@ export interface SampleScheduleOptions {
 	anamorphicSqueeze?: number;
 	frameIndex?: number;
 	seed?: number;
+	stabilizeCameraSamples?: boolean;
+	zeroCenter?: boolean;
 }
 
 export interface SampleDescriptor {
@@ -213,6 +215,8 @@ export interface OfflineAccumulatorOptions {
 	anamorphicSqueeze?: number;
 	warmUpFrames?: number;
 	seed?: number;
+	stabilizeCameraSamples?: boolean;
+	zeroCenterSamples?: boolean;
 	lightJitters?: LightJitterCallback[];
 	onSubSample?: SubSampleHook | null;
 	type?: number;
@@ -283,6 +287,8 @@ export declare class OfflineAccumulatorBase {
 	anamorphicSqueeze: number;
 	warmUpFrames: number;
 	seed: number;
+	stabilizeCameraSamples: boolean;
+	zeroCenterSamples: boolean;
 	lightJitters: LightJitterCallback[];
 	onSubSample: SubSampleHook | null;
 

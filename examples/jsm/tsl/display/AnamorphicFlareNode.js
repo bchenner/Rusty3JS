@@ -164,16 +164,16 @@ class AnamorphicFlareNode extends Node {
 		this.taps = Math.max( 3, Math.min( 10, Math.round( options.taps !== undefined ? options.taps : 6 ) ) );
 
 		/**
-		 * Live uniform controls.
+		 * Live uniform controls (high default threshold 2.2 avoids smearing flares onto matte walls/skin).
 		 */
-		this.threshold = _toUniformFloat( options.threshold, 1.2 );
-		this.knee = _toUniformFloat( options.knee, 0.5 );
-		this.intensity = _toUniformFloat( options.intensity, 0.35 );
-		this.stretch = _toUniformFloat( options.stretch, 0.18 );
-		this.decay = _toUniformFloat( options.decay, 2.4 );
+		this.threshold = _toUniformFloat( options.threshold, 2.2 );
+		this.knee = _toUniformFloat( options.knee, 0.55 );
+		this.intensity = _toUniformFloat( options.intensity, 0.18 );
+		this.stretch = _toUniformFloat( options.stretch, 0.16 );
+		this.decay = _toUniformFloat( options.decay, 2.6 );
 		this.streakTint = _toUniformVec3( options.streakTint, 0.48, 0.74, 1.0 );
-		this.chromaticSpread = _toUniformFloat( options.chromaticSpread, 0.008 );
-		this.ghostIntensity = _toUniformFloat( options.ghostIntensity, 0.06 );
+		this.chromaticSpread = _toUniformFloat( options.chromaticSpread, 0.006 );
+		this.ghostIntensity = _toUniformFloat( options.ghostIntensity, 0.04 );
 		this.ghostDispersal = _toUniformFloat( options.ghostDispersal, 0.45 );
 
 	}

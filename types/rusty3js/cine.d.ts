@@ -2225,3 +2225,105 @@ export declare class TimelineController {
 }
 
 export declare function createStudioTimeline( options?: StudioTimelineOptions ): StudioTimelineHandle;
+
+// ---------------------------------------------------------------------------
+// LightingMetrics (`examples/jsm/cine/LightingMetrics.js`)
+// ---------------------------------------------------------------------------
+
+export type LightingTargetName =
+	| 'STUDIO_PORTRAIT'
+	| 'CINEMA_DRAMATIC'
+	| 'COMMERCIAL_SOFT'
+	| 'NOIR_HIGH_CONTRAST';
+
+export interface LightingTargetProfile {
+	readonly id: LightingTargetName;
+	readonly keyToFillMin: number;
+	readonly keyToFillIdeal: number;
+	readonly keyToFillMax: number;
+	readonly subjectSepMinStops: number;
+	readonly subjectSepIdealStops: number;
+	readonly shadowFloorMin: number;
+	readonly shadowFloorMax: number;
+	readonly maxClippedPercent: number;
+	readonly maxCrushedPercent: number;
+	readonly minMidtoneContrastStops: number;
+}
+
+export declare const LIGHTING_TARGETS: Readonly<Record<LightingTargetName, LightingTargetProfile>>;
+
+export interface EvaluateLightingQualityOptions {
+	target?: LightingTargetName | Partial<LightingTargetProfile> | string;
+	isLinear?: boolean;
+	subjectMask?: Uint8Array | ArrayLike<number> | null;
+	normalRGBA?: Uint8Array | Uint8ClampedArray | Float32Array | ArrayLike<number> | null;
+	keyDirection?: readonly [ number, number, number ] | Vector3Like | null;
+	stride?: number;
+}
+
+export interface LightingDiagnostic {
+	code: string;
+	severity: 'error' | 'warn' | 'info';
+	message: string;
+}
+
+export interface LightingSuggestedAdjustments {
+	keyMultiplier: number;
+	fillMultiplier: number;
+	hdriMultiplier: number;
+	exposureEV: number;
+	flareThresholdDelta: number;
+}
+
+export interface LightingQualityReport {
+	target: string;
+	keyToFillRatio: number;
+	keyToFillStops: number;
+	subjectSeparationStops: number;
+	absSubjectSeparationStops: number;
+	shadowFloorLuma: number;
+	highlightP99Luma: number;
+	clippedPercent: number;
+	crushedPercent: number;
+	midtoneContrastStops: number;
+	warmCoolContrast: number;
+	score: number;
+	grade: 'A+' | 'A' | 'B' | 'C' | 'D' | 'F';
+	passed: boolean;
+	diagnostics: LightingDiagnostic[];
+	suggestedAdjustments: LightingSuggestedAdjustments;
+}
+
+export interface AuditSceneAlbedosOptions {
+	maxLinearAlbedo?: number;
+	minLinearAlbedo?: number;
+	metalnessThreshold?: number;
+}
+
+export interface AlbedoAuditItem {
+	name: string;
+	meshName: string;
+	linearLuma: number;
+	hex: string;
+}
+
+export interface AlbedoAuditReport {
+	passed: boolean;
+	checkedCount: number;
+	meanLinearAlbedo: number;
+	chalkyMaterials: AlbedoAuditItem[];
+	overlyDarkMaterials: AlbedoAuditItem[];
+	issues: LightingDiagnostic[];
+}
+
+export declare function evaluateLightingQuality(
+	rgba: Uint8Array | Uint8ClampedArray | Float32Array | ArrayLike<number>,
+	width: number,
+	height: number,
+	options?: EvaluateLightingQualityOptions
+): LightingQualityReport;
+
+export declare function auditSceneAlbedos(
+	root: Object3DLike,
+	options?: AuditSceneAlbedosOptions
+): AlbedoAuditReport;

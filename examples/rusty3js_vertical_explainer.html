@@ -645,7 +645,7 @@ function buildShot1() {
 		useCameraAperture: false,
 		onSubSample: ( sample ) => {
 
-			gi.applySubSampleSeed( sample.index, 0 );
+			gi.applySubSampleSeed( sample.sampleIndex, 0 );
 
 		},
 		postNode: ( hdrTex ) => {
@@ -1025,7 +1025,7 @@ function buildShot2() {
 		useCameraAperture: false,
 		onSubSample: ( sample ) => {
 
-			gi.applySubSampleSeed( sample.index, 0 );
+			gi.applySubSampleSeed( sample.sampleIndex, 0 );
 
 		},
 		postNode: ( hdrTex ) => {
@@ -1315,7 +1315,7 @@ function buildShot3() {
 		useCameraAperture: false,
 		onSubSample: ( sample ) => {
 
-			gi.applySubSampleSeed( sample.index, 0 );
+			gi.applySubSampleSeed( sample.sampleIndex, 0 );
 
 		},
 		postNode: ( hdrTex ) => {

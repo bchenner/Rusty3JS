@@ -279,6 +279,8 @@ function shutterWeight( s, curve = 'uniform' ) {
  * @param {number} [options.anamorphicSqueeze=1] - Anamorphic bokeh squeeze factor.
  * @param {number} [options.frameIndex=0] - Output frame index (used to decorrelate per-frame seeds deterministically).
  * @param {number} [options.seed=1337] - Base integer seed.
+ * @param {boolean} [options.stabilizeCameraSamples=true] - Keep camera sub-pixel and aperture sample positions frame-invariant across consecutive frames to prevent tripod/camera shake at low sample counts (while still decorrelating `seed` and area-light jitter per frame).
+ * @param {boolean} [options.zeroCenter=true] - Subtract weighted centroid from sub-pixel jitter and aperture offsets so the net optical center stays locked at `(0, 0)` on every frame.
  * @return {Array<Object>} Normalized array of sub-sample descriptors.
  */
 function buildSampleSchedule( options = {} ) {
@@ -298,6 +300,8 @@ function buildSampleSchedule( options = {} ) {
 	};
 	const frameIndex = options.frameIndex ?? 0;
 	const baseSeed = options.seed ?? 1337;
+	const stabilizeCameraSamples = options.stabilizeCameraSamples ?? true;
+	const zeroCenter = options.zeroCenter ?? true;
 
 	const totalSamples = temporalSamples * spatialSamples;
 	const samples = [];
@@ -305,14 +309,20 @@ function buildSampleSchedule( options = {} ) {
 	const ap2 = [ 0, 0 ];
 	let weightSum = 0;
 
-	// Cranley-Patterson rotation per frame keeps low-discrepancy distribution while decorrelating frame noise
+	// Per-frame decorrelation for area lights and shader seeds; camera AA/aperture jitter stays
+	// frame-stable by default (`stabilizeCameraSamples = true`) so tripod shots never wobble.
 	const frameRng = mulberry32( ( baseSeed ^ Math.imul( frameIndex + 1, 0x9E3779B1 ) ) >>> 0 );
-	const cpX = frameRng();
-	const cpY = frameRng();
-	const cpApU = frameRng();
-	const cpApV = frameRng();
+	const rawCpX = frameRng();
+	const rawCpY = frameRng();
+	const rawCpApU = frameRng();
+	const rawCpApV = frameRng();
 	const cpLightU = frameRng();
 	const cpLightV = frameRng();
+
+	const cpX = stabilizeCameraSamples ? 0 : rawCpX;
+	const cpY = stabilizeCameraSamples ? 0 : rawCpY;
+	const cpApU = stabilizeCameraSamples ? 0 : rawCpApU;
+	const cpApV = stabilizeCameraSamples ? 0 : rawCpApV;
 
 	let sampleIndex = 0;
 
@@ -346,7 +356,7 @@ function buildSampleSchedule( options = {} ) {
 
 			const idx1 = sampleIndex + 1;
 
-			// Sub-pixel jitter via R2 sequence (centered in [-0.5, 0.5] * jitterScale * 2 * filterRadius)
+			// Sub-pixel jitter via R2 sequence (disabled cleanly at 1 sample to prevent camera drift)
 			let jitterX = 0;
 			let jitterY = 0;
 
@@ -362,10 +372,19 @@ function buildSampleSchedule( options = {} ) {
 
 			const fw = totalSamples === 1 ? 1 : reconstructionWeight( jitterX, jitterY, filter, filterRadius );
 
-			// Aperture sample via Halton(5, 7) with Cranley-Patterson shift (uncorrelated with pixel jitter)
-			const apU = ( halton( idx1, 5 ) + cpApU ) % 1;
-			const apV = ( halton( idx1, 7 ) + cpApV ) % 1;
-			sampleAperture( apU, apV, apertureOpts, ap2 );
+			// Aperture sample via Halton(5, 7) — strictly (0, 0) at 1 sample so single-sample renders stay pinhole-locked
+			let apertureX = 0;
+			let apertureY = 0;
+
+			if ( totalSamples > 1 ) {
+
+				const apU = ( halton( idx1, 5 ) + cpApU ) % 1;
+				const apV = ( halton( idx1, 7 ) + cpApV ) % 1;
+				sampleAperture( apU, apV, apertureOpts, ap2 );
+				apertureX = ap2[ 0 ];
+				apertureY = ap2[ 1 ];
+
+			}
 
 			// Area light jitter via Halton(11, 13)
 			const lightU = ( halton( idx1, 11 ) + cpLightU ) % 1;
@@ -384,8 +403,8 @@ function buildSampleSchedule( options = {} ) {
 				weight: rawWeight,
 				jitterX,
 				jitterY,
-				apertureX: ap2[ 0 ],
-				apertureY: ap2[ 1 ],
+				apertureX,
+				apertureY,
 				lightU,
 				lightV,
 				seed: ( baseSeed ^ Math.imul( frameIndex + 1, 0x85EBCA6B ) ^ Math.imul( idx1, 0xC2B2AE35 ) ) >>> 0
@@ -402,6 +421,37 @@ function buildSampleSchedule( options = {} ) {
 	for ( let i = 0; i < samples.length; i ++ ) {
 
 		samples[ i ].weight *= invSum;
+
+	}
+
+	// Zero-center camera AA jitter and aperture offsets so the weighted optical center is exact (0, 0)
+	if ( zeroCenter && totalSamples > 1 ) {
+
+		let meanJitX = 0;
+		let meanJitY = 0;
+		let meanApX = 0;
+		let meanApY = 0;
+
+		for ( let i = 0; i < samples.length; i ++ ) {
+
+			const sample = samples[ i ];
+			const w = sample.weight;
+			meanJitX += sample.jitterX * w;
+			meanJitY += sample.jitterY * w;
+			meanApX += sample.apertureX * w;
+			meanApY += sample.apertureY * w;
+
+		}
+
+		for ( let i = 0; i < samples.length; i ++ ) {
+
+			const sample = samples[ i ];
+			sample.jitterX -= meanJitX;
+			sample.jitterY -= meanJitY;
+			sample.apertureX -= meanApX;
+			sample.apertureY -= meanApY;
+
+		}
 
 	}
 

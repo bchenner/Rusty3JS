@@ -455,27 +455,32 @@ class CinemaPipeline {
 
 			const accumConfig = {
 				...accumOpts,
+				// Avoid double-applying thin-lens camera aperture jitter when post-process bokehDoF is active
+				useCameraAperture: accumOpts.useCameraAperture !== undefined
+					? accumOpts.useCameraAperture
+					: ( bokehDoFNode === null ),
 				onSubSample: ( sample ) => {
 
 					const sampleIdx = sample && sample.sampleIndex !== undefined ? sample.sampleIndex : 0;
-					const frameIdx = this._currentFrameIndex;
+					const stabilize = this.accumulator ? this.accumulator.stabilizeCameraSamples : true;
+					const giFrameSeed = stabilize ? 0 : this._currentFrameIndex;
 
 					if ( this.nodes.gi !== null ) {
 
-						this.nodes.gi.applySubSampleSeed( sampleIdx, frameIdx );
+						this.nodes.gi.applySubSampleSeed( sampleIdx, giFrameSeed );
 
 					}
 
 					if ( this.nodes.volumetricFog !== null ) {
 
-						this.nodes.volumetricFog.applySubSampleSeed( sampleIdx, frameIdx );
+						this.nodes.volumetricFog.applySubSampleSeed( sampleIdx, giFrameSeed );
 						this.nodes.volumetricFog.syncCamera( this.camera );
 
 					}
 
 					if ( this.nodes.sunShafts !== null ) {
 
-						this.nodes.sunShafts.applySubSampleSeed( sampleIdx, frameIdx );
+						this.nodes.sunShafts.applySubSampleSeed( sampleIdx, giFrameSeed );
 
 					}
 

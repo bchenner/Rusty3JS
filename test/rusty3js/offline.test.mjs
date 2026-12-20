@@ -210,6 +210,43 @@ describe( 'Rusty3JS Thin-Lens Optical Aperture Jitter', () => {
 		assert.equal( plan.apertureRadius, 0.0125 );
 		assert.equal( plan.focusDistance, 4.5 );
 
+		// Single-sample mode must disable camera aperture displacement completely (zero tripod shake!)
+		const acc1x = new OfflineAccumulatorBase( { temporalSamples: 1, spatialSamples: 1, fps: 30 } );
+		for ( let f = 0; f < 10; f ++ ) {
+
+			const p1 = acc1x.getFramePlan( f, fakeCineCam );
+			assert.equal( p1.apertureRadius, 0 );
+			assert.equal( p1.samples[ 0 ].jitterX, 0 );
+			assert.equal( p1.samples[ 0 ].jitterY, 0 );
+			assert.equal( p1.samples[ 0 ].apertureX, 0 );
+			assert.equal( p1.samples[ 0 ].apertureY, 0 );
+
+		}
+
+		// Multi-sample mode must keep weighted optical centroids locked at (0, 0) and frame-stable across frames
+		const schedA = buildSampleSchedule( { temporalSamples: 2, spatialSamples: 2, frameIndex: 0, seed: 42 } );
+		const schedB = buildSampleSchedule( { temporalSamples: 2, spatialSamples: 2, frameIndex: 1, seed: 42 } );
+		let meanJitX = 0, meanJitY = 0, meanApX = 0, meanApY = 0;
+
+		for ( let i = 0; i < schedA.length; i ++ ) {
+
+			meanJitX += schedA[ i ].jitterX * schedA[ i ].weight;
+			meanJitY += schedA[ i ].jitterY * schedA[ i ].weight;
+			meanApX += schedA[ i ].apertureX * schedA[ i ].weight;
+			meanApY += schedA[ i ].apertureY * schedA[ i ].weight;
+			assert.equal( schedA[ i ].jitterX, schedB[ i ].jitterX );
+			assert.equal( schedA[ i ].jitterY, schedB[ i ].jitterY );
+			assert.equal( schedA[ i ].apertureX, schedB[ i ].apertureX );
+			assert.equal( schedA[ i ].apertureY, schedB[ i ].apertureY );
+
+		}
+
+		assert.ok( Math.abs( meanJitX ) < 1e-12, `expected zero mean jitterX, got ${ meanJitX }` );
+		assert.ok( Math.abs( meanJitY ) < 1e-12, `expected zero mean jitterY, got ${ meanJitY }` );
+		assert.ok( Math.abs( meanApX ) < 1e-12, `expected zero mean apertureX, got ${ meanApX }` );
+		assert.ok( Math.abs( meanApY ) < 1e-12, `expected zero mean apertureY, got ${ meanApY }` );
+		assert.notEqual( schedA[ 0 ].seed, schedB[ 0 ].seed, 'per-frame shader seed still decorrelates across frames' );
+
 	} );
 
 } );

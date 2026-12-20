@@ -1069,7 +1069,7 @@ function buildShot2() {
 		apertureBlades: 7,
 		onSubSample: ( sample ) => {
 
-			gi.applySubSampleSeed( sample.index, 0 );
+			gi.applySubSampleSeed( sample.sampleIndex, 0 );
 
 		},
 		postNode: ( hdrTex ) => {
@@ -1381,7 +1381,7 @@ function buildShot3() {
 		apertureBlades: 7,
 		onSubSample: ( sample ) => {
 
-			fogNode.applySubSampleSeed( sample.index, 0 );
+			fogNode.applySubSampleSeed( sample.sampleIndex, 0 );
 			fogNode.syncCamera( camera );
 
 		},
@@ -1714,7 +1714,7 @@ function buildShot4() {
 		apertureBlades: 7,
 		onSubSample: ( sample ) => {
 
-			gi.applySubSampleSeed( sample.index, 0 );
+			gi.applySubSampleSeed( sample.sampleIndex, 0 );
 
 		},
 		postNode: ( hdrTex ) => {

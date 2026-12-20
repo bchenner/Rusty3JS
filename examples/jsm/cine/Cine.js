@@ -85,3 +85,8 @@ export {
 	TimelineController,
 	createStudioTimeline
 } from './TimelineWidget.js';
+export {
+	LIGHTING_TARGETS,
+	evaluateLightingQuality,
+	auditSceneAlbedos
+} from './LightingMetrics.js';

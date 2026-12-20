@@ -1,6 +1,6 @@
 import {
 	BackSide,
-	CircleGeometry,
+	BufferGeometry,
 	Color,
 	DoubleSide,
 	Float32BufferAttribute,
@@ -132,6 +132,126 @@ function _createDomeGeometry( domeConfig, exposure, saturation ) {
 }
 
 /**
+ * Builds a subdivided rectangular studio softbox geometry with smooth cosine-feathered
+ * scrim falloff baked into vertex colors (`1.0` at center -> `0.0` at edges) so glossy
+ * surfaces reflect realistic silk-diffused softboxes rather than hard flat quads.
+ *
+ * @private
+ * @param {number} [segX=12] - Horizontal mesh subdivisions.
+ * @param {number} [segY=12] - Vertical mesh subdivisions.
+ * @return {PlaneGeometry} Feathered rectangular softbox geometry.
+ */
+function _createFeatheredRectGeometry( segX = 12, segY = 12 ) {
+
+	const geometry = new PlaneGeometry( 1, 1, segX, segY );
+	geometry.deleteAttribute( 'uv' );
+
+	const pos = geometry.getAttribute( 'position' );
+	const count = pos.count;
+	const colors = new Float32Array( count * 3 );
+
+	for ( let i = 0; i < count; i ++ ) {
+
+		// Normalized coordinates in [-1, 1] across the unit plane
+		const nx = Math.min( 1, Math.abs( pos.getX( i ) * 2 ) );
+		const ny = Math.min( 1, Math.abs( pos.getY( i ) * 2 ) );
+
+		// Real studio softbox scrim profile: broad flat hot core (0..0.55) with smooth cosine edge feather
+		const fx = nx <= 0.55 ? 1.0 : Math.cos( ( ( nx - 0.55 ) / 0.45 ) * Math.PI * 0.5 );
+		const fy = ny <= 0.55 ? 1.0 : Math.cos( ( ( ny - 0.55 ) / 0.45 ) * Math.PI * 0.5 );
+		const falloff = Math.max( 0, fx * fx * fy * fy );
+
+		// Subtle center hotspot (+0% at rim, full 1.0 at center) keeps reflections sculpted
+		const r2 = Math.min( 1, ( nx * nx + ny * ny ) * 0.5 );
+		const scrim = falloff * ( 0.72 + 0.28 * ( 1.0 - r2 ) );
+
+		colors[ i * 3 ] = scrim;
+		colors[ i * 3 + 1 ] = scrim;
+		colors[ i * 3 + 2 ] = scrim;
+
+	}
+
+	geometry.setAttribute( 'color', new Float32BufferAttribute( colors, 3 ) );
+	return geometry;
+
+}
+
+/**
+ * Builds a multi-ring circular light/sun-disk geometry with smooth radial Gaussian scrim
+ * falloff in vertex colors (`1.0` at center -> `0.0` at perimeter).
+ *
+ * @private
+ * @param {number} [radialSegments=32] - Angular segments.
+ * @param {number} [rings=8] - Concentric rings from center to rim.
+ * @return {BufferGeometry} Feathered circular emitter geometry.
+ */
+function _createFeatheredCircleGeometry( radialSegments = 32, rings = 8 ) {
+
+	const positions = [];
+	const normals = [];
+	const colors = [];
+	const indices = [];
+
+	// Center vertex (index 0)
+	positions.push( 0, 0, 0 );
+	normals.push( 0, 0, 1 );
+	colors.push( 1, 1, 1 );
+
+	for ( let r = 1; r <= rings; r ++ ) {
+
+		const frac = r / rings;
+		const radius = 0.5 * frac;
+		const cosTerm = Math.cos( frac * Math.PI * 0.5 );
+		const scrim = Math.max( 0, cosTerm * cosTerm * Math.exp( - 1.15 * frac * frac ) );
+
+		for ( let s = 0; s < radialSegments; s ++ ) {
+
+			const theta = ( s / radialSegments ) * Math.PI * 2;
+			positions.push( Math.cos( theta ) * radius, Math.sin( theta ) * radius, 0 );
+			normals.push( 0, 0, 1 );
+			colors.push( scrim, scrim, scrim );
+
+		}
+
+	}
+
+	// Inner fan
+	for ( let s = 0; s < radialSegments; s ++ ) {
+
+		const next = ( s + 1 ) % radialSegments;
+		indices.push( 0, 1 + s, 1 + next );
+
+	}
+
+	// Concentric quads
+	for ( let r = 1; r < rings; r ++ ) {
+
+		const ringStart = 1 + ( r - 1 ) * radialSegments;
+		const nextRingStart = 1 + r * radialSegments;
+
+		for ( let s = 0; s < radialSegments; s ++ ) {
+
+			const next = ( s + 1 ) % radialSegments;
+			const a = ringStart + s;
+			const b = ringStart + next;
+			const c = nextRingStart + s;
+			const d = nextRingStart + next;
+			indices.push( a, c, d, a, d, b );
+
+		}
+
+	}
+
+	const geometry = new BufferGeometry();
+	geometry.setIndex( indices );
+	geometry.setAttribute( 'position', new Float32BufferAttribute( positions, 3 ) );
+	geometry.setAttribute( 'normal', new Float32BufferAttribute( normals, 3 ) );
+	geometry.setAttribute( 'color', new Float32BufferAttribute( colors, 3 ) );
+	return geometry;
+
+}
+
+/**
  * Frozen catalog of six physically calibrated procedural studio HDRI presets
  * for zero-asset Image-Based Lighting (IBL) in both `WebGPURenderer` and `WebGLRenderer`.
  *
@@ -142,22 +262,22 @@ const STUDIO_HDRI_PRESETS = _deepFreeze( {
 
 	SOFTBOX_GALLERY: {
 		name: 'SOFTBOX_GALLERY',
-		description: 'Bright neutral overhead diffuser strip, warm left key softbox, cool right fill softbox, and subtle warm rim panel for architectural and Pixar PBR lookdev.',
+		description: 'Sculpted cinema softbox rig with feathered warm key softbox, restrained cool fill scrim, dark grounded floor skirt, and rim kicker for 4:1+ studio contrast.',
 		dome: {
-			zenith: [ 0.42, 0.45, 0.50 ],
-			horizon: [ 0.34, 0.36, 0.39 ],
-			ground: [ 0.14, 0.14, 0.15 ],
-			intensity: 0.9,
-			horizonExponent: 1.6
+			zenith: [ 0.24, 0.27, 0.32 ],
+			horizon: [ 0.16, 0.18, 0.21 ],
+			ground: [ 0.04, 0.04, 0.05 ],
+			intensity: 0.44,
+			horizonExponent: 1.8
 		},
 		panels: [
 			{
 				name: 'overhead_diffuser',
 				shape: 'rect',
 				position: [ 0, 16, 0 ],
-				size: [ 18, 9 ],
-				color: [ 1.0, 0.99, 0.97 ],
-				intensity: 6.5
+				size: [ 14, 7 ],
+				color: [ 1.0, 0.98, 0.95 ],
+				intensity: 4.8
 			},
 			{
 				name: 'key_softbox_warm',
@@ -165,77 +285,77 @@ const STUDIO_HDRI_PRESETS = _deepFreeze( {
 				position: [ - 14, 8, 9 ],
 				size: [ 9, 7 ],
 				color: [ 1.0, 0.90, 0.76 ],
-				intensity: 8.5
+				intensity: 9.2
 			},
 			{
 				name: 'fill_softbox_cool',
 				shape: 'rect',
 				position: [ 15, 6, 7 ],
-				size: [ 10, 7 ],
-				color: [ 0.76, 0.89, 1.0 ],
-				intensity: 4.2
+				size: [ 8, 6 ],
+				color: [ 0.72, 0.87, 1.0 ],
+				intensity: 2.0
 			},
 			{
 				name: 'rim_panel_warm',
 				shape: 'rect',
 				position: [ 3, 10, - 15 ],
-				size: [ 11, 4.5 ],
+				size: [ 10, 4.0 ],
 				color: [ 1.0, 0.88, 0.72 ],
-				intensity: 5.0
+				intensity: 5.2
 			},
 			{
 				name: 'floor_bounce',
 				shape: 'rect',
 				position: [ 0, - 12, 2 ],
-				size: [ 20, 20 ],
-				color: [ 0.95, 0.94, 0.92 ],
-				intensity: 0.55
+				size: [ 18, 18 ],
+				color: [ 0.85, 0.84, 0.82 ],
+				intensity: 0.22
 			}
 		]
 	},
 
 	WARM_STUDIO: {
 		name: 'WARM_STUDIO',
-		description: 'Golden tungsten overhead cyclorama, warm bounce floor, and crisp specular catchlights for portraits, wood, brass, and skin SSS.',
+		description: 'Golden tungsten overhead scrim, restrained warm bounce floor, and feathered specular catchlights for rich portrait depth, wood, brass, and skin SSS.',
 		dome: {
-			zenith: [ 0.38, 0.28, 0.19 ],
-			horizon: [ 0.32, 0.24, 0.16 ],
-			ground: [ 0.22, 0.16, 0.11 ],
-			intensity: 0.85,
-			horizonExponent: 1.5
+			zenith: [ 0.24, 0.17, 0.12 ],
+			horizon: [ 0.18, 0.13, 0.09 ],
+			ground: [ 0.06, 0.04, 0.03 ],
+			intensity: 0.38,
+			horizonExponent: 1.7
 		},
 		panels: [
 			{
 				name: 'tungsten_cyclorama',
 				shape: 'rect',
 				position: [ 0, 15, 3 ],
-				size: [ 20, 12 ],
+				size: [ 16, 10 ],
 				color: [ 1.0, 0.78, 0.50 ],
-				intensity: 5.8
+				intensity: 4.4
 			},
 			{
 				name: 'warm_bounce_floor',
 				shape: 'rect',
 				position: [ 0, - 10, 4 ],
-				size: [ 22, 18 ],
-				color: [ 1.0, 0.80, 0.56 ],
-				intensity: 1.35
+				size: [ 20, 16 ],
+				color: [ 1.0, 0.78, 0.52 ],
+				intensity: 0.45
 			},
 			{
 				name: 'catchlight_key_disc',
 				shape: 'circle',
 				position: [ - 11, 7, 11 ],
-				size: [ 5.2, 5.2 ],
+				size: [ 5.5, 5.5 ],
 				color: [ 1.0, 0.88, 0.70 ],
-				intensity: 11.0
+				intensity: 11.5
 			},
 			{
 				name: 'catchlight_accent_disc',
 				shape: 'circle',
 				position: [ 10, 5, 12 ],
-				size: [ 2.8, 2.8 ],
-				color: [ 1.0, 0.92, 0.80 ],
-				intensity: 9.5
+				size: [ 2.6, 2.6 ],
+				color: [ 0.82, 0.90, 1.0 ],
+				intensity: 3.8
 			},
 			{
 				name: 'amber_kicker',
@@ -243,19 +363,19 @@ const STUDIO_HDRI_PRESETS = _deepFreeze( {
 				position: [ 12, 9, - 12 ],
 				size: [ 7, 5 ],
 				color: [ 1.0, 0.68, 0.38 ],
-				intensity: 6.0
+				intensity: 6.2
 			}
 		]
 	},
 
 	COOL_PRODUCT: {
 		name: 'COOL_PRODUCT',
-		description: 'High-contrast luxury automotive and product photography light strips with crisp edge reflections on chrome and glass.',
+		description: 'High-contrast luxury automotive and product photography feathered light strips with dark studio void for crisp edge reflections on chrome and glass.',
 		dome: {
-			zenith: [ 0.05, 0.06, 0.08 ],
-			horizon: [ 0.04, 0.05, 0.07 ],
-			ground: [ 0.03, 0.035, 0.045 ],
-			intensity: 0.6,
+			zenith: [ 0.04, 0.05, 0.07 ],
+			horizon: [ 0.03, 0.04, 0.055 ],
+			ground: [ 0.015, 0.018, 0.025 ],
+			intensity: 0.35,
 			horizonExponent: 1.8
 		},
 		panels: [
@@ -610,13 +730,11 @@ class StudioHDRIEnvironment extends Scene {
 		domeMesh.userData.role = 'dome';
 		this.add( domeMesh );
 
-		// Shared unit panel geometries for crisp rectangular softboxes and circular catchlights/sun disks
-		const rectGeometry = new PlaneGeometry( 1, 1 );
-		rectGeometry.deleteAttribute( 'uv' );
+		// Shared unit feathered softbox scrim geometries for realistic reflections (no harsh quad borders)
+		const rectGeometry = _createFeatheredRectGeometry( 12, 12 );
 		this._rectGeometry = rectGeometry;
 
-		const circleGeometry = new CircleGeometry( 0.5, 32 );
-		circleGeometry.deleteAttribute( 'uv' );
+		const circleGeometry = _createFeatheredCircleGeometry( 32, 8 );
 		this._circleGeometry = circleGeometry;
 
 		for ( let i = 0; i < preset.panels.length; i ++ ) {
@@ -632,6 +750,7 @@ class StudioHDRIEnvironment extends Scene {
 
 			const material = new MeshBasicMaterial( {
 				color: linearHDRColor,
+				vertexColors: true,
 				side: DoubleSide,
 				toneMapped: false
 			} );

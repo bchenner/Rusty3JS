@@ -258,6 +258,8 @@ class OfflineAccumulatorBase {
 		this.anamorphicSqueeze = options.anamorphicSqueeze ?? 1;
 		this.warmUpFrames = options.warmUpFrames ?? 0;
 		this.seed = options.seed ?? 1337;
+		this.stabilizeCameraSamples = options.stabilizeCameraSamples ?? true;
+		this.zeroCenterSamples = options.zeroCenterSamples ?? true;
 		this.lightJitters = options.lightJitters ? [ ...options.lightJitters ] : [];
 		this.onSubSample = options.onSubSample ?? null;
 
@@ -284,9 +286,11 @@ class OfflineAccumulatorBase {
 	getFramePlan( frameIndex, camera ) {
 
 		const isCine = Boolean( camera && camera.isCineCamera && this.useCameraAperture );
-		const apertureRadius = this.apertureRadius > 0
+		const rawApertureRadius = this.apertureRadius > 0
 			? this.apertureRadius
 			: ( isCine && typeof camera.getApertureRadius === 'function' ? camera.getApertureRadius() : 0 );
+		// Single-sample frames cannot integrate a lens aperture disk — force pinhole (0) to eliminate per-frame shake
+		const apertureRadius = this.totalSamples > 1 ? rawApertureRadius : 0;
 		const focusDistance = isCine ? ( camera.focusDistance ?? camera.focus ?? 5 ) : ( camera.focus ?? 5 );
 		const shutterAngle = isCine && this.shutterAngle === undefined ? camera.shutterAngle : this.shutterAngle;
 
@@ -303,7 +307,9 @@ class OfflineAccumulatorBase {
 			apertureRotation: isCine ? ( camera.apertureRotation ?? this.apertureRotation ) : this.apertureRotation,
 			anamorphicSqueeze: isCine ? ( camera.anamorphicSqueeze ?? this.anamorphicSqueeze ) : this.anamorphicSqueeze,
 			frameIndex,
-			seed: this.seed
+			seed: this.seed,
+			stabilizeCameraSamples: this.stabilizeCameraSamples,
+			zeroCenter: this.zeroCenterSamples
 		} );
 
 		return { samples, apertureRadius, focusDistance };

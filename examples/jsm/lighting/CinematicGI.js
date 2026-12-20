@@ -94,7 +94,7 @@ export const GI_PRESETS = /*@__PURE__*/ Object.freeze( {
 		ssrQuality: 0.75,
 		ssrMaxDistance: 8,
 		ssrMaxRoughness: 0.65,
-		ssrMaxLuminance: 8.0,
+		ssrMaxLuminance: 3.5,
 		ssrMirrorBias: 0.2,
 		enableDenoise: true,
 		denoiseQuality: 'quality',
@@ -287,6 +287,7 @@ class CinematicGI {
 
 		this.ssrResolutionScale = options.ssrResolutionScale !== undefined ? options.ssrResolutionScale : preset.ssrResolutionScale;
 		this.ssrStochastic = options.ssrStochastic !== undefined ? options.ssrStochastic : preset.ssrStochastic;
+		this._explicitStochasticSSR = options.ssrStochastic === true;
 		this.ssrBinaryRefine = options.ssrBinaryRefine !== undefined ? options.ssrBinaryRefine : preset.ssrBinaryRefine;
 		this.ssrQuality = options.ssrQuality !== undefined ? options.ssrQuality : preset.ssrQuality;
 		this.ssrMaxDistance = options.ssrMaxDistance !== undefined ? options.ssrMaxDistance : preset.ssrMaxDistance;
@@ -578,7 +579,8 @@ class CinematicGI {
 			giNode.stepCount.value = this.ssgiStepCount;
 			giNode.radius.value = this.ssgiRadius;
 			giNode.aoIntensity.value = this._aoIntensity;
-			giNode.useTemporalFiltering = this.ssgiUseTemporalFiltering;
+			// Disable internal per-render temporal counter when temporal SVGF is off (keeps offline still shots rock-steady!)
+			giNode.useTemporalFiltering = this.ssgiUseTemporalFiltering && this.denoiseTemporal;
 
 		}
 
@@ -603,9 +605,14 @@ class CinematicGI {
 
 		if ( this.enableSSR === true ) {
 
+			// Stochastic 1-ray GGX SSR expects temporal accumulation; when temporal denoising is disabled
+			// (offline random-seek renders), automatically use noise-free mip-blurred deterministic SSR
+			// unless the caller explicitly passed `ssrStochastic: true`.
+			const useStochasticSSR = this.ssrStochastic && ( this.denoiseTemporal || this._explicitStochasticSSR );
+
 			ssrNode = ssr( beautyNode, depthNode, normalNode, {
 				camera: this.camera,
-				stochastic: this.ssrStochastic,
+				stochastic: useStochasticSSR,
 				metalnessNode: metalnessNode.r,
 				roughnessNode: roughnessNode.r,
 				reflectNonMetals: true,
@@ -650,14 +657,39 @@ class CinematicGI {
 
 		}
 
-		// 7. SVGF Denoising (DenoiseNode)
+		// 7. Pre-Denoise Indirect Firefly Clamping + SVGF Denoising (DenoiseNode)
+		// Soft-clamping raw stochastic GI/SSR radiance BEFORE SVGF edge-stopping prevents single-ray
+		// HDR fireflies from surviving bilateral weights as persistent bright sparkles on glossy/dark surfaces.
 
 		let denoiseNode = null;
 		let ssrDenoiseNode = null;
 
-		let finalGI = rawDiffuseGI;
+		let clampedRawGI = null;
+
+		if ( rawDiffuseGI !== null ) {
+
+			const giPos = max( rawDiffuseGI, vec3( 0.0 ) );
+			const giLuma = max( luminance( giPos ), 0.0001 );
+			const giFireflyScale = min( float( 1.0 ), float( 1.05 ).div( giLuma ) );
+			clampedRawGI = giPos.mul( giFireflyScale );
+
+		}
+
+		let clampedRawSSR = null;
+
+		if ( ssrNode !== null ) {
+
+			const rawSSRTex = ssrNode.getTextureNode();
+			const ssrPos = max( rawSSRTex.rgb, vec3( 0.0 ) );
+			const ssrInLuma = max( luminance( ssrPos ), 0.0001 );
+			const ssrFireflyScale = min( float( 1.0 ), this._ssrMaxLuminanceUniform.div( ssrInLuma ) );
+			clampedRawSSR = vec4( ssrPos.mul( ssrFireflyScale ), rawSSRTex.a );
+
+		}
+
+		let finalGI = clampedRawGI;
 		let finalAO = rawDiffuseAO;
-		let finalSSR = ssrNode !== null ? ssrNode.getTextureNode() : null;
+		let finalSSR = clampedRawSSR;
 
 		const denoiseFactory = this.denoiseTemporal === true ? temporalDenoise : denoise;
 
@@ -676,9 +708,9 @@ class CinematicGI {
 
 			}
 
-			if ( rawDiffuseGI !== null ) {
+			if ( clampedRawGI !== null ) {
 
-				const packedGIAO = vec4( rawDiffuseGI, rawDiffuseAO !== null ? rawDiffuseAO : float( 1 ) );
+				const packedGIAO = vec4( clampedRawGI, rawDiffuseAO !== null ? rawDiffuseAO : float( 1 ) );
 
 				denoiseNode = denoiseFactory( packedGIAO, {
 					...baseDenoiseOptions,
@@ -703,11 +735,11 @@ class CinematicGI {
 
 			}
 
-			if ( ssrNode !== null ) {
+			if ( ssrNode !== null && clampedRawSSR !== null ) {
 
 				// SSRNode outputs premultiplied reflected radiance (0 on misses).
-				// Filter premultiplied RGB directly (`coverage: false`) to avoid divide-by-zero
-				// NaN halos around zero-coverage miss boundaries in single-frame / offline passes.
+				// Filter firefly-clamped premultiplied RGB (`coverage: false`) to avoid both
+				// single-ray sparkles and divide-by-zero NaN halos around miss boundaries.
 				const ssrDenoiseOptions = {
 					...baseDenoiseOptions,
 					roughness: roughnessNode,
@@ -722,7 +754,7 @@ class CinematicGI {
 
 				}
 
-				ssrDenoiseNode = denoiseFactory( ssrNode.getTextureNode(), ssrDenoiseOptions );
+				ssrDenoiseNode = denoiseFactory( clampedRawSSR, ssrDenoiseOptions );
 				finalSSR = ssrDenoiseNode.getTextureNode();
 
 				if ( denoiseNode === null ) {

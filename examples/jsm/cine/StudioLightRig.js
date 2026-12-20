@@ -18,34 +18,34 @@ const _offset = /*@__PURE__*/ new Vector3();
  */
 const STUDIO_LIGHT_PRESETS = Object.freeze( {
 	THREE_POINT: Object.freeze( {
-		key: Object.freeze( { azimuth: 40, elevation: 35, intensity: 3.0, color: 0xfff4e6 } ),
-		fill: Object.freeze( { azimuth: - 45, elevation: 20, intensity: 1.0, color: 0xdbeaff } ),
-		rim: Object.freeze( { azimuth: - 150, elevation: 40, intensity: 2.2, color: 0xe6f0ff } ),
-		eyeCatch: Object.freeze( { azimuth: 15, elevation: 18, intensity: 1.2, color: 0xffffff } )
+		key: Object.freeze( { azimuth: 40, elevation: 35, intensity: 3.4, color: 0xfff1de } ),
+		fill: Object.freeze( { azimuth: - 48, elevation: 18, intensity: 0.48, color: 0xc7dfff } ),
+		rim: Object.freeze( { azimuth: - 148, elevation: 38, intensity: 2.0, color: 0xdfeeff } ),
+		eyeCatch: Object.freeze( { azimuth: 15, elevation: 18, intensity: 0.9, color: 0xffffff } )
 	} ),
 	REMBRANDT: Object.freeze( {
-		key: Object.freeze( { azimuth: 50, elevation: 45, intensity: 3.6, color: 0xffebd2 } ),
-		fill: Object.freeze( { azimuth: - 50, elevation: 15, intensity: 0.6, color: 0xc7dcff } ),
-		rim: Object.freeze( { azimuth: - 145, elevation: 35, intensity: 1.5, color: 0xffe8cc } ),
-		eyeCatch: Object.freeze( { azimuth: 20, elevation: 20, intensity: 0.8, color: 0xfff5e6 } )
+		key: Object.freeze( { azimuth: 52, elevation: 44, intensity: 4.2, color: 0xffe6c7 } ),
+		fill: Object.freeze( { azimuth: - 52, elevation: 14, intensity: 0.22, color: 0xb4d0ff } ),
+		rim: Object.freeze( { azimuth: - 145, elevation: 35, intensity: 1.5, color: 0xffe4c2 } ),
+		eyeCatch: Object.freeze( { azimuth: 20, elevation: 20, intensity: 0.55, color: 0xfff5e6 } )
 	} ),
 	DRAMATIC_RIM: Object.freeze( {
-		key: Object.freeze( { azimuth: 70, elevation: 30, intensity: 2.0, color: 0xffe5cc } ),
-		fill: Object.freeze( { azimuth: - 60, elevation: 10, intensity: 0.2, color: 0x9eb8e6 } ),
-		rim: Object.freeze( { azimuth: 175, elevation: 35, intensity: 5.0, color: 0xd9ecff } ),
-		eyeCatch: Object.freeze( { azimuth: 10, elevation: 15, intensity: 0.4, color: 0xffffff } )
+		key: Object.freeze( { azimuth: 72, elevation: 30, intensity: 2.6, color: 0xffe2c4 } ),
+		fill: Object.freeze( { azimuth: - 62, elevation: 10, intensity: 0.08, color: 0x8fb0e8 } ),
+		rim: Object.freeze( { azimuth: 175, elevation: 34, intensity: 4.8, color: 0xd4ebff } ),
+		eyeCatch: Object.freeze( { azimuth: 10, elevation: 15, intensity: 0.35, color: 0xffffff } )
 	} ),
 	SOFT_COMMERCIAL: Object.freeze( {
-		key: Object.freeze( { azimuth: 30, elevation: 30, intensity: 2.6, color: 0xfffaf2 } ),
-		fill: Object.freeze( { azimuth: - 35, elevation: 25, intensity: 1.3, color: 0xf2f7ff } ),
-		rim: Object.freeze( { azimuth: - 160, elevation: 45, intensity: 1.8, color: 0xffffff } ),
-		eyeCatch: Object.freeze( { azimuth: 0, elevation: 22, intensity: 2.0, color: 0xffffff } )
+		key: Object.freeze( { azimuth: 32, elevation: 30, intensity: 3.0, color: 0xfff8ee } ),
+		fill: Object.freeze( { azimuth: - 36, elevation: 24, intensity: 0.85, color: 0xeaf4ff } ),
+		rim: Object.freeze( { azimuth: - 160, elevation: 42, intensity: 1.5, color: 0xffffff } ),
+		eyeCatch: Object.freeze( { azimuth: 0, elevation: 22, intensity: 1.4, color: 0xffffff } )
 	} ),
 	HIGH_KEY: Object.freeze( {
 		key: Object.freeze( { azimuth: 25, elevation: 35, intensity: 3.2, color: 0xffffff } ),
-		fill: Object.freeze( { azimuth: - 30, elevation: 30, intensity: 2.3, color: 0xf7faff } ),
-		rim: Object.freeze( { azimuth: 180, elevation: 40, intensity: 2.4, color: 0xffffff } ),
-		eyeCatch: Object.freeze( { azimuth: 0, elevation: 20, intensity: 2.5, color: 0xffffff } )
+		fill: Object.freeze( { azimuth: - 30, elevation: 30, intensity: 1.6, color: 0xf4f8ff } ),
+		rim: Object.freeze( { azimuth: 180, elevation: 40, intensity: 1.8, color: 0xffffff } ),
+		eyeCatch: Object.freeze( { azimuth: 0, elevation: 20, intensity: 1.8, color: 0xffffff } )
 	} )
 } );
 

@@ -1,0 +1,2043 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rusty3JS — Physically Calibrated Studio Lighting Showcase (WebGPU)</title>
+<style>
+	* { box-sizing: border-box; }
+	:root {
+		--bg: #07080b;
+		--surface: rgba(11, 13, 18, 0.86);
+		--border: rgba(214, 198, 174, 0.18);
+		--text: #f0eee9;
+		--muted: #9fa6b4;
+		--accent: #e0b36a;
+		--active-bg: #a87632;
+		--active-border: #eab96f;
+	}
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		background: var(--bg);
+		color: var(--text);
+		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+		overflow: hidden;
+	}
+	#stage {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		background: var(--bg);
+	}
+	canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	#badge {
+		position: fixed;
+		top: 14px;
+		left: 16px;
+		max-width: calc(100vw - 32px);
+		padding: 9px 13px;
+		border-radius: 10px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		backdrop-filter: blur(12px);
+		font-size: 13px;
+		font-weight: 600;
+		letter-spacing: 0.02em;
+		z-index: 20;
+	}
+	#badge .sub {
+		display: block;
+		margin-top: 3px;
+		font-size: 11px;
+		font-weight: 400;
+		color: var(--muted);
+		letter-spacing: 0.01em;
+	}
+	#telemetry {
+		position: fixed;
+		top: 14px;
+		right: 16px;
+		padding: 8px 12px;
+		border-radius: 10px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		backdrop-filter: blur(12px);
+		font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+		font-size: 11px;
+		line-height: 1.5;
+		color: #e6dcc8;
+		white-space: pre;
+		z-index: 20;
+		pointer-events: none;
+	}
+	#hud {
+		position: fixed;
+		left: 16px;
+		right: 16px;
+		bottom: 16px;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 10px 14px;
+		border-radius: 12px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		backdrop-filter: blur(12px);
+		font-size: 12px;
+		z-index: 20;
+	}
+	#hud .row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 10px;
+		flex-wrap: wrap;
+	}
+	#hud .group {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		flex-wrap: wrap;
+	}
+	#hud button {
+		appearance: none;
+		border: 1px solid rgba(255, 255, 255, 0.16);
+		background: rgba(255, 255, 255, 0.06);
+		color: #e5e2dc;
+		padding: 5px 10px;
+		border-radius: 6px;
+		cursor: pointer;
+		font-size: 12px;
+	}
+	#hud button:hover {
+		background: rgba(255, 255, 255, 0.14);
+	}
+	#hud button.active {
+		background: var(--active-bg);
+		border-color: var(--active-border);
+		color: #fff;
+	}
+	#scrubber {
+		flex: 1 1 220px;
+		accent-color: var(--accent);
+		cursor: pointer;
+		height: 6px;
+	}
+	#frameLabel {
+		font-variant-numeric: tabular-nums;
+		color: #c8c1b4;
+	}
+	#statusBanner {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		padding: 24px;
+		text-align: center;
+		font-size: 14px;
+		color: var(--muted);
+		background: var(--bg);
+		z-index: 30;
+	}
+	#statusBanner.error {
+		color: #ff7b89;
+	}
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../src/Three.WebGPU.js",
+    "three/webgpu": "../src/Three.WebGPU.js",
+    "three/tsl": "../src/Three.TSL.js",
+    "three/addons/": "./jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="statusBanner">Initializing Rusty3JS WebGPU Studio Lighting Reference&hellip;</div>
+<div id="stage"></div>
+<div id="badge">
+	<span id="badgeTitle">Physically Calibrated Studio Lighting Reference &mdash; Rusty3JS</span>
+	<span class="sub" id="badgeMeta">1280&times;720 &middot; AreaLightShadowRig &middot; Feathered StudioHDRI &middot; Macbeth Lookdev &middot; 50mm f/2.8 &middot; KODAK_2383</span>
+</div>
+<div id="telemetry"></div>
+<div id="hud">
+	<div class="row">
+		<div class="group">
+			<button id="btnPrev" title="Previous frame (Left Arrow)">&lsaquo;</button>
+			<button id="btnPlay" title="Play / Pause (Space)">Pause</button>
+			<button id="btnNext" title="Next frame (Right Arrow)">&rsaquo;</button>
+		</div>
+		<input id="scrubber" type="range" min="0" max="59" value="0" step="1" aria-label="Timeline frame scrubber" />
+		<span id="frameLabel">Frame 000 / 060 &middot; 00:00.00</span>
+	</div>
+	<div class="row">
+		<div class="group" id="moodButtons"></div>
+		<div class="group">
+			<button id="btnMove" title="Toggle tripod lock / smooth dolly orbit (M)">Camera: Tripod Still</button>
+		</div>
+	</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import { clamp, float, max, uniform, vec3 } from 'three/tsl';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { AreaLightShadowRig } from 'three/addons/lights/AreaLightShadowRig.js';
+import { LightBlocker } from 'three/addons/lights/LightBlocker.js';
+import { buildLamp } from 'three/addons/scene/StudioPropKit.js';
+import { createCinemaPipeline } from 'three/addons/cine/CinemaPipeline.js';
+import { CineCamera } from 'three/addons/cine/CineCamera.js';
+import { createStudioMaterial } from 'three/addons/cine/MaterialLibrary.js';
+import { createCrystalGlassMaterial } from 'three/addons/tsl/materials/GlassRefractionNode.js';
+import { createStudioEnvironmentTexture } from 'three/addons/environments/StudioHDRIEnvironment.js';
+import { proceduralFbm3D, worldSpaceUVScale } from 'three/addons/tsl/materials/ProceduralPBRNodes.js';
+
+// ---------------------------------------------------------------------------
+// Query Parameters & Headless Capture Detection
+// ---------------------------------------------------------------------------
+const params = new URLSearchParams( location.search );
+const hideHud = (
+	params.get( 'headless' ) === '1' ||
+	params.get( 'hud' ) === '0' ||
+	Boolean( params.get( 'chunk' ) ) ||
+	navigator.webdriver === true
+);
+
+const width = Math.max( 160, Math.floor( Number( params.get( 'w' ) || 1280 ) ) );
+const height = Math.max( 90, Math.floor( Number( params.get( 'h' ) || 720 ) ) );
+const fps = 30;
+const TOTAL_FRAMES = 60;
+const DURATION_SEC = TOTAL_FRAMES / fps;
+
+const MOOD_ORDER = [
+	'REMBRANDT_SCULPT',
+	'PIXAR_WINDOW_GI',
+	'NOIR_CHIAROSCURO'
+];
+
+const MOOD_CONFIGS = {
+	REMBRANDT_SCULPT: {
+		id: 'REMBRANDT_SCULPT',
+		keyHint: '1',
+		label: '1: Rembrandt Sculpt',
+		targetRatioLabel: '~7:1 Rembrandt',
+		hdriPreset: 'WARM_STUDIO',
+		hdriExposure: 0.42,
+		hdriRotationY: - 0.36,
+		background: 0x0c0d11,
+		exposure: 1.08,
+		lut: 'KODAK_2383',
+		lutIntensity: 0.62,
+		key: {
+			azimuthDeg: 48,
+			elevationDeg: 38,
+			distance: 3.85,
+			width: 1.6,
+			height: 1.2,
+			color: 0xffcca0,
+			areaIntensity: 1.05,
+			shadowIntensityScale: 48.0,
+			shadowAngleDeg: 36,
+			shadowPenumbra: 0.48
+		},
+		rim: {
+			azimuthDeg: - 142,
+			elevationDeg: 34,
+			distance: 3.85,
+			color: 0x8bc4ff,
+			intensity: 24.0,
+			angleDeg: 28,
+			penumbra: 0.65
+		},
+		skyBounceIntensity: 0.0,
+		woodBounceIntensity: 0.0,
+		practicalPoolIntensity: 4.8,
+		practicalFillIntensity: 1.6,
+		bulbEmissiveIntensity: 3.1,
+		goboMode: 'none',
+		cinePost: {
+			slope: [ 1.01, 1.00, 0.98 ],
+			offset: [ 0.0, 0.0, 0.0 ],
+			power: [ 1.01, 1.00, 1.02 ],
+			saturation: 1.05,
+			shadowTint: [ 0.004, 0.012, 0.026 ],
+			highlightTint: [ 0.028, 0.016, 0.004 ],
+			splitBalance: 0.46,
+			splitStrength: 0.16,
+			halationStrength: 0.07,
+			grainIntensity: 0.004,
+			vignetteIntensity: 0.24
+		},
+		gi: {
+			giIntensity: 1.05,
+			ssrIntensity: 0.95,
+			aoIntensity: 1.15
+		}
+	},
+	PIXAR_WINDOW_GI: {
+		id: 'PIXAR_WINDOW_GI',
+		keyHint: '2',
+		label: '2: Pixar Window GI',
+		targetRatioLabel: '~5:1 Window GI',
+		hdriPreset: 'SOFTBOX_GALLERY',
+		hdriExposure: 0.55,
+		hdriRotationY: 0.14,
+		background: 0x101319,
+		exposure: 1.06,
+		lut: 'KODAK_2383',
+		lutIntensity: 0.52,
+		key: {
+			azimuthDeg: - 58,
+			elevationDeg: 34,
+			distance: 4.20,
+			width: 0.72,
+			height: 1.05,
+			color: 0xffe0b5,
+			areaIntensity: 0.60,
+			shadowIntensityScale: 66.0,
+			shadowAngleDeg: 38,
+			shadowPenumbra: 0.36
+		},
+		rim: {
+			azimuthDeg: 148,
+			elevationDeg: 38,
+			distance: 4.00,
+			color: 0xffe8c8,
+			intensity: 13.0,
+			angleDeg: 32,
+			penumbra: 0.72
+		},
+		skyBounceIntensity: 3.8,
+		woodBounceIntensity: 1.75,
+		practicalPoolIntensity: 2.4,
+		practicalFillIntensity: 0.85,
+		bulbEmissiveIntensity: 2.4,
+		goboMode: 'window',
+		cinePost: {
+			slope: [ 1.02, 1.01, 0.98 ],
+			offset: [ 0.002, 0.001, 0.0 ],
+			power: [ 0.99, 1.00, 1.01 ],
+			saturation: 1.08,
+			shadowTint: [ 0.006, 0.014, 0.032 ],
+			highlightTint: [ 0.032, 0.020, 0.004 ],
+			splitBalance: 0.48,
+			splitStrength: 0.14,
+			halationStrength: 0.08,
+			grainIntensity: 0.004,
+			vignetteIntensity: 0.18
+		},
+		gi: {
+			giIntensity: 1.25,
+			ssrIntensity: 0.95,
+			aoIntensity: 1.08
+		}
+	},
+	NOIR_CHIAROSCURO: {
+		id: 'NOIR_CHIAROSCURO',
+		keyHint: '3',
+		label: '3: Noir Chiaroscuro',
+		targetRatioLabel: '12:1+ Noir',
+		hdriPreset: 'COOL_PRODUCT',
+		hdriExposure: 0.56,
+		hdriRotationY: 0.22,
+		background: 0x090b10,
+		exposure: 1.12,
+		lut: 'BLEACH_BYPASS',
+		lutIntensity: 0.64,
+		key: {
+			azimuthDeg: - 72,
+			elevationDeg: 24,
+			distance: 4.35,
+			width: 0.18,
+			height: 0.14,
+			color: 0xffe5c4,
+			areaIntensity: 0.16,
+			shadowIntensityScale: 340.0,
+			shadowAngleDeg: 34,
+			shadowPenumbra: 0.24
+		},
+		rim: {
+			azimuthDeg: 144,
+			elevationDeg: 28,
+			distance: 3.85,
+			color: 0x56ddff,
+			intensity: 42.0,
+			angleDeg: 28,
+			penumbra: 0.50
+		},
+		skyBounceIntensity: 0.95,
+		woodBounceIntensity: 0.28,
+		practicalPoolIntensity: 4.4,
+		practicalFillIntensity: 1.5,
+		bulbEmissiveIntensity: 3.2,
+		goboMode: 'venetian',
+		cinePost: {
+			slope: [ 1.02, 1.01, 1.02 ],
+			offset: [ 0.003, 0.005, 0.009 ],
+			power: [ 1.02, 1.01, 1.00 ],
+			saturation: 0.94,
+			shadowTint: [ 0.004, 0.020, 0.038 ],
+			highlightTint: [ 0.022, 0.018, 0.010 ],
+			splitBalance: 0.44,
+			splitStrength: 0.22,
+			halationStrength: 0.08,
+			grainIntensity: 0.004,
+			vignetteIntensity: 0.26
+		},
+		gi: {
+			giIntensity: 0.85,
+			ssrIntensity: 1.05,
+			aoIntensity: 1.25
+		}
+	}
+};
+
+function resolveMoodParam( raw ) {
+
+	const key = ( raw || 'REMBRANDT_SCULPT' ).trim().toUpperCase();
+	if ( MOOD_CONFIGS[ key ] ) return key;
+	if ( key === '1' || key === 'REMBRANDT' ) return 'REMBRANDT_SCULPT';
+	if ( key === '2' || key === 'PIXAR' || key === 'WINDOW' ) return 'PIXAR_WINDOW_GI';
+	if ( key === '3' || key === 'NOIR' || key === 'CHIAROSCURO' ) return 'NOIR_CHIAROSCURO';
+	return 'REMBRANDT_SCULPT';
+
+}
+
+function resolveMoveParam( raw ) {
+
+	const key = ( raw || 'still' ).trim().toLowerCase();
+	return key === 'dolly' ? 'dolly' : 'still';
+
+}
+
+let activeMoodId = resolveMoodParam( params.get( 'mood' ) );
+let activeMoveMode = resolveMoveParam( params.get( 'move' ) );
+
+const statusEl = document.getElementById( 'statusBanner' );
+const badgeEl = document.getElementById( 'badge' );
+const badgeMetaEl = document.getElementById( 'badgeMeta' );
+const telemetryEl = document.getElementById( 'telemetry' );
+const hudEl = document.getElementById( 'hud' );
+
+if ( hideHud ) {
+
+	badgeEl.style.display = 'none';
+	telemetryEl.style.display = 'none';
+	hudEl.style.display = 'none';
+
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic Sampling & Math Helpers
+// ---------------------------------------------------------------------------
+function halton( index, base ) {
+
+	let f = 1;
+	let r = 0;
+	let i = index;
+
+	while ( i > 0 ) {
+
+		f /= base;
+		r += f * ( i % base );
+		i = Math.floor( i / base );
+
+	}
+
+	return r;
+
+}
+
+/**
+ * Builds a zero-centered 2D Halton(2, 3) area-light sample table of length `count`
+ * so softbox penumbra sampling spans both X and Y uniformly and stays frame-invariant
+ * across consecutive tripod frames without shadow boiling.
+ */
+function buildStratifiedLightTable( count ) {
+
+	const n = Math.max( 1, Math.floor( count ) );
+	const table = [];
+
+	if ( n === 1 ) {
+
+		table.push( [ 0.5, 0.5 ] );
+		return table;
+
+	}
+
+	let sumU = 0;
+	let sumV = 0;
+
+	for ( let i = 0; i < n; i ++ ) {
+
+		const u = halton( i + 1, 2 );
+		const v = halton( i + 1, 3 );
+		table.push( [ u, v ] );
+		sumU += u;
+		sumV += v;
+
+	}
+
+	const meanU = sumU / n;
+	const meanV = sumV / n;
+
+	for ( let i = 0; i < n; i ++ ) {
+
+		table[ i ][ 0 ] = THREE.MathUtils.clamp( table[ i ][ 0 ] - ( meanU - 0.5 ), 0.02, 0.98 );
+		table[ i ][ 1 ] = THREE.MathUtils.clamp( table[ i ][ 1 ] - ( meanV - 0.5 ), 0.02, 0.98 );
+
+	}
+
+	return table;
+
+}
+
+function computeSampleSplit( budget, moveMode ) {
+
+	const n = Math.max( 1, Math.floor( budget ) );
+	if ( n <= 1 ) return { temporalSamples: 1, spatialSamples: 1 };
+
+	// Still tripod shots dedicate 100% of samples to uniform spatial + area-light shadow integration
+	if ( moveMode === 'still' ) {
+
+		return { temporalSamples: 1, spatialSamples: n };
+
+	}
+
+	if ( n === 2 ) return { temporalSamples: 2, spatialSamples: 1 };
+	if ( n === 4 ) return { temporalSamples: 2, spatialSamples: 2 };
+
+	const temporalSamples = Math.min( 4, Math.max( 2, Math.round( Math.sqrt( n ) ) ) );
+	const spatialSamples = Math.max( 1, Math.round( n / temporalSamples ) );
+	return { temporalSamples, spatialSamples };
+
+}
+
+function formatTimecode( frameIndex, fpsVal ) {
+
+	const totalSec = frameIndex / Math.max( 1, fpsVal );
+	const mins = Math.floor( totalSec / 60 );
+	const secs = Math.floor( totalSec % 60 );
+	const centis = Math.floor( ( totalSec - Math.floor( totalSec ) ) * 100 );
+	return `${ String( mins ).padStart( 2, '0' ) }:${ String( secs ).padStart( 2, '0' ) }.${ String( centis ).padStart( 2, '0' ) }`;
+
+}
+
+function smootherstep01( x ) {
+
+	const t = THREE.MathUtils.clamp( x, 0, 1 );
+	return t * t * t * ( t * ( t * 6 - 15 ) + 10 );
+
+}
+
+function setSphericalFromTarget( outVec, target, azimuthDeg, elevationDeg, distance ) {
+
+	const az = THREE.MathUtils.degToRad( azimuthDeg );
+	const el = THREE.MathUtils.degToRad( elevationDeg );
+	const cosEl = Math.cos( el );
+
+	outVec.set(
+		target.x + distance * cosEl * Math.sin( az ),
+		target.y + distance * Math.sin( el ),
+		target.z + distance * cosEl * Math.cos( az )
+	);
+	return outVec;
+
+}
+
+function showFatalError( err ) {
+
+	const message = err && err.message ? err.message : String( err );
+	statusEl.style.display = 'flex';
+	statusEl.classList.add( 'error' );
+	statusEl.textContent = `Studio Lighting Showcase Error: ${ message }`;
+	console.error( '[Rusty3JS Lighting Studio]', err );
+
+}
+
+// ---------------------------------------------------------------------------
+// Custom Glossy Ivory-Ceramic TSL Material (Macbeth 0xcdc6bc + Subtle Glaze)
+// ---------------------------------------------------------------------------
+function createIvoryCeramicMaterial() {
+
+	const mat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0xcdc6bc,
+		roughness: 0.22,
+		metalness: 0.0,
+		ior: 1.52,
+		specularIntensity: 0.85,
+		clearcoat: 0.55,
+		clearcoatRoughness: 0.14
+	} );
+	mat.name = 'Studio_IvoryCeramic';
+
+	const p = worldSpaceUVScale( 4.2 );
+	const glaze = proceduralFbm3D( p, 3 );
+	const baseCol = uniform( new THREE.Color( 0xcdc6bc ) );
+
+	mat.colorNode = max( baseCol.mul( float( 0.975 ).add( glaze.mul( 0.05 ) ) ), vec3( 0.0 ) );
+	mat.roughnessNode = clamp( float( 0.22 ).add( glaze.sub( 0.5 ).mul( 0.045 ) ), float( 0.14 ), float( 0.34 ) );
+	return mat;
+
+}
+
+// ---------------------------------------------------------------------------
+// Curved Architectural Alcove Cove Backdrop Geometry (Smooth Normals)
+// ---------------------------------------------------------------------------
+function buildCurvedAlcoveBackdropGeometry( widthSpan, wallHeight, coveRadius, curveSegments ) {
+
+	const profile = [];
+
+	// Concave floor-to-wall architectural cyclorama cove centered at ( y = R, z = R ):
+	// a = 0 -> floor toe ( y = 0, z = +R, normal = ( 0, 1, 0 ) )
+	// a = PI/2 -> vertical wall tangent ( y = R, z = 0, normal = ( 0, 0, 1 ) )
+	for ( let i = 0; i <= curveSegments; i ++ ) {
+
+		const a = ( i / curveSegments ) * Math.PI * 0.5;
+		const y = coveRadius * ( 1.0 - Math.cos( a ) );
+		const z = coveRadius * ( 1.0 - Math.sin( a ) );
+		const ny = Math.cos( a );
+		const nz = Math.sin( a );
+		profile.push( { y, z, ny, nz } );
+
+	}
+
+	// Vertical upper sweep wall
+	profile.push( { y: wallHeight, z: 0.0, ny: 0.0, nz: 1.0 } );
+
+	const rows = profile.length;
+	const cols = 2;
+	const positions = new Float32Array( rows * cols * 3 );
+	const normals = new Float32Array( rows * cols * 3 );
+	const uvs = new Float32Array( rows * cols * 2 );
+	const indices = [];
+
+	const halfW = widthSpan * 0.5;
+
+	for ( let r = 0; r < rows; r ++ ) {
+
+		const pt = profile[ r ];
+		const v = r / ( rows - 1 );
+
+		for ( let c = 0; c < cols; c ++ ) {
+
+			const u = c;
+			const x = c === 0 ? - halfW : halfW;
+			const idx = r * cols + c;
+
+			positions[ idx * 3 ] = x;
+			positions[ idx * 3 + 1 ] = pt.y;
+			positions[ idx * 3 + 2 ] = pt.z;
+
+			normals[ idx * 3 ] = 0;
+			normals[ idx * 3 + 1 ] = pt.ny;
+			normals[ idx * 3 + 2 ] = pt.nz;
+
+			uvs[ idx * 2 ] = u;
+			uvs[ idx * 2 + 1 ] = v;
+
+		}
+
+	}
+
+	for ( let r = 0; r < rows - 1; r ++ ) {
+
+		const a = r * cols;
+		const b = a + 1;
+		const d = ( r + 1 ) * cols;
+		const e = d + 1;
+
+		indices.push( a, b, d );
+		indices.push( b, e, d );
+
+	}
+
+	const geo = new THREE.BufferGeometry();
+	geo.setAttribute( 'position', new THREE.Float32BufferAttribute( positions, 3 ) );
+	geo.setAttribute( 'normal', new THREE.Float32BufferAttribute( normals, 3 ) );
+	geo.setAttribute( 'uv', new THREE.Float32BufferAttribute( uvs, 2 ) );
+	geo.setIndex( indices );
+	return geo;
+
+}
+
+// ---------------------------------------------------------------------------
+// Main Async Bootstrap
+// ---------------------------------------------------------------------------
+async function boot() {
+
+	const hasExplicitSamples = params.has( 'samples' );
+	const sampleBudget = hasExplicitSamples
+		? Math.max( 1, Math.floor( Number( params.get( 'samples' ) ) || 1 ) )
+		: ( hideHud ? 8 : 1 );
+
+	const { temporalSamples, spatialSamples } = computeSampleSplit( sampleBudget, activeMoveMode );
+	const totalSamples = temporalSamples * spatialSamples;
+	const lightSampleTable = buildStratifiedLightTable( totalSamples );
+
+	// 1. Initialize WebGPU Renderer (AgX Filmic Tone Mapping)
+	const renderer = new THREE.WebGPURenderer( { antialias: false } );
+	await renderer.init();
+	renderer.setPixelRatio( 1 );
+	renderer.setSize( width, height, false );
+	renderer.shadowMap.enabled = true;
+	renderer.toneMapping = THREE.AgXToneMapping;
+	renderer.toneMappingExposure = MOOD_CONFIGS[ activeMoodId ].exposure;
+	renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+	document.getElementById( 'stage' ).appendChild( renderer.domElement );
+
+	// 2. Scene, 50mm f/2.8 Full-Frame CineCamera, & Pre-Baked Feathered StudioHDRI Environments
+	const scene = new THREE.Scene();
+	scene.background = new THREE.Color( MOOD_CONFIGS[ activeMoodId ].background );
+
+	const camera = new CineCamera( {
+		sensorPreset: 'FULL_FRAME',
+		focalLength: 50,
+		fStop: 2.8,
+		focusDistance: 4.36,
+		aspect: width / height,
+		near: 0.12,
+		far: 45,
+		focusBreathing: 0.06,
+		apertureBlades: 7
+	} );
+
+	const envHandles = {};
+
+	for ( let i = 0; i < MOOD_ORDER.length; i ++ ) {
+
+		const moodId = MOOD_ORDER[ i ];
+		const cfg = MOOD_CONFIGS[ moodId ];
+		envHandles[ moodId ] = createStudioEnvironmentTexture( renderer, cfg.hdriPreset, {
+			exposure: cfg.hdriExposure,
+			rotationY: cfg.hdriRotationY
+		} );
+
+	}
+
+	scene.environment = envHandles[ activeMoodId ].texture;
+	scene.environmentIntensity = 1.0;
+
+	// 3. Physically Calibrated Studio Materials (Macbeth PBR Albedos — NO chalky >0.68 walls!)
+	// Satin dark-walnut studio floor (roughness 0.36 catches subtle softbox & SSR reflections)
+	const floorMat = createStudioMaterial( 'WOOD_WALNUT', {
+		color: 0x4b3222,
+		grainColor: 0x22130a,
+		roughness: 0.36,
+		clearcoat: 0.28,
+		clearcoatRoughness: 0.24,
+		plankWidth: 0.22,
+		plankLength: 1.65,
+		scale: 1.1
+	} );
+
+	// Warm-charcoal architectural plaster alcove walls (linear Macbeth albedo ~0.12-0.16)
+	const alcoveWallMat = createStudioMaterial( 'PLASTER_WARM', {
+		color: 0x62666e,
+		roughness: 0.86,
+		variation: 0.08,
+		scale: 1.85
+	} );
+
+	// Deeper slate plaster pilasters & side wings for crisp architectural relief & >= 1.3 EV hero pop
+	const pilasterMat = createStudioMaterial( 'PLASTER_WARM', {
+		color: 0x545860,
+		roughness: 0.84,
+		variation: 0.07,
+		scale: 2.0
+	} );
+
+	// Matte honed dark slate (hero plinth base/cap, baseboard dado, coasters, calibration risers)
+	const slateMat = createStudioMaterial( 'CONCRETE_STUDIO', {
+		color: 0x3b3f47,
+		roughness: 0.44,
+		clearcoat: 0.10,
+		clearcoatRoughness: 0.32,
+		variation: 0.14,
+		scale: 2.2
+	} );
+
+	// Dark satin walnut pedestal body & side plinth
+	const walnutPlinthMat = createStudioMaterial( 'WOOD_WALNUT', {
+		color: 0x5c3c26,
+		grainColor: 0x2a160b,
+		roughness: 0.38,
+		clearcoat: 0.26,
+		clearcoatRoughness: 0.26,
+		plankWidth: 0.16,
+		plankLength: 1.1,
+		scale: 1.8
+	} );
+
+	// Anodized brushed gold (inner hero core, equatorial ring, plinth waist reveal, brass collar)
+	const brushedGoldMat = createStudioMaterial( 'BRUSHED_GOLD', {
+		color: 0xd9b15f,
+		roughness: 0.20,
+		roughnessVariation: 0.08,
+		metalness: 0.96,
+		scale: 2.4
+	} );
+
+	// Dark anodized architectural aluminum (Macbeth ColorChecker rail & studio trim)
+	const darkAluminumMat = createStudioMaterial( 'BRUSHED_STEEL', {
+		color: 0x2c3038,
+		roughness: 0.36,
+		metalness: 0.88,
+		scale: 2.5
+	} );
+
+	// Hero glossy ivory-ceramic outer sculpture (Macbeth albedo 0xcdc6bc, clearcoat 0.55, roughness 0.22)
+	const ivoryCeramicMat = createIvoryCeramicMaterial();
+
+	// Lookdev Calibration Reference #1: 100% Mirror Chrome Sphere (feathered softbox scrim check)
+	const chromeSphereMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0xe8ecf0,
+		metalness: 1.0,
+		roughness: 0.04,
+		envMapIntensity: 1.35
+	} );
+	chromeSphereMat.name = 'Lookdev_MirrorChromeSphere';
+
+	// Lookdev Calibration Reference #2: 18% Macbeth Mid-Grey Diffuse Sphere (Key:Fill chiaroscuro check)
+	const midGreySphereMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0x767676,
+		roughness: 0.88,
+		metalness: 0.0,
+		specularIntensity: 0.20,
+		envMapIntensity: 1.0
+	} );
+	midGreySphereMat.name = 'Lookdev_MidGrey18Sphere';
+
+	// Lookdev Calibration Reference #3: Optical Crystal Diamond Gem (high-IOR spectral dispersion)
+	const crystalGemMat = createCrystalGlassMaterial( 'OPTICAL_CRYSTAL', {
+		tint: 0xe6f7ff,
+		ior: 2.417,
+		dispersion: 0.16,
+		iridescence: 0.34,
+		opacity: 0.24,
+		roughness: 0.015,
+		clearcoat: 1.0,
+		clearcoatRoughness: 0.015
+	} );
+
+	// 4. Beveled Studio Architecture (Grounded at y = 0, ZERO flat 90-degree boxes)
+	const architectureGroup = new THREE.Group();
+	architectureGroup.name = 'Studio_Architecture';
+	scene.add( architectureGroup );
+
+	// Satin dark-walnut studio floor at exact y = 0
+	const floor = new THREE.Mesh( new THREE.PlaneGeometry( 18, 16 ), floorMat );
+	floor.name = 'Studio_WalnutFloor';
+	floor.rotation.x = - Math.PI * 0.5;
+	floor.position.set( 0, 0, 0.5 );
+	floor.receiveShadow = true;
+	architectureGroup.add( floor );
+
+	// Central curved seamless studio cyclorama cove sweep inside the rear alcove
+	const coveSweep = new THREE.Mesh(
+		buildCurvedAlcoveBackdropGeometry( 3.36, 3.65, 0.52, 14 ),
+		alcoveWallMat
+	);
+	coveSweep.name = 'Studio_AlcoveCoveSweep';
+	coveSweep.position.set( 0, 0.002, - 2.68 );
+	coveSweep.receiveShadow = true;
+	architectureGroup.add( coveSweep );
+
+	// Chamfered architectural rear backing panel behind the alcove cove (eliminates any horizon gap)
+	const backWallBacking = new THREE.Mesh(
+		new RoundedBoxGeometry( 9.6, 4.4, 0.28, 4, 0.04 ),
+		pilasterMat
+	);
+	backWallBacking.name = 'Studio_RearWallBacking';
+	backWallBacking.position.set( 0, 2.2, - 2.86 );
+	backWallBacking.receiveShadow = true;
+	architectureGroup.add( backWallBacking );
+
+	// Twin chamfered foreground-framing architectural pilasters (left & right of central cove)
+	// Right pilaster catches the warm practical lamp pool; beveled corners catch soft rim highlights!
+	for ( const side of [ - 1, 1 ] ) {
+
+		const tag = side < 0 ? 'Left' : 'Right';
+
+		const pilaster = new THREE.Mesh(
+			new RoundedBoxGeometry( 0.62, 3.70, 0.50, 5, 0.036 ),
+			pilasterMat
+		);
+		pilaster.name = `Studio_Pilaster_${ tag }`;
+		pilaster.position.set( side * 1.94, 1.85, - 2.46 );
+		pilaster.castShadow = true;
+		pilaster.receiveShadow = true;
+		architectureGroup.add( pilaster );
+
+		// Subtle vertical recessed brushed-bronze reveal trim framing the pilaster inner edge
+		const trimRib = new THREE.Mesh(
+			new RoundedBoxGeometry( 0.032, 3.35, 0.042, 3, 0.008 ),
+			darkAluminumMat
+		);
+		trimRib.name = `Studio_PilasterReveal_${ tag }`;
+		trimRib.position.set( side * 1.62, 1.675, - 2.24 );
+		trimRib.receiveShadow = true;
+		architectureGroup.add( trimRib );
+
+		// Chamfered slate pilaster plinth base grounded at y = 0
+		const pilasterBase = new THREE.Mesh(
+			new RoundedBoxGeometry( 0.70, 0.14, 0.58, 4, 0.022 ),
+			slateMat
+		);
+		pilasterBase.name = `Studio_PilasterBase_${ tag }`;
+		pilasterBase.position.set( side * 1.94, 0.07, - 2.46 );
+		pilasterBase.castShadow = true;
+		pilasterBase.receiveShadow = true;
+		architectureGroup.add( pilasterBase );
+
+		// Angled beveled architectural side wing walls enclosing the studio stage cleanly
+		const wingWall = new THREE.Mesh(
+			new RoundedBoxGeometry( 3.4, 3.9, 0.28, 4, 0.036 ),
+			pilasterMat
+		);
+		wingWall.name = `Studio_WingWall_${ tag }`;
+		wingWall.position.set( side * 3.55, 1.95, - 1.55 );
+		wingWall.rotation.y = side * - 0.38;
+		wingWall.receiveShadow = true;
+		architectureGroup.add( wingWall );
+
+		// Wing baseboard dado grounded at y = 0
+		const wingDado = new THREE.Mesh(
+			new RoundedBoxGeometry( 3.44, 0.14, 0.34, 4, 0.020 ),
+			slateMat
+		);
+		wingDado.name = `Studio_WingDado_${ tag }`;
+		wingDado.position.set( side * 3.55, 0.07, - 1.55 );
+		wingDado.rotation.y = side * - 0.38;
+		wingDado.receiveShadow = true;
+		architectureGroup.add( wingDado );
+
+	}
+
+	// Subtle vertical architectural flute ribs along the back alcove center bay (catches grazing light & gobos)
+	for ( let r = - 2; r <= 2; r ++ ) {
+
+		if ( r === 0 ) continue;
+		const rib = new THREE.Mesh(
+			new RoundedBoxGeometry( 0.055, 2.76, 0.06, 3, 0.014 ),
+			alcoveWallMat
+		);
+		rib.name = `Studio_AlcoveFlute_${ r + 2 }`;
+		rib.position.set( r * 0.62, 1.92, - 2.66 );
+		rib.castShadow = true;
+		rib.receiveShadow = true;
+		architectureGroup.add( rib );
+
+	}
+
+	// Beveled overhead acoustic cornice soffit header
+	const corniceBeam = new THREE.Mesh(
+		new RoundedBoxGeometry( 5.4, 0.28, 0.62, 4, 0.032 ),
+		pilasterMat
+	);
+	corniceBeam.name = 'Studio_OverheadCornice';
+	corniceBeam.position.set( 0, 3.44, - 2.40 );
+	corniceBeam.castShadow = true;
+	corniceBeam.receiveShadow = true;
+	architectureGroup.add( corniceBeam );
+
+	// Grounded slate threshold strip transitioning walnut floor into the rear cyclorama cove
+	const coveThreshold = new THREE.Mesh(
+		new RoundedBoxGeometry( 3.32, 0.016, 0.14, 3, 0.006 ),
+		slateMat
+	);
+	coveThreshold.name = 'Studio_CoveThreshold';
+	coveThreshold.position.set( 0, 0.008, - 2.15 );
+	coveThreshold.receiveShadow = true;
+	architectureGroup.add( coveThreshold );
+
+	// 5. Center Hero Composition (Stepped Beveled Plinth + Sculpted Ivory Ceramic Torus Knot + Gold Core)
+	const heroGroup = new THREE.Group();
+	heroGroup.name = 'Hero_CenterStage';
+	scene.add( heroGroup );
+
+	// Stepped beveled dark-slate & walnut plinth grounded cleanly at y = 0
+	const plinthBaseH = 0.096;
+	const plinthBase = new THREE.Mesh(
+		new RoundedBoxGeometry( 1.24, plinthBaseH, 0.94, 5, 0.020 ),
+		slateMat
+	);
+	plinthBase.name = 'Hero_PlinthBase';
+	plinthBase.position.set( 0, plinthBaseH * 0.5, 0 );
+	plinthBase.castShadow = true;
+	plinthBase.receiveShadow = true;
+	heroGroup.add( plinthBase );
+
+	const revealH = 0.024;
+	const plinthReveal = new THREE.Mesh(
+		new RoundedBoxGeometry( 1.04, revealH, 0.78, 3, 0.007 ),
+		brushedGoldMat
+	);
+	plinthReveal.name = 'Hero_PlinthBrassReveal';
+	plinthReveal.position.set( 0, plinthBaseH + revealH * 0.5, 0 );
+	plinthReveal.castShadow = true;
+	plinthReveal.receiveShadow = true;
+	heroGroup.add( plinthReveal );
+
+	const walnutBodyH = 0.355;
+	const walnutBodyY = plinthBaseH + revealH;
+	const plinthBody = new THREE.Mesh(
+		new RoundedBoxGeometry( 1.02, walnutBodyH, 0.76, 5, 0.024 ),
+		walnutPlinthMat
+	);
+	plinthBody.name = 'Hero_PlinthWalnutBody';
+	plinthBody.position.set( 0, walnutBodyY + walnutBodyH * 0.5, 0 );
+	plinthBody.castShadow = true;
+	plinthBody.receiveShadow = true;
+	heroGroup.add( plinthBody );
+
+	const capH = 0.046;
+	const capBaseY = walnutBodyY + walnutBodyH;
+	const plinthCap = new THREE.Mesh(
+		new RoundedBoxGeometry( 0.95, capH, 0.70, 5, 0.014 ),
+		slateMat
+	);
+	plinthCap.name = 'Hero_PlinthSlateCap';
+	plinthCap.position.set( 0, capBaseY + capH * 0.5, 0 );
+	plinthCap.castShadow = true;
+	plinthCap.receiveShadow = true;
+	heroGroup.add( plinthCap );
+
+	const plinthTopY = capBaseY + capH; // 0.521 m
+
+	// Turned brushed-brass collar cradle seated flush on plinthTopY
+	const collarProfile = [
+		new THREE.Vector2( 0.0, 0.0 ),
+		new THREE.Vector2( 0.265, 0.0 ),
+		new THREE.Vector2( 0.270, 0.012 ),
+		new THREE.Vector2( 0.252, 0.028 ),
+		new THREE.Vector2( 0.214, 0.042 ),
+		new THREE.Vector2( 0.228, 0.068 ),
+		new THREE.Vector2( 0.236, 0.084 ),
+		new THREE.Vector2( 0.218, 0.092 ),
+		new THREE.Vector2( 0.165, 0.064 ),
+		new THREE.Vector2( 0.0, 0.056 )
+	];
+	const brassCollar = new THREE.Mesh( new THREE.LatheGeometry( collarProfile, 64 ), brushedGoldMat );
+	brassCollar.name = 'Hero_BrushedBrassCollar';
+	brassCollar.position.set( 0, plinthTopY, 0 );
+	brassCollar.castShadow = true;
+	brassCollar.receiveShadow = true;
+	heroGroup.add( brassCollar );
+
+	// Outer glossy ivory-ceramic twisted torus knot (exact Box3 seating into the brass collar cradle)
+	const knotGeo = new THREE.TorusKnotGeometry( 0.35, 0.075, 240, 44, 2, 3 );
+	const knotMesh = new THREE.Mesh( knotGeo, ivoryCeramicMat );
+	knotMesh.name = 'Hero_IvoryCeramicTorusKnot';
+	knotMesh.rotation.y = 0.32;
+	knotMesh.updateMatrixWorld( true );
+
+	const knotBounds = new THREE.Box3().setFromObject( knotMesh );
+	const collarSeatY = plinthTopY + 0.066;
+	const knotCenterY = collarSeatY - knotBounds.min.y;
+	knotMesh.position.set( 0, knotCenterY, 0 );
+	knotMesh.castShadow = true;
+	knotMesh.receiveShadow = true;
+	heroGroup.add( knotMesh );
+
+	// Slender brushed-brass core mounting stem passing cleanly through the knot's central vertical void
+	const coreRadius = 0.082;
+	const stemBottomY = plinthTopY + 0.054;
+	const stemTopY = knotCenterY - coreRadius * 0.72;
+	const stemHeight = Math.max( 0.05, stemTopY - stemBottomY );
+	const coreStem = new THREE.Mesh(
+		new THREE.CylinderGeometry( 0.011, 0.015, stemHeight, 24 ),
+		brushedGoldMat
+	);
+	coreStem.name = 'Hero_CoreMountStem';
+	coreStem.position.set( 0, stemBottomY + stemHeight * 0.5, 0 );
+	coreStem.castShadow = true;
+	coreStem.receiveShadow = true;
+	heroGroup.add( coreStem );
+
+	// Inner cradled anodized BRUSHED_GOLD core sphere + precision tilted equatorial ring
+	// Inner cavity clearance of TorusKnot(0.35, 0.075) is 0.5*0.35 - 0.075 = 0.100m -> zero intersection!
+	const goldCoreSphere = new THREE.Mesh(
+		new THREE.SphereGeometry( coreRadius, 48, 36 ),
+		brushedGoldMat
+	);
+	goldCoreSphere.name = 'Hero_BrushedGoldCoreSphere';
+	goldCoreSphere.position.set( 0, knotCenterY, 0 );
+	goldCoreSphere.castShadow = true;
+	goldCoreSphere.receiveShadow = true;
+	heroGroup.add( goldCoreSphere );
+
+	const goldEquatorialRing = new THREE.Mesh(
+		new THREE.TorusGeometry( 0.092, 0.0072, 24, 96 ),
+		brushedGoldMat
+	);
+	goldEquatorialRing.name = 'Hero_BrushedGoldEquatorialRing';
+	goldEquatorialRing.position.set( 0, knotCenterY, 0 );
+	goldEquatorialRing.rotation.set( 0.56, - 0.34, 0.22 );
+	goldEquatorialRing.castShadow = true;
+	goldEquatorialRing.receiveShadow = true;
+	heroGroup.add( goldEquatorialRing );
+
+	// Six Macbeth ColorChecker Matte Chips along the front base of the hero plinth (real sRGB values)
+	const MACBETH_CHIPS = [
+		{ name: 'DarkSkin', hex: 0x735244 },
+		{ name: 'LightSkin', hex: 0xc29682 },
+		{ name: 'BlueSky', hex: 0x627a9d },
+		{ name: 'Foliage', hex: 0x576c43 },
+		{ name: 'BlueFlower', hex: 0x8580b1 },
+		{ name: 'BluishGreen', hex: 0x67bdaa }
+	];
+
+	const macbethGroup = new THREE.Group();
+	macbethGroup.name = 'Lookdev_MacbethColorCheckerBar';
+	macbethGroup.position.set( 0, 0, 0.565 );
+	heroGroup.add( macbethGroup );
+
+	// Grounded beveled aluminum wedge bar tilted gently toward camera for crystal-clear chip reading
+	const railW = 0.90;
+	const railH = 0.026;
+	const railD = 0.112;
+	const railTilt = 0.24; // ~13.7 deg toward camera
+
+	const railHolder = new THREE.Group();
+	railHolder.rotation.x = railTilt;
+	railHolder.position.set( 0, 0.024, 0 );
+	macbethGroup.add( railHolder );
+
+	const macbethRail = new THREE.Mesh(
+		new RoundedBoxGeometry( railW, railH, railD, 3, 0.006 ),
+		darkAluminumMat
+	);
+	macbethRail.name = 'Macbeth_CarrierRail';
+	macbethRail.castShadow = true;
+	macbethRail.receiveShadow = true;
+	railHolder.add( macbethRail );
+
+	const chipGeo = new RoundedBoxGeometry( 0.122, 0.010, 0.080, 2, 0.003 );
+	const chipPitch = 0.140;
+	const chipStartX = - ( ( MACBETH_CHIPS.length - 1 ) * chipPitch ) * 0.5;
+
+	for ( let i = 0; i < MACBETH_CHIPS.length; i ++ ) {
+
+		const spec = MACBETH_CHIPS[ i ];
+		const chipMat = new THREE.MeshPhysicalNodeMaterial( {
+			color: spec.hex,
+			roughness: 0.92,
+			metalness: 0.0,
+			specularIntensity: 0.16
+		} );
+		chipMat.name = `MacbethChip_${ spec.name }`;
+
+		const chip = new THREE.Mesh( chipGeo, chipMat );
+		chip.name = `Macbeth_Chip_${ i + 1 }_${ spec.name }`;
+		chip.position.set( chipStartX + i * chipPitch, railH * 0.5 + 0.003, 0 );
+		chip.castShadow = true;
+		chip.receiveShadow = true;
+		railHolder.add( chip );
+
+	}
+
+	// Ground Macbeth bar cleanly so Box3.min.y === 0
+	macbethGroup.updateMatrixWorld( true );
+	const macbethBox = new THREE.Box3().setFromObject( macbethGroup );
+	railHolder.position.y -= macbethBox.min.y;
+
+	// 6. Camera-Left Lookdev Reference Station (100% Mirror Chrome Sphere + 18% Mid-Grey Sphere)
+	const leftRefGroup = new THREE.Group();
+	leftRefGroup.name = 'Lookdev_LeftCalibrationStation';
+	scene.add( leftRefGroup );
+
+	// 100% Mirror Chrome Sphere on chamfered dark-slate calibration block + brass coaster rim
+	const chromeRiserH = 0.17;
+	const chromeRiserX = - 1.32;
+	const chromeRiserZ = 0.06;
+
+	const chromeRiser = new THREE.Mesh(
+		new RoundedBoxGeometry( 0.44, chromeRiserH, 0.44, 5, 0.018 ),
+		slateMat
+	);
+	chromeRiser.name = 'Chrome_SlateRiser';
+	chromeRiser.position.set( chromeRiserX, chromeRiserH * 0.5, chromeRiserZ );
+	chromeRiser.castShadow = true;
+	chromeRiser.receiveShadow = true;
+	leftRefGroup.add( chromeRiser );
+
+	const chromeRing = new THREE.Mesh(
+		new THREE.TorusGeometry( 0.095, 0.011, 20, 48 ),
+		brushedGoldMat
+	);
+	chromeRing.name = 'Chrome_CoasterCradleRing';
+	chromeRing.rotation.x = Math.PI * 0.5;
+	chromeRing.position.set( chromeRiserX, chromeRiserH + 0.008, chromeRiserZ );
+	chromeRing.castShadow = true;
+	chromeRing.receiveShadow = true;
+	leftRefGroup.add( chromeRing );
+
+	const chromeRadius = 0.215;
+	const chromeSphere = new THREE.Mesh(
+		new THREE.SphereGeometry( chromeRadius, 64, 48 ),
+		chromeSphereMat
+	);
+	chromeSphere.name = 'Lookdev_ChromeSphere';
+	chromeSphere.position.set( chromeRiserX, chromeRiserH + chromeRadius - 0.004, chromeRiserZ );
+	chromeSphere.castShadow = true;
+	chromeSphere.receiveShadow = true;
+	leftRefGroup.add( chromeSphere );
+
+	// 18% Macbeth Mid-Grey Diffuse Calibration Sphere on low chamfered dark-stone coaster
+	const greyCoasterH = 0.044;
+	const greyX = - 0.88;
+	const greyZ = 0.54;
+
+	const greyCoaster = new THREE.Mesh(
+		new RoundedBoxGeometry( 0.36, greyCoasterH, 0.36, 4, 0.013 ),
+		slateMat
+	);
+	greyCoaster.name = 'MidGrey_SlateCoaster';
+	greyCoaster.position.set( greyX, greyCoasterH * 0.5, greyZ );
+	greyCoaster.castShadow = true;
+	greyCoaster.receiveShadow = true;
+	leftRefGroup.add( greyCoaster );
+
+	const greyRing = new THREE.Mesh(
+		new THREE.TorusGeometry( 0.082, 0.009, 18, 48 ),
+		darkAluminumMat
+	);
+	greyRing.name = 'MidGrey_CoasterRing';
+	greyRing.rotation.x = Math.PI * 0.5;
+	greyRing.position.set( greyX, greyCoasterH + 0.006, greyZ );
+	greyRing.castShadow = true;
+	greyRing.receiveShadow = true;
+	leftRefGroup.add( greyRing );
+
+	const greyRadius = 0.195;
+	const midGreySphere = new THREE.Mesh(
+		new THREE.SphereGeometry( greyRadius, 64, 48 ),
+		midGreySphereMat
+	);
+	midGreySphere.name = 'Lookdev_MidGrey18Sphere';
+	midGreySphere.position.set( greyX, greyCoasterH + greyRadius - 0.004, greyZ );
+	midGreySphere.castShadow = true;
+	midGreySphere.receiveShadow = true;
+	leftRefGroup.add( midGreySphere );
+
+	// 7. Camera-Right Lookdev Reference Station (Optical Faceted Crystal Gem + Practical Architect Lamp)
+	const rightRefGroup = new THREE.Group();
+	rightRefGroup.name = 'Lookdev_RightCalibrationStation';
+	scene.add( rightRefGroup );
+
+	// Optical Crystal Faceted Gem on chamfered slate pedestal + brushed brass bezel
+	const gemPedestalH = 0.115;
+	const gemX = 0.94;
+	const gemZ = 0.44;
+
+	const gemPedestal = new THREE.Mesh(
+		new RoundedBoxGeometry( 0.39, gemPedestalH, 0.39, 5, 0.016 ),
+		slateMat
+	);
+	gemPedestal.name = 'Crystal_SlatePedestal';
+	gemPedestal.position.set( gemX, gemPedestalH * 0.5, gemZ );
+	gemPedestal.castShadow = true;
+	gemPedestal.receiveShadow = true;
+	rightRefGroup.add( gemPedestal );
+
+	const gemBezel = new THREE.Mesh(
+		new THREE.TorusGeometry( 0.092, 0.011, 20, 48 ),
+		brushedGoldMat
+	);
+	gemBezel.name = 'Crystal_BrassBezel';
+	gemBezel.rotation.x = Math.PI * 0.5;
+	gemBezel.position.set( gemX, gemPedestalH + 0.009, gemZ );
+	gemBezel.castShadow = true;
+	gemBezel.receiveShadow = true;
+	rightRefGroup.add( gemBezel );
+
+	// Sharp faceted diamond-cut crystal geometry (non-indexed flat normals for razor prism facets!)
+	const facetedGemGeo = new THREE.IcosahedronGeometry( 0.205, 1 ).toNonIndexed();
+	facetedGemGeo.computeVertexNormals();
+	const crystalGem = new THREE.Mesh( facetedGemGeo, crystalGemMat );
+	crystalGem.name = 'Lookdev_OpticalCrystalGem';
+	crystalGem.position.set( gemX, gemPedestalH + 0.202, gemZ );
+	crystalGem.rotation.set( 0.28, 0.46, 0.14 );
+	crystalGem.castShadow = true;
+	crystalGem.receiveShadow = false;
+	rightRefGroup.add( crystalGem );
+
+	// Subtle inner faceted metallic-refraction glint core inside the crystal gem
+	const innerGemCore = new THREE.Mesh(
+		new THREE.OctahedronGeometry( 0.056, 0 ),
+		brushedGoldMat
+	);
+	innerGemCore.name = 'Lookdev_CrystalInnerFacetCore';
+	innerGemCore.position.copy( crystalGem.position );
+	innerGemCore.rotation.set( 0.6, 0.4, 0.2 );
+	rightRefGroup.add( innerGemCore );
+
+	// Grounded beveled walnut & slate side plinth supporting the practical architect lamp
+	const lampPlinthH = 0.54;
+	const lampX = 1.36;
+	const lampZ = - 0.50;
+
+	const lampPlinthBase = new THREE.Mesh(
+		new RoundedBoxGeometry( 0.48, 0.055, 0.48, 4, 0.014 ),
+		slateMat
+	);
+	lampPlinthBase.name = 'Lamp_PlinthBase';
+	lampPlinthBase.position.set( lampX, 0.0275, lampZ );
+	lampPlinthBase.castShadow = true;
+	lampPlinthBase.receiveShadow = true;
+	rightRefGroup.add( lampPlinthBase );
+
+	const lampPlinthBody = new THREE.Mesh(
+		new RoundedBoxGeometry( 0.42, lampPlinthH - 0.085, 0.42, 5, 0.018 ),
+		walnutPlinthMat
+	);
+	lampPlinthBody.name = 'Lamp_PlinthBody';
+	lampPlinthBody.position.set( lampX, 0.055 + ( lampPlinthH - 0.085 ) * 0.5, lampZ );
+	lampPlinthBody.castShadow = true;
+	lampPlinthBody.receiveShadow = true;
+	rightRefGroup.add( lampPlinthBody );
+
+	const lampPlinthCap = new THREE.Mesh(
+		new RoundedBoxGeometry( 0.45, 0.030, 0.45, 4, 0.010 ),
+		slateMat
+	);
+	lampPlinthCap.name = 'Lamp_PlinthCap';
+	lampPlinthCap.position.set( lampX, lampPlinthH - 0.015, lampZ );
+	lampPlinthCap.castShadow = true;
+	lampPlinthCap.receiveShadow = true;
+	rightRefGroup.add( lampPlinthCap );
+
+	const lampShadeMat = new THREE.MeshPhysicalNodeMaterial( {
+		color: 0x2c2824,
+		roughness: 0.72,
+		metalness: 0.12,
+		sheen: 0.35,
+		sheenRoughness: 0.60,
+		sheenColor: 0x5c4f42
+	} );
+	lampShadeMat.name = 'PracticalLamp_CharcoalShade';
+
+	const lampBulbMat = new THREE.MeshStandardMaterial( {
+		color: 0xfff3d8,
+		emissive: 0xffbe66,
+		emissiveIntensity: MOOD_CONFIGS[ activeMoodId ].bulbEmissiveIntensity,
+		roughness: 0.16,
+		metalness: 0.0
+	} );
+	lampBulbMat.name = 'PracticalLamp_WarmBulb';
+
+	const practicalLamp = buildLamp( {
+		name: 'Studio_PracticalArchitectLamp',
+		scale: 1.24,
+		materials: {
+			concrete: slateMat,
+			metal: brushedGoldMat,
+			fabric: lampShadeMat,
+			plastic: darkAluminumMat,
+			emissive: lampBulbMat
+		}
+	} );
+	practicalLamp.position.set( lampX, lampPlinthH, lampZ );
+	practicalLamp.rotation.y = 0.74;
+	rightRefGroup.add( practicalLamp );
+	practicalLamp.updateMatrixWorld( true );
+
+	// Resolve world-space bulb socket anchor for the warm practical pool lights
+	const bulbWorldPos = new THREE.Vector3();
+	const lightSocket = practicalLamp.getObjectByName( 'socket_light' );
+
+	if ( lightSocket ) {
+
+		lightSocket.getWorldPosition( bulbWorldPos );
+
+	} else {
+
+		bulbWorldPos.set( lampX + 0.10, lampPlinthH + 0.56, lampZ - 0.08 );
+
+	}
+
+	// 8. Physically Calibrated Cinema Lighting Rig (NO unshadowed directional fill lights!)
+	const heroTarget = new THREE.Vector3( 0, 0.84, 0 );
+
+	// 8A. Motivating Primary Key Softbox — AreaLightShadowRig wired to OfflineAccumulatorWebGPU.lightJitters
+	const keyAreaRig = new AreaLightShadowRig( {
+		color: 0xffcca0,
+		intensity: 1.05,
+		width: 1.6,
+		height: 1.2,
+		targetDistance: 3.85,
+		shadowIntensityScale: 48.0,
+		shadowDistance: 14.0,
+		shadowAngle: THREE.MathUtils.degToRad( 36 ),
+		shadowPenumbra: 0.48,
+		shadowDecay: 2.0,
+		shadowMapSize: 2048,
+		shadowBias: - 0.0003,
+		shadowNormalBias: 0.014
+	} );
+	keyAreaRig.name = 'Studio_KeySoftboxRig';
+	keyAreaRig.shadowLight.shadow.camera.near = 0.45;
+	keyAreaRig.shadowLight.shadow.camera.far = 14.0;
+	keyAreaRig.shadowLight.shadow.camera.updateProjectionMatrix();
+	scene.add( keyAreaRig );
+
+	// 8B. Grazing Edge-Separation Rim SpotLight (castShadow: false)
+	const rimSpotLight = new THREE.SpotLight( 0x8bc4ff, 24.0, 14.0, THREE.MathUtils.degToRad( 28 ), 0.65, 2.0 );
+	rimSpotLight.name = 'Studio_RimSpotLight';
+	rimSpotLight.castShadow = false;
+	rimSpotLight.target.position.copy( heroTarget );
+	scene.add( rimSpotLight, rimSpotLight.target );
+
+	// 8C. Motivated Bounce Area Lights (active ONLY in PIXAR_WINDOW_GI mood!)
+	const skyBounceLight = new THREE.RectAreaLight( 0x9ec8ff, 0.0, 2.6, 2.2 );
+	skyBounceLight.name = 'Studio_SkylightTopBounce';
+	skyBounceLight.position.set( - 0.15, 3.30, 0.25 );
+	skyBounceLight.lookAt( 0.0, 0.0, 0.0 );
+	scene.add( skyBounceLight );
+
+	const woodBounceLight = new THREE.RectAreaLight( 0xffa85c, 0.0, 1.6, 1.1 );
+	woodBounceLight.name = 'Studio_WarmWoodFloorBounce';
+	woodBounceLight.position.set( - 0.45, 0.09, 0.95 );
+	woodBounceLight.lookAt( 0.10, 1.05, - 0.25 );
+	scene.add( woodBounceLight );
+
+	// 8D. Grounded Warm Practical Lamp Pool on the Right Architectural Pilaster & Pedestal
+	const practicalPoolSpot = new THREE.SpotLight( 0xffaa4c, 4.8, 4.4, THREE.MathUtils.degToRad( 48 ), 0.90, 2.0 );
+	practicalPoolSpot.name = 'Studio_PracticalLampPilasterPool';
+	practicalPoolSpot.castShadow = false;
+	practicalPoolSpot.position.copy( bulbWorldPos ).add( new THREE.Vector3( 0.06, - 0.04, - 0.06 ) );
+	practicalPoolSpot.target.position.set( 1.92, 1.02, - 2.28 );
+	scene.add( practicalPoolSpot, practicalPoolSpot.target );
+
+	const practicalWarmFill = new THREE.PointLight( 0xffb35c, 1.6, 2.2, 2.0 );
+	practicalWarmFill.name = 'Studio_PracticalLampLocalPool';
+	practicalWarmFill.castShadow = false;
+	practicalWarmFill.position.copy( bulbWorldPos ).add( new THREE.Vector3( 0.04, - 0.06, - 0.04 ) );
+	scene.add( practicalWarmFill );
+
+	// 8E. Physical Gobo Assemblies built with LightBlocker ('flag' mode: casts crisp shadows, invisible to camera)
+	const windowGoboGroup = new THREE.Group();
+	windowGoboGroup.name = 'Studio_WindowMullionGobo';
+	scene.add( windowGoboGroup );
+
+	// Outer window aperture border + off-center architectural mullion crossbars
+	const windowSpecs = [
+		{ x: 0.0, y: 0.86, w: 2.80, h: 0.62 }, // top soffit blocker
+		{ x: 0.0, y: - 0.86, w: 2.80, h: 0.62 }, // bottom sill blocker
+		{ x: - 1.02, y: 0.0, w: 0.78, h: 1.30 }, // left wall blocker
+		{ x: 1.02, y: 0.0, w: 0.78, h: 1.30 }, // right wall blocker
+		{ x: 0.14, y: 0.0, w: 0.075, h: 1.30 }, // vertical architectural mullion
+		{ x: 0.0, y: - 0.12, w: 1.36, h: 0.072 } // horizontal transom bar
+	];
+	const windowBlockers = [];
+
+	for ( let i = 0; i < windowSpecs.length; i ++ ) {
+
+		const s = windowSpecs[ i ];
+		const flag = new LightBlocker( { mode: 'flag', width: s.w, height: s.h } );
+		flag.name = `WindowGobo_Flag_${ i }`;
+		flag.position.set( s.x, s.y, 0 );
+		windowGoboGroup.add( flag );
+		windowBlockers.push( flag );
+
+	}
+
+	const venetianGoboGroup = new THREE.Group();
+	venetianGoboGroup.name = 'Studio_VenetianBlindGobo';
+	scene.add( venetianGoboGroup );
+
+	const venetianBlockers = [];
+	const slatCount = 11;
+	const slatPitch = 0.132;
+	const slatStartY = - ( ( slatCount - 1 ) * slatPitch ) * 0.5;
+
+	for ( let i = 0; i < slatCount; i ++ ) {
+
+		const slat = new LightBlocker( { mode: 'flag', width: 2.20, height: 0.056 } );
+		slat.name = `VenetianGobo_Slat_${ i }`;
+		slat.position.set( 0, slatStartY + i * slatPitch, 0 );
+		venetianGoboGroup.add( slat );
+		venetianBlockers.push( slat );
+
+	}
+
+	// Side framing blinds to keep Noir beam razor-focused through the window slit
+	const noirSideL = new LightBlocker( { mode: 'flag', width: 0.85, height: 2.20 } );
+	noirSideL.name = 'VenetianGobo_FrameLeft';
+	noirSideL.position.set( - 1.32, 0, 0 );
+	venetianGoboGroup.add( noirSideL );
+	venetianBlockers.push( noirSideL );
+
+	const noirSideR = new LightBlocker( { mode: 'flag', width: 0.85, height: 2.20 } );
+	noirSideR.name = 'VenetianGobo_FrameRight';
+	noirSideR.position.set( 1.32, 0, 0 );
+	venetianGoboGroup.add( noirSideR );
+	venetianBlockers.push( noirSideR );
+
+	// Wire AreaLightShadowRig.createJitterCallback() into OfflineAccumulatorWebGPU.lightJitters
+	const rawKeyJitter = keyAreaRig.createJitterCallback();
+	const keyAreaJitter = ( u, v, sample ) => {
+
+		if ( totalSamples <= 1 ) {
+
+			keyAreaRig.resetSubSample();
+			return;
+
+		}
+
+		const idx = sample && sample.sampleIndex !== undefined
+			? ( sample.sampleIndex % lightSampleTable.length )
+			: 0;
+		const pair = lightSampleTable[ idx ];
+		rawKeyJitter( pair[ 0 ], pair[ 1 ] );
+
+	};
+
+	// 9. Restrained Cinema Post Pipeline (createCinemaPipeline)
+	const initialMood = MOOD_CONFIGS[ activeMoodId ];
+
+	const pipeline = createCinemaPipeline( renderer, scene, camera, {
+		fps,
+		gi: {
+			preset: 'studio',
+			enableVXGI: false,
+			denoiseTemporal: false,
+			giIntensity: initialMood.gi.giIntensity,
+			ssrIntensity: initialMood.gi.ssrIntensity,
+			aoIntensity: initialMood.gi.aoIntensity,
+			ssrMaxRoughness: 0.48,
+			ssrMaxLuminance: 2.4
+		},
+		bokehDoF: {
+			samples: 16,
+			fStop: 2.8,
+			maxBlurRadius: 0.008,
+			bokehGain: 1.25,
+			bokehThreshold: 1.25
+		},
+		anamorphicFlare: {
+			threshold: 3.8,
+			knee: 0.6,
+			intensity: 0.10,
+			stretch: 0.12,
+			chromaticSpread: 0.003,
+			ghostIntensity: 0.015
+		},
+		cinePost: {
+			slope: initialMood.cinePost.slope,
+			offset: initialMood.cinePost.offset,
+			power: initialMood.cinePost.power,
+			saturation: initialMood.cinePost.saturation,
+			shadowTint: initialMood.cinePost.shadowTint,
+			highlightTint: initialMood.cinePost.highlightTint,
+			splitBalance: initialMood.cinePost.splitBalance,
+			splitStrength: initialMood.cinePost.splitStrength,
+			halationStrength: initialMood.cinePost.halationStrength,
+			halationThreshold: 1.40,
+			halationTint: [ 1.0, 0.30, 0.10 ],
+			grainIntensity: initialMood.cinePost.grainIntensity,
+			vignetteIntensity: initialMood.cinePost.vignetteIntensity,
+			vignetteRoundness: 1.0,
+			vignetteSmoothness: 0.55
+		},
+		lut: initialMood.lut,
+		lutIntensity: initialMood.lutIntensity,
+		accumulator: {
+			fps,
+			temporalSamples,
+			spatialSamples,
+			shutterAngle: activeMoveMode === 'still' ? 0 : 180,
+			lightJitters: [ keyAreaJitter ]
+		}
+	} );
+
+	// 10. Live Mood Application (Zero Shader Rebuilds!)
+	const _tmpKeyPos = new THREE.Vector3();
+	const _tmpRimPos = new THREE.Vector3();
+	const _tmpGoboPos = new THREE.Vector3();
+
+	function setBlockerGroupActive( group, blockers, active ) {
+
+		group.visible = active;
+
+		for ( let i = 0; i < blockers.length; i ++ ) {
+
+			blockers[ i ].visible = active;
+			blockers[ i ].castShadow = active;
+
+		}
+
+	}
+
+	function applyMood( moodId ) {
+
+		const canonical = resolveMoodParam( moodId );
+		const cfg = MOOD_CONFIGS[ canonical ];
+		activeMoodId = canonical;
+
+		// Environment & exposure
+		scene.background.setHex( cfg.background );
+		scene.environment = envHandles[ canonical ].texture;
+		scene.environmentIntensity = 1.0;
+		renderer.toneMapping = THREE.AgXToneMapping;
+		renderer.toneMappingExposure = cfg.exposure;
+
+		// Primary motivating key softbox (AreaLightShadowRig)
+		setSphericalFromTarget( _tmpKeyPos, heroTarget, cfg.key.azimuthDeg, cfg.key.elevationDeg, cfg.key.distance );
+		keyAreaRig.position.copy( _tmpKeyPos );
+		keyAreaRig.width = cfg.key.width;
+		keyAreaRig.height = cfg.key.height;
+		keyAreaRig.targetDistance = cfg.key.distance;
+		keyAreaRig.shadowIntensityScale = cfg.key.shadowIntensityScale;
+		keyAreaRig.areaLight.color.setHex( cfg.key.color );
+		keyAreaRig.areaLight.intensity = cfg.key.areaIntensity;
+		keyAreaRig.shadowLight.angle = THREE.MathUtils.degToRad( cfg.key.shadowAngleDeg );
+		keyAreaRig.shadowLight.penumbra = cfg.key.shadowPenumbra;
+		keyAreaRig.sync();
+		keyAreaRig.lookAt( heroTarget );
+		keyAreaRig.resetSubSample();
+
+		// Grazing edge-separation rim light (castShadow: false)
+		setSphericalFromTarget( _tmpRimPos, heroTarget, cfg.rim.azimuthDeg, cfg.rim.elevationDeg, cfg.rim.distance );
+		rimSpotLight.position.copy( _tmpRimPos );
+		rimSpotLight.color.setHex( cfg.rim.color );
+		rimSpotLight.intensity = cfg.rim.intensity;
+		rimSpotLight.angle = THREE.MathUtils.degToRad( cfg.rim.angleDeg );
+		rimSpotLight.penumbra = cfg.rim.penumbra;
+		rimSpotLight.target.position.copy( heroTarget );
+		rimSpotLight.target.updateMatrixWorld( true );
+
+		// Motivated bounce lights (PIXAR_WINDOW_GI only)
+		skyBounceLight.intensity = cfg.skyBounceIntensity;
+		woodBounceLight.intensity = cfg.woodBounceIntensity;
+
+		// Practical lamp warm pool base intensities
+		practicalPoolSpot.intensity = cfg.practicalPoolIntensity;
+		practicalWarmFill.intensity = cfg.practicalFillIntensity;
+		lampBulbMat.emissiveIntensity = cfg.bulbEmissiveIntensity;
+
+		// Position & toggle physical LightBlocker gobo assemblies cleanly off-camera along key beam
+		const useWindow = cfg.goboMode === 'window';
+		const useVenetian = cfg.goboMode === 'venetian';
+
+		setBlockerGroupActive( windowGoboGroup, windowBlockers, useWindow );
+		setBlockerGroupActive( venetianGoboGroup, venetianBlockers, useVenetian );
+
+		if ( useWindow ) {
+
+			_tmpGoboPos.lerpVectors( _tmpKeyPos, heroTarget, 0.32 );
+			windowGoboGroup.position.copy( _tmpGoboPos );
+			windowGoboGroup.lookAt( heroTarget );
+			windowGoboGroup.updateMatrixWorld( true );
+
+		} else if ( useVenetian ) {
+
+			_tmpGoboPos.lerpVectors( _tmpKeyPos, heroTarget, 0.35 );
+			venetianGoboGroup.position.copy( _tmpGoboPos );
+			venetianGoboGroup.lookAt( heroTarget );
+			venetianGoboGroup.rotateZ( THREE.MathUtils.degToRad( 6.5 ) );
+			venetianGoboGroup.updateMatrixWorld( true );
+
+		}
+
+		// Update live CinePost uniforms
+		const cp = pipeline.nodes.cinePost;
+
+		if ( cp ) {
+
+			cp.slope.value.set( cfg.cinePost.slope[ 0 ], cfg.cinePost.slope[ 1 ], cfg.cinePost.slope[ 2 ] );
+			cp.offset.value.set( cfg.cinePost.offset[ 0 ], cfg.cinePost.offset[ 1 ], cfg.cinePost.offset[ 2 ] );
+			cp.power.value.set( cfg.cinePost.power[ 0 ], cfg.cinePost.power[ 1 ], cfg.cinePost.power[ 2 ] );
+			cp.saturation.value = cfg.cinePost.saturation;
+			cp.shadowTint.value.set( cfg.cinePost.shadowTint[ 0 ], cfg.cinePost.shadowTint[ 1 ], cfg.cinePost.shadowTint[ 2 ] );
+			cp.highlightTint.value.set( cfg.cinePost.highlightTint[ 0 ], cfg.cinePost.highlightTint[ 1 ], cfg.cinePost.highlightTint[ 2 ] );
+			cp.splitBalance.value = cfg.cinePost.splitBalance;
+			cp.splitStrength.value = cfg.cinePost.splitStrength;
+			cp.halationStrength.value = cfg.cinePost.halationStrength;
+			cp.grainIntensity.value = cfg.cinePost.grainIntensity;
+			cp.vignetteIntensity.value = cfg.cinePost.vignetteIntensity;
+
+		}
+
+		// Update live GI scalars
+		if ( pipeline.nodes.gi ) {
+
+			pipeline.nodes.gi.giIntensity = cfg.gi.giIntensity;
+			pipeline.nodes.gi.ssrIntensity = cfg.gi.ssrIntensity;
+			pipeline.nodes.gi.aoIntensity = cfg.gi.aoIntensity;
+
+		}
+
+		// Hot-swap 3D print film LUT
+		pipeline.setLUT( cfg.lut, cfg.lutIntensity );
+		pipeline.notifyCameraCut();
+
+		if ( ! hideHud ) {
+
+			badgeMetaEl.textContent =
+				`${ width }×${ height } · ${ cfg.id } · ${ cfg.hdriPreset } (${ cfg.hdriExposure.toFixed( 2 ) }) · AreaLightShadowRig · 50mm f/2.8 · ${ cfg.lut }`;
+
+		}
+
+	}
+
+	// 11. Rock-Steady Tripod Camera & Optional Velvet Dolly Orbit Evaluator
+	const STILL_CAM_POS = new THREE.Vector3( 0.0, 1.16, 4.35 );
+	const CAM_LOOK_TARGET = new THREE.Vector3( 0.0, 0.86, 0.0 );
+
+	function applyStudioCamera( timeSeconds ) {
+
+		if ( activeMoveMode === 'dolly' ) {
+
+			const u = THREE.MathUtils.clamp( timeSeconds / Math.max( 1e-4, DURATION_SEC ), 0, 1 );
+			const az = THREE.MathUtils.degToRad( - 14.0 + 28.0 * smootherstep01( u ) );
+			const radius = 4.42 - 0.24 * Math.sin( u * Math.PI );
+			const camY = 1.12 + 0.10 * Math.sin( u * Math.PI );
+
+			camera.position.set(
+				Math.sin( az ) * radius,
+				camY,
+				Math.cos( az ) * radius
+			);
+
+		} else {
+
+			// Rock-steady tripod lock: 100% mathematically stationary across all 60 frames
+			camera.position.copy( STILL_CAM_POS );
+
+		}
+
+		camera.lookAt( CAM_LOOK_TARGET );
+		camera.focalLength = 50;
+		camera.fStop = 2.8;
+		camera.focusDistance = camera.position.distanceTo( CAM_LOOK_TARGET );
+		camera.updateLens();
+		camera.updateMatrixWorld( true );
+
+	}
+
+	function evaluateSceneAtTime( timeSeconds ) {
+
+		applyStudioCamera( timeSeconds );
+
+		// Subtle +/-2% warm organic filament pulse on the practical architect lamp (seamless 2s loop)
+		const cfg = MOOD_CONFIGS[ activeMoodId ];
+		const pulse = 1.0 + 0.02 * Math.sin( ( timeSeconds / DURATION_SEC ) * Math.PI * 2.0 );
+		practicalPoolSpot.intensity = cfg.practicalPoolIntensity * pulse;
+		practicalWarmFill.intensity = cfg.practicalFillIntensity * pulse;
+		lampBulbMat.emissiveIntensity = cfg.bulbEmissiveIntensity * pulse;
+
+	}
+
+	// Apply initial mood before first shader warm-up render
+	applyMood( activeMoodId );
+
+	// 12. HUD Helpers & Synchronous Frame Renderer
+	const scrubberEl = document.getElementById( 'scrubber' );
+	const frameLabelEl = document.getElementById( 'frameLabel' );
+	const moodButtonsEl = document.getElementById( 'moodButtons' );
+	const btnMoveEl = document.getElementById( 'btnMove' );
+	const moodButtonRefs = [];
+
+	function updateHudState( safeFrame ) {
+
+		const cfg = MOOD_CONFIGS[ activeMoodId ];
+		scrubberEl.value = String( safeFrame );
+		frameLabelEl.textContent = `Frame ${ String( safeFrame ).padStart( 3, '0' ) } / ${ String( TOTAL_FRAMES ).padStart( 3, '0' ) } · ${ formatTimecode( safeFrame, fps ) }`;
+
+		btnMoveEl.textContent = activeMoveMode === 'dolly' ? 'Camera: Velvet Dolly' : 'Camera: Tripod Still';
+		btnMoveEl.classList.toggle( 'active', activeMoveMode === 'dolly' );
+
+		telemetryEl.textContent =
+			`MOOD    ${ cfg.id }\n` +
+			`RATIO   ${ cfg.targetRatioLabel }  |  LUT ${ cfg.lut }\n` +
+			`KEY RIG ${ cfg.key.width.toFixed( 2 ) }x${ cfg.key.height.toFixed( 2 ) }m @ Az ${ cfg.key.azimuthDeg }° El ${ cfg.key.elevationDeg }°\n` +
+			`IBL     ${ cfg.hdriPreset } (exp ${ cfg.hdriExposure.toFixed( 2 ) })  |  SPP ${ totalSamples }`;
+
+		for ( let i = 0; i < moodButtonRefs.length; i ++ ) {
+
+			const entry = moodButtonRefs[ i ];
+			entry.el.classList.toggle( 'active', entry.id === activeMoodId );
+
+		}
+
+	}
+
+	function setMoveMode( nextMode ) {
+
+		activeMoveMode = resolveMoveParam( nextMode );
+
+		if ( pipeline.accumulator ) {
+
+			pipeline.accumulator.shutterAngle = activeMoveMode === 'still' ? 0 : 180;
+
+		}
+
+		pipeline.notifyCameraCut();
+
+	}
+
+	function renderFrameSync( frameIndex, target = null ) {
+
+		const safeFrame = ( ( Math.floor( frameIndex ) % TOTAL_FRAMES ) + TOTAL_FRAMES ) % TOTAL_FRAMES;
+
+		pipeline.renderFrame(
+			safeFrame,
+			( sampleTime ) => {
+
+				const clamped = THREE.MathUtils.clamp( sampleTime, 0, DURATION_SEC - 0.001 );
+				evaluateSceneAtTime( clamped );
+
+			},
+			target
+		);
+
+		if ( ! hideHud ) {
+
+			updateHudState( safeFrame );
+
+		}
+
+	}
+
+	// Hide loading banner & warm up WebGPU shaders before exposing readiness hooks
+	statusEl.style.display = 'none';
+
+	const initialFrame = params.has( 'frame' )
+		? Math.max( 0, Math.min( TOTAL_FRAMES - 1, Math.floor( Number( params.get( 'frame' ) ) || 0 ) ) )
+		: 0;
+
+	renderFrameSync( initialFrame, null );
+	await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	// 13. Expose Deterministic Offline Capture & Photometric Audit API
+	window.renderFrame = async ( frameIndex ) => {
+
+		renderFrameSync( frameIndex, null );
+		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	};
+
+	window.__rusty3js = {
+		width,
+		height,
+		fps,
+		durationInFrames: TOTAL_FRAMES,
+		samples: totalSamples,
+		canvas: renderer.domElement,
+		renderer,
+		scene,
+		camera,
+		pipeline,
+		keyAreaRig,
+		rimSpotLight,
+		practicalLamp,
+		calibrationRefs: {
+			heroSculpture: knotMesh,
+			goldCore: goldCoreSphere,
+			chromeSphere,
+			midGreySphere,
+			crystalGem,
+			macbethGroup
+		},
+		getMood: () => activeMoodId,
+		setMood: ( nextMood ) => {
+
+			applyMood( nextMood );
+
+		},
+		getMoveMode: () => activeMoveMode,
+		setMoveMode,
+		renderFrameSync: ( frame ) => renderFrameSync( frame, null ),
+		capturePng: async ( frame ) => {
+
+			const rt = new THREE.RenderTarget( width, height );
+			renderFrameSync( frame, rt );
+			const px = await renderer.readRenderTargetPixelsAsync( rt, 0, 0, width, height );
+			const stride = px.length / height;
+			const c2 = Object.assign( document.createElement( 'canvas' ), { width, height } );
+			const ctx = c2.getContext( '2d' );
+			const img = ctx.createImageData( width, height );
+
+			for ( let y = 0; y < height; y ++ ) {
+
+				img.data.set( px.subarray( y * stride, y * stride + width * 4 ), y * width * 4 );
+
+			}
+
+			ctx.putImageData( img, 0, 0 );
+			rt.dispose();
+			return c2.toDataURL( 'image/png' );
+
+		}
+	};
+
+	window.RUSTY3JS_READY = true;
+
+	// 14. Interactive Controls (automatically disabled in headless capture mode)
+	if ( ! hideHud ) {
+
+		let currentFrame = initialFrame;
+		let playing = true;
+		const btnPlay = document.getElementById( 'btnPlay' );
+
+		function setPlaying( next ) {
+
+			playing = Boolean( next );
+			btnPlay.textContent = playing ? 'Pause' : 'Play';
+
+		}
+
+		for ( let i = 0; i < MOOD_ORDER.length; i ++ ) {
+
+			const moodId = MOOD_ORDER[ i ];
+			const cfg = MOOD_CONFIGS[ moodId ];
+			const btn = document.createElement( 'button' );
+			btn.textContent = cfg.label;
+			btn.title = `${ cfg.label } (${ cfg.keyHint })`;
+			btn.onclick = () => {
+
+				applyMood( moodId );
+				renderFrameSync( currentFrame, null );
+
+			};
+
+			moodButtonsEl.appendChild( btn );
+			moodButtonRefs.push( { id: moodId, el: btn } );
+
+		}
+
+		btnMoveEl.onclick = () => {
+
+			setMoveMode( activeMoveMode === 'still' ? 'dolly' : 'still' );
+			renderFrameSync( currentFrame, null );
+
+		};
+
+		btnPlay.onclick = () => setPlaying( ! playing );
+
+		document.getElementById( 'btnPrev' ).onclick = () => {
+
+			setPlaying( false );
+			currentFrame = ( currentFrame - 1 + TOTAL_FRAMES ) % TOTAL_FRAMES;
+			renderFrameSync( currentFrame, null );
+
+		};
+
+		document.getElementById( 'btnNext' ).onclick = () => {
+
+			setPlaying( false );
+			currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+			renderFrameSync( currentFrame, null );
+
+		};
+
+		scrubberEl.addEventListener( 'input', () => {
+
+			setPlaying( false );
+			currentFrame = Number( scrubberEl.value ) || 0;
+			renderFrameSync( currentFrame, null );
+
+		} );
+
+		window.addEventListener( 'keydown', ( event ) => {
+
+			if ( event.code === 'Space' ) {
+
+				event.preventDefault();
+				setPlaying( ! playing );
+
+			} else if ( event.code === 'ArrowLeft' ) {
+
+				event.preventDefault();
+				setPlaying( false );
+				currentFrame = ( currentFrame - 1 + TOTAL_FRAMES ) % TOTAL_FRAMES;
+				renderFrameSync( currentFrame, null );
+
+			} else if ( event.code === 'ArrowRight' ) {
+
+				event.preventDefault();
+				setPlaying( false );
+				currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+				renderFrameSync( currentFrame, null );
+
+			} else if ( event.key === '1' ) {
+
+				event.preventDefault();
+				applyMood( 'REMBRANDT_SCULPT' );
+				renderFrameSync( currentFrame, null );
+
+			} else if ( event.key === '2' ) {
+
+				event.preventDefault();
+				applyMood( 'PIXAR_WINDOW_GI' );
+				renderFrameSync( currentFrame, null );
+
+			} else if ( event.key === '3' ) {
+
+				event.preventDefault();
+				applyMood( 'NOIR_CHIAROSCURO' );
+				renderFrameSync( currentFrame, null );
+
+			} else if ( event.code === 'KeyM' ) {
+
+				event.preventDefault();
+				setMoveMode( activeMoveMode === 'still' ? 'dolly' : 'still' );
+				renderFrameSync( currentFrame, null );
+
+			}
+
+		} );
+
+		updateHudState( initialFrame );
+
+		let lastTick = performance.now();
+
+		function animate( now ) {
+
+			requestAnimationFrame( animate );
+
+			if ( playing && now - lastTick >= 1000 / fps ) {
+
+				lastTick = now;
+				currentFrame = ( currentFrame + 1 ) % TOTAL_FRAMES;
+				renderFrameSync( currentFrame, null );
+
+			}
+
+		}
+
+		requestAnimationFrame( animate );
+
+	}
+
+}
+
+boot().catch( ( err ) => {
+
+	showFatalError( err );
+
+	if ( hideHud ) {
+
+		throw err;
+
+	}
+
+} );
+</script>
+</body>
+</html>
