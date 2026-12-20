@@ -131,12 +131,29 @@ function _ensureNodeMaterial( material ) {
 		if ( typeof material.emissiveIntensity === 'number' ) params.emissiveIntensity = material.emissiveIntensity;
 		if ( material.map ) params.map = material.map;
 		if ( material.normalMap ) params.normalMap = material.normalMap;
+		if ( material.normalScale && material.normalScale.isVector2 ) params.normalScale = material.normalScale.clone();
 		if ( material.roughnessMap ) params.roughnessMap = material.roughnessMap;
 		if ( material.metalnessMap ) params.metalnessMap = material.metalnessMap;
 		if ( material.emissiveMap ) params.emissiveMap = material.emissiveMap;
+		if ( material.aoMap ) params.aoMap = material.aoMap;
+		if ( typeof material.aoMapIntensity === 'number' ) params.aoMapIntensity = material.aoMapIntensity;
+		if ( material.alphaMap ) params.alphaMap = material.alphaMap;
+		if ( typeof material.alphaTest === 'number' && material.alphaTest > 0 ) params.alphaTest = material.alphaTest;
+		if ( material.vertexColors === true ) params.vertexColors = true;
 		if ( material.side !== undefined ) params.side = material.side;
 		if ( material.transparent !== undefined ) params.transparent = material.transparent;
 		if ( typeof material.opacity === 'number' ) params.opacity = material.opacity;
+		if ( material.depthWrite !== undefined ) params.depthWrite = material.depthWrite;
+		if ( material.polygonOffset === true ) {
+
+			params.polygonOffset = true;
+			params.polygonOffsetFactor = material.polygonOffsetFactor;
+			params.polygonOffsetUnits = material.polygonOffsetUnits;
+
+		}
+
+		if ( typeof material.clearcoat === 'number' ) params.clearcoat = material.clearcoat;
+		if ( typeof material.clearcoatRoughness === 'number' ) params.clearcoatRoughness = material.clearcoatRoughness;
 
 	}
 
@@ -309,8 +326,10 @@ export function applyIrradianceVolume( material, volume, options = {} ) {
 		.mul( float( INV_PI ) )
 		.mul( irradiance );
 
-	// Preserve existing emissiveNode or classic materialEmissive
-	const baseEmissive = target.emissiveNode ? vec3( target.emissiveNode ) : materialEmissive;
+	// Preserve existing emissiveNode or classic materialEmissive (guarded for unlit materials lacking .emissive)
+	const baseEmissive = target.emissiveNode
+		? vec3( target.emissiveNode )
+		: ( target.emissive && target.emissive.isColor ? materialEmissive : vec3( 0.0 ) );
 	target.emissiveNode = max( baseEmissive.add( indirectDiffuse ), vec3( 0.0 ) );
 
 	target.userData.irradianceVolume = volume;
@@ -344,6 +363,12 @@ export function applyIrradianceVolumeToScene( scene, volume, options = {} ) {
 	const convertOne = ( mat ) => {
 
 		if ( ! mat ) return mat;
+		if ( mat.isMeshBasicMaterial === true || mat.isMeshBasicNodeMaterial === true || mat.isSpriteMaterial === true || mat.isSpriteNodeMaterial === true || mat.isPointsMaterial === true || mat.isPointsNodeMaterial === true || mat.isLineBasicMaterial === true ) {
+
+			return mat;
+
+		}
+
 		if ( materialMap.has( mat ) ) return materialMap.get( mat );
 
 		const wasNode = mat.isNodeMaterial === true;

@@ -1,0 +1,957 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rusty3JS v0.8.0 — Max Realism vs. Max Fantastical (Every Engine Dial Turned to 11)</title>
+<style>
+	* { box-sizing: border-box; }
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		background: #06080f;
+		color: #f3f1ec;
+		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+		overflow: hidden;
+	}
+	#stage {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+	}
+	canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	#hud {
+		position: fixed;
+		top: 14px;
+		left: 16px;
+		padding: 10px 14px;
+		border-radius: 10px;
+		background: rgba(10, 14, 22, 0.86);
+		border: 1px solid rgba(255, 255, 255, 0.14);
+		backdrop-filter: blur(10px);
+		font-size: 12px;
+		z-index: 20;
+	}
+	#hud b { color: #ffcf6d; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../src/Three.WebGPU.js",
+    "three/webgpu": "../src/Three.WebGPU.js",
+    "three/tsl": "../src/Three.TSL.js",
+    "three/addons/": "./jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="stage"></div>
+<div id="hud">
+	<div><b>Rusty3JS v0.8.0 — Max Realism vs. Max Fantastical</b> (Press 1 or 2)</div>
+	<div id="meta">Initializing WebGPU + Rust/WASM&hellip;</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import { pass, mrt, output, normalView } from 'three/tsl';
+
+import { initRustyWasm } from 'three/addons/wasm/RustyWasmCore.js';
+import { CineCamera } from 'three/addons/cine/CineCamera.js';
+import { createCinemaPipeline } from 'three/addons/cine/CinemaPipeline.js';
+import { createStudioEnvironmentTexture } from 'three/addons/environments/StudioHDRIEnvironment.js';
+import { IrradianceProbeVolume } from 'three/addons/cine/IrradianceProbeVolume.js';
+import { createPCSSFilter } from 'three/addons/tsl/shadows/PCSSShadowNode.js';
+import { physicalSky } from 'three/addons/tsl/display/PhysicalSkyNode.js';
+import { volumetricClouds } from 'three/addons/tsl/display/VolumetricCloudsNode.js';
+import { sunShafts } from 'three/addons/tsl/display/ScreenSpaceSunShaftsNode.js';
+import { anamorphicFlare } from 'three/addons/tsl/display/AnamorphicFlareNode.js';
+import { lensEffects } from 'three/addons/tsl/display/LensEffectsNode.js';
+import { cinePost } from 'three/addons/tsl/display/CinePostNode.js';
+
+import { createRainPuddleMaterial } from 'three/addons/tsl/materials/RainPuddleRipplesNode.js';
+import { createLayeredMaterial } from 'three/addons/tsl/materials/LayeredMaterialNode.js';
+import { createCrystalGlassMaterial } from 'three/addons/tsl/materials/GlassRefractionNode.js';
+import { createHologramMaterial } from 'three/addons/tsl/materials/HologramShaderNode.js';
+import { createWaterMaterial } from 'three/addons/tsl/materials/WaterSurfaceNode.js';
+import { createTerrainBiomeMaterial } from 'three/addons/tsl/materials/TriplanarBlendNode.js';
+import { applyTopAccumulation } from 'three/addons/tsl/materials/SnowAccumulationNode.js';
+import { VolumetricFireEmitter } from 'three/addons/tsl/display/VolumetricFireSmokeNode.js';
+import { createAnisotropicHairMaterial, buildExpressiveEyePair } from 'three/addons/tsl/materials/HeroCharacterShaders.js';
+
+import { createStylizedToonMaterial } from 'three/addons/tsl/stylized/StylizedToonNode.js';
+import { inkOutline } from 'three/addons/tsl/stylized/InkOutlineNode.js';
+import { halftoneShadow } from 'three/addons/tsl/stylized/HalftoneHatchNode.js';
+
+import { buildTerrain } from 'three/addons/scene/TerrainGenerator.js';
+import { buildBotanicalTree } from 'three/addons/scene/BotanicalTreeBuilder.js';
+import { buildSDFPreset } from 'three/addons/scene/SDFSculptor.js';
+import { createBeveledBoxGeometry } from 'three/addons/scene/GeometryModifiers.js';
+import { createProceduralSplatScene, GaussianSplatCloud } from 'three/addons/scene/GaussianSplatCloud.js';
+import { buildWorldKitProp } from 'three/addons/scene/WorldKitLibrary.js';
+
+import { FracturedBody } from 'three/addons/fx/VoronoiFracture.js';
+import { ActionVFXRig } from 'three/addons/fx/ActionVFXRig.js';
+import { FluidSmokeGrid } from 'three/addons/fx/FluidSmokeGrid.js';
+import { DeterministicParticles } from 'three/addons/fx/DeterministicParticles.js';
+import { attachCharacterCloth } from 'three/addons/fx/CharacterClothAttachment.js';
+
+import { buildHeroCharacter } from 'three/addons/animation/HeroCharacterStudio.js';
+
+const params = new URLSearchParams( location.search );
+const hideHud = (
+	params.get( 'headless' ) === '1' ||
+	params.get( 'hud' ) === '0' ||
+	navigator.webdriver === true
+);
+const width = Math.max( 160, Math.floor( Number( params.get( 'w' ) || 1440 ) ) );
+const height = Math.max( 90, Math.floor( Number( params.get( 'h' ) || 810 ) ) );
+
+if ( hideHud ) {
+
+	document.getElementById( 'hud' ).style.display = 'none';
+
+}
+
+function makeLanternPost( x, z, colorHex = 0xffb35c, intensity = 7.0 ) {
+
+	const g = new THREE.Group();
+	g.position.set( x, 0, z );
+	const iron = new THREE.MeshStandardMaterial( { color: 0x1a1e26, metalness: 0.88, roughness: 0.28 } );
+
+	const base = new THREE.Mesh( new THREE.CylinderGeometry( 0.14, 0.24, 0.48, 28 ), iron );
+	base.position.y = 0.24;
+	base.castShadow = true;
+	g.add( base );
+
+	const pole = new THREE.Mesh( new THREE.CylinderGeometry( 0.040, 0.065, 3.05, 20 ), iron );
+	pole.position.y = 1.96;
+	pole.castShadow = true;
+	g.add( pole );
+
+	const collar = new THREE.Mesh( new THREE.TorusGeometry( 0.15, 0.028, 12, 28 ), iron );
+	collar.rotation.x = Math.PI / 2;
+	collar.position.y = 3.22;
+	g.add( collar );
+
+	const cap = new THREE.Mesh( new THREE.ConeGeometry( 0.27, 0.24, 12 ), iron );
+	cap.position.y = 3.72;
+	g.add( cap );
+
+	const glass = new THREE.Mesh(
+		new THREE.CylinderGeometry( 0.14, 0.115, 0.36, 16 ),
+		new THREE.MeshStandardMaterial( {
+			color: 0xfff7e4,
+			emissive: new THREE.Color( colorHex ),
+			emissiveIntensity: 3.8,
+			roughness: 0.12
+		} )
+	);
+	glass.position.y = 3.44;
+	g.add( glass );
+
+	const light = new THREE.PointLight( colorHex, intensity, 16, 1.5 );
+	light.position.set( 0, 3.35, 0 );
+	g.add( light );
+
+	return g;
+
+}
+
+function makeSmoothLatheVessel() {
+
+	// C2 spline-interpolated amphora profile -> silky curved speculars, zero faceting!
+	const curve = new THREE.SplineCurve( [
+		new THREE.Vector2( 0.002, 0.00 ),
+		new THREE.Vector2( 0.28, 0.00 ),
+		new THREE.Vector2( 0.31, 0.05 ),
+		new THREE.Vector2( 0.21, 0.14 ),
+		new THREE.Vector2( 0.34, 0.36 ),
+		new THREE.Vector2( 0.44, 0.62 ),
+		new THREE.Vector2( 0.39, 0.88 ),
+		new THREE.Vector2( 0.22, 1.06 ),
+		new THREE.Vector2( 0.16, 1.18 ),
+		new THREE.Vector2( 0.23, 1.30 ),
+		new THREE.Vector2( 0.20, 1.33 ),
+		new THREE.Vector2( 0.13, 1.18 )
+	] );
+	const geo = new THREE.LatheGeometry( curve.getPoints( 64 ), 96 );
+	geo.computeVertexNormals();
+	return geo;
+
+}
+
+function makeSmoothFireBrazierGeometry() {
+
+	const curve = new THREE.SplineCurve( [
+		new THREE.Vector2( 0.002, 0.00 ),
+		new THREE.Vector2( 0.48, 0.00 ),
+		new THREE.Vector2( 0.46, 0.08 ),
+		new THREE.Vector2( 0.30, 0.22 ),
+		new THREE.Vector2( 0.24, 0.48 ),
+		new THREE.Vector2( 0.36, 0.66 ),
+		new THREE.Vector2( 0.66, 0.82 ),
+		new THREE.Vector2( 0.72, 0.94 ),
+		new THREE.Vector2( 0.64, 0.98 ),
+		new THREE.Vector2( 0.52, 0.84 ),
+		new THREE.Vector2( 0.002, 0.78 )
+	] );
+	const geo = new THREE.LatheGeometry( curve.getPoints( 48 ), 72 );
+	geo.computeVertexNormals();
+	return geo;
+
+}
+
+async function boot() {
+
+	await initRustyWasm();
+
+	const renderer = new THREE.WebGPURenderer( { antialias: true } );
+	renderer.setPixelRatio( 1 );
+	renderer.setSize( width, height, false );
+	renderer.shadowMap.enabled = true;
+	renderer.shadowMap.type = THREE.PCFShadowMap;
+	renderer.toneMapping = THREE.NoToneMapping; // Blender AgX handled in CinePost!
+	await renderer.init();
+
+	document.getElementById( 'stage' ).appendChild( renderer.domElement );
+
+	const envGolden = createStudioEnvironmentTexture( renderer, 'GOLDEN_HOUR', { exposure: 1.15 } ).texture;
+	const envCyber = createStudioEnvironmentTexture( renderer, 'NIGHT_NEON', { exposure: 1.0 } ).texture;
+	const aspect = width / height;
+
+	// =========================================================================
+	// SHOT 1 (Frame 0): MAX PHOTOREALISM — Golden-Hour Alpine Observatory Courtyard
+	// =========================================================================
+	const sceneReal = new THREE.Scene();
+	const sunDirReal = new THREE.Vector3( 0.56, 0.22, - 0.80 ).normalize();
+
+	const skyReal = physicalSky( {
+		preset: 'GOLDEN_HOUR',
+		sunDirection: sunDirReal,
+		exposure: 1.22
+	} );
+	sceneReal.backgroundNode = volumetricClouds( skyReal, {
+		preset: 'CUMULUS_FAIR',
+		sunDirection: sunDirReal,
+		sunColor: [ 1.0, 0.76, 0.44 ],
+		ambientColor: [ 0.42, 0.50, 0.76 ],
+		coverage: 0.58,
+		density: 1.08,
+		cloudBottom: 1.4,
+		cloudTop: 4.1,
+		silverLining: 1.45,
+		steps: 24,
+		exposure: 1.22
+	} );
+	sceneReal.environment = envGolden;
+	sceneReal.environmentIntensity = 1.05;
+
+	const camReal = new CineCamera( {
+		focalLength: 36,
+		fStop: 2.8,
+		focusDistance: 6.1,
+		aspect,
+		near: 0.1,
+		far: 320
+	} );
+	camReal.position.set( - 2.95, 1.56, 6.45 );
+	camReal.lookAt( 0.35, 1.72, - 1.15 );
+	camReal.updateMatrixWorld( true );
+
+	// Golden-hour 3/4 key sun with PCSS contact-hardening soft shadows
+	const sunReal = new THREE.DirectionalLight( 0xffca82, 4.2 );
+	sunReal.position.copy( sunDirReal ).multiplyScalar( 32 );
+	sunReal.castShadow = true;
+	sunReal.shadow.mapSize.set( 2048, 2048 );
+	sunReal.shadow.camera.near = 2;
+	sunReal.shadow.camera.far = 70;
+	sunReal.shadow.camera.left = - 16;
+	sunReal.shadow.camera.right = 16;
+	sunReal.shadow.camera.top = 14;
+	sunReal.shadow.camera.bottom = - 6;
+	sunReal.shadow.bias = - 0.0004;
+	sunReal.shadow.filterNode = createPCSSFilter( { lightSize: 0.14, blockerSamples: 8, pcfSamples: 12 } );
+	sceneReal.add( sunReal );
+
+	// Warm sunset sky-bounce front-left modeling fill
+	const bounceKeyReal = new THREE.DirectionalLight( 0xffb878, 1.35 );
+	bounceKeyReal.position.set( - 8, 5.5, 9 );
+	sceneReal.add( bounceKeyReal );
+
+	const skyFillReal = new THREE.HemisphereLight( 0x9ec0f0, 0x3c2e24, 0.85 );
+	sceneReal.add( skyFillReal );
+
+	// 1. Rain-Rippled Wet Cobblestone Courtyard Terrace (RainPuddleRipplesNode)
+	const rainFloorMat = createRainPuddleMaterial( 'RAINY_COBBLESTONE', {
+		puddleCoverage: 0.58,
+		rippleIntensity: 0.92,
+		wetness: 0.95
+	} );
+	if ( rainFloorMat.userData.setTime ) rainFloorMat.userData.setTime( 1.9 );
+	const rainFloor = new THREE.Mesh( new THREE.PlaneGeometry( 120, 120 ), rainFloorMat );
+	rainFloor.rotation.x = - Math.PI / 2;
+	rainFloor.receiveShadow = true;
+	sceneReal.add( rainFloor );
+
+	// Architectural carved stone terrace parapet wall along the courtyard vista edge (eliminates bare horizon seam!)
+	const parapetStoneMat = applyTopAccumulation( createLayeredMaterial( 'WET_COBBLESTONE_COAT' ), 'MOSS', { coverage: 0.42 } );
+	const parapetWall = new THREE.Mesh( createBeveledBoxGeometry( 44, 0.82, 0.65, 0.05 ), parapetStoneMat );
+	parapetWall.position.set( 0, 0.41, - 11.2 );
+	parapetWall.castShadow = true;
+	parapetWall.receiveShadow = true;
+	sceneReal.add( parapetWall );
+	for ( const px of [ - 10, - 5, 0, 5, 10 ] ) {
+
+		const pier = new THREE.Mesh( createBeveledBoxGeometry( 0.95, 1.12, 0.95, 0.05 ), parapetStoneMat );
+		pier.position.set( px, 0.56, - 11.2 );
+		pier.castShadow = true;
+		pier.receiveShadow = true;
+		sceneReal.add( pier );
+
+	}
+
+	// 2. Majestic Distant Snow-Capped Alpine Mountain Range bathed in golden aerial fog
+	const terrainBuilt = buildTerrain( {
+		preset: 'ALPINE_RIDGE',
+		width: 340,
+		depth: 150,
+		segmentsX: 140,
+		segmentsZ: 88,
+		heightScale: 26.0,
+		seed: 29
+	} );
+	const biomeMat = createTerrainBiomeMaterial( 'ALPINE_PEAKS' );
+	const mountainMesh = new THREE.Mesh( terrainBuilt.geometry, biomeMat );
+	mountainMesh.position.set( 6, - 5.5, - 122 );
+	sceneReal.add( mountainMesh );
+
+	// 3. Hero Subject: Museum Optical-Crystal & Weathered-Patina-Bronze Armillary Astrolabe on Carved Wet Slate Plinth
+	const wetSlateMat = createLayeredMaterial( 'WET_COBBLESTONE_COAT' );
+	const mossySlateMat = applyTopAccumulation( createLayeredMaterial( 'WET_COBBLESTONE_COAT' ), 'MOSS', { coverage: 0.48 } );
+	const bronzeMat = createLayeredMaterial( 'WEATHERED_BRONZE_PATINA' );
+	const goldMat = new THREE.MeshPhysicalMaterial( {
+		color: 0xe6be68,
+		metalness: 0.96,
+		roughness: 0.14,
+		clearcoat: 0.55
+	} );
+
+	const plinthGroup = new THREE.Group();
+	plinthGroup.position.set( 1.05, 0.0, 0.55 );
+	plinthGroup.rotation.y = - 0.34;
+
+	const step1 = new THREE.Mesh( createBeveledBoxGeometry( 2.25, 0.22, 2.25, 0.05 ), wetSlateMat );
+	step1.position.y = 0.11;
+	step1.castShadow = true;
+	step1.receiveShadow = true;
+	plinthGroup.add( step1 );
+
+	const pedBody = new THREE.Mesh( createBeveledBoxGeometry( 1.44, 0.92, 1.44, 0.06 ), wetSlateMat );
+	pedBody.position.y = 0.68;
+	pedBody.castShadow = true;
+	pedBody.receiveShadow = true;
+	plinthGroup.add( pedBody );
+
+	// Brushed bronze inlay trim band around the pedestal for luxury museum craftsmanship
+	const bronzeTrim = new THREE.Mesh( createBeveledBoxGeometry( 1.50, 0.09, 1.50, 0.02 ), bronzeMat );
+	bronzeTrim.position.y = 0.96;
+	bronzeTrim.castShadow = true;
+	plinthGroup.add( bronzeTrim );
+
+	const capTop = new THREE.Mesh( createBeveledBoxGeometry( 1.64, 0.16, 1.64, 0.04 ), mossySlateMat );
+	capTop.position.y = 1.22;
+	capTop.castShadow = true;
+	capTop.receiveShadow = true;
+	plinthGroup.add( capTop );
+
+	const astroCenterY = 2.24;
+	const stem = new THREE.Mesh( new THREE.CylinderGeometry( 0.11, 0.25, 0.46, 36 ), bronzeMat );
+	stem.position.y = 1.52;
+	stem.castShadow = true;
+	plinthGroup.add( stem );
+
+	const outerRing = new THREE.Mesh( new THREE.TorusGeometry( 0.86, 0.056, 32, 96 ), bronzeMat );
+	outerRing.position.y = astroCenterY;
+	outerRing.rotation.set( 0.28, 0.42, 0.15 );
+	outerRing.castShadow = true;
+	plinthGroup.add( outerRing );
+
+	const midRing = new THREE.Mesh( new THREE.TorusGeometry( 0.70, 0.042, 28, 88 ), goldMat );
+	midRing.position.y = astroCenterY;
+	midRing.rotation.set( - 0.55, 0.85, 0.40 );
+	midRing.castShadow = true;
+	plinthGroup.add( midRing );
+
+	const innerRing = new THREE.Mesh( new THREE.TorusGeometry( 0.54, 0.032, 24, 72 ), bronzeMat );
+	innerRing.position.y = astroCenterY;
+	innerRing.rotation.set( 1.05, - 0.35, 0.22 );
+	innerRing.castShadow = true;
+	plinthGroup.add( innerRing );
+
+	// Museum Optical Crystal Glass Core Orb with Live WebGPU Refraction & Chromatic Dispersion!
+	const crystalMat = createCrystalGlassMaterial( 'OPTICAL_CRYSTAL' );
+	const crystalOrb = new THREE.Mesh( new THREE.SphereGeometry( 0.37, 64, 48 ), crystalMat );
+	crystalOrb.position.y = astroCenterY;
+	crystalOrb.castShadow = true;
+	plinthGroup.add( crystalOrb );
+
+	const relicGlow = new THREE.PointLight( 0xffca7a, 3.8, 6.5, 1.8 );
+	relicGlow.position.set( 0.1, astroCenterY + 0.35, 0.55 );
+	plinthGroup.add( relicGlow );
+	sceneReal.add( plinthGroup );
+
+	// 4. Glass-Smooth Spline-Lathe Metallic Crimson Lacquer Vessel (UE5 Substrate CAR_PAINT_METALLIC clearcoat flakes!)
+	const vesselMat = createLayeredMaterial( 'CAR_PAINT_METALLIC' );
+	const vesselMesh = new THREE.Mesh( makeSmoothLatheVessel(), vesselMat );
+	vesselMesh.position.set( - 0.88, 0.0, 1.55 );
+	vesselMesh.scale.setScalar( 0.86 );
+	vesselMesh.castShadow = true;
+	vesselMesh.receiveShadow = true;
+	sceneReal.add( vesselMesh );
+
+	// 5. Smooth-Boolean Rust/WASM SDF Sculpted Organic Stone Pavilion Archway (UV-free mossy wet stone!)
+	const sdfPavilion = buildSDFPreset( 'ORGANIC_ARCH_PAVILION', { resolution: 56 } );
+	const pavilionMesh = new THREE.Mesh( sdfPavilion.geometry, mossySlateMat );
+	pavilionMesh.scale.set( 3.05, 2.65, 2.25 );
+	pavilionMesh.position.set( 0.25, 0.0, - 5.9 );
+	pavilionMesh.rotation.y = - 0.14;
+	pavilionMesh.castShadow = true;
+	pavilionMesh.receiveShadow = true;
+	sceneReal.add( pavilionMesh );
+
+	// 6. Sculpted Smooth Cast-Iron Stone Fire Brazier with Glowing Coal Bed & Live Volumetric TSL Fire!
+	const brazierIron = new THREE.MeshStandardMaterial( { color: 0x1b1d24, metalness: 0.88, roughness: 0.30 } );
+	const brazierMesh = new THREE.Mesh( makeSmoothFireBrazierGeometry(), brazierIron );
+	brazierMesh.position.set( - 2.35, 0.0, - 1.15 );
+	brazierMesh.castShadow = true;
+	brazierMesh.receiveShadow = true;
+	sceneReal.add( brazierMesh );
+
+	// Glowing incandescent coal bed inside brazier bowl
+	const coalBed = new THREE.Mesh(
+		new THREE.SphereGeometry( 0.42, 24, 14 ),
+		new THREE.MeshStandardMaterial( {
+			color: 0x3a1208,
+			emissive: new THREE.Color( 0xff5a12 ),
+			emissiveIntensity: 3.4,
+			roughness: 0.85
+		} )
+	);
+	coalBed.scale.set( 1.0, 0.24, 1.0 );
+	coalBed.position.set( - 2.35, 0.84, - 1.15 );
+	sceneReal.add( coalBed );
+
+	const courtyardFire = new VolumetricFireEmitter( {
+		preset: 'CAMPFIRE_TORCH',
+		width: 1.05,
+		height: 1.55,
+		emberCount: 44,
+		smokeMix: 0.42,
+		intensity: 1.38,
+		enableLight: true,
+		lightIntensity: 13.5,
+		lightDistance: 16.0
+	} );
+	courtyardFire.position.set( - 2.35, 0.86, - 1.15 );
+	courtyardFire.evaluate( 1.65 );
+	sceneReal.add( courtyardFire );
+
+	// 7. Weber-Penn Botanical Trees flanking left & right vista edges cleanly
+	const oakTree = buildBotanicalTree( 'OAK_HERO', { seed: 11, scale: 1.08 } );
+	oakTree.position.set( - 7.4, 0.0, - 6.4 );
+	oakTree.evaluate( 0.5 );
+	sceneReal.add( oakTree );
+
+	const pine1 = buildBotanicalTree( 'PINE_ALPINE', { seed: 31, scale: 1.25 } );
+	pine1.position.set( 6.6, 0.0, - 8.4 );
+	pine1.evaluate( 0.5 );
+	sceneReal.add( pine1 );
+
+	const pine2 = buildBotanicalTree( 'PINE_ALPINE', { seed: 47, scale: 1.15 } );
+	pine2.position.set( 10.2, 0.0, - 15.5 );
+	pine2.evaluate( 0.5 );
+	sceneReal.add( pine2 );
+
+	const pine3 = buildBotanicalTree( 'PINE_ALPINE', { seed: 73, scale: 1.10 } );
+	pine3.position.set( - 9.8, 0.0, - 14.5 );
+	pine3.evaluate( 0.5 );
+	sceneReal.add( pine3 );
+
+	// 8. Warm Tungsten Lantern Posts flanking the courtyard vista
+	sceneReal.add( makeLanternPost( - 3.85, - 3.8, 0xffaa4c, 8.5 ) );
+	sceneReal.add( makeLanternPost( 4.35, - 3.3, 0xffa644, 8.5 ) );
+
+	// 9. Bake Real Rust/WASM 2-Bounce 3D Spherical Harmonics Irradiance Probe Volume!
+	const probeVol = new IrradianceProbeVolume( {
+		bounds: new THREE.Box3( new THREE.Vector3( - 9, 0.2, - 9 ), new THREE.Vector3( 9, 5.5, 9 ) ),
+		resolution: [ 4, 3, 4 ],
+		intensity: 0.42
+	} );
+	probeVol.bakeFromScene( sceneReal, { raysPerProbe: 32, bounces: 2 } );
+
+	// 10. Full CinemaPipeline with EVERY Photorealism GI / Optical / Color Stage Enabled!
+	const pipelineReal = createCinemaPipeline( renderer, sceneReal, camReal, {
+		gi: {
+			preset: 'studio',
+			giIntensity: 0.48,
+			ssrIntensity: 0.78,
+			aoIntensity: 0.58
+		},
+		contactShadows: {
+			light: sunReal,
+			steps: 14,
+			maxDistance: 0.45,
+			opacity: 0.58
+		},
+		volumetricFog: {
+			baseDensity: 0.0068,
+			heightBase: 0.0,
+			heightFalloff: 0.16,
+			maxDistance: 140,
+			sunDirection: sunDirReal,
+			sunColor: [ 1.0, 0.72, 0.40 ],
+			sunIntensity: 1.50,
+			ambientColor: [ 0.40, 0.50, 0.78 ],
+			ambientIntensity: 0.52,
+			steps: 20
+		},
+		sunShafts: {
+			lightScreenPos: [ 0.72, 0.74 ],
+			weight: 0.20,
+			exposure: 0.34,
+			decay: 0.94,
+			shaftTint: [ 1.0, 0.78, 0.48 ]
+		},
+		bokehDoF: {
+			focusDistance: 6.1,
+			focalLength: 36,
+			fStop: 2.8,
+			maxBlurRadius: 0.007,
+			bokehGain: 1.4,
+			samples: 14
+		},
+		anamorphicFlare: {
+			threshold: 1.65,
+			intensity: 0.24,
+			stretch: 0.13,
+			streakTint: [ 1.0, 0.76, 0.46 ]
+		},
+		lensEffects: {
+			distortion: - 0.016,
+			chromaticAberration: 0.0010,
+			bloomStrength: 0.18,
+			bloomThreshold: 1.2
+		},
+		agx: {
+			look: 'PUNCHY',
+			exposure: 1.15
+		},
+		lut: 'KODAK_2383',
+		lutIntensity: 0.22,
+		cinePost: {
+			halationStrength: 0.20,
+			halationThreshold: 1.1,
+			grainIntensity: 0.011,
+			vignetteIntensity: 0.16
+		},
+		irradianceVolume: probeVol
+	} );
+
+	// =========================================================================
+	// SHOT 2 (Frame 1): MAX FANTASTICAL — Arcane × Ghibli × Spider-Verse Starlight Sanctuary
+	// =========================================================================
+	const sceneFan = new THREE.Scene();
+	const sunDirFan = new THREE.Vector3( - 0.46, 0.14, - 0.88 ).normalize();
+
+	const skyFan = physicalSky( {
+		preset: 'TWILIGHT',
+		sunDirection: sunDirFan,
+		starIntensity: 0.90,
+		exposure: 1.25
+	} );
+	sceneFan.backgroundNode = volumetricClouds( skyFan, {
+		preset: 'CUMULUS_FAIR',
+		sunDirection: sunDirFan,
+		sunColor: [ 1.0, 0.46, 0.84 ],
+		ambientColor: [ 0.26, 0.20, 0.56 ],
+		coverage: 0.54,
+		density: 0.95,
+		cloudBottom: 1.5,
+		cloudTop: 4.4,
+		silverLining: 1.5,
+		steps: 18,
+		exposure: 1.25
+	} );
+	sceneFan.environment = envCyber;
+	sceneFan.environmentIntensity = 0.75;
+
+	const camFan = new THREE.PerspectiveCamera( 40, aspect, 0.1, 160 );
+	camFan.position.set( 0.08, 1.92, 6.25 );
+	camFan.lookAt( 0.0, 1.72, 0.15 );
+	camFan.updateMatrixWorld( true );
+
+	const keyFan = new THREE.DirectionalLight( 0xffe4b8, 3.1 );
+	keyFan.position.set( - 5.5, 8.5, 7.5 );
+	keyFan.castShadow = true;
+	keyFan.shadow.mapSize.set( 1024, 1024 );
+	sceneFan.add( keyFan );
+	sceneFan.add( new THREE.DirectionalLight( 0x4ae8ff, 2.2 ).translateX( 7 ).translateY( 5 ).translateZ( - 4 ) );
+	sceneFan.add( new THREE.DirectionalLight( 0xff4ad8, 1.7 ).translateX( - 7 ).translateY( 3 ).translateZ( - 5 ) );
+	sceneFan.add( new THREE.HemisphereLight( 0xaa98ff, 0x241842, 0.92 ) );
+
+	// 1. Shimmering Magical Turquoise Pool (WaterSurfaceNode)
+	const magicWaterMat = createWaterMaterial( 'POOL_STUDIO', {
+		shallowColor: 0x22e8dc,
+		deepColor: 0x0b184a,
+		waveAmplitude: 0.055,
+		causticsIntensity: 1.35
+	} );
+	if ( magicWaterMat.userData.setTime ) magicWaterMat.userData.setTime( 1.2 );
+	const magicWater = new THREE.Mesh( new THREE.PlaneGeometry( 64, 64, 64, 64 ), magicWaterMat );
+	magicWater.rotation.x = - Math.PI / 2;
+	magicWater.receiveShadow = true;
+	sceneFan.add( magicWater );
+
+	// 2. Stylized Hand-Painted Two-Tier Floating Sanctuary Dais (matte deep indigo cel stone!)
+	const daisMat = createStylizedToonMaterial( {
+		color: 0x342c66,
+		shadowColor: 0x151032,
+		rimColor: 0x52f2ff,
+		rimIntensity: 0.28,
+		specularIntensity: 0.08,
+		bands: 3
+	} );
+	const daisLower = new THREE.Mesh( new THREE.CylinderGeometry( 2.55, 2.95, 0.34, 8 ), daisMat );
+	daisLower.position.set( 0, 0.17, 0.35 );
+	daisLower.receiveShadow = true;
+	daisLower.castShadow = true;
+	sceneFan.add( daisLower );
+
+	const daisUpper = new THREE.Mesh( new THREE.CylinderGeometry( 2.08, 2.32, 0.28, 8 ), daisMat );
+	daisUpper.position.set( 0, 0.44, 0.35 );
+	daisUpper.receiveShadow = true;
+	daisUpper.castShadow = true;
+	sceneFan.add( daisUpper );
+
+	const runeRing = new THREE.Mesh(
+		new THREE.TorusGeometry( 2.06, 0.042, 12, 64 ),
+		new THREE.MeshStandardMaterial( { color: 0x4ae8ff, emissive: new THREE.Color( 0x1cd4ff ), emissiveIntensity: 1.45, roughness: 0.3 } )
+	);
+	runeRing.rotation.x = Math.PI / 2;
+	runeRing.position.set( 0, 0.59, 0.35 );
+	sceneFan.add( runeRing );
+
+	// 3. Hero Star: Sculpted Anime Hero standing tall on Dais with lush 3-Layer Wavy Hair, Halo Crown & Flowing XPBD Cape!
+	const heroHairMat = createAnisotropicHairMaterial( 'GOLDEN_SUNSET', {
+		lightDirection: [ - 0.5, 0.7, 0.5 ]
+	} );
+	const heroEyes = buildExpressiveEyePair( {
+		preset: 'CRIMSON_ANIME',
+		eyeRadius: 0.031,
+		separation: 0.098
+	} );
+	const animeHero = buildHeroCharacter( {
+		archetype: 'ANIME_HERO',
+		outfit: 'ANIME_JACKET',
+		hairStyle: 'WAVY_SHOULDER',
+		hairMaterial: heroHairMat,
+		eyePair: heroEyes,
+		accessories: [ 'HALO_CROWN' ],
+		seed: 77
+	} );
+	animeHero.root.position.set( - 0.12, 0.58, 1.15 );
+	animeHero.root.rotation.y = 0.22;
+	animeHero.root.scale.setScalar( 1.08 );
+	animeHero.setExpression( 'determined', 0.9 );
+	animeHero.evaluate( 0.85, { windStrength: 0.75 } );
+	sceneFan.add( animeHero.root );
+
+	const cape = attachCharacterCloth( animeHero, null, {
+		preset: 'HERO_CAPE',
+		color: 0xe42264,
+		wind: { direction: [ 0.82, 0.25, - 0.50 ], strength: 6.8, turbulence: 2.2 }
+	} );
+	cape.evaluate( 0.65, null, { preRollSeconds: 0.45 } );
+	sceneFan.add( cape.mesh );
+
+	// 4. Lush Glowing Cherry Blossom & Weeping Willow Trees framing the outer theater wings
+	const sakuraL = buildBotanicalTree( 'CHERRY_BLOSSOM', { seed: 91, scale: 0.90 } );
+	sakuraL.position.set( - 4.75, 0.0, - 1.9 );
+	sakuraL.evaluate( 1.2 );
+	sceneFan.add( sakuraL );
+
+	const willowR = buildBotanicalTree( 'WEEPING_WILLOW', { seed: 63, scale: 0.84 } );
+	willowR.position.set( 4.95, 0.0, - 2.3 );
+	willowR.evaluate( 1.2 );
+	sceneFan.add( willowR );
+
+	// 5. Erupting Arcane Magic Fire + Soft Navier-Stokes Ink Mist (depthWrite: false so NO quad border outline!)
+	const magicFire = new VolumetricFireEmitter( {
+		preset: 'MAGIC_ARCANE_FIRE',
+		width: 1.65,
+		height: 3.15,
+		emberCount: 54,
+		enableLight: true,
+		lightIntensity: 10.5,
+		lightDistance: 16.0
+	} );
+	magicFire.position.set( 1.85, 0.45, - 0.35 );
+	magicFire.evaluate( 1.45 );
+	sceneFan.add( magicFire );
+
+	const magicMist = new FluidSmokeGrid( {
+		preset: 'INK_IN_WATER',
+		nx: 96,
+		ny: 96,
+		width: 4.8,
+		height: 4.6,
+		opacity: 0.46
+	} );
+	if ( magicMist.mesh && magicMist.mesh.material ) {
+
+		magicMist.mesh.material.depthWrite = false;
+
+	}
+
+	magicMist.position.set( 1.75, 2.85, - 2.1 );
+	magicMist.evaluate( 1.3 );
+	sceneFan.add( magicMist );
+
+	// 6. Tight Dramatic Mid-Shatter Floating Obsidian Spire (VoronoiFracture with glowing magenta cracks!)
+	const shatterObsidian = new FracturedBody( {
+		size: [ 1.15, 2.25, 0.62 ],
+		shardCount: 20,
+		pattern: 'RADIAL_IMPACT',
+		triggerTime: 0.5,
+		impulseStrength: 2.35,
+		gravity: 1.5,
+		groundY: 0.15,
+		color: 0x20183c,
+		interiorColor: 0xff3ee8,
+		seed: 99
+	} );
+	shatterObsidian.position.set( - 2.35, 2.25, - 1.15 );
+	shatterObsidian.rotation.y = 0.42;
+	shatterObsidian.evaluate( 0.62 );
+	sceneFan.add( shatterObsidian );
+
+	// Glowing Hologram Arcane Stargate Ring behind the Hero
+	const holoMat = createHologramMaterial( 'CYAN_HUD' );
+	if ( holoMat.userData.setTime ) holoMat.userData.setTime( 1.2 );
+	const holoPortal = new THREE.Mesh( new THREE.TorusGeometry( 2.15, 0.14, 18, 64 ), holoMat );
+	holoPortal.position.set( 0.0, 2.65, - 2.85 );
+	sceneFan.add( holoPortal );
+
+	const innerPortalRing = new THREE.Mesh(
+		new THREE.TorusGeometry( 1.85, 0.035, 10, 64 ),
+		new THREE.MeshStandardMaterial( { color: 0xff62e8, emissive: new THREE.Color( 0xff38d8 ), emissiveIntensity: 2.6 } )
+	);
+	innerPortalRing.position.set( 0.0, 2.65, - 2.82 );
+	sceneFan.add( innerPortalRing );
+
+	const prismMat = createCrystalGlassMaterial( 'DICHROIC_PRISM' );
+	for ( const [ cx, cy, cz, s ] of [[ - 1.65, 1.55, 1.35, 0.34 ], [ 2.25, 1.95, 0.95, 0.42 ], [ 0.95, 3.65, - 1.45, 0.32 ]] ) {
+
+		const crystal = new THREE.Mesh( new THREE.OctahedronGeometry( s, 0 ), prismMat );
+		crystal.position.set( cx, cy, cz );
+		crystal.scale.set( 0.62, 1.68, 0.62 );
+		crystal.rotation.set( 0.22, cx, 0.18 );
+		sceneFan.add( crystal );
+
+	}
+
+	const crystalPed = buildWorldKitProp( 'FANTASY_MEDIEVAL', 'CRYSTAL_PEDESTAL', { scale: 0.72 } );
+	crystalPed.position.set( - 1.48, 0.58, 0.42 );
+	sceneFan.add( crystalPed );
+
+	// 7. Anime Sword Slash, Arcane Fire Shockwave Ring & Sky Lightning Arc (ActionVFXRig)
+	const fanSlash = new ActionVFXRig( {
+		preset: 'SWORD_SLASH',
+		triggerTime: 0.0,
+		duration: 1.0,
+		scale: 1.65,
+		color: 0xff42dc,
+		coreColor: 0xffffff,
+		outerColor: 0x38f0ff
+	} );
+	fanSlash.position.set( 1.05, 1.85, 1.25 );
+	fanSlash.rotation.set( 0.55, - 0.28, 0.42 );
+	fanSlash.evaluate( 0.44 );
+	sceneFan.add( fanSlash );
+
+	const fanShock = new ActionVFXRig( {
+		preset: 'SHOCKWAVE_RING',
+		triggerTime: 0.0,
+		duration: 1.0,
+		scale: 2.35,
+		color: 0x2ae8ff
+	} );
+	fanShock.position.set( 1.85, 0.08, - 0.35 );
+	fanShock.evaluate( 0.55 );
+	sceneFan.add( fanShock );
+
+	const fanBolt = new ActionVFXRig( {
+		preset: 'LIGHTNING_BOLT',
+		triggerTime: 0.0,
+		duration: 1.0,
+		origin: [ - 2.35, 3.25, - 1.1 ],
+		target: [ 1.85, 2.35, - 0.35 ],
+		color: 0x62f8ff,
+		seed: 33
+	} );
+	fanBolt.evaluate( 0.46 );
+	sceneFan.add( fanBolt );
+
+	// 8. Ethereal 3D Gaussian Splat Starlight Nebula Canopy (Rust/WASM radix sorted!)
+	const splatNebula = new GaussianSplatCloud(
+		createProceduralSplatScene( { preset: 'NEON_GARDEN', count: 2400, radius: 2.3, seed: 88 } ),
+		{ splatScale: 0.65, opacityMultiplier: 0.85 }
+	);
+	splatNebula.position.set( 0.0, 3.75, - 3.6 );
+	splatNebula.evaluate( 0.6, camFan );
+	sceneFan.add( splatNebula );
+
+	// 9. Glowing Magical Fireflies drifting through the sanctuary
+	const fireflies = new DeterministicParticles( {
+		preset: 'FIREFLIES',
+		count: 220,
+		bounds: { min: [ - 6.5, 0.5, - 5.5 ], max: [ 6.5, 5.2, 4.0 ] },
+		color: 0x9efeff,
+		size: 0.085
+	} );
+	fireflies.evaluate( 1.5, camFan );
+	sceneFan.add( fireflies.mesh );
+
+	// 10. Full Spider-Verse × Arcane WebGPU Stylized Post Pipeline
+	const passFan = pass( sceneFan, camFan );
+	passFan.setMRT( mrt( { output, normal: normalView } ) );
+	const fanColor = passFan.getTextureNode( 'output' );
+	const fanDepth = passFan.getTextureNode( 'depth' );
+	const fanNormal = passFan.getTextureNode( 'normal' );
+
+	let chainFan = halftoneShadow( fanColor, null, {
+		dotScale: 135.0,
+		shadowThreshold: 0.32,
+		dotIntensity: 0.24,
+		dotColor: [ 0.08, 0.04, 0.18 ]
+	} );
+	chainFan = inkOutline( chainFan, fanDepth, fanNormal, {
+		thickness: 1.30,
+		depthThreshold: 0.032,
+		normalThreshold: 0.46,
+		inkColor: [ 0.06, 0.03, 0.12 ],
+		opacity: 0.62,
+		wobbleStrength: 0.30,
+		camera: camFan
+	} );
+	chainFan = sunShafts( chainFan, fanDepth, {
+		lightScreenPos: [ 0.24, 0.76 ],
+		weight: 0.20,
+		exposure: 0.36,
+		decay: 0.93,
+		shaftTint: [ 1.0, 0.56, 0.92 ]
+	} );
+	chainFan = anamorphicFlare( chainFan, {
+		threshold: 1.35,
+		intensity: 0.34,
+		stretch: 0.16,
+		streakTint: [ 0.42, 0.88, 1.0 ]
+	} );
+	chainFan = lensEffects( chainFan, {
+		distortion: - 0.014,
+		chromaticAberration: 0.0018,
+		bloomStrength: 0.22,
+		bloomThreshold: 1.15
+	} );
+	chainFan = cinePost( chainFan, {
+		toneMappingMode: 'agx',
+		agxLook: 'HIGH_CONTRAST',
+		agxExposure: 1.10,
+		halationStrength: 0.24,
+		halationTint: [ 1.0, 0.42, 0.82 ],
+		grainIntensity: 0.011,
+		vignetteIntensity: 0.18
+	} );
+
+	const pipelineFan = new THREE.RenderPipeline( renderer );
+	pipelineFan.outputNode = chainFan;
+
+	// Warm up 10 temporal GI/SVGF frames on Shot 1 so GI & puddle reflections converge silky-smooth!
+	for ( let w = 0; w < 10; w ++ ) {
+
+		pipelineReal.renderFrame( w );
+		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	}
+
+	function renderShotSync( frameIndex ) {
+
+		const idx = Math.floor( frameIndex ) % 2;
+
+		if ( idx === 0 ) {
+
+			document.getElementById( 'meta' ).textContent =
+				'MAX PHOTOREALISM — Studio GI (GTAO+SSGI+SSR+SVGF) + 2-Bounce SH Probes + UE5 Contact Shadows + PCSS + Optical Crystal + Substrate Bronze/Lacquer + Smooth SDF Pavilion + Rain Puddles + Volumetric Clouds/Fire/Fog/God-Rays + Bokeh DoF + AgX + Kodak 2383';
+			pipelineReal.renderFrame( 10 );
+
+		} else {
+
+			document.getElementById( 'meta' ).textContent =
+				'MAX FANTASTICAL — Arcane/Ghibli/Spider-Verse: Ink Outlines + Halftone + Toon + Arcane TSL Fire + Fluid Mist + Voronoi Shards + Sword/Lightning VFX + 3DGS Nebula + Dichroic Crystal + Anime Hero + XPBD Cape';
+			splatNebula.updateForCamera( camFan );
+			pipelineFan.render();
+
+		}
+
+	}
+
+	async function renderFrame( frameIndex ) {
+
+		renderShotSync( frameIndex );
+		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	}
+
+	const startShot = params.has( 'shot' ) ? ( Number( params.get( 'shot' ) ) === 2 ? 1 : 0 ) : 0;
+	await renderFrame( startShot );
+
+	window.addEventListener( 'keydown', ( e ) => {
+
+		if ( e.key === '1' ) renderFrame( 0 );
+		if ( e.key === '2' ) renderFrame( 1 );
+
+	} );
+
+	window.renderFrame = renderFrame;
+	window.__rusty3js = {
+		width,
+		height,
+		fps: 30,
+		durationInFrames: 2,
+		canvas: renderer.domElement,
+		renderer,
+		renderFrameSync: ( f ) => renderShotSync( f )
+	};
+	window.RUSTY3JS_READY = true;
+
+}
+
+boot().catch( ( err ) => {
+
+	console.error( err );
+	document.getElementById( 'meta' ).textContent = 'Error: ' + err.message;
+	if ( hideHud ) throw err;
+
+} );
+</script>
+</body>
+</html>
