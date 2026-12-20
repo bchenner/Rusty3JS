@@ -18,6 +18,16 @@ export interface Vector3Like {
 	x: number;
 	y: number;
 	z: number;
+	set?( x: number, y: number, z: number ): this;
+	copy?( v: Vector3Like ): this;
+	clone?(): Vector3Like;
+}
+
+export interface Vector3ObjectLike extends Vector3Like {
+	set( x: number, y: number, z: number ): this;
+	setScalar( scalar: number ): this;
+	copy( v: Vector3Like ): this;
+	clone(): Vector3ObjectLike;
 }
 
 export type EulerOrder = 'XYZ' | 'YZX' | 'ZXY' | 'XZY' | 'YXZ' | 'ZYX';
@@ -27,6 +37,10 @@ export interface EulerLike {
 	y: number;
 	z: number;
 	order?: EulerOrder | string;
+}
+
+export interface EulerObjectLike extends EulerLike {
+	set( x: number, y: number, z: number, order?: EulerOrder | string ): this;
 }
 
 export interface QuaternionLike {
@@ -61,10 +75,10 @@ export interface Box3Like {
 export interface Object3DLike {
 	name?: string;
 	type?: string;
-	position: Vector3Like;
-	rotation?: EulerLike;
+	position: Vector3ObjectLike;
+	rotation?: EulerObjectLike;
 	quaternion?: QuaternionLike;
-	scale?: Vector3Like;
+	scale?: Vector3ObjectLike;
 	visible?: boolean;
 	castShadow?: boolean;
 	receiveShadow?: boolean;

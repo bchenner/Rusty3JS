@@ -1368,10 +1368,10 @@ class Puppet2D extends Group {
 
 		} else if ( expr === 'focused' ) {
 
-			browLift = - eyeR * 0.26 * w;
-			browTilt = - 0.26 * w;
-			eyeScaleX = 1 + 0.04 * w;
-			eyeScaleY = 1 - 0.18 * w;
+			browLift = - eyeR * 0.08 * w;
+			browTilt = - 0.09 * w;
+			eyeScaleX = 1 + 0.02 * w;
+			eyeScaleY = 1 - 0.12 * w;
 
 		}
 

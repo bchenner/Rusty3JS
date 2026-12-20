@@ -22,6 +22,7 @@ import {
 	fbm2D,
 	valueNoise2D
 } from './ProceduralScatter.js';
+import { wasmGenerateTerrainHeightfield } from '../wasm/RustyWasmCore.js';
 
 // Module-scoped scratch objects for zero-allocation queries & vertex coloring
 const _edge1 = /*@__PURE__*/ new Vector3();
@@ -677,86 +678,162 @@ export function buildTerrain( options = {} ) {
 		seed: baseSeed
 	};
 
-	const positions = new Float32Array( vertexCount * 3 );
-	const uvs = new Float32Array( vertexCount * 2 );
-	const heights = new Float32Array( vertexCount );
+	const userPal = opts.palette || {};
+	const basePal = preset.palette;
+	let paletteFloats = null;
 
-	const falloffClamped = Math.min( 1.0, islandFalloff );
+	if ( vertexColors ) {
+
+		_setColorSafe( userPal.deepWater, basePal.deepWater, _cDeep );
+		_setColorSafe( userPal.sand, basePal.sand, _cSand );
+		_setColorSafe( userPal.meadow, basePal.meadow, _cMeadow );
+		_setColorSafe( userPal.highland, basePal.highland, _cHighland );
+		_setColorSafe( userPal.rock, basePal.rock, _cRock );
+		_setColorSafe( userPal.snow, basePal.snow, _cSnow );
+
+		paletteFloats = new Float32Array( [
+			_cDeep.r, _cDeep.g, _cDeep.b,
+			_cSand.r, _cSand.g, _cSand.b,
+			_cMeadow.r, _cMeadow.g, _cMeadow.b,
+			_cHighland.r, _cHighland.g, _cHighland.b,
+			_cRock.r, _cRock.g, _cRock.b,
+			_cSnow.r, _cSnow.g, _cSnow.b
+		] );
+
+	}
+
+	let positions;
+	let uvs;
+	let heights;
+	let normals;
+	let altitudes;
+	let slopes;
+	let colors;
 	let minHeight = Infinity;
 	let maxHeight = - Infinity;
 
-	for ( let iz = 0; iz < rows; iz ++ ) {
+	const wasmTerrain = wasmGenerateTerrainHeightfield( {
+		width,
+		depth,
+		segmentsX,
+		segmentsZ,
+		heightScale,
+		frequency,
+		octaves,
+		lacunarity,
+		gain,
+		ridgeWeight,
+		terraceSteps,
+		terraceSharpness,
+		plinthFlatness,
+		plinthRadius,
+		islandFalloff,
+		seaLevel,
+		rockSlopeStart: preset.rockSlopeStart,
+		rockSlopeEnd: preset.rockSlopeEnd,
+		snowAltStart: preset.snowAltStart,
+		snowAltEnd: preset.snowAltEnd,
+		baseSeed,
+		ridgeSeed,
+		detailSeed,
+		vertexColors,
+		palette: paletteFloats
+	} );
 
-		const v = iz / segmentsZ;
-		const z = ( v - 0.5 ) * depth;
-		const rz = halfD > 0 ? z / halfD : 0.0;
-		const rowOffset = iz * cols;
+	if ( wasmTerrain !== null ) {
 
-		for ( let ix = 0; ix < cols; ix ++ ) {
+		heights = wasmTerrain.heights;
+		positions = wasmTerrain.positions;
+		normals = wasmTerrain.normals;
+		uvs = wasmTerrain.uvs;
+		altitudes = wasmTerrain.altitudes;
+		slopes = wasmTerrain.slopes;
+		colors = wasmTerrain.colors;
+		minHeight = wasmTerrain.minHeight;
+		maxHeight = wasmTerrain.maxHeight;
 
-			const u = ix / segmentsX;
-			const x = ( u - 0.5 ) * width;
-			const rx = halfW > 0 ? x / halfW : 0.0;
-			const idx = rowOffset + ix;
+	} else {
 
-			const baseFbm = fbm2D( x, z, fbmOptions );
-			let h = baseFbm;
+		positions = new Float32Array( vertexCount * 3 );
+		uvs = new Float32Array( vertexCount * 2 );
+		heights = new Float32Array( vertexCount );
 
-			if ( ridgeWeight > 0.0 ) {
+		const falloffClamped = Math.min( 1.0, islandFalloff );
 
-				const ridged = _ridgedFbm2D( x, z, octaves, frequency, lacunarity, gain, ridgeSeed );
-				h = baseFbm * ( 1.0 - ridgeWeight ) + ridged * ridgeWeight;
+		for ( let iz = 0; iz < rows; iz ++ ) {
+
+			const v = iz / segmentsZ;
+			const z = ( v - 0.5 ) * depth;
+			const rz = halfD > 0 ? z / halfD : 0.0;
+			const rowOffset = iz * cols;
+
+			for ( let ix = 0; ix < cols; ix ++ ) {
+
+				const u = ix / segmentsX;
+				const x = ( u - 0.5 ) * width;
+				const rx = halfW > 0 ? x / halfW : 0.0;
+				const idx = rowOffset + ix;
+
+				const baseFbm = fbm2D( x, z, fbmOptions );
+				let h = baseFbm;
+
+				if ( ridgeWeight > 0.0 ) {
+
+					const ridged = _ridgedFbm2D( x, z, octaves, frequency, lacunarity, gain, ridgeSeed );
+					h = baseFbm * ( 1.0 - ridgeWeight ) + ridged * ridgeWeight;
+
+				}
+
+				if ( terraceSteps > 0 && terraceSharpness > 0.0 ) {
+
+					h = _applyTerracing( h, terraceSteps, terraceSharpness );
+
+				}
+
+				if ( plinthFlatness > 0.0 ) {
+
+					const rPlinth = Math.hypot( rx, rz );
+					const rimStart = plinthRadius * 0.6;
+					const rimEnd = Math.min( 1.0, plinthRadius + 0.38 );
+					const stageBlend = _smoothstep( rimStart, rimEnd, rPlinth );
+					h = h * ( ( 1.0 - plinthFlatness ) + plinthFlatness * stageBlend );
+
+				}
+
+				let y;
+
+				if ( islandFalloff > 0.0 ) {
+
+					const r = Math.hypot( rx, rz );
+					const radialMask = 1.0 - _smoothstep( 0.14, 0.98, r );
+					const effMask = 1.0 - falloffClamped * ( 1.0 - radialMask );
+					const peakLift = ( 0.30 * falloffClamped + ( 1.0 - 0.30 * falloffClamped ) * h ) * effMask;
+					const seabedRipple = ( detailNoise( x, z ) - 0.5 ) * 0.04;
+					const submerge = ( 0.24 + seabedRipple ) * falloffClamped * ( 1.0 - radialMask );
+					y = seaLevel + ( peakLift - submerge ) * heightScale;
+
+				} else {
+
+					y = seaLevel + h * heightScale;
+
+				}
+
+				heights[ idx ] = y;
+
+				const pIdx = idx * 3;
+				positions[ pIdx ] = x;
+				positions[ pIdx + 1 ] = y;
+				positions[ pIdx + 2 ] = z;
+
+				const uvIdx = idx * 2;
+				uvs[ uvIdx ] = u;
+				uvs[ uvIdx + 1 ] = 1.0 - v;
+
+				const actualY = heights[ idx ];
+				if ( actualY < minHeight ) minHeight = actualY;
+				if ( actualY > maxHeight ) maxHeight = actualY;
 
 			}
-
-			if ( terraceSteps > 0 && terraceSharpness > 0.0 ) {
-
-				h = _applyTerracing( h, terraceSteps, terraceSharpness );
-
-			}
-
-			if ( plinthFlatness > 0.0 ) {
-
-				const rPlinth = Math.hypot( rx, rz );
-				const rimStart = plinthRadius * 0.6;
-				const rimEnd = Math.min( 1.0, plinthRadius + 0.38 );
-				const stageBlend = _smoothstep( rimStart, rimEnd, rPlinth );
-				h = h * ( ( 1.0 - plinthFlatness ) + plinthFlatness * stageBlend );
-
-			}
-
-			let y;
-
-			if ( islandFalloff > 0.0 ) {
-
-				const r = Math.hypot( rx, rz );
-				const radialMask = 1.0 - _smoothstep( 0.14, 0.98, r );
-				const effMask = 1.0 - falloffClamped * ( 1.0 - radialMask );
-				const peakLift = ( 0.30 * falloffClamped + ( 1.0 - 0.30 * falloffClamped ) * h ) * effMask;
-				const seabedRipple = ( detailNoise( x, z ) - 0.5 ) * 0.04;
-				const submerge = ( 0.24 + seabedRipple ) * falloffClamped * ( 1.0 - radialMask );
-				y = seaLevel + ( peakLift - submerge ) * heightScale;
-
-			} else {
-
-				y = seaLevel + h * heightScale;
-
-			}
-
-			heights[ idx ] = y;
-
-			const pIdx = idx * 3;
-			positions[ pIdx ] = x;
-			positions[ pIdx + 1 ] = y;
-			positions[ pIdx + 2 ] = z;
-
-			const uvIdx = idx * 2;
-			uvs[ uvIdx ] = u;
-			uvs[ uvIdx + 1 ] = 1.0 - v;
-
-			const actualY = heights[ idx ];
-			if ( actualY < minHeight ) minHeight = actualY;
-			if ( actualY > maxHeight ) maxHeight = actualY;
 
 		}
 
@@ -797,84 +874,79 @@ export function buildTerrain( options = {} ) {
 	geometry.setIndex( vertexCount > 65535 ? new Uint32BufferAttribute( indices, 1 ) : new Uint16BufferAttribute( indices, 1 ) );
 	geometry.setAttribute( 'position', new Float32BufferAttribute( positions, 3 ) );
 	geometry.setAttribute( 'uv', new Float32BufferAttribute( uvs, 2 ) );
-	geometry.computeVertexNormals();
 
-	const normalAttr = geometry.getAttribute( 'normal' );
-	const normals = normalAttr.array;
+	if ( wasmTerrain !== null ) {
 
-	// Compute normalized altitude [0..1], slope [0..1], and optional biome vertex colors
-	const altitudes = new Float32Array( vertexCount );
-	const slopes = new Float32Array( vertexCount );
-	const colors = vertexColors ? new Float32Array( vertexCount * 3 ) : null;
+		geometry.setAttribute( 'normal', new Float32BufferAttribute( normals, 3 ) );
 
-	const heightSpan = maxHeight - minHeight;
-	const invHeightSpan = heightSpan > 1e-6 ? 1.0 / heightSpan : 0.0;
-	const invHalfPi = 2.0 / Math.PI;
+	} else {
 
-	const userPal = opts.palette || {};
-	const basePal = preset.palette;
+		geometry.computeVertexNormals();
 
-	if ( vertexColors ) {
+		const normalAttr = geometry.getAttribute( 'normal' );
+		normals = normalAttr.array;
 
-		_setColorSafe( userPal.deepWater, basePal.deepWater, _cDeep );
-		_setColorSafe( userPal.sand, basePal.sand, _cSand );
-		_setColorSafe( userPal.meadow, basePal.meadow, _cMeadow );
-		_setColorSafe( userPal.highland, basePal.highland, _cHighland );
-		_setColorSafe( userPal.rock, basePal.rock, _cRock );
-		_setColorSafe( userPal.snow, basePal.snow, _cSnow );
+		// Compute normalized altitude [0..1], slope [0..1], and optional biome vertex colors
+		altitudes = new Float32Array( vertexCount );
+		slopes = new Float32Array( vertexCount );
+		colors = vertexColors ? new Float32Array( vertexCount * 3 ) : null;
 
-	}
+		const heightSpan = maxHeight - minHeight;
+		const invHeightSpan = heightSpan > 1e-6 ? 1.0 / heightSpan : 0.0;
+		const invHalfPi = 2.0 / Math.PI;
 
-	for ( let i = 0; i < vertexCount; i ++ ) {
+		for ( let i = 0; i < vertexCount; i ++ ) {
 
-		const y = heights[ i ];
-		const alt = invHeightSpan > 0.0 ? Math.max( 0.0, Math.min( 1.0, ( y - minHeight ) * invHeightSpan ) ) : 0.0;
-		altitudes[ i ] = alt;
+			const y = heights[ i ];
+			const alt = invHeightSpan > 0.0 ? Math.max( 0.0, Math.min( 1.0, ( y - minHeight ) * invHeightSpan ) ) : 0.0;
+			altitudes[ i ] = alt;
 
-		const ny = Math.max( 0.0, Math.min( 1.0, normals[ i * 3 + 1 ] ) );
-		const slope = Math.max( 0.0, Math.min( 1.0, Math.acos( ny ) * invHalfPi ) );
-		slopes[ i ] = slope;
+			const ny = Math.max( 0.0, Math.min( 1.0, normals[ i * 3 + 1 ] ) );
+			const slope = Math.max( 0.0, Math.min( 1.0, Math.acos( ny ) * invHalfPi ) );
+			slopes[ i ] = slope;
 
-		if ( colors ) {
+			if ( colors ) {
 
-			const px = positions[ i * 3 ];
-			const pz = positions[ i * 3 + 2 ];
-			const micro = detailNoise( px, pz );
-			const altNoisy = Math.max( 0.0, Math.min( 1.0, alt + ( micro - 0.5 ) * 0.06 ) );
+				const px = positions[ i * 3 ];
+				const pz = positions[ i * 3 + 2 ];
+				const micro = detailNoise( px, pz );
+				const altNoisy = Math.max( 0.0, Math.min( 1.0, alt + ( micro - 0.5 ) * 0.06 ) );
 
-			if ( islandFalloff > 0.0 && y < seaLevel + 0.08 * Math.max( 1.0, heightScale ) ) {
+				if ( islandFalloff > 0.0 && y < seaLevel + 0.08 * Math.max( 1.0, heightScale ) ) {
 
-				const shoreBand = Math.max( 0.25, heightScale * 0.22 );
-				const shoreT = _smoothstep( seaLevel - shoreBand, seaLevel + shoreBand * 0.35, y );
-				_cOut.copy( _cDeep ).lerp( _cSand, shoreT );
+					const shoreBand = Math.max( 0.25, heightScale * 0.22 );
+					const shoreT = _smoothstep( seaLevel - shoreBand, seaLevel + shoreBand * 0.35, y );
+					_cOut.copy( _cDeep ).lerp( _cSand, shoreT );
 
-			} else {
+				} else {
 
-				const grassT = _smoothstep( 0.06, 0.22, altNoisy );
-				_cOut.copy( _cSand ).lerp( _cMeadow, grassT );
+					const grassT = _smoothstep( 0.06, 0.22, altNoisy );
+					_cOut.copy( _cSand ).lerp( _cMeadow, grassT );
 
-				const highlandT = _smoothstep( 0.32, 0.66, altNoisy );
-				_cOut.lerp( _cHighland, highlandT );
+					const highlandT = _smoothstep( 0.32, 0.66, altNoisy );
+					_cOut.lerp( _cHighland, highlandT );
+
+				}
+
+				// Steep cliffs and upper mountain faces expose bedrock
+				const slopeRockT = _smoothstep( preset.rockSlopeStart, preset.rockSlopeEnd, slope );
+				const altRockT = _smoothstep( 0.64, 0.84, altNoisy ) * 0.62;
+				const rockBlend = Math.max( slopeRockT, altRockT );
+				_cOut.lerp( _cRock, rockBlend );
+
+				// Snow / pale cap settles on high elevations where slope is not sheer vertical
+				const snowAltT = _smoothstep( preset.snowAltStart, preset.snowAltEnd, altNoisy );
+				const snowSlopeHold = 1.0 - _smoothstep( 0.52, 0.80, slope );
+				_cOut.lerp( _cSnow, snowAltT * snowSlopeHold );
+
+				// Subtle organic luminance micro-variation
+				const shade = 0.94 + micro * 0.12;
+				const cIdx = i * 3;
+				colors[ cIdx ] = Math.max( 0.0, Math.min( 1.0, _cOut.r * shade ) );
+				colors[ cIdx + 1 ] = Math.max( 0.0, Math.min( 1.0, _cOut.g * shade ) );
+				colors[ cIdx + 2 ] = Math.max( 0.0, Math.min( 1.0, _cOut.b * shade ) );
 
 			}
-
-			// Steep cliffs and upper mountain faces expose bedrock
-			const slopeRockT = _smoothstep( preset.rockSlopeStart, preset.rockSlopeEnd, slope );
-			const altRockT = _smoothstep( 0.64, 0.84, altNoisy ) * 0.62;
-			const rockBlend = Math.max( slopeRockT, altRockT );
-			_cOut.lerp( _cRock, rockBlend );
-
-			// Snow / pale cap settles on high elevations where slope is not sheer vertical
-			const snowAltT = _smoothstep( preset.snowAltStart, preset.snowAltEnd, altNoisy );
-			const snowSlopeHold = 1.0 - _smoothstep( 0.52, 0.80, slope );
-			_cOut.lerp( _cSnow, snowAltT * snowSlopeHold );
-
-			// Subtle organic luminance micro-variation
-			const shade = 0.94 + micro * 0.12;
-			const cIdx = i * 3;
-			colors[ cIdx ] = Math.max( 0.0, Math.min( 1.0, _cOut.r * shade ) );
-			colors[ cIdx + 1 ] = Math.max( 0.0, Math.min( 1.0, _cOut.g * shade ) );
-			colors[ cIdx + 2 ] = Math.max( 0.0, Math.min( 1.0, _cOut.b * shade ) );
 
 		}
 

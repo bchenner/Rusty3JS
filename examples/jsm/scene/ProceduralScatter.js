@@ -22,6 +22,7 @@ import {
 	Vector2,
 	Vector3
 } from 'three';
+import { wasmPoissonDiskSample2D } from '../wasm/RustyWasmCore.js';
 
 const _up = /*@__PURE__*/ new Vector3( 0, 1, 0 );
 const _rayDir = /*@__PURE__*/ new Vector3( 0, - 1, 0 );
@@ -296,6 +297,28 @@ function poissonDiskSample( options = {} ) {
 	const height = b.maxZ - b.minZ;
 
 	if ( width <= 0 || height <= 0 ) return [];
+
+	if ( densityMask === null ) {
+
+		const hashedSeed = _hashSeed( seed );
+		const coords = wasmPoissonDiskSample2D( b.minX, b.maxX, b.minZ, b.maxZ, minDistance, maxPoints, k, hashedSeed );
+
+		if ( coords !== null ) {
+
+			const count = coords.length >> 1;
+			const outPoints = new Array( count );
+
+			for ( let i = 0; i < count; i ++ ) {
+
+				outPoints[ i ] = new Vector2( coords[ i * 2 ], coords[ i * 2 + 1 ] );
+
+			}
+
+			return outPoints;
+
+		}
+
+	}
 
 	const rng = Mulberry32( seed );
 	const cellSize = minDistance / Math.SQRT2;

@@ -20,11 +20,22 @@ export interface Vector3Like {
 	clone?(): Vector3Like;
 }
 
+export interface Vector3ObjectLike extends Vector3Like {
+	set( x: number, y: number, z: number ): this;
+	setScalar( scalar: number ): this;
+	copy( v: Vector3Like ): this;
+	clone(): Vector3ObjectLike;
+}
+
 export interface EulerLike {
 	x: number;
 	y: number;
 	z: number;
 	order?: string;
+}
+
+export interface EulerObjectLike extends EulerLike {
+	set( x: number, y: number, z: number, order?: string ): this;
 }
 
 export interface QuaternionLike {
@@ -54,10 +65,10 @@ export interface Box3Like {
 export interface Object3DLike {
 	name?: string;
 	type?: string;
-	position: Vector3Like;
-	rotation?: EulerLike;
+	position: Vector3ObjectLike;
+	rotation?: EulerObjectLike;
 	quaternion?: QuaternionLike;
-	scale?: Vector3Like;
+	scale?: Vector3ObjectLike;
 	visible?: boolean;
 	castShadow?: boolean;
 	receiveShadow?: boolean;
@@ -242,10 +253,10 @@ export declare class CineCamera implements PerspectiveCameraLike {
 	readonly isCineCamera: true;
 	name: string;
 	type: string;
-	position: Vector3Like;
-	rotation: EulerLike;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
 	quaternion: QuaternionLike;
-	scale: Vector3Like;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	parent: Object3DLike | null;
 	children: Object3DLike[];
@@ -612,10 +623,10 @@ export declare class StudioLightRig implements GroupLike {
 	readonly isStudioLightRig: true;
 	name: string;
 	type: string;
-	position: Vector3Like;
-	rotation: EulerLike;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
 	quaternion: QuaternionLike;
-	scale: Vector3Like;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	parent: Object3DLike | null;
 	children: Object3DLike[];
@@ -691,15 +702,21 @@ export interface StudioHDRIEnvironmentOptions {
 	saturation?: number;
 }
 
+export interface StudioEnvironmentRendererLike {
+	readonly domElement?: unknown;
+	render?( scene: SceneLike, camera: CameraLike ): unknown;
+	PMREMGenerator?: PMREMGeneratorCtor;
+}
+
 export declare class StudioHDRIEnvironment implements SceneLike {
 	readonly isObject3D: true;
 	readonly isScene: true;
 	readonly isStudioHDRIEnvironment: true;
 	name: string;
-	position: Vector3Like;
-	rotation: EulerLike;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
 	quaternion: QuaternionLike;
-	scale: Vector3Like;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	parent: Object3DLike | null;
 	children: Object3DLike[];
@@ -713,7 +730,7 @@ export declare class StudioHDRIEnvironment implements SceneLike {
 
 	setPreset( presetName: StudioHDRIPresetName | ( string & {} ), options?: StudioHDRIEnvironmentOptions ): this;
 	generatePMREM(
-		renderer: { PMREMGenerator?: PMREMGeneratorCtor } | Record<string, unknown>,
+		renderer: StudioEnvironmentRendererLike,
 		sigma?: number,
 		options?: { PMREMGenerator?: PMREMGeneratorCtor }
 	): RenderTargetLike;
@@ -728,7 +745,7 @@ export interface StudioEnvironmentTextureResult {
 }
 
 export declare function createStudioEnvironmentTexture(
-	renderer: { PMREMGenerator?: PMREMGeneratorCtor } | Record<string, unknown>,
+	renderer: StudioEnvironmentRendererLike,
 	presetName?: StudioHDRIPresetName | ( string & {} ),
 	options?: StudioHDRIEnvironmentOptions & { sigma?: number; PMREMGenerator?: PMREMGeneratorCtor }
 ): StudioEnvironmentTextureResult;
@@ -910,10 +927,10 @@ export declare class AreaLightShadowRig implements GroupLike {
 	readonly isAreaLightShadowRig: true;
 	name: string;
 	type: string;
-	position: Vector3Like;
-	rotation: EulerLike;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
 	quaternion: QuaternionLike;
-	scale: Vector3Like;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	parent: Object3DLike | null;
 	children: Object3DLike[];
@@ -958,10 +975,10 @@ export declare class LightBlocker implements MeshLike {
 	readonly isLightBlocker: true;
 	name: string;
 	type: string;
-	position: Vector3Like;
-	rotation: EulerLike;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
 	quaternion: QuaternionLike;
-	scale: Vector3Like;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	castShadow: boolean;
 	receiveShadow: boolean;
@@ -2004,10 +2021,10 @@ export declare class StudioDebugInspector implements GroupLike {
 	readonly isStudioDebugInspector: true;
 	name: string;
 	type: string;
-	position: Vector3Like;
-	rotation: EulerLike;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
 	quaternion: QuaternionLike;
-	scale: Vector3Like;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	parent: Object3DLike | null;
 	children: Object3DLike[];

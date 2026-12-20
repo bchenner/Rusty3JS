@@ -12,6 +12,16 @@ export interface Vector3Like {
 	x: number;
 	y: number;
 	z: number;
+	set?( x: number, y: number, z: number ): this;
+	copy?( v: Vector3Like ): this;
+	clone?(): Vector3Like;
+}
+
+export interface Vector3ObjectLike extends Vector3Like {
+	set( x: number, y: number, z: number ): this;
+	setScalar( scalar: number ): this;
+	copy( v: Vector3Like ): this;
+	clone(): Vector3ObjectLike;
 }
 
 export interface EulerLike {
@@ -19,6 +29,10 @@ export interface EulerLike {
 	y: number;
 	z: number;
 	order?: string;
+}
+
+export interface EulerObjectLike extends EulerLike {
+	set( x: number, y: number, z: number, order?: string ): this;
 }
 
 export interface QuaternionLike {
@@ -43,10 +57,10 @@ export type ColorRepresentation = number | string | ColorLike;
 export interface Object3DLike {
 	name?: string;
 	type?: string;
-	position: Vector3Like;
-	rotation?: EulerLike;
+	position: Vector3ObjectLike;
+	rotation?: EulerObjectLike;
 	quaternion?: QuaternionLike;
-	scale?: Vector3Like;
+	scale?: Vector3ObjectLike;
 	visible?: boolean;
 	parent?: Object3DLike | null;
 	children?: Object3DLike[];
@@ -138,10 +152,10 @@ export type MoGraphEasingName =
 export type MoGraphEasing = MoGraphEasingName | ( ( t: number ) => number );
 
 export interface CloneEvaluationState {
-	position: Vector3Like;
-	rotation: EulerLike;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
 	quaternion: QuaternionLike;
-	scale: Vector3Like;
+	scale: Vector3ObjectLike;
 	color: ColorLike;
 }
 
@@ -323,10 +337,10 @@ export declare class Cloner implements Object3DLike {
 	readonly isCloner: true;
 	name: string;
 	type: 'Cloner' | string;
-	position: Vector3Like;
-	rotation: EulerLike;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
 	quaternion: QuaternionLike;
-	scale: Vector3Like;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	parent: Object3DLike | null;
 	children: Object3DLike[];
@@ -396,10 +410,10 @@ export declare class AnimatedSplineTube implements GroupLike {
 	readonly isAnimatedSplineTube: true;
 	name: string;
 	type: 'AnimatedSplineTube' | string;
-	position: Vector3Like;
-	rotation: EulerLike;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
 	quaternion: QuaternionLike;
-	scale: Vector3Like;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	parent: Object3DLike | null;
 	children: Object3DLike[];
@@ -453,10 +467,10 @@ export declare class ProgressArc3D implements GroupLike {
 	readonly isProgressArc3D: true;
 	name: string;
 	type: 'ProgressArc3D' | string;
-	position: Vector3Like;
-	rotation: EulerLike;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
 	quaternion: QuaternionLike;
-	scale: Vector3Like;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	parent: Object3DLike | null;
 	children: Object3DLike[];
@@ -512,10 +526,10 @@ export declare class Callout3D implements GroupLike {
 	readonly isCallout3D: true;
 	name: string;
 	type: 'Callout3D' | string;
-	position: Vector3Like;
-	rotation: EulerLike;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
 	quaternion: QuaternionLike;
-	scale: Vector3Like;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	parent: Object3DLike | null;
 	children: Object3DLike[];
@@ -577,10 +591,10 @@ export declare class BarChart3D implements GroupLike {
 	readonly isBarChart3D: true;
 	name: string;
 	type: 'BarChart3D' | string;
-	position: Vector3Like;
-	rotation: EulerLike;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
 	quaternion: QuaternionLike;
-	scale: Vector3Like;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	parent: Object3DLike | null;
 	children: Object3DLike[];
@@ -658,10 +672,10 @@ export declare class TitleCard3D implements GroupLike {
 	readonly isTitleCard3D: true;
 	name: string;
 	type: 'TitleCard3D' | string;
-	position: Vector3Like;
-	rotation: EulerLike;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
 	quaternion: QuaternionLike;
-	scale: Vector3Like;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	parent: Object3DLike | null;
 	children: Object3DLike[];
@@ -730,10 +744,10 @@ export declare class KineticText3D implements GroupLike {
 	readonly isKineticText3D: true;
 	name: string;
 	type: 'KineticText3D' | string;
-	position: Vector3Like;
-	rotation: EulerLike;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
 	quaternion: QuaternionLike;
-	scale: Vector3Like;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	parent: Object3DLike | null;
 	children: Object3DLike[];

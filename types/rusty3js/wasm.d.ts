@@ -1,0 +1,243 @@
+/**
+ * TypeScript declarations for `rusty3js/wasm` (`examples/jsm/wasm/RustyWasmCore.js`).
+ *
+ * Universal Rust/WebAssembly acceleration bridge (`rusty3js_core.wasm`) with automatic
+ * synchronous Node.js loading, async browser initialization, and transparent pure-JS fallback.
+ */
+
+export type RGBAByteBuffer = Uint8Array | Uint8ClampedArray;
+
+export interface RustyWasmInfo {
+	readonly ready: boolean;
+	readonly enabled: boolean;
+	readonly version: number;
+	readonly memoryBytes: number;
+	readonly kernels: ReadonlyArray<string>;
+}
+
+export interface WasmMAEResult {
+	mae: number;
+	maxAbsDiff: number;
+	changedPixels: number;
+}
+
+export interface WasmSSIMResult {
+	ssim: number;
+	minBlockSSIM: number;
+	blocksEvaluated: number;
+}
+
+export interface WasmBlankResult {
+	meanLuma: number;
+	stdLuma: number;
+	finiteCount: number;
+}
+
+export interface WasmColorScopesParams {
+	stride: number;
+	isLinear: boolean;
+	bins: number;
+	wfCols: number;
+	wfRows: number;
+	pCols: number;
+	pRows: number;
+	vecSize: number;
+}
+
+export interface WasmLightingParams {
+	stride: number;
+	isLinear: boolean;
+	subjectMask: RGBAByteBuffer | null;
+	normalRGBA: RGBAByteBuffer | null;
+	kx: number;
+	ky: number;
+	kz: number;
+	useHemispheres: boolean;
+}
+
+export interface WasmLightingResult {
+	totalSamples: number;
+	subjectCount: number;
+	bgCount: number;
+	litHemiCount: number;
+	shadowHemiCount: number;
+	clippedCount: number;
+	crushedCount: number;
+	keyToFillRatio: number;
+	subjectMedianLinear: number;
+	bgMedianLinear: number;
+	shadowFloorLuma: number;
+	highlightP99Luma: number;
+	p25Linear: number;
+	p75Linear: number;
+	warmCoolContrast: number;
+}
+
+export interface WasmPCMEnvelopeParams {
+	hopFps: number;
+	fftSize: number;
+	bassRange: readonly [ number, number ];
+	midRange: readonly [ number, number ];
+	trebleRange: readonly [ number, number ];
+	speechThreshold: number;
+	normalize: boolean;
+	frameCount: number;
+}
+
+export interface WasmPCMEnvelopeResult {
+	rms: Float32Array;
+	peak: Float32Array;
+	bass: Float32Array;
+	mid: Float32Array;
+	treble: Float32Array;
+	onset: Float32Array;
+	speechGate: Float32Array;
+}
+
+export interface WasmSynthTrackResult {
+	left: Float32Array;
+	right: Float32Array;
+	mono: Float32Array;
+}
+
+export interface WasmTerrainParams {
+	width: number;
+	depth: number;
+	segmentsX: number;
+	segmentsZ: number;
+	heightScale: number;
+	frequency: number;
+	octaves: number;
+	lacunarity: number;
+	gain: number;
+	ridgeWeight: number;
+	terraceSteps: number;
+	terraceSharpness: number;
+	plinthFlatness: number;
+	plinthRadius: number;
+	islandFalloff: number;
+	seaLevel: number;
+	rockSlopeStart: number;
+	rockSlopeEnd: number;
+	snowAltStart: number;
+	snowAltEnd: number;
+	baseSeed: number;
+	ridgeSeed: number;
+	detailSeed: number;
+	vertexColors: boolean;
+	palette: Float32Array | null;
+}
+
+export interface WasmTerrainResult {
+	heights: Float32Array;
+	positions: Float32Array;
+	normals: Float32Array;
+	uvs: Float32Array;
+	altitudes: Float32Array;
+	slopes: Float32Array;
+	colors: Float32Array | null;
+	minHeight: number;
+	maxHeight: number;
+}
+
+export declare const KERNEL_NAMES: ReadonlyArray<string>;
+
+export declare function initRustyWasm(
+	source?: string | URL | ArrayBuffer | Uint8Array | Response
+): Promise<boolean>;
+
+export declare function isRustyWasmReady(): boolean;
+
+export declare function setRustyWasmEnabled( enabled: boolean ): void;
+
+export declare function getRustyWasmInfo(): RustyWasmInfo;
+
+export declare function wasmComputeMSE(
+	rgbaA: RGBAByteBuffer,
+	rgbaB: RGBAByteBuffer,
+	includeAlpha?: boolean
+): number | null;
+
+export declare function wasmComputeMAE(
+	rgbaA: RGBAByteBuffer,
+	rgbaB: RGBAByteBuffer,
+	threshold?: number,
+	includeAlpha?: boolean
+): WasmMAEResult | null;
+
+export declare function wasmComputeSSIM(
+	rgbaA: RGBAByteBuffer,
+	rgbaB: RGBAByteBuffer,
+	width: number,
+	height: number,
+	windowSize: number,
+	stride: number,
+	k1: number,
+	k2: number,
+	dynamicRange: number
+): WasmSSIMResult | null;
+
+export declare function wasmComputeDiffHeatmap(
+	rgbaA: RGBAByteBuffer,
+	rgbaB: RGBAByteBuffer,
+	width: number,
+	height: number,
+	gain?: number
+): Uint8ClampedArray | null;
+
+export declare function wasmDetectBlank(
+	rgba: RGBAByteBuffer,
+	width: number,
+	height: number,
+	stride?: number
+): WasmBlankResult | null;
+
+export declare function wasmAnalyzeColorScopes(
+	rgba: RGBAByteBuffer,
+	width: number,
+	height: number,
+	params: WasmColorScopesParams
+): Record<string, unknown> | null;
+
+export declare function wasmAnalyzeLighting(
+	rgba: RGBAByteBuffer,
+	width: number,
+	height: number,
+	params: WasmLightingParams
+): WasmLightingResult | null;
+
+export declare function wasmAnalyzePCMEnvelope(
+	samples: Float32Array,
+	sampleRate: number,
+	params: WasmPCMEnvelopeParams
+): WasmPCMEnvelopeResult | null;
+
+export declare function wasmGenerateSynthTrack(
+	numSamples: number,
+	sampleRate: number,
+	bpm: number,
+	styleId: number,
+	seed: number
+): WasmSynthTrackResult | null;
+
+export declare function wasmEncodeWavPCM16Stereo(
+	left: Float32Array,
+	right: Float32Array,
+	targetBytes: Uint8Array,
+	byteOffset: number
+): boolean;
+
+export declare function wasmPoissonDiskSample2D(
+	minX: number,
+	maxX: number,
+	minZ: number,
+	maxZ: number,
+	minDistance: number,
+	maxPoints: number,
+	k: number,
+	seed: number
+): Float64Array | null;
+
+export declare function wasmGenerateTerrainHeightfield(
+	params: WasmTerrainParams
+): WasmTerrainResult | null;

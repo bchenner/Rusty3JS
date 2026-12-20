@@ -11,6 +11,8 @@
  * @module LightingMetrics
  */
 
+import { wasmAnalyzeLighting } from '../wasm/RustyWasmCore.js';
+
 const REC709_R = 0.2126;
 const REC709_G = 0.7152;
 const REC709_B = 0.0722;
@@ -553,28 +555,6 @@ function evaluateLightingQuality( rgba, width, height, options = {} ) {
 
 	const srgbLUT = ( ! isFloat && ! isLinear ) ? _getSRGBToLinearLUT() : null;
 
-	// Proxy subject center 40% frame box and outer 20% background ring when subjectMask is omitted
-	const subX0 = Math.floor( width * 0.30 );
-	const subX1 = Math.max( subX0 + 1, Math.ceil( width * 0.70 ) );
-	const subY0 = Math.floor( height * 0.30 );
-	const subY1 = Math.max( subY0 + 1, Math.ceil( height * 0.70 ) );
-	const bgMarginX = Math.max( 1, Math.floor( width * 0.20 ) );
-	const bgMarginY = Math.max( 1, Math.floor( height * 0.20 ) );
-
-	const sampledCols = Math.ceil( width / stride );
-	const sampledRows = Math.ceil( height / stride );
-	const maxSamples = sampledCols * sampledRows;
-
-	const frameLinear = new Float32Array( maxSamples );
-	const frameDisp = new Float32Array( maxSamples );
-	const subjectLinear = new Float32Array( maxSamples );
-	const bgLinear = new Float32Array( maxSamples );
-	const litHemiLinear = useHemispheres ? new Float32Array( maxSamples ) : null;
-	const shadowHemiLinear = useHemispheres ? new Float32Array( maxSamples ) : null;
-
-	_wcCounts.fill( 0 );
-	_wcSumRB.fill( 0 );
-
 	let totalSamples = 0;
 	let subjectCount = 0;
 	let bgCount = 0;
@@ -582,102 +562,167 @@ function evaluateLightingQuality( rgba, width, height, options = {} ) {
 	let shadowHemiCount = 0;
 	let clippedCount = 0;
 	let crushedCount = 0;
+	let keyToFillRatio;
+	let subjectMedianLinear;
+	let bgMedianLinear;
+	let shadowFloorLuma;
+	let highlightP99Luma;
+	let p25Linear;
+	let p75Linear;
+	let warmCoolContrast;
 
-	for ( let y = 0; y < height; y += stride ) {
+	const wasmLight = ( ! isFloat && ( ! useHemispheres || ! normalIsFloat ) )
+		? wasmAnalyzeLighting( rgba, width, height, {
+			stride,
+			isLinear,
+			subjectMask,
+			normalRGBA,
+			kx,
+			ky,
+			kz,
+			useHemispheres
+		} )
+		: null;
 
-		const rowOffset = y * width;
-		const inProxySubY = y >= subY0 && y < subY1;
-		const inProxyBgY = y < bgMarginY || y >= height - bgMarginY;
+	if ( wasmLight !== null ) {
 
-		for ( let x = 0; x < width; x += stride ) {
+		totalSamples = wasmLight.totalSamples;
+		subjectCount = wasmLight.subjectCount;
+		bgCount = wasmLight.bgCount;
+		litHemiCount = wasmLight.litHemiCount;
+		shadowHemiCount = wasmLight.shadowHemiCount;
+		clippedCount = wasmLight.clippedCount;
+		crushedCount = wasmLight.crushedCount;
+		keyToFillRatio = wasmLight.keyToFillRatio;
+		subjectMedianLinear = wasmLight.subjectMedianLinear;
+		bgMedianLinear = wasmLight.bgMedianLinear;
+		shadowFloorLuma = wasmLight.shadowFloorLuma;
+		highlightP99Luma = wasmLight.highlightP99Luma;
+		p25Linear = wasmLight.p25Linear;
+		p75Linear = wasmLight.p75Linear;
+		warmCoolContrast = wasmLight.warmCoolContrast;
 
-			const pIdx = rowOffset + x;
-			const idx = pIdx * 4;
+	} else {
 
-			_decodePixel( rgba, idx, isFloat, isLinear, srgbLUT, _pixelScratch );
+		// Proxy subject center 40% frame box and outer 20% background ring when subjectMask is omitted
+		const subX0 = Math.floor( width * 0.30 );
+		const subX1 = Math.max( subX0 + 1, Math.ceil( width * 0.70 ) );
+		const subY0 = Math.floor( height * 0.30 );
+		const subY1 = Math.max( subY0 + 1, Math.ceil( height * 0.70 ) );
+		const bgMarginX = Math.max( 1, Math.floor( width * 0.20 ) );
+		const bgMarginY = Math.max( 1, Math.floor( height * 0.20 ) );
 
-			const rDisp = _pixelScratch.rDisp;
-			const gDisp = _pixelScratch.gDisp;
-			const bDisp = _pixelScratch.bDisp;
-			const yDisp = REC709_R * rDisp + REC709_G * gDisp + REC709_B * bDisp;
-			const yLin = REC709_R * _pixelScratch.rLin + REC709_G * _pixelScratch.gLin + REC709_B * _pixelScratch.bLin;
+		const sampledCols = Math.ceil( width / stride );
+		const sampledRows = Math.ceil( height / stride );
+		const maxSamples = sampledCols * sampledRows;
 
-			frameLinear[ totalSamples ] = yLin;
-			frameDisp[ totalSamples ] = yDisp;
-			totalSamples ++;
+		const frameLinear = new Float32Array( maxSamples );
+		const frameDisp = new Float32Array( maxSamples );
+		const subjectLinear = new Float32Array( maxSamples );
+		const bgLinear = new Float32Array( maxSamples );
+		const litHemiLinear = useHemispheres ? new Float32Array( maxSamples ) : null;
+		const shadowHemiLinear = useHemispheres ? new Float32Array( maxSamples ) : null;
 
-			const maxDisp = rDisp > gDisp ? ( rDisp > bDisp ? rDisp : bDisp ) : ( gDisp > bDisp ? gDisp : bDisp );
-			if ( maxDisp >= CLIP_DISPLAY_THRESHOLD ) clippedCount ++;
-			if ( yDisp <= CRUSH_DISPLAY_THRESHOLD ) crushedCount ++;
+		_wcCounts.fill( 0 );
+		_wcSumRB.fill( 0 );
 
-			const wcBin = Math.min( WARM_COOL_BINS - 1, Math.floor( _clamp( yDisp, 0, 1 ) * ( WARM_COOL_BINS - 1 ) + 0.5 ) );
-			_wcCounts[ wcBin ] ++;
-			_wcSumRB[ wcBin ] += ( rDisp - bDisp );
+		for ( let y = 0; y < height; y += stride ) {
 
-			let isSubject = false;
-			let isBackground = false;
+			const rowOffset = y * width;
+			const inProxySubY = y >= subY0 && y < subY1;
+			const inProxyBgY = y < bgMarginY || y >= height - bgMarginY;
 
-			if ( subjectMask !== null ) {
+			for ( let x = 0; x < width; x += stride ) {
 
-				if ( subjectMask[ pIdx ] !== 0 ) {
+				const pIdx = rowOffset + x;
+				const idx = pIdx * 4;
 
-					isSubject = true;
+				_decodePixel( rgba, idx, isFloat, isLinear, srgbLUT, _pixelScratch );
 
-				} else {
+				const rDisp = _pixelScratch.rDisp;
+				const gDisp = _pixelScratch.gDisp;
+				const bDisp = _pixelScratch.bDisp;
+				const yDisp = REC709_R * rDisp + REC709_G * gDisp + REC709_B * bDisp;
+				const yLin = REC709_R * _pixelScratch.rLin + REC709_G * _pixelScratch.gLin + REC709_B * _pixelScratch.bLin;
 
-					isBackground = true;
+				frameLinear[ totalSamples ] = yLin;
+				frameDisp[ totalSamples ] = yDisp;
+				totalSamples ++;
 
-				}
+				const maxDisp = rDisp > gDisp ? ( rDisp > bDisp ? rDisp : bDisp ) : ( gDisp > bDisp ? gDisp : bDisp );
+				if ( maxDisp >= CLIP_DISPLAY_THRESHOLD ) clippedCount ++;
+				if ( yDisp <= CRUSH_DISPLAY_THRESHOLD ) crushedCount ++;
 
-			} else {
+				const wcBin = Math.min( WARM_COOL_BINS - 1, Math.floor( _clamp( yDisp, 0, 1 ) * ( WARM_COOL_BINS - 1 ) + 0.5 ) );
+				_wcCounts[ wcBin ] ++;
+				_wcSumRB[ wcBin ] += ( rDisp - bDisp );
 
-				isSubject = inProxySubY && x >= subX0 && x < subX1;
-				isBackground = ! isSubject && ( inProxyBgY || x < bgMarginX || x >= width - bgMarginX );
+				let isSubject = false;
+				let isBackground = false;
 
-			}
+				if ( subjectMask !== null ) {
 
-			if ( isSubject ) {
+					if ( subjectMask[ pIdx ] !== 0 ) {
 
-				subjectLinear[ subjectCount ] = yLin;
-				subjectCount ++;
-
-				if ( useHemispheres ) {
-
-					let nx;
-					let ny;
-					let nz;
-
-					if ( normalIsFloat ) {
-
-						nx = normalRGBA[ idx ];
-						ny = normalRGBA[ idx + 1 ];
-						nz = normalRGBA[ idx + 2 ];
+						isSubject = true;
 
 					} else {
 
-						nx = ( normalRGBA[ idx ] / 255 ) * 2 - 1;
-						ny = ( normalRGBA[ idx + 1 ] / 255 ) * 2 - 1;
-						nz = ( normalRGBA[ idx + 2 ] / 255 ) * 2 - 1;
+						isBackground = true;
 
 					}
 
-					if ( Number.isFinite( nx ) && Number.isFinite( ny ) && Number.isFinite( nz ) ) {
+				} else {
 
-						const nLen = Math.hypot( nx, ny, nz );
+					isSubject = inProxySubY && x >= subX0 && x < subX1;
+					isBackground = ! isSubject && ( inProxyBgY || x < bgMarginX || x >= width - bgMarginX );
 
-						if ( nLen > 1e-4 ) {
+				}
 
-							const ndotl = ( nx * kx + ny * ky + nz * kz ) / nLen;
+				if ( isSubject ) {
 
-							if ( ndotl > 0.25 ) {
+					subjectLinear[ subjectCount ] = yLin;
+					subjectCount ++;
 
-								litHemiLinear[ litHemiCount ] = yLin;
-								litHemiCount ++;
+					if ( useHemispheres ) {
 
-							} else if ( ndotl < - 0.05 ) {
+						let nx;
+						let ny;
+						let nz;
 
-								shadowHemiLinear[ shadowHemiCount ] = yLin;
-								shadowHemiCount ++;
+						if ( normalIsFloat ) {
+
+							nx = normalRGBA[ idx ];
+							ny = normalRGBA[ idx + 1 ];
+							nz = normalRGBA[ idx + 2 ];
+
+						} else {
+
+							nx = ( normalRGBA[ idx ] / 255 ) * 2 - 1;
+							ny = ( normalRGBA[ idx + 1 ] / 255 ) * 2 - 1;
+							nz = ( normalRGBA[ idx + 2 ] / 255 ) * 2 - 1;
+
+						}
+
+						if ( Number.isFinite( nx ) && Number.isFinite( ny ) && Number.isFinite( nz ) ) {
+
+							const nLen = Math.hypot( nx, ny, nz );
+
+							if ( nLen > 1e-4 ) {
+
+								const ndotl = ( nx * kx + ny * ky + nz * kz ) / nLen;
+
+								if ( ndotl > 0.25 ) {
+
+									litHemiLinear[ litHemiCount ] = yLin;
+									litHemiCount ++;
+
+								} else if ( ndotl < - 0.05 ) {
+
+									shadowHemiLinear[ shadowHemiCount ] = yLin;
+									shadowHemiCount ++;
+
+								}
 
 							}
 
@@ -685,72 +730,70 @@ function evaluateLightingQuality( rgba, width, height, options = {} ) {
 
 					}
 
+				} else if ( isBackground ) {
+
+					bgLinear[ bgCount ] = yLin;
+					bgCount ++;
+
 				}
-
-			} else if ( isBackground ) {
-
-				bgLinear[ bgCount ] = yLin;
-				bgCount ++;
 
 			}
 
 		}
 
-	}
+		// Sort active sample views in place for exact quantile extraction
+		const frameLinView = frameLinear.subarray( 0, totalSamples );
+		const frameDispView = frameDisp.subarray( 0, totalSamples );
+		frameLinView.sort();
+		frameDispView.sort();
 
-	// Sort active sample views in place for exact quantile extraction
-	const frameLinView = frameLinear.subarray( 0, totalSamples );
-	const frameDispView = frameDisp.subarray( 0, totalSamples );
-	frameLinView.sort();
-	frameDispView.sort();
+		const subView = subjectCount > 0 ? subjectLinear.subarray( 0, subjectCount ) : frameLinView;
+		const bgView = bgCount > 0 ? bgLinear.subarray( 0, bgCount ) : frameLinView;
 
-	const subView = subjectCount > 0 ? subjectLinear.subarray( 0, subjectCount ) : frameLinView;
-	const bgView = bgCount > 0 ? bgLinear.subarray( 0, bgCount ) : frameLinView;
+		if ( subjectCount > 0 ) subView.sort();
+		if ( bgCount > 0 ) bgView.sort();
 
-	if ( subjectCount > 0 ) subView.sort();
-	if ( bgCount > 0 ) bgView.sort();
+		// 1. Key:Fill Ratio (hemispherical normal split when available, else subject p85 / p20)
+		if ( useHemispheres && litHemiCount > 0 && shadowHemiCount > 0 ) {
 
-	// 1. Key:Fill Ratio (hemispherical normal split when available, else subject p85 / p20)
-	let keyToFillRatio;
+			const litView = litHemiLinear.subarray( 0, litHemiCount );
+			const shadView = shadowHemiLinear.subarray( 0, shadowHemiCount );
+			litView.sort();
+			shadView.sort();
 
-	if ( useHemispheres && litHemiCount > 0 && shadowHemiCount > 0 ) {
+			const litMedian = _quantileSorted( litView, litHemiCount, 0.50 );
+			const shadowMedian = _quantileSorted( shadView, shadowHemiCount, 0.50 );
+			keyToFillRatio = Math.max( litMedian, MIN_LINEAR_FLOOR ) / Math.max( shadowMedian, MIN_LINEAR_FLOOR );
 
-		const litView = litHemiLinear.subarray( 0, litHemiCount );
-		const shadView = shadowHemiLinear.subarray( 0, shadowHemiCount );
-		litView.sort();
-		shadView.sort();
+		} else {
 
-		const litMedian = _quantileSorted( litView, litHemiCount, 0.50 );
-		const shadowMedian = _quantileSorted( shadView, shadowHemiCount, 0.50 );
-		keyToFillRatio = Math.max( litMedian, MIN_LINEAR_FLOOR ) / Math.max( shadowMedian, MIN_LINEAR_FLOOR );
+			const subP85 = _quantileSorted( subView, subView.length, 0.85 );
+			const subP20 = _quantileSorted( subView, subView.length, 0.20 );
+			keyToFillRatio = Math.max( subP85, MIN_LINEAR_FLOOR ) / Math.max( subP20, MIN_LINEAR_FLOOR );
 
-	} else {
+		}
 
-		const subP85 = _quantileSorted( subView, subView.length, 0.85 );
-		const subP20 = _quantileSorted( subView, subView.length, 0.20 );
-		keyToFillRatio = Math.max( subP85, MIN_LINEAR_FLOOR ) / Math.max( subP20, MIN_LINEAR_FLOOR );
+		// 2. Subject-to-Background Separation (stops)
+		subjectMedianLinear = _quantileSorted( subView, subView.length, 0.50 );
+		bgMedianLinear = _quantileSorted( bgView, bgView.length, 0.50 );
+
+		// 3. Display-referred tone endpoints & clipping / crushing percentages
+		shadowFloorLuma = _quantileSorted( frameDispView, totalSamples, 0.05 );
+		highlightP99Luma = _quantileSorted( frameDispView, totalSamples, 0.99 );
+
+		// 4. Midtone contrast (stops) & warm-cool color temperature contrast
+		p25Linear = _quantileSorted( frameLinView, totalSamples, 0.25 );
+		p75Linear = _quantileSorted( frameLinView, totalSamples, 0.75 );
+		warmCoolContrast = _computeWarmCoolContrast( totalSamples );
 
 	}
 
 	const keyToFillStops = Math.log2( keyToFillRatio );
-
-	// 2. Subject-to-Background Separation (stops)
-	const subjectMedianLinear = _quantileSorted( subView, subView.length, 0.50 );
-	const bgMedianLinear = _quantileSorted( bgView, bgView.length, 0.50 );
 	const subjectSeparationStops = Math.log2( ( subjectMedianLinear + MIN_LINEAR_FLOOR ) / ( bgMedianLinear + MIN_LINEAR_FLOOR ) );
 	const absSubjectSeparationStops = Math.abs( subjectSeparationStops );
-
-	// 3. Display-referred tone endpoints & clipping / crushing percentages
-	const shadowFloorLuma = _quantileSorted( frameDispView, totalSamples, 0.05 );
-	const highlightP99Luma = _quantileSorted( frameDispView, totalSamples, 0.99 );
 	const clippedPercent = totalSamples > 0 ? ( clippedCount / totalSamples ) * 100 : 0;
 	const crushedPercent = totalSamples > 0 ? ( crushedCount / totalSamples ) * 100 : 0;
-
-	// 4. Midtone contrast (stops) & warm-cool color temperature contrast
-	const p25Linear = _quantileSorted( frameLinView, totalSamples, 0.25 );
-	const p75Linear = _quantileSorted( frameLinView, totalSamples, 0.75 );
 	const midtoneContrastStops = Math.log2( ( p75Linear + MIN_LINEAR_FLOOR ) / ( p25Linear + MIN_LINEAR_FLOOR ) );
-	const warmCoolContrast = _computeWarmCoolContrast( totalSamples );
 
 	// 5. Deterministic 100-point Cinematography Score across 6 photometric pillars
 	// Pillar A: Key:Fill modeling (30 pts)

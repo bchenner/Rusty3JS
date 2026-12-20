@@ -25,13 +25,13 @@ export interface WebGPURendererLike {
 	autoClear: boolean;
 	toneMapping: number;
 	outputColorSpace: string;
-	dithering: boolean;
+	dithering?: boolean;
 	getDrawingBufferSize( target: Vector2Like ): Vector2Like;
 	getRenderTarget(): RenderTargetLike | null;
 	setRenderTarget( target: RenderTargetLike | null ): void;
-	getClearColor( target: unknown ): unknown;
+	getClearColor( target: { r: number; g: number; b: number } ): unknown;
 	getClearAlpha(): number;
-	setClearColor( color: unknown, alpha?: number ): void;
+	setClearColor( color: number | string | { r: number; g: number; b: number }, alpha?: number ): void;
 	clear( color?: boolean, depth?: boolean, stencil?: boolean ): void;
 	render( scene: SceneLike, camera: CameraLike ): void;
 }

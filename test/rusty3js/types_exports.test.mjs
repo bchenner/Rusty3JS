@@ -62,6 +62,11 @@ const BARRELS = [
 		name: '2d-webgpu',
 		jsPath: 'examples/jsm/2d/TwoDWebGPU.js',
 		dtsFile: '2d-webgpu.d.ts'
+	},
+	{
+		name: 'wasm',
+		jsPath: 'examples/jsm/wasm/RustyWasmCore.js',
+		dtsFile: 'wasm.d.ts'
 	}
 ];
 
@@ -499,7 +504,7 @@ describe( 'Rusty3JS TypeScript Declarations (Phase 32)', () => {
 
 	} );
 
-	it( 'index.d.ts references all 11 subpath declaration modules', () => {
+	it( 'index.d.ts references all 12 subpath declaration modules', () => {
 
 		const indexPath = path.join( TYPES_DIR, 'index.d.ts' );
 		const stripped = stripComments( readFileSync( indexPath, 'utf8' ) );
@@ -518,7 +523,7 @@ describe( 'Rusty3JS TypeScript Declarations (Phase 32)', () => {
 
 	} );
 
-	it( 'all 12 .d.ts files pass strict TypeScript compiler validation when typescript is installed', async () => {
+	it( 'all 13 .d.ts files pass strict TypeScript compiler validation when typescript is installed', async () => {
 
 		let ts = null;
 

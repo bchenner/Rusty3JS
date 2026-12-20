@@ -73,7 +73,12 @@
       "types": "./types/rusty3js/2d-webgpu.d.ts",
       "import": "./examples/jsm/2d/TwoDWebGPU.js"
     },
-    "./2d/*": "./examples/jsm/2d/*"
+    "./2d/*": "./examples/jsm/2d/*",
+    "./wasm": {
+      "types": "./types/rusty3js/wasm.d.ts",
+      "import": "./examples/jsm/wasm/RustyWasmCore.js"
+    },
+    "./wasm/*": "./examples/jsm/wasm/*"
   },
   "repository": {
     "type": "git",
@@ -90,6 +95,7 @@
     "package.json",
     "README.md",
     "ROADMAP.md",
+    "rust",
     "src",
     "types"
   ],
@@ -129,6 +135,7 @@
     "test-e2e-webgpu": "node test/e2e/puppeteer.js --webgpu",
     "test-treeshake": "rollup -c test/rollup.treeshake.config.js",
     "make-screenshot": "node test/e2e/puppeteer.js --make",
+    "build-wasm": "cargo build --manifest-path rust/rusty3js-wasm/Cargo.toml --target wasm32-unknown-unknown --release && node -e \"require('fs').copyFileSync('rust/rusty3js-wasm/target/wasm32-unknown-unknown/release/rusty3js_wasm.wasm','examples/jsm/wasm/rusty3js_core.wasm')\"",
     "make-tsl-reference": "node test/unit/tsl/make.js"
   },
   "keywords": [

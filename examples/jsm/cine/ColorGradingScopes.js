@@ -9,6 +9,8 @@
  * @module ColorGradingScopes
  */
 
+import { wasmAnalyzeColorScopes } from '../wasm/RustyWasmCore.js';
+
 const REC709_R = 0.2126;
 const REC709_G = 0.7152;
 const REC709_B = 0.0722;
@@ -869,29 +871,60 @@ function analyzeColorScopes( rgba, width, height, options = {} ) {
 	const opts = options || {};
 	const stride = opts.stride !== undefined ? opts.stride : 2;
 	const isLinear = Boolean( opts.isLinear );
+	const bins = opts.bins !== undefined ? opts.bins : 64;
+	const wfCols = opts.waveformColumns !== undefined ? opts.waveformColumns : ( opts.columns !== undefined ? opts.columns : 64 );
+	const wfRows = opts.waveformRows !== undefined ? opts.waveformRows : ( opts.rows !== undefined ? opts.rows : 32 );
+	const pCols = opts.paradeColumns !== undefined ? opts.paradeColumns : 48;
+	const pRows = opts.paradeRows !== undefined ? opts.paradeRows : 32;
+	const vecSize = opts.vectorscopeSize !== undefined ? opts.vectorscopeSize : ( opts.size !== undefined ? opts.size : 48 );
+
+	if (
+		Number.isInteger( width ) && width > 0 &&
+		Number.isInteger( height ) && height > 0 &&
+		Number.isInteger( stride ) && stride >= 1 &&
+		rgba && typeof rgba.length === 'number' && rgba.length >= width * height * 4 &&
+		Number.isInteger( bins ) && bins >= 2 &&
+		Number.isInteger( wfCols ) && wfCols >= 1 && Number.isInteger( wfRows ) && wfRows >= 2 &&
+		Number.isInteger( pCols ) && pCols >= 1 && Number.isInteger( pRows ) && pRows >= 2 &&
+		Number.isInteger( vecSize ) && vecSize >= 8
+	) {
+
+		const wasmResult = wasmAnalyzeColorScopes( rgba, width, height, {
+			stride,
+			isLinear,
+			bins,
+			wfCols,
+			wfRows,
+			pCols,
+			pRows,
+			vecSize
+		} );
+		if ( wasmResult !== null ) return wasmResult;
+
+	}
 
 	const histogram = computeHistogram( rgba, width, height, {
-		bins: opts.bins !== undefined ? opts.bins : 64,
+		bins,
 		stride,
 		isLinear
 	} );
 
 	const waveform = computeWaveform( rgba, width, height, {
-		columns: opts.waveformColumns !== undefined ? opts.waveformColumns : ( opts.columns !== undefined ? opts.columns : 64 ),
-		rows: opts.waveformRows !== undefined ? opts.waveformRows : ( opts.rows !== undefined ? opts.rows : 32 ),
+		columns: wfCols,
+		rows: wfRows,
 		stride,
 		isLinear
 	} );
 
 	const rgbParade = computeRGBParade( rgba, width, height, {
-		columns: opts.paradeColumns !== undefined ? opts.paradeColumns : 48,
-		rows: opts.paradeRows !== undefined ? opts.paradeRows : 32,
+		columns: pCols,
+		rows: pRows,
 		stride,
 		isLinear
 	} );
 
 	const vectorscope = computeVectorscope( rgba, width, height, {
-		size: opts.vectorscopeSize !== undefined ? opts.vectorscopeSize : ( opts.size !== undefined ? opts.size : 48 ),
+		size: vecSize,
 		stride,
 		isLinear
 	} );

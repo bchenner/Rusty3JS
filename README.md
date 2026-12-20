@@ -12,7 +12,7 @@
 
 Three.js is engineered for real-time 60 fps browser games. **Rusty3JS** preserves Three.js's speed, portability, and WebGPU/TSL ecosystem while adding UE5 Movie Render Queue–style visual fidelity, deterministic studio animation & film-grammar direction, zero-asset procedural worlds/sets/materials, Cinema 4D–style MoGraph, strict TypeScript `.d.ts` declarations, and GPU-direct hardware video capture tailored specifically for **offline animated films, explainers, and video pipelines**.
 
-### Architecture Across 11 Typed Subpaths
+### Architecture Across 12 Typed Subpaths
 
 Every subpath ships matching TypeScript `.d.ts` declarations in `types/rusty3js/` (validated under strict TypeScript).
 
@@ -27,6 +27,7 @@ Every subpath ships matching TypeScript `.d.ts` declarations in `types/rusty3js/
 | **Deterministic FX & Audio Reactive** | `rusty3js/fx` | Pure-time `DeterministicParticles` (6 presets: dust motes, rain, snow, embers, fireflies, comic speed lines), `AudioReactiveDriver` (WAV parser + FFT/RMS envelope driver), and `MotionRibbon` trails. |
 | **3D Motion Graphics (MoGraph)** | `rusty3js/mograph` | Cinema 4D–style `Cloner` (5 modes: `LINEAR`, `RADIAL`, `GRID`, `SPLINE`, `HONEYCOMB`) with `FalloffField`, `PlainEffector`, `StepEffector`, `NoiseEffector`, `AudioEffector`, `AnimatedSplineTube`, `ProgressArc3D`, `Callout3D`, `BarChart3D`, `TitleCard3D` (5 broadcast styles), and `KineticText3D` (3 layouts × 5 animations). |
 | **Native 2D & 2.5D Motion Graphics** | `rusty3js/2d`<br>`rusty3js/2d/webgpu` | Pixel-space `Stage2D` (`STAGE_PRESETS`, `'center'`/`'top-left'` origin), `Camera2D` (`screenToWorld`/`worldToScreen`, `fitToBounds`, log-space zoom keyframes), `ParallaxLayer2D`, resolution-independent WebGPU TSL `SDFShape2D` (`ROUNDED_RECT`, `CIRCLE`, `PILL`, `RING`, `POLYGON`, `STAR` with solid/linear/radial gradients, strokes, GPU drop shadows, radial arc progress, and UV track-matte `setClipReveal`), W3C `parseSVGPathData`, `StrokePath2D` Trim Paths (`setTrim`), `createArrow2D`, `createSVGIcon2D`, multi-span `RichText2D` (inline highlight pills + typewriter reveal), `FlexContainer2D` (HStack/VStack flexbox), `FlowDiagram2D` (perimeter-clipped arrows + spring pop-in), and `Puppet2D` (3 flat-vector cutout archetypes with exact `solveIK2D`, `AutoBlink`, and `LipSyncTrack`). |
+| **Rust/WebAssembly CPU Kernels** | `rusty3js/wasm` | Zero-dependency Rust crate (`rust/rusty3js-wasm/`, compiled to `examples/jsm/wasm/rusty3js_core.wasm` with `+simd128`) transparently accelerating 12 measured CPU hot paths across `FrameQualityMetrics`, `ColorGradingScopes`, `LightingMetrics`, `AudioReactiveDriver`, `AudioTrackMuxer`, `ProceduralScatter`, and `TerrainGenerator` — auto-loaded synchronously in Node.js, async `initRustyWasm()` in browsers, with automatic pure-JS fallback. |
 
 ---
 
@@ -67,11 +68,27 @@ All benchmarks were executed strictly one GPU instance at a time on real headles
 | `PhysicalSky` + `VolumetricClouds` (16 steps) | **23.2 fps** | 43.20 ms |
 | `CinematicGI` `STUDIO` (full-res GTAO + SSGI + Fresnel SSR + SVGF) | **15.2 fps** | 65.82 ms |
 
+### 4. Rust/WebAssembly CPU Kernels (`rust/rusty3js-wasm/` `+simd128` vs Pure JS V8 Node 24)
+
+| CPU-Bound Workload | Pure JS (V8) | Rust/WASM (`+simd128`) | Speedup |
+|---|---:|---:|---:|
+| `15s generateSynthTrack` (`CINEMA_PULSE` quadrature synth) | 372.52 ms | **39.67 ms** | **9.39×** |
+| `1080p evaluateLightingQuality` (O(N) Quickselect quantiles) | 416.96 ms | **49.19 ms** | **8.48×** |
+| `1080p computeDiffHeatmapRGBA` | 54.22 ms | **8.65 ms** | **6.27×** |
+| `15s encodeWavBuffer` (stereo 16-bit PCM) | 30.80 ms | **5.76 ms** | **5.35×** |
+| `1080p analyzeColorScopes` (fused 4-scope pass) | 332.77 ms | **84.91 ms** | **3.92×** |
+| `1080p detectBlankOrCorruptFrame` | 23.13 ms | **7.51 ms** | **3.08×** |
+| `30s AudioReactiveDriver` FFT (`60 fps`, `1024`-pt) | 56.71 ms | **24.39 ms** | **2.33×** |
+| `1080p computeSSIM` (`8×8`, `stride=4`) | 63.03 ms | **27.79 ms** | **2.27×** |
+| `1080p computeMAE` / `computeMSE` | 13.60 / 6.07 ms | **7.03 / 3.83 ms** | **1.93× / 1.58×** |
+| `TerrainGenerator` `256×256` (`ALPINE_RIDGE` full mesh) | 61.70 ms | **36.56 ms** | **1.69×** |
+| `ProceduralScatter` Bridson Poisson-disk (5,000 pts) | 25.07 ms | **15.16 ms** | **1.65×** |
+
 ---
 
 ## Quickstart
 
-### Package Exports (All 11 Subpaths + Upstream Three.js)
+### Package Exports (All 12 Subpaths + Upstream Three.js & Addons)
 
 ```javascript
 import * as THREE from 'rusty3js';
@@ -105,7 +122,13 @@ import { DeterministicParticles, AudioReactiveDriver, MotionRibbon } from 'rusty
 import { Cloner, StepEffector, BarChart3D, TitleCard3D, KineticText3D } from 'rusty3js/mograph';
 import { Stage2D, StrokePath2D, createArrow2D, createSVGIcon2D, RichText2D, FlexContainer2D, FlowDiagram2D, Puppet2D } from 'rusty3js/2d';
 import { SDFShape2D, createSDFShapeMaterial } from 'rusty3js/2d/webgpu';
+import { initRustyWasm, getRustyWasmInfo } from 'rusty3js/wasm';
 ```
+
+### Three.js Addon Compatibility
+
+- **All 496 built-in Three.js addons (`examples/jsm/*`)** are preserved unmodified under `rusty3js/addons`, `rusty3js/addons/*`, and `rusty3js/examples/jsm/*` (`src/` has zero modifications vs upstream `r188dev`).
+- **Third-party npm Three.js addons** (e.g., `three-mesh-bvh`, `camera-controls`, `troika-three-text`, `@react-three/drei`) import bare `'three'`. Alias `'three'` to `'rusty3js'` (or `'rusty3js/webgpu'` in WebGPU apps) in your bundler (`esbuild`, `Vite`, `Rollup`, `webpack`) or install `"three": "npm:rusty3js@..."` so every addon shares a single Three.js runtime instance. Note that legacy WebGL-only GLSL `EffectComposer` passes remain for `WebGLRenderer`; `WebGPURenderer` scenes use TSL `NodeMaterial` and `PostProcessing` passes.
 
 ### Three Studio CLIs (`rusty3js-render`, `rusty3js-init`, `rusty3js-qa`)
 
@@ -153,7 +176,10 @@ Launch a local dev server (`npm run preview` or any static server from repo root
 # Install devDependencies (set PUPPETEER_SKIP_DOWNLOAD=1 to use system Chrome)
 npm install
 
-# Run all 572 Rusty3JS Node unit, WGSL shader compilation, and strict TypeScript 6 declaration tests
+# Rebuild Rust/WASM acceleration kernels (requires rustup + wasm32-unknown-unknown target)
+npm run build-wasm
+
+# Run all 579 Rusty3JS Node unit, Rust/WASM parity, WGSL shader compilation, and strict TypeScript 6 declaration tests
 node --import ./test/rusty3js/loader.mjs --test test/rusty3js/*.test.mjs
 
 # Lint core, addons, editor, CLIs, showcases, and tests

@@ -14,6 +14,12 @@ export interface Vector2Like {
 	clone?(): Vector2Like;
 }
 
+export interface Vector2ObjectLike extends Vector2Like {
+	set( x: number, y: number ): this;
+	copy( v: Vector2Like ): this;
+	clone(): Vector2ObjectLike;
+}
+
 export interface Vector3Like {
 	x: number;
 	y: number;
@@ -21,6 +27,13 @@ export interface Vector3Like {
 	isVector3?: boolean;
 	set?( x: number, y: number, z: number ): Vector3Like;
 	clone?(): Vector3Like;
+}
+
+export interface Vector3ObjectLike extends Vector3Like {
+	set( x: number, y: number, z: number ): this;
+	setScalar( scalar: number ): this;
+	copy( v: Vector3Like ): this;
+	clone(): Vector3ObjectLike;
 }
 
 export interface Vector4Like {
@@ -38,6 +51,10 @@ export interface EulerLike {
 	y: number;
 	z: number;
 	order?: string;
+}
+
+export interface EulerObjectLike extends EulerLike {
+	set( x: number, y: number, z: number, order?: string ): this;
 }
 
 export interface ColorLike {
@@ -63,9 +80,9 @@ export interface Object3DLike {
 	readonly isObject3D?: boolean;
 	name: string;
 	type: string;
-	position: Vector3Like;
-	rotation: EulerLike;
-	scale: Vector3Like;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	renderOrder: number;
 	parent: Object3DLike | null;
@@ -157,9 +174,9 @@ export declare class ParallaxLayer2D implements GroupLike {
 	readonly isParallaxLayer2D: true;
 	name: string;
 	type: string;
-	position: Vector3Like;
-	rotation: EulerLike;
-	scale: Vector3Like;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	renderOrder: number;
 	parent: Object3DLike | null;
@@ -387,9 +404,9 @@ export declare class StrokePath2D implements GroupLike {
 	readonly isStrokePath2D: true;
 	name: string;
 	type: string;
-	position: Vector3Like;
-	rotation: EulerLike;
-	scale: Vector3Like;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	renderOrder: number;
 	parent: Object3DLike | null;
@@ -534,9 +551,9 @@ export declare class RichText2D implements GroupLike {
 	readonly isRichText2D: true;
 	name: string;
 	type: string;
-	position: Vector3Like;
-	rotation: EulerLike;
-	scale: Vector3Like;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	renderOrder: number;
 	parent: Object3DLike | null;
@@ -615,9 +632,9 @@ export declare class FlexContainer2D implements GroupLike {
 	readonly isFlexContainer2D: true;
 	name: string;
 	type: string;
-	position: Vector3Like;
-	rotation: EulerLike;
-	scale: Vector3Like;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	renderOrder: number;
 	parent: Object3DLike | null;
@@ -742,9 +759,9 @@ export declare class FlowDiagram2D implements GroupLike {
 	readonly isFlowDiagram2D: true;
 	name: string;
 	type: string;
-	position: Vector3Like;
-	rotation: EulerLike;
-	scale: Vector3Like;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	renderOrder: number;
 	parent: Object3DLike | null;
@@ -851,7 +868,6 @@ export interface LipSyncStateLike {
 	jawOpen?: number;
 	lipWide?: number;
 	lipRound?: number;
-	[ key: string ]: unknown;
 }
 
 export interface LipSyncTrackLike {
@@ -911,9 +927,9 @@ export declare class Puppet2D implements GroupLike {
 	readonly isPuppet2D: true;
 	name: string;
 	type: string;
-	position: Vector3Like;
-	rotation: EulerLike;
-	scale: Vector3Like;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	renderOrder: number;
 	parent: Object3DLike | null;
@@ -926,10 +942,10 @@ export declare class Puppet2D implements GroupLike {
 	palette: Puppet2DPalette;
 	parts: Puppet2DParts;
 	ikTargets: {
-		handL: Vector2Like;
-		handR: Vector2Like;
-		footL: Vector2Like;
-		footR: Vector2Like;
+		handL: Vector2ObjectLike;
+		handR: Vector2ObjectLike;
+		footL: Vector2ObjectLike;
+		footR: Vector2ObjectLike;
 	};
 
 	constructor( options?: Puppet2DOptions );

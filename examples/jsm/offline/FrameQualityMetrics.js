@@ -10,6 +10,13 @@
  */
 
 import { analyzeColorScopes } from '../cine/ColorGradingScopes.js';
+import {
+	wasmComputeMSE,
+	wasmComputeMAE,
+	wasmComputeSSIM,
+	wasmComputeDiffHeatmap,
+	wasmDetectBlank
+} from '../wasm/RustyWasmCore.js';
 
 const REC709_R = 0.2126;
 const REC709_G = 0.7152;
@@ -162,6 +169,9 @@ function computeMSE( rgbaA, rgbaB, options = {} ) {
 
 	const opts = options || {};
 	const includeAlpha = Boolean( opts.includeAlpha );
+	const wasmMse = wasmComputeMSE( rgbaA, rgbaB, includeAlpha );
+	if ( wasmMse !== null ) return wasmMse;
+
 	const len = rgbaA.length;
 
 	let sumSq = 0;
@@ -260,6 +270,19 @@ function computeMAE( rgbaA, rgbaB, options = {} ) {
 	const pixelCount = len / 4;
 	const channels = includeAlpha ? 4 : 3;
 
+	const wasmMae = wasmComputeMAE( rgbaA, rgbaB, threshold, includeAlpha );
+	if ( wasmMae !== null ) {
+
+		return {
+			mae: wasmMae.mae,
+			maxAbsDiff: wasmMae.maxAbsDiff,
+			changedPixelFraction: wasmMae.changedPixels / pixelCount,
+			changedPixels: wasmMae.changedPixels,
+			pixelCount
+		};
+
+	}
+
 	let sumAbs = 0;
 	let maxAbsDiff = 0;
 	let changedPixels = 0;
@@ -347,6 +370,9 @@ function computeSSIM( rgbaA, rgbaB, width, height, options = {} ) {
 		throw new RangeError( `FrameQualityMetrics.computeSSIM: stride must be a positive integer (received ${ stride }).` );
 
 	}
+
+	const wasmSsim = wasmComputeSSIM( rgbaA, rgbaB, width, height, windowSize, stride, k1, k2, L );
+	if ( wasmSsim !== null ) return wasmSsim;
 
 	const c1 = ( k1 * L ) * ( k1 * L );
 	const c2 = ( k2 * L ) * ( k2 * L );
@@ -541,6 +567,9 @@ function computeDiffHeatmapRGBA( rgbaA, rgbaB, width, height, { gain = 6.0 } = {
 
 	}
 
+	const wasmHeatmap = wasmComputeDiffHeatmap( rgbaA, rgbaB, width, height, gain );
+	if ( wasmHeatmap !== null ) return wasmHeatmap;
+
 	const pixelCount = width * height;
 	const out = new Uint8ClampedArray( pixelCount * 4 );
 	const isFloat = _isFloatBuffer( rgbaA ) && _isFloatBuffer( rgbaB );
@@ -613,41 +642,55 @@ function detectBlankOrCorruptFrame( rgba, width, height, options = {} ) {
 	let nonFiniteCount = 0;
 	let mean = 0;
 	let m2 = 0;
+	let wasmMeanLuma = null;
+	let wasmStdLuma = null;
 
-	for ( let y = 0; y < height; y += stride ) {
+	const wasmBlank = wasmDetectBlank( rgba, width, height, stride );
 
-		const rowOff = y * width * 4;
+	if ( wasmBlank !== null ) {
 
-		for ( let x = 0; x < width; x += stride ) {
+		finiteCount = wasmBlank.finiteCount;
+		wasmMeanLuma = wasmBlank.meanLuma;
+		wasmStdLuma = wasmBlank.stdLuma;
 
-			const idx = rowOff + x * 4;
-			const r = rgba[ idx ];
-			const g = rgba[ idx + 1 ];
-			const b = rgba[ idx + 2 ];
-			const a = rgba[ idx + 3 ];
+	} else {
 
-			if ( ! Number.isFinite( r ) || ! Number.isFinite( g ) || ! Number.isFinite( b ) || ! Number.isFinite( a ) ) {
+		for ( let y = 0; y < height; y += stride ) {
 
-				nonFiniteCount ++;
-				continue;
+			const rowOff = y * width * 4;
+
+			for ( let x = 0; x < width; x += stride ) {
+
+				const idx = rowOff + x * 4;
+				const r = rgba[ idx ];
+				const g = rgba[ idx + 1 ];
+				const b = rgba[ idx + 2 ];
+				const a = rgba[ idx + 3 ];
+
+				if ( ! Number.isFinite( r ) || ! Number.isFinite( g ) || ! Number.isFinite( b ) || ! Number.isFinite( a ) ) {
+
+					nonFiniteCount ++;
+					continue;
+
+				}
+
+				const luma = ( REC709_R * r + REC709_G * g + REC709_B * b ) * invScale;
+
+				finiteCount ++;
+				const delta = luma - mean;
+				mean += delta / finiteCount;
+				const delta2 = luma - mean;
+				m2 += delta * delta2;
 
 			}
-
-			const luma = ( REC709_R * r + REC709_G * g + REC709_B * b ) * invScale;
-
-			finiteCount ++;
-			const delta = luma - mean;
-			mean += delta / finiteCount;
-			const delta2 = luma - mean;
-			m2 += delta * delta2;
 
 		}
 
 	}
 
 	const hasNonFinite = nonFiniteCount > 0;
-	const meanLuma = finiteCount > 0 ? mean : NaN;
-	const stdLuma = finiteCount > 0 ? Math.sqrt( m2 / finiteCount ) : NaN;
+	const meanLuma = wasmMeanLuma !== null ? wasmMeanLuma : ( finiteCount > 0 ? mean : NaN );
+	const stdLuma = wasmStdLuma !== null ? wasmStdLuma : ( finiteCount > 0 ? Math.sqrt( m2 / finiteCount ) : NaN );
 
 	const isAllBlack = finiteCount > 0 && meanLuma < blackMeanThreshold && stdLuma < blankStdThreshold;
 	const isAllWhite = finiteCount > 0 && meanLuma > whiteMeanThreshold && stdLuma < blankStdThreshold;

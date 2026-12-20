@@ -15,6 +15,16 @@ export interface Vector3Like {
 	x: number;
 	y: number;
 	z: number;
+	set?( x: number, y: number, z: number ): this;
+	copy?( v: Vector3Like ): this;
+	clone?(): Vector3Like;
+}
+
+export interface Vector3ObjectLike extends Vector3Like {
+	set( x: number, y: number, z: number ): this;
+	setScalar( scalar: number ): this;
+	copy( v: Vector3Like ): this;
+	clone(): Vector3ObjectLike;
 }
 
 export interface QuaternionLike {
@@ -29,6 +39,10 @@ export interface EulerLike {
 	y: number;
 	z: number;
 	order?: string;
+}
+
+export interface EulerObjectLike extends EulerLike {
+	set( x: number, y: number, z: number, order?: string ): this;
 }
 
 export interface Matrix4Like {
@@ -60,10 +74,10 @@ export interface PlaneLike {
 
 export interface Object3DLike {
 	name?: string;
-	position: Vector3Like;
-	rotation?: EulerLike;
+	position: Vector3ObjectLike;
+	rotation?: EulerObjectLike;
 	quaternion?: QuaternionLike;
-	scale?: Vector3Like;
+	scale?: Vector3ObjectLike;
 	visible?: boolean;
 	parent?: Object3DLike | null;
 	children?: Object3DLike[];

@@ -1,0 +1,329 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+	KERNEL_NAMES,
+	initRustyWasm,
+	isRustyWasmReady,
+	setRustyWasmEnabled,
+	getRustyWasmInfo
+} from '../../examples/jsm/wasm/RustyWasmCore.js';
+
+import {
+	computeMSE,
+	computeMAE,
+	computeSSIM,
+	computeDiffHeatmapRGBA,
+	detectBlankOrCorruptFrame
+} from '../../examples/jsm/offline/FrameQualityMetrics.js';
+
+import { analyzeColorScopes } from '../../examples/jsm/cine/ColorGradingScopes.js';
+import { evaluateLightingQuality } from '../../examples/jsm/cine/LightingMetrics.js';
+import { analyzePCMToEnvelope } from '../../examples/jsm/fx/AudioReactiveDriver.js';
+import { generateSynthTrack, encodeWavBuffer } from '../../examples/jsm/offline/AudioTrackMuxer.js';
+import { poissonDiskSample } from '../../examples/jsm/scene/ProceduralScatter.js';
+import { buildTerrain } from '../../examples/jsm/scene/TerrainGenerator.js';
+
+function makeTestFrame( width, height, seedOffset = 0 ) {
+
+	const buf = new Uint8Array( width * height * 4 );
+
+	for ( let y = 0; y < height; y ++ ) {
+
+		for ( let x = 0; x < width; x ++ ) {
+
+			const p = y * width + x;
+			const o = p * 4;
+			// Rich luminance + warm skin-tone + cool shadow distribution
+			buf[ o ] = ( ( x * 3 + y * 5 + seedOffset * 17 ) & 255 );
+			buf[ o + 1 ] = ( ( x * 2 + y * 7 + seedOffset * 11 + 40 ) & 255 );
+			buf[ o + 2 ] = ( ( x * 5 + y * 3 + seedOffset * 7 + 80 ) & 255 );
+			buf[ o + 3 ] = 255;
+
+		}
+
+	}
+
+	return buf;
+
+}
+
+describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
+
+	it( 'loads rusty3js_core.wasm automatically in Node.js and reports all 12 kernels', async () => {
+
+		const ok = await initRustyWasm();
+		assert.equal( ok, true );
+		assert.equal( isRustyWasmReady(), true );
+
+		const info = getRustyWasmInfo();
+		assert.equal( info.ready, true );
+		assert.equal( info.enabled, true );
+		assert.equal( info.version, 200 );
+		assert.ok( info.memoryBytes > 0 );
+		assert.equal( info.kernels.length, 12 );
+		assert.deepEqual( info.kernels, KERNEL_NAMES );
+
+	} );
+
+	it( 'toggles cleanly between Rust/WASM and pure-JS fallback via setRustyWasmEnabled', () => {
+
+		setRustyWasmEnabled( false );
+		assert.equal( isRustyWasmReady(), false );
+		assert.equal( getRustyWasmInfo().enabled, false );
+
+		setRustyWasmEnabled( true );
+		assert.equal( isRustyWasmReady(), true );
+		assert.equal( getRustyWasmInfo().enabled, true );
+
+	} );
+
+	it( 'matches pure-JS FrameQualityMetrics (MSE, MAE, SSIM, Heatmap, BlankDetect) within numerical tolerance', () => {
+
+		const W = 160;
+		const H = 120;
+		const a = makeTestFrame( W, H, 0 );
+		const b = makeTestFrame( W, H, 1 );
+
+		setRustyWasmEnabled( false );
+		const mseJS = computeMSE( a, b );
+		const mseAlphaJS = computeMSE( a, b, { includeAlpha: true } );
+		const maeJS = computeMAE( a, b, { threshold: 5 } );
+		const ssimJS = computeSSIM( a, b, W, H, { windowSize: 8, stride: 4 } );
+		const ssimIdentJS = computeSSIM( a, a, W, H );
+		const heatJS = computeDiffHeatmapRGBA( a, b, W, H, { gain: 6.0 } );
+		const blankJS = detectBlankOrCorruptFrame( a, W, H );
+
+		setRustyWasmEnabled( true );
+		const mseW = computeMSE( a, b );
+		const mseAlphaW = computeMSE( a, b, { includeAlpha: true } );
+		const maeW = computeMAE( a, b, { threshold: 5 } );
+		const ssimW = computeSSIM( a, b, W, H, { windowSize: 8, stride: 4 } );
+		const ssimIdentW = computeSSIM( a, a, W, H );
+		const heatW = computeDiffHeatmapRGBA( a, b, W, H, { gain: 6.0 } );
+		const blankW = detectBlankOrCorruptFrame( a, W, H );
+
+		assert.ok( Math.abs( mseJS - mseW ) < 1e-10 );
+		assert.ok( Math.abs( mseAlphaJS - mseAlphaW ) < 1e-10 );
+		assert.ok( Math.abs( maeJS.mae - maeW.mae ) < 1e-10 );
+		assert.equal( maeJS.maxAbsDiff, maeW.maxAbsDiff );
+		assert.equal( maeJS.changedPixels, maeW.changedPixels );
+		assert.ok( Math.abs( ssimJS.ssim - ssimW.ssim ) < 1e-5 );
+		assert.ok( Math.abs( ssimJS.minBlockSSIM - ssimW.minBlockSSIM ) < 1e-5 );
+		assert.equal( ssimJS.blocksEvaluated, ssimW.blocksEvaluated );
+		assert.equal( ssimIdentW.ssim, 1.0 );
+		assert.equal( ssimIdentJS.blocksEvaluated, ssimIdentW.blocksEvaluated );
+
+		assert.equal( heatJS.length, heatW.length );
+
+		for ( let i = 0; i < heatJS.length; i ++ ) {
+
+			assert.equal( heatJS[ i ], heatW[ i ], `Heatmap mismatch at byte ${ i }` );
+
+		}
+
+		assert.ok( Math.abs( blankJS.meanLuma - blankW.meanLuma ) < 1e-10 );
+		assert.ok( Math.abs( blankJS.stdLuma - blankW.stdLuma ) < 1e-10 );
+		assert.equal( blankJS.ok, blankW.ok );
+
+	} );
+
+	it( 'matches pure-JS analyzeColorScopes across both fused (stride=1) and small-width unfused paths', () => {
+
+		const W = 192;
+		const H = 108;
+		const frame = makeTestFrame( W, H, 2 );
+
+		for ( const stride of [ 1, 2 ] ) {
+
+			setRustyWasmEnabled( false );
+			const jsRes = analyzeColorScopes( frame, W, H, { stride } );
+
+			setRustyWasmEnabled( true );
+			const wRes = analyzeColorScopes( frame, W, H, { stride } );
+
+			assert.equal( wRes.histogram.sampleCount, jsRes.histogram.sampleCount );
+			assert.ok( Math.abs( wRes.summary.clippedHighFraction - jsRes.summary.clippedHighFraction ) < 1e-10 );
+			assert.ok( Math.abs( wRes.summary.crushedLowFraction - jsRes.summary.crushedLowFraction ) < 1e-10 );
+			assert.ok( Math.abs( wRes.summary.dynamicRangeStops - jsRes.summary.dynamicRangeStops ) < 1e-4 );
+			assert.ok( Math.abs( wRes.summary.meanSaturation - jsRes.summary.meanSaturation ) < 1e-6 );
+			assert.ok( Math.abs( wRes.summary.maxSaturation - jsRes.summary.maxSaturation ) < 1e-6 );
+			assert.ok( Math.abs( wRes.summary.skinToneLineAlignment - jsRes.summary.skinToneLineAlignment ) < 1e-6 );
+			assert.equal( wRes.vectorscope.warmChromaCount, jsRes.vectorscope.warmChromaCount );
+
+		}
+
+	} );
+
+	it( 'matches pure-JS evaluateLightingQuality (O(N) Quickselect quantiles + hemisphere normals)', () => {
+
+		const W = 160;
+		const H = 90;
+		const frame = makeTestFrame( W, H, 3 );
+		const normals = makeTestFrame( W, H, 7 );
+		const mask = new Uint8Array( W * H );
+
+		for ( let i = 0; i < mask.length; i ++ ) {
+
+			mask[ i ] = ( i % 3 === 0 ) ? 1 : 0;
+
+		}
+
+		const opts = {
+			stride: 1,
+			subjectMask: mask,
+			normalRGBA: normals,
+			keyDirection: [ 0.6, 0.7, 0.35 ],
+			target: 'CINEMA_DRAMATIC'
+		};
+
+		setRustyWasmEnabled( false );
+		const jsRes = evaluateLightingQuality( frame, W, H, opts );
+
+		setRustyWasmEnabled( true );
+		const wRes = evaluateLightingQuality( frame, W, H, opts );
+
+		assert.equal( wRes.grade, jsRes.grade );
+		assert.ok( Math.abs( wRes.score - jsRes.score ) < 1e-4 );
+		assert.ok( Math.abs( wRes.keyToFillRatio - jsRes.keyToFillRatio ) < 1e-4 );
+		assert.ok( Math.abs( wRes.subjectSeparationStops - jsRes.subjectSeparationStops ) < 1e-4 );
+		assert.ok( Math.abs( wRes.shadowFloorLuma - jsRes.shadowFloorLuma ) < 1e-5 );
+		assert.ok( Math.abs( wRes.highlightP99Luma - jsRes.highlightP99Luma ) < 1e-5 );
+		assert.ok( Math.abs( wRes.warmCoolContrast - jsRes.warmCoolContrast ) < 1e-5 );
+
+	} );
+
+	it( 'matches pure-JS AudioReactiveDriver FFT envelope and AudioTrackMuxer synth + PCM16 encoding', () => {
+
+		const sr = 22050;
+		const pcm = new Float32Array( sr * 2 );
+
+		for ( let i = 0; i < pcm.length; i ++ ) {
+
+			pcm[ i ] = Math.sin( i * 0.04 ) * 0.45 + Math.sin( i * 0.31 ) * 0.3;
+
+		}
+
+		setRustyWasmEnabled( false );
+		const envJS = analyzePCMToEnvelope( pcm, sr, { hopFps: 30, fftSize: 512 } );
+		setRustyWasmEnabled( true );
+		const envW = analyzePCMToEnvelope( pcm, sr, { hopFps: 30, fftSize: 512 } );
+
+		assert.equal( envW.frameCount, envJS.frameCount );
+
+		for ( let i = 0; i < envJS.frameCount; i ++ ) {
+
+			assert.ok( Math.abs( envW.frames.rms[ i ] - envJS.frames.rms[ i ] ) < 1e-5 );
+			assert.ok( Math.abs( envW.frames.bass[ i ] - envJS.frames.bass[ i ] ) < 1e-5 );
+			assert.ok( Math.abs( envW.frames.mid[ i ] - envJS.frames.mid[ i ] ) < 1e-5 );
+			assert.ok( Math.abs( envW.frames.treble[ i ] - envJS.frames.treble[ i ] ) < 1e-5 );
+			assert.ok( Math.abs( envW.frames.onset[ i ] - envJS.frames.onset[ i ] ) < 1e-5 );
+
+		}
+
+		for ( const style of [ 'CINEMA_PULSE', 'EXPLAINER_BEAT', 'AMBIENT_PAD' ] ) {
+
+			setRustyWasmEnabled( false );
+			const synthJS = generateSynthTrack( { duration: 1.5, sampleRate: 22050, style, seed: 77 } );
+			setRustyWasmEnabled( true );
+			const synthW = generateSynthTrack( { duration: 1.5, sampleRate: 22050, style, seed: 77 } );
+
+			assert.equal( synthW.left.length, synthJS.left.length );
+			let maxSampleDiff = 0;
+
+			for ( let i = 0; i < synthJS.left.length; i += 7 ) {
+
+				maxSampleDiff = Math.max(
+					maxSampleDiff,
+					Math.abs( synthW.left[ i ] - synthJS.left[ i ] ),
+					Math.abs( synthW.right[ i ] - synthJS.right[ i ] )
+				);
+
+			}
+
+			assert.ok( maxSampleDiff < 1e-4, `${ style } max sample diff ${ maxSampleDiff } exceeded 1e-4` );
+
+		}
+
+		// Bit-exact WAV PCM16 stereo encoding check
+		setRustyWasmEnabled( false );
+		const wavJS = encodeWavBuffer( [ pcm, pcm ], sr, 16 );
+		setRustyWasmEnabled( true );
+		const wavW = encodeWavBuffer( [ pcm, pcm ], sr, 16 );
+
+		assert.equal( wavW.length, wavJS.length );
+
+		for ( let i = 0; i < wavJS.length; i ++ ) {
+
+			assert.equal( wavW[ i ], wavJS[ i ], `WAV PCM16 mismatch at byte ${ i }` );
+
+		}
+
+	} );
+
+	it( 'matches pure-JS PoissonDisk sampling and TerrainGenerator heightfields, normals, and biome colors', () => {
+
+		setRustyWasmEnabled( false );
+		const ptsJS = poissonDiskSample( {
+			bounds: { minX: - 20, maxX: 20, minZ: - 20, maxZ: 20 },
+			minDistance: 2.0,
+			maxPoints: 250,
+			seed: 42
+		} );
+
+		setRustyWasmEnabled( true );
+		const ptsW = poissonDiskSample( {
+			bounds: { minX: - 20, maxX: 20, minZ: - 20, maxZ: 20 },
+			minDistance: 2.0,
+			maxPoints: 250,
+			seed: 42
+		} );
+
+		assert.equal( ptsW.length, ptsJS.length );
+
+		for ( let i = 0; i < ptsJS.length; i ++ ) {
+
+			assert.ok( Math.abs( ptsW[ i ].x - ptsJS[ i ].x ) < 1e-9 );
+			assert.ok( Math.abs( ptsW[ i ].y - ptsJS[ i ].y ) < 1e-9 );
+
+		}
+
+		for ( const preset of [ 'ALPINE_RIDGE', 'COASTAL_ISLAND', 'CANYON_MESA', 'STUDIO_PLINTH' ] ) {
+
+			setRustyWasmEnabled( false );
+			const tJS = buildTerrain( { preset, segmentsX: 32, segmentsZ: 32, seed: 123 } );
+			setRustyWasmEnabled( true );
+			const tW = buildTerrain( { preset, segmentsX: 32, segmentsZ: 32, seed: 123 } );
+
+			const hJS = tJS.heightField.heights;
+			const hW = tW.heightField.heights;
+			const nJS = tJS.geometry.getAttribute( 'normal' ).array;
+			const nW = tW.geometry.getAttribute( 'normal' ).array;
+			const cJS = tJS.geometry.getAttribute( 'color' ).array;
+			const cW = tW.geometry.getAttribute( 'color' ).array;
+
+			assert.equal( hW.length, hJS.length );
+
+			for ( let i = 0; i < hJS.length; i ++ ) {
+
+				assert.ok( Math.abs( hW[ i ] - hJS[ i ] ) < 1e-5, `${ preset } height mismatch at ${ i }` );
+
+			}
+
+			for ( let i = 0; i < nJS.length; i ++ ) {
+
+				assert.ok( Math.abs( nW[ i ] - nJS[ i ] ) < 1e-4, `${ preset } normal mismatch at ${ i }` );
+
+			}
+
+			for ( let i = 0; i < cJS.length; i ++ ) {
+
+				assert.ok( Math.abs( cW[ i ] - cJS[ i ] ) < 1e-4, `${ preset } color mismatch at ${ i }` );
+
+			}
+
+		}
+
+	} );
+
+} );

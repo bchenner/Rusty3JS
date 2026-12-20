@@ -458,6 +458,7 @@ export interface AnamorphicFlareOptions {
 	threshold?: number | TSLNodeLike;
 	knee?: number | TSLNodeLike;
 	intensity?: number | TSLNodeLike;
+	/** Horizontal streak half-width in normalized UV space (fraction of viewport width, e.g. `0.16` = 16%; clamped to `[0, 0.45]`). */
 	stretch?: number | TSLNodeLike;
 	decay?: number | TSLNodeLike;
 	streakTint?: Vec3ColorInput | TSLNodeLike;
@@ -1632,7 +1633,7 @@ export declare function sunShafts(
 // ---------------------------------------------------------------------------
 
 export interface CinemaPipelineOptions {
-	gi?: 'none' | 'preview' | 'studio' | 'ultra' | Record<string, unknown> | boolean;
+	gi?: 'none' | 'preview' | 'studio' | 'ultra' | CinematicGIOptions | boolean;
 	volumetricFog?: boolean | VolumetricFogOptions;
 	sunShafts?: boolean | ScreenSpaceSunShaftsOptions;
 	bokehDoF?: boolean | BokehDoFOptions;
@@ -1641,9 +1642,16 @@ export interface CinemaPipelineOptions {
 	cinePost?: boolean | CinePostOptions;
 	lut?: string | Data3DTextureLike | { texture: Data3DTextureLike } | null;
 	lutIntensity?: number;
+	lutSize?: number;
+	lutOptions?: LUTPostOptions | null;
 	look?: string | null;
 	lens?: string | null;
+	lensOverrides?: Record<string, unknown> | null;
+	lightRig?: Object3DLike | null;
 	accumulator?: boolean | Record<string, unknown>;
+	sunDirection?: Vec3Input | null;
+	fps?: number;
+	passOptions?: RenderTargetOptionsLike | null;
 }
 
 export interface CinemaPipelineNodes {
@@ -1659,10 +1667,13 @@ export interface CinemaPipelineNodes {
 }
 
 export interface WebGPURendererLike {
+	readonly domElement?: unknown;
 	toneMapping?: number;
 	toneMappingExposure?: number;
-	render?( scene: SceneLike, camera: CameraLike ): void;
-	[ key: string ]: unknown;
+	outputColorSpace?: string;
+	autoClear?: boolean;
+	render?( scene: SceneLike, camera: CameraLike ): unknown;
+	setRenderTarget?( target: RenderTargetLike | null ): void;
 }
 
 export declare class CinemaPipeline {

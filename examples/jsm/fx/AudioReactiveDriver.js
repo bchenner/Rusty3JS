@@ -13,6 +13,8 @@
  * @module AudioReactiveDriver
  */
 
+import { wasmAnalyzePCMEnvelope } from '../wasm/RustyWasmCore.js';
+
 const BAND_NAMES = Object.freeze( [
 	'rms',
 	'peak',
@@ -465,6 +467,28 @@ function analyzePCMToEnvelope( samples, sampleRate, options = {} ) {
 	}
 
 	const frameCount = Math.max( 1, Math.ceil( duration * hopFps ) + 1 );
+
+	const wasmEnv = wasmAnalyzePCMEnvelope( samples, sampleRate, {
+		hopFps,
+		fftSize,
+		bassRange,
+		midRange,
+		trebleRange,
+		speechThreshold,
+		normalize,
+		frameCount
+	} );
+
+	if ( wasmEnv !== null ) {
+
+		return {
+			fps: hopFps,
+			duration,
+			frameCount,
+			frames: wasmEnv
+		};
+
+	}
 
 	const rmsArr = new Float32Array( frameCount );
 	const peakArr = new Float32Array( frameCount );

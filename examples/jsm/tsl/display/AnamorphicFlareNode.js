@@ -102,10 +102,11 @@ function _toUniformVec3( value, x, y, z ) {
 /**
  * WebGPU TSL optical anamorphic lens flare and subtle ghosting node.
  *
- * Uses a 3-stage cascaded horizontal blur pyramid via `convertToTexture`
- * (bright-pass tight pre-blur → medium streak blur → wide Panavision streak blur)
- * so even 1-pixel specular highlights expand into continuous, silky horizontal
- * optical beams without discrete tap beading or duplicated edges.
+ * Uses a 4-stage geometric horizontal blur cascade via `convertToTexture`
+ * (`0.032x -> 0.10x -> 0.32x -> 1.0x` of clamped UV `stretch` with 8 symmetric tap pairs per stage)
+ * so every stage is oversampled relative to the prior stage's blur footprint — expanding
+ * even 1-pixel curved metallic specular highlights into continuous, silky Panavision beams
+ * with zero discrete comb-banding or hard ghost edges.
  *
  * Designed for linear-HDR composition prior to tone mapping (`AgXToneMapping`).
  *
@@ -125,16 +126,16 @@ class AnamorphicFlareNode extends Node {
 	 *
 	 * @param {Node<vec4>} inputNode - Linear-HDR input color node.
 	 * @param {Object} [options] - Optical streak and ghost parameters.
-	 * @param {(number|Node<float>)} [options.threshold=1.2] - Luminance threshold for bright-pass streak extraction.
-	 * @param {(number|Node<float>)} [options.knee=0.5] - Soft threshold knee width in linear radiance units.
-	 * @param {(number|Node<float>)} [options.intensity=0.35] - Overall streak intensity multiplier.
-	 * @param {(number|Node<float>)} [options.stretch=0.18] - Wide horizontal streak reach in UV units.
-	 * @param {(number|Node<float>)} [options.decay=2.4] - Exponential falloff rate along each cascaded blur pass.
+	 * @param {(number|Node<float>)} [options.threshold=2.2] - Luminance threshold for bright-pass streak extraction.
+	 * @param {(number|Node<float>)} [options.knee=0.55] - Soft threshold knee width in linear radiance units.
+	 * @param {(number|Node<float>)} [options.intensity=0.18] - Overall streak intensity multiplier.
+	 * @param {(number|Node<float>)} [options.stretch=0.16] - Horizontal streak half-width in normalized UV units (fraction of viewport width, e.g. `0.16` = 16% of screen width; clamped in shader to `[0, 0.45]`).
+	 * @param {(number|Node<float>)} [options.decay=1.8] - Exponential falloff rate along each cascaded blur pass.
 	 * @param {(Vector3|Color|Array<number>|string|Node<vec3>)} [options.streakTint] - RGB tint of anamorphic streaks (default classic cobalt `(0.48, 0.74, 1.0)`).
-	 * @param {(number|Node<float>)} [options.chromaticSpread=0.008] - Subtle lateral RGB dispersion offset on the wide streak.
-	 * @param {(number|Node<float>)} [options.ghostIntensity=0.06] - Strength of subtle optical ghost reflections across lens center.
+	 * @param {(number|Node<float>)} [options.chromaticSpread=0.006] - Subtle lateral RGB dispersion offset in UV units on the wide streak.
+	 * @param {(number|Node<float>)} [options.ghostIntensity=0.02] - Strength of subtle optical ghost reflections across lens center.
 	 * @param {(number|Node<float>)} [options.ghostDispersal=0.45] - Spacing between lens ghost taps along the optical axis.
-	 * @param {number} [options.taps=6] - Symmetric tap pairs per blur stage (total continuous support `~ (2*taps+1)^3` texels).
+	 * @param {number} [options.taps=8] - Symmetric tap pairs per blur stage (default `8` ensures zero comb-banding across all 4 cascade stages).
 	 */
 	constructor( inputNode, options = {} ) {
 
@@ -161,7 +162,7 @@ class AnamorphicFlareNode extends Node {
 		 *
 		 * @type {number}
 		 */
-		this.taps = Math.max( 3, Math.min( 10, Math.round( options.taps !== undefined ? options.taps : 6 ) ) );
+		this.taps = Math.max( 4, Math.min( 12, Math.round( options.taps !== undefined ? options.taps : 8 ) ) );
 
 		/**
 		 * Live uniform controls (high default threshold 2.2 avoids smearing flares onto matte walls/skin).
@@ -170,16 +171,16 @@ class AnamorphicFlareNode extends Node {
 		this.knee = _toUniformFloat( options.knee, 0.55 );
 		this.intensity = _toUniformFloat( options.intensity, 0.18 );
 		this.stretch = _toUniformFloat( options.stretch, 0.16 );
-		this.decay = _toUniformFloat( options.decay, 2.6 );
+		this.decay = _toUniformFloat( options.decay, 1.8 );
 		this.streakTint = _toUniformVec3( options.streakTint, 0.48, 0.74, 1.0 );
 		this.chromaticSpread = _toUniformFloat( options.chromaticSpread, 0.006 );
-		this.ghostIntensity = _toUniformFloat( options.ghostIntensity, 0.04 );
+		this.ghostIntensity = _toUniformFloat( options.ghostIntensity, 0.02 );
 		this.ghostDispersal = _toUniformFloat( options.ghostDispersal, 0.45 );
 
 	}
 
 	/**
-	 * Builds the 3-stage cascaded horizontal anamorphic streak & lens ghost TSL graph.
+	 * Builds the 4-stage cascaded horizontal anamorphic streak & soft lens ghost TSL graph.
 	 *
 	 * @param {NodeBuilder} builder - Active TSL node builder.
 	 * @return {Node<vec4>} Composited linear-HDR color node.
@@ -191,10 +192,10 @@ class AnamorphicFlareNode extends Node {
 		const threshold = this.threshold;
 		const knee = this.knee;
 		const intensity = this.intensity;
-		const stretch = this.stretch;
-		const decay = this.decay;
+		const safeStretch = clamp( this.stretch, 0.0, 0.45 );
+		const safeDecay = clamp( this.decay, 0.4, 3.0 );
 		const streakTint = this.streakTint;
-		const chromaticSpread = this.chromaticSpread;
+		const chromaticSpread = clamp( this.chromaticSpread, 0.0, 0.03 );
 		const ghostIntensity = this.ghostIntensity;
 		const ghostDispersal = this.ghostDispersal;
 
@@ -241,7 +242,7 @@ class AnamorphicFlareNode extends Node {
 
 					const frac = float( i ).div( tapCountF );
 					const dx = frac.mul( radiusNode );
-					const w = exp( frac.negate().mul( decay ) );
+					const w = exp( frac.negate().mul( safeDecay ) );
 
 					const uxPos = uv.x.add( dx );
 					const uxNeg = uv.x.sub( dx );
@@ -266,62 +267,62 @@ class AnamorphicFlareNode extends Node {
 
 		};
 
-		// Stage 1: Tight horizontal bright-pass pre-blur (bridges single-pixel specular highlights cleanly)
-		const stage1Pass = makeHorizBlur( sourceTex, stretch.mul( 0.045 ), 0.0012, true );
+		// 4-stage geometric cascade (ratio ~3.1x per stage with 8 taps -> 2.6x+ oversampling, zero comb-banding!)
+		const stage1Pass = makeHorizBlur( sourceTex, safeStretch.mul( 0.032 ), 0.0014, true );
 		const stage1Tex = convertToTexture( stage1Pass() );
 
-		// Stage 2: Medium continuous horizontal streak blur (overlaps Stage 1 footprint)
-		const stage2Pass = makeHorizBlur( stage1Tex, stretch.mul( 0.22 ), 0.0020, false );
+		const stage2Pass = makeHorizBlur( stage1Tex, safeStretch.mul( 0.10 ), 0.0024, false );
 		const stage2Tex = convertToTexture( stage2Pass() );
 
-		// Stage 3: Wide Panavision horizontal streak blur (overlaps Stage 2 footprint -> seamless ribbon!)
-		const stage3Pass = makeHorizBlur( stage2Tex, stretch, 0.0, false );
+		const stage3Pass = makeHorizBlur( stage2Tex, safeStretch.mul( 0.32 ), 0.0036, false );
 		const stage3Tex = convertToTexture( stage3Pass() );
 
-		// Final optical composite with subtle chromatic edge dispersion + soft lens ghosts
+		const stage4Pass = makeHorizBlur( stage3Tex, safeStretch, 0.0, false );
+		const stage4Tex = convertToTexture( stage4Pass() );
+
+		// Final optical composite with subtle chromatic edge dispersion + ultra-soft lens ghosts
 		const compositeFlare = Fn( () => {
 
 			const uv = screenUV;
 			const baseSample = sourceTex.sample( uv );
 
-			// Tight hot core (warm-white preserving source hue) + medium + wide chromatic cobalt ribbon
+			// Multi-tier continuous streak: warm-white hot core -> medium cobalt -> wide Panavision ribbon
 			const coreStreak = stage1Tex.sample( uv ).rgb;
-			const midStreak = stage2Tex.sample( uv ).rgb;
+			const midStreak = stage2Tex.sample( uv ).rgb.mul( 0.55 ).add( stage3Tex.sample( uv ).rgb.mul( 0.45 ) );
 
-			const wideR = stage3Tex.sample( vec2( clamp( uv.x.add( chromaticSpread ), 0.0, 1.0 ), uv.y ) ).r;
-			const wideG = stage3Tex.sample( uv ).g;
-			const wideB = stage3Tex.sample( vec2( clamp( uv.x.sub( chromaticSpread ), 0.0, 1.0 ), uv.y ) ).b;
+			const wideR = stage4Tex.sample( vec2( clamp( uv.x.add( chromaticSpread ), 0.0, 1.0 ), uv.y ) ).r;
+			const wideG = stage4Tex.sample( uv ).g;
+			const wideB = stage4Tex.sample( vec2( clamp( uv.x.sub( chromaticSpread ), 0.0, 1.0 ), uv.y ) ).b;
 			const wideStreak = vec3( wideR, wideG, wideB );
 
-			// Combine multi-scale streak tiers: bright white core fading into cobalt anamorphic tails
-			const streakColor = coreStreak.mul( 0.35 )
+			const streakColor = coreStreak.mul( 0.30 )
 				.add( midStreak.mul( streakTint ).mul( 0.65 ) )
 				.add( wideStreak.mul( streakTint ).mul( 1.35 ) )
 				.mul( intensity );
 
-			// Subtle inverted optical-axis lens ghosts sampled from already-soft stage2Tex (no hard edges!)
+			// Subtle inverted optical-axis lens ghosts sampled from ultra-soft stage4Tex (never hard smudged edges)
 			const flippedUV = vec2( 1.0 ).sub( uv );
 			const ghostVec = vec2( 0.5 ).sub( flippedUV ).mul( ghostDispersal );
 			const ghostAccum = vec3( 0.0 ).toVar();
 
-			Loop( { start: int( 1 ), end: int( 3 ), type: 'int', condition: '<=' }, ( { i } ) => {
+			Loop( { start: int( 1 ), end: int( 2 ), type: 'int', condition: '<=' }, ( { i } ) => {
 
 				const fi = float( i );
 				const gUV = flippedUV.add( ghostVec.mul( fi ) );
-				const inBounds = smoothstep( 0.0, 0.08, gUV.x )
-					.mul( smoothstep( 1.0, 0.92, gUV.x ) )
-					.mul( smoothstep( 0.0, 0.08, gUV.y ) )
-					.mul( smoothstep( 1.0, 0.92, gUV.y ) );
+				const inBounds = smoothstep( 0.0, 0.14, gUV.x )
+					.mul( smoothstep( 1.0, 0.86, gUV.x ) )
+					.mul( smoothstep( 0.0, 0.14, gUV.y ) )
+					.mul( smoothstep( 1.0, 0.86, gUV.y ) );
 
-				const radialDist = length( vec2( 0.5 ).sub( gUV ) ).div( 0.7071 );
+				const radialDist = length( vec2( 0.5 ).sub( gUV ) ).div( 0.65 );
 				const radialFactor = clamp( float( 1.0 ).sub( radialDist ), 0.0, 1.0 );
-				const radialWeight = radialFactor.mul( radialFactor ).mul( radialFactor );
+				const radialWeight = radialFactor.mul( radialFactor ).mul( radialFactor ).mul( radialFactor );
 
-				const gSample = stage2Tex.sample( clamp( gUV, vec2( 0.0 ), vec2( 1.0 ) ) ).rgb;
+				const gSample = stage4Tex.sample( clamp( gUV, vec2( 0.0 ), vec2( 1.0 ) ) ).rgb;
 				const tintShift = vec3(
-					float( 1.0 ).sub( abs( fi.sub( 1.0 ) ).mul( 0.25 ) ),
-					float( 0.88 ),
-					float( 0.72 ).add( fi.mul( 0.12 ) )
+					float( 0.92 ).sub( abs( fi.sub( 1.0 ) ).mul( 0.2 ) ),
+					float( 0.86 ),
+					float( 0.78 ).add( fi.mul( 0.10 ) )
 				);
 
 				ghostAccum.addAssign( gSample.mul( radialWeight ).mul( inBounds ).mul( tintShift ) );

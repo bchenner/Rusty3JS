@@ -6,11 +6,12 @@ import type {
 	BufferGeometryLike,
 	ColorLike,
 	ColorRepresentation,
-	EulerLike,
+	EulerObjectLike,
 	MeshLike,
 	Object3DLike,
 	Vector2Like,
 	Vector3Like,
+	Vector3ObjectLike,
 	Vector4Like
 } from './2d.js';
 import type {
@@ -155,9 +156,9 @@ export declare class SDFShape2D implements MeshLike {
 	readonly isSDFShape2D: true;
 	name: string;
 	type: string;
-	position: Vector3Like;
-	rotation: EulerLike;
-	scale: Vector3Like;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	scale: Vector3ObjectLike;
 	visible: boolean;
 	renderOrder: number;
 	parent: Object3DLike | null;

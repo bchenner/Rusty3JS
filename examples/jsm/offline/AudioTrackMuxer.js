@@ -16,6 +16,7 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { wasmGenerateSynthTrack, wasmEncodeWavPCM16Stereo } from '../wasm/RustyWasmCore.js';
 
 const TWO_PI = Math.PI * 2;
 const WAV_FORMAT_PCM = 1;
@@ -251,15 +252,21 @@ function encodeWavBuffer( channels, sampleRate = 44100, bitDepth = 16 ) {
 
 	if ( bitDepth === 16 ) {
 
-		for ( let frame = 0; frame < numFrames; frame ++ ) {
+		const usedWasm = numChannels === 2 && wasmEncodeWavPCM16Stereo( channelList[ 0 ], channelList[ 1 ], bytes, offset );
 
-			for ( let ch = 0; ch < numChannels; ch ++ ) {
+		if ( ! usedWasm ) {
 
-				const raw = channelList[ ch ][ frame ];
-				const clamped = Number.isFinite( raw ) ? _clamp( raw, - 1, 1 ) : 0;
-				const scaled = clamped < 0 ? Math.round( clamped * 32768 ) : Math.round( clamped * 32767 );
-				view.setInt16( offset, _clamp( scaled, - 32768, 32767 ), true );
-				offset += 2;
+			for ( let frame = 0; frame < numFrames; frame ++ ) {
+
+				for ( let ch = 0; ch < numChannels; ch ++ ) {
+
+					const raw = channelList[ ch ][ frame ];
+					const clamped = Number.isFinite( raw ) ? _clamp( raw, - 1, 1 ) : 0;
+					const scaled = clamped < 0 ? Math.round( clamped * 32768 ) : Math.round( clamped * 32767 );
+					view.setInt16( offset, _clamp( scaled, - 32768, 32767 ), true );
+					offset += 2;
+
+				}
 
 			}
 
@@ -341,6 +348,28 @@ function generateSynthTrack( options = {} ) {
 	}
 
 	const numSamples = Math.max( 1, Math.round( duration * sampleRate ) );
+
+	const styleId = style === 'CINEMA_PULSE' ? 0 : ( style === 'EXPLAINER_BEAT' ? 1 : 2 );
+	const wasmSynth = wasmGenerateSynthTrack( numSamples, sampleRate, bpm, styleId, seed >>> 0 );
+
+	if ( wasmSynth !== null ) {
+
+		const wavBuffer = encodeWavBuffer( [ wasmSynth.left, wasmSynth.right ], sampleRate, bitDepth );
+
+		return {
+			left: wasmSynth.left,
+			right: wasmSynth.right,
+			mono: wasmSynth.mono,
+			sampleRate,
+			duration: numSamples / sampleRate,
+			bpm,
+			style,
+			seed,
+			wavBuffer
+		};
+
+	}
+
 	const left = new Float32Array( numSamples );
 	const right = new Float32Array( numSamples );
 	const mono = new Float32Array( numSamples );
