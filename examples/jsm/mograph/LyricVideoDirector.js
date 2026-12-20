@@ -193,6 +193,131 @@ export const LYRIC_EDIT_STYLES = Object.freeze( {
 		driftPx: 9,
 		layout: 'center',
 		renderMode: '3d_fly'
+	} ),
+	AMV_KHANTRAST: Object.freeze( {
+		id: 'AMV_KHANTRAST',
+		label: 'Khantrast Official Lyric AMV (Giant Behind-Subject Stack + Bordered Badge)',
+		fontFamily: 'Impact, "Arial Black", "Montserrat", sans-serif',
+		fontWeight: '900',
+		fontSizeRatio: 0.145,
+		textColor: '#ff6414',
+		accentColor: '#ff5200',
+		secondaryAccent: '#ffb84d',
+		pillColor: '#fffaf2',
+		strokeColor: '#ff4800',
+		strokeWidth: 5,
+		glowColor: '#ff7b24',
+		glowBlur: 22,
+		uppercase: true,
+		italic: true,
+		beatPop: 0.22,
+		driftPx: 8,
+		layout: 'amv_split',
+		renderMode: 'amv_khantrast'
+	} ),
+	MANGA_PANEL: Object.freeze( {
+		id: 'MANGA_PANEL',
+		label: 'Anime Manga Panel & Comic Book (Halftone + Speed Lines + Speech Box)',
+		fontFamily: 'Impact, "Arial Black", "Bangers", sans-serif',
+		fontWeight: '900',
+		fontSizeRatio: 0.082,
+		textColor: '#111216',
+		accentColor: '#e61c34',
+		secondaryAccent: '#ffd43b',
+		pillColor: '#fffdf7',
+		strokeColor: '#0b0c10',
+		strokeWidth: 4,
+		glowColor: '#e61c34',
+		glowBlur: 8,
+		uppercase: true,
+		italic: true,
+		beatPop: 0.20,
+		driftPx: 5,
+		layout: 'manga',
+		renderMode: 'manga_panel'
+	} ),
+	SCRAPBOOK_COLLAGE: Object.freeze( {
+		id: 'SCRAPBOOK_COLLAGE',
+		label: 'Scrapbook / Mixed-Media Collage (Ripped Paper + Tape + Stop-Motion On-2s)',
+		fontFamily: '"Marker Felt", "Comic Sans MS", "Bradley Hand", Georgia, cursive',
+		fontWeight: '700',
+		fontSizeRatio: 0.072,
+		textColor: '#191716',
+		accentColor: '#ff3864',
+		secondaryAccent: '#ffe047',
+		pillColor: '#f4efe2',
+		strokeColor: '#1a1816',
+		strokeWidth: 0,
+		glowColor: 'rgba(0,0,0,0.28)',
+		glowBlur: 6,
+		uppercase: false,
+		beatPop: 0.12,
+		driftPx: 7,
+		steppedFps: 12,
+		layout: 'center',
+		renderMode: 'scrapbook'
+	} ),
+	KINETIC_POSTER: Object.freeze( {
+		id: 'KINETIC_POSTER',
+		label: 'Pure Kinetic Typography Choreography (Swiss Poster Grid + 90-Deg Snaps)',
+		fontFamily: '"Arial Black", Impact, "Helvetica Neue", sans-serif',
+		fontWeight: '900',
+		fontSizeRatio: 0.105,
+		textColor: '#ffffff',
+		accentColor: '#ff3b30',
+		secondaryAccent: '#ffd60a',
+		pillColor: '#0b0d12',
+		strokeColor: '#090b10',
+		strokeWidth: 4,
+		glowColor: '#ff3b30',
+		glowBlur: 14,
+		uppercase: true,
+		beatPop: 0.24,
+		driftPx: 6,
+		layout: 'poster',
+		renderMode: 'kinetic_poster'
+	} ),
+	LOFI_SERIF: Object.freeze( {
+		id: 'LOFI_SERIF',
+		label: 'Mood Loop / Lofi Visualizer (Airy Italic Serif + Breathing Room)',
+		fontFamily: 'Georgia, "Times New Roman", "Playfair Display", serif',
+		fontWeight: '400',
+		fontSizeRatio: 0.056,
+		textColor: '#f7f1e6',
+		accentColor: '#f6c478',
+		secondaryAccent: '#a5b4fc',
+		pillColor: null,
+		strokeColor: 'rgba(10, 12, 18, 0.45)',
+		strokeWidth: 2,
+		glowColor: 'rgba(246, 196, 120, 0.55)',
+		glowBlur: 18,
+		uppercase: false,
+		italic: true,
+		beatPop: 0.04,
+		driftPx: 3,
+		layout: 'lower',
+		renderMode: 'lofi_serif'
+	} ),
+	PRACTICAL_INK: Object.freeze( {
+		id: 'PRACTICAL_INK',
+		label: 'Practical Physical Material (Rain Glass / Smoke Projection / Ink Bleed)',
+		fontFamily: 'Georgia, "Palatino Linotype", serif',
+		fontWeight: '700',
+		fontSizeRatio: 0.088,
+		textColor: '#fff9f0',
+		accentColor: '#ffb76b',
+		secondaryAccent: '#7dd3fc',
+		pillColor: null,
+		strokeColor: 'rgba(255, 240, 215, 0.35)',
+		strokeWidth: 3,
+		glowColor: '#ffd4a3',
+		glowBlur: 36,
+		uppercase: false,
+		italic: true,
+		beatPop: 0.09,
+		driftPx: 6,
+		layout: 'center',
+		renderMode: 'practical_ink'
 	} )
 } );
 
@@ -686,6 +811,8 @@ export class LyricVideoDirector extends Group {
 
 		this.styleName = baseStyle.id;
 		this.style = Object.assign( {}, baseStyle, opts.styleOverrides || {} );
+		this.renderLayer = opts.renderLayer || 'all'; // 'all' | 'background' | 'foreground'
+		this.artistTag = opts.artistTag ? String( opts.artistTag ) : '';
 		this.beatGrid = opts.beatGrid || null;
 		this.canvasWidth = Math.max( 160, Math.floor( opts.canvasWidth || 1280 ) );
 		this.canvasHeight = Math.max( 90, Math.floor( opts.canvasHeight || 720 ) );
@@ -758,6 +885,63 @@ export class LyricVideoDirector extends Group {
 		const base = LYRIC_EDIT_STYLES[ key ] || LYRIC_EDIT_STYLES.VIRAL_KINETIC;
 		this.styleName = base.id;
 		this.style = Object.assign( {}, base, overrides || {} );
+		return this;
+
+	}
+
+	/**
+	 * Harmonizes the active lyric typography palette automatically from a scene palette returned
+	 * by `extractScenePalette()` so AMV walls, badges, borders, and glows match the footage grade!
+	 *
+	 * @param {Object} palette - `{ primaryAccentHex, secondaryAccentHex, inkHex }`.
+	 * @return {LyricVideoDirector} This director for chaining.
+	 */
+	applyScenePalette( palette ) {
+
+		if ( ! palette || typeof palette !== 'object' ) return this;
+		if ( palette.primaryAccentHex ) {
+
+			this.style.accentColor = palette.primaryAccentHex;
+			this.style.glowColor = palette.primaryAccentHex;
+
+			if ( this.style.renderMode === 'amv_khantrast' ) {
+
+				this.style.textColor = palette.primaryAccentHex;
+				this.style.strokeColor = palette.primaryAccentHex;
+
+			}
+
+		}
+
+		if ( palette.secondaryAccentHex ) {
+
+			const hex = String( palette.secondaryAccentHex );
+			let useHex = hex;
+
+			if ( /^#[0-9a-f]{6}$/i.test( hex ) ) {
+
+				const r = parseInt( hex.slice( 1, 3 ), 16 ) / 255;
+				const g = parseInt( hex.slice( 3, 5 ), 16 ) / 255;
+				const b = parseInt( hex.slice( 5, 7 ), 16 ) / 255;
+				const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+				// Ensure emphasis typography colors never drop into low-contrast dark slate tones
+				if ( lum < 0.52 && this.style.renderMode !== 'amv_khantrast' ) {
+
+					const lift = 0.78 / Math.max( 0.15, Math.max( r, g, b ) );
+					const nr = Math.min( 255, Math.round( Math.min( 1, r * lift + 0.22 ) * 255 ) );
+					const ng = Math.min( 255, Math.round( Math.min( 1, g * lift + 0.22 ) * 255 ) );
+					const nb = Math.min( 255, Math.round( Math.min( 1, b * lift + 0.22 ) * 255 ) );
+					useHex = `#${ nr.toString( 16 ).padStart( 2, '0' ) }${ ng.toString( 16 ).padStart( 2, '0' ) }${ nb.toString( 16 ).padStart( 2, '0' ) }`;
+
+				}
+
+			}
+
+			this.style.secondaryAccent = useHex;
+
+		}
+
 		return this;
 
 	}
@@ -900,11 +1084,41 @@ export class LyricVideoDirector extends Group {
 
 		if ( ! cue || opacity <= 0.005 ) return;
 
+		// Dispatch bespoke high-craft art-directed renderers for signature music-video formats
+		if ( st.renderMode === 'amv_khantrast' ) {
+
+			this._renderAmvKhantrast( ctx, W, H, cue, cueIdx, activeWordIdx, t, lineProgress, scale, opacity, kick, dropKick, st );
+			return;
+
+		}
+
+		if ( st.renderMode === 'manga_panel' ) {
+
+			this._renderMangaPanel( ctx, W, H, cue, cueIdx, activeWordIdx, t, lineProgress, scale, opacity, kick, dropKick, st );
+			return;
+
+		}
+
+		if ( st.renderMode === 'scrapbook' ) {
+
+			this._renderScrapbook( ctx, W, H, cue, cueIdx, activeWordIdx, t, lineProgress, scale, opacity, kick, dropKick, st );
+			return;
+
+		}
+
+		if ( st.renderMode === 'kinetic_poster' ) {
+
+			this._renderKineticPoster( ctx, W, H, cue, cueIdx, activeWordIdx, t, lineProgress, scale, opacity, kick, dropKick, st );
+			return;
+
+		}
+
 		ctx.save();
 		ctx.globalAlpha = opacity;
 
 		const fontSize = Math.round( H * st.fontSizeRatio );
-		ctx.font = `${ st.fontWeight } ${ fontSize }px ${ st.fontFamily }`;
+		const italicPrefix = st.italic ? 'italic ' : '';
+		ctx.font = `${ italicPrefix }${ st.fontWeight } ${ fontSize }px ${ st.fontFamily }`;
 		ctx.textBaseline = 'middle';
 		ctx.textAlign = 'left';
 
@@ -1119,6 +1333,442 @@ export class LyricVideoDirector extends Group {
 				rx += item.slotWidth + spaceW;
 
 			}
+
+		}
+
+		ctx.restore();
+
+	}
+
+	/**
+	 * Khantrast Official Lyric AMV renderer:
+	 * - `background` layer: GIANT slanted stacked repeating background typography wall (meant to sit BEHIND subject!)
+	 * - `foreground` layer: Crisp rounded bordered callout pill badge (`PANIC!`-style) + sweeping accent ribbon strings!
+	 *
+	 * @private
+	 */
+	_renderAmvKhantrast( ctx, W, H, cue, cueIdx, activeWordIdx, t, lineProgress, scale, opacity, kick, dropKick, st ) {
+
+		const layer = this.renderLayer || 'all';
+		const drawBg = layer === 'all' || layer === 'background';
+		const drawFg = layer === 'all' || layer === 'foreground';
+		const words = cue.words || [];
+		const activeWord = ( activeWordIdx >= 0 && activeWordIdx < words.length )
+			? words[ activeWordIdx ]
+			: ( words[ 0 ] || { word: cue.text || '' } );
+		const emphWord = words.find( ( w ) => w.emphasis ) || activeWord;
+		const wallWord = ( this.artistTag || emphWord.word || cue.text || '' ).toUpperCase();
+		const accent = st.accentColor || '#ff5200';
+		const accent2 = st.secondaryAccent || '#ffb84d';
+
+		ctx.save();
+		ctx.globalAlpha = opacity;
+
+		// LAYER 1 (BEHIND CHARACTER): Giant slanted repeating stacked typography wall filling edge-to-edge!
+		if ( drawBg ) {
+
+			const wallSize = Math.round( Math.min( H * 0.295, W * 0.275 ) );
+			ctx.font = `italic 900 ${ wallSize }px ${ st.fontFamily }`;
+			ctx.textBaseline = 'middle';
+			ctx.textAlign = 'center';
+
+			const rowYs = [ H * 0.14, H * 0.41, H * 0.68, H * 0.94 ];
+			const rowAlphas = [ 0.24, 0.96, 0.98, 0.34 ];
+			const rowColors = [ accent2, accent, st.strokeColor || '#e83e0c', accent2 ];
+			const beatSlide = ( t * 42 + kick * 18 + dropKick * 28 );
+
+			for ( let r = 0; r < rowYs.length; r ++ ) {
+
+				const dir = ( r % 2 === 0 ) ? 1 : - 1;
+				const drift = Math.sin( t * 1.4 + r * 1.1 ) * 22 + dir * ( ( beatSlide * 0.35 ) % 120 - 60 ) * 0.25;
+				const rowScale = 1.0 + ( r === 1 || r === 2 ? kick * 0.045 + dropKick * 0.06 : 0 );
+				ctx.save();
+				ctx.translate( W * 0.5 + drift, rowYs[ r ] );
+				ctx.scale( rowScale * 1.15, rowScale );
+				ctx.globalAlpha = opacity * rowAlphas[ r ];
+				if ( r === 1 || r === 2 ) {
+
+					ctx.shadowColor = 'rgba(0, 0, 0, 0.32)';
+					ctx.shadowBlur = 14;
+					ctx.shadowOffsetY = 3;
+
+				}
+
+				ctx.fillStyle = rowColors[ r ];
+				// Repeat giant wall text horizontally so it spans full width behind the subject
+				const repeated = wallWord.length <= 7 ? `${ wallWord }  ${ wallWord }` : wallWord;
+				ctx.fillText( repeated, 0, 0 );
+				ctx.restore();
+
+			}
+
+		}
+
+		// LAYER 2 (IN FRONT OF CHARACTER): Sweeping crimson/accent ribbon threads + crisp PANIC!-style bordered badge!
+		if ( drawFg ) {
+
+			// Sweeping graphic red/accent motion string lines across the lower third
+			ctx.save();
+			ctx.strokeStyle = accent;
+			ctx.lineWidth = Math.max( 2.5, H * 0.0042 );
+			ctx.globalAlpha = opacity * 0.85;
+			for ( let s = 0; s < 2; s ++ ) {
+
+				const yBase = H * ( 0.76 + s * 0.04 );
+				const wave = Math.sin( t * 4.5 + s * 2.1 ) * ( 14 + kick * 16 );
+				ctx.beginPath();
+				ctx.moveTo( - 20, yBase + wave * 0.4 );
+				ctx.bezierCurveTo( W * 0.32, yBase - wave, W * 0.68, yBase + wave, W + 20, yBase - wave * 0.5 );
+				ctx.stroke();
+
+			}
+
+			ctx.restore();
+
+			// Crisp white/cream rounded foreground badge with thick accent border
+			const badgeText = ( cue.text || activeWord.word || '' ).toUpperCase();
+			const shortFocus = badgeText.length > 18 ? ( activeWord.word || badgeText ).toUpperCase() : badgeText;
+			const badgeFontPx = Math.round( H * ( shortFocus.length <= 10 ? 0.112 : 0.072 ) );
+			ctx.font = `italic 900 ${ badgeFontPx }px ${ st.fontFamily }`;
+			ctx.textBaseline = 'middle';
+			ctx.textAlign = 'left';
+
+			const textW = ctx.measureText( shortFocus ).width;
+			const padX = badgeFontPx * 0.52;
+			const padY = badgeFontPx * 0.24;
+			const boxW = Math.min( W * 0.62, Math.max( W * 0.34, textW + padX * 2 ) );
+			const boxH = badgeFontPx + padY * 2;
+			const bx = W * 0.055;
+			const by = H * 0.765;
+			const pop = 1.0 + kick * 0.075 + dropKick * 0.10;
+
+			ctx.save();
+			ctx.translate( bx + boxW * 0.5, by );
+			ctx.scale( pop, pop );
+			ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+			ctx.shadowBlur = 18;
+			ctx.shadowOffsetY = 5;
+			ctx.fillStyle = st.pillColor || '#fffaf2';
+			ctx.beginPath();
+			if ( typeof ctx.roundRect === 'function' ) ctx.roundRect( - boxW * 0.5, - boxH * 0.5, boxW, boxH, 16 );
+			else ctx.rect( - boxW * 0.5, - boxH * 0.5, boxW, boxH );
+			ctx.fill();
+			ctx.shadowBlur = 0;
+			ctx.shadowOffsetY = 0;
+
+			ctx.lineWidth = Math.max( 4, H * 0.0085 );
+			ctx.strokeStyle = accent;
+			ctx.stroke();
+
+			// Fit active phrase cleanly inside the foreground badge
+			ctx.fillStyle = accent;
+			ctx.textAlign = 'center';
+			ctx.fillText( shortFocus, 0, badgeFontPx * 0.03, boxW - padX * 1.4 );
+			ctx.restore();
+
+			// If full line has multiple words, show crisp secondary whisper line right above the badge
+			if ( shortFocus !== badgeText ) {
+
+				const subPx = Math.round( H * 0.036 );
+				ctx.save();
+				ctx.font = `italic 800 ${ subPx }px ${ st.fontFamily }`;
+				ctx.textAlign = 'left';
+				ctx.fillStyle = '#ffffff';
+				ctx.strokeStyle = 'rgba(10, 12, 18, 0.85)';
+				ctx.lineWidth = 4;
+				ctx.strokeText( badgeText, bx + 8, by - boxH * 0.5 - subPx * 0.75 );
+				ctx.fillText( badgeText, bx + 8, by - boxH * 0.5 - subPx * 0.75 );
+				ctx.restore();
+
+			}
+
+		}
+
+		ctx.restore();
+
+	}
+
+	/**
+	 * Anime Manga Panel & Comic-Book Lyric renderer: diagonal comic ink gutters, radial anime speed
+	 * lines on kicks/drops, Ben-Day halftone corner strip, and crisp ink-bordered manga speech box.
+	 *
+	 * @private
+	 */
+	_renderMangaPanel( ctx, W, H, cue, cueIdx, activeWordIdx, t, lineProgress, scale, opacity, kick, dropKick, st ) {
+
+		ctx.save();
+		ctx.globalAlpha = opacity;
+
+		// 1. Dynamic radial anime speed-lines around outer frame perimeter (intensify on beats/drops!)
+		const rayCount = 44;
+		const rayAlpha = 0.22 + kick * 0.35 + dropKick * 0.42;
+		ctx.save();
+		ctx.translate( W * 0.5, H * 0.5 );
+		ctx.fillStyle = `rgba(255, 255, 255, ${ rayAlpha.toFixed( 3 ) })`;
+		const outerR = Math.hypot( W, H ) * 0.62;
+		const innerR = Math.min( W, H ) * ( 0.42 - kick * 0.07 - dropKick * 0.08 );
+
+		for ( let i = 0; i < rayCount; i ++ ) {
+
+			const ang = ( i / rayCount ) * Math.PI * 2 + Math.floor( t * 12 ) * 0.08;
+			const spread = 0.012 + ( ( i * 7 ) % 3 ) * 0.006;
+			ctx.beginPath();
+			ctx.moveTo( Math.cos( ang ) * innerR, Math.sin( ang ) * innerR );
+			ctx.lineTo( Math.cos( ang - spread ) * outerR, Math.sin( ang - spread ) * outerR );
+			ctx.lineTo( Math.cos( ang + spread ) * outerR, Math.sin( ang + spread ) * outerR );
+			ctx.closePath();
+			ctx.fill();
+
+		}
+
+		ctx.restore();
+
+		// 2. Crisp manga outer ink frame + diagonal accent slash bar
+		const border = Math.round( H * 0.022 );
+		ctx.strokeStyle = '#090a0d';
+		ctx.lineWidth = border;
+		ctx.strokeRect( border * 0.5, border * 0.5, W - border, H - border );
+
+		// 3. Bold slanted comic speech / caption box anchored cleanly in lower-center
+		const words = cue.words || [];
+		const fullText = ( cue.text || '' ).toUpperCase();
+		const fontPx = Math.round( H * st.fontSizeRatio );
+		ctx.font = `italic 900 ${ fontPx }px ${ st.fontFamily }`;
+		ctx.textBaseline = 'middle';
+		ctx.textAlign = 'center';
+
+		const boxW = Math.min( W * 0.78, ctx.measureText( fullText ).width + fontPx * 1.4 );
+		const boxH = fontPx * 1.65;
+		const pop = 1.0 + kick * 0.08 + dropKick * 0.11;
+
+		ctx.save();
+		ctx.translate( W * 0.5, H * 0.79 );
+		ctx.rotate( ( ( cueIdx % 2 === 0 ) ? - 1 : 1 ) * 0.028 );
+		ctx.scale( pop, pop );
+
+		// Hard offset black comic shadow
+		ctx.fillStyle = '#090a0d';
+		ctx.fillRect( - boxW * 0.5 + 10, - boxH * 0.5 + 10, boxW, boxH );
+
+		// Cream manga card fill + crisp ink outline
+		ctx.fillStyle = st.pillColor || '#fffdf7';
+		ctx.fillRect( - boxW * 0.5, - boxH * 0.5, boxW, boxH );
+		ctx.lineWidth = 6;
+		ctx.strokeStyle = '#090a0d';
+		ctx.strokeRect( - boxW * 0.5, - boxH * 0.5, boxW, boxH );
+
+		// Red comic SFX corner tab
+		ctx.fillStyle = st.accentColor || '#e61c34';
+		ctx.fillRect( - boxW * 0.5, - boxH * 0.5, 16, boxH );
+
+		// Draw individual words highlighting active/emphasis word in crimson!
+		const spaceW = ctx.measureText( ' ' ).width * 1.25;
+		const measured = words.map( ( w ) => {
+
+			const txt = w.word.toUpperCase();
+			return { txt, w: ctx.measureText( txt ).width, emph: w.emphasis };
+
+		} );
+		const totalW = measured.reduce( ( s, m ) => s + m.w, 0 ) + Math.max( 0, measured.length - 1 ) * spaceW;
+		const fitScale = Math.min( 1.0, ( boxW - 56 ) / Math.max( 1, totalW ) );
+		ctx.scale( fitScale, fitScale );
+		ctx.textAlign = 'left';
+		let rx = - totalW * 0.5;
+
+		for ( let i = 0; i < measured.length; i ++ ) {
+
+			const m = measured[ i ];
+			const isCur = i === activeWordIdx;
+			ctx.fillStyle = ( isCur || m.emph ) ? ( st.accentColor || '#e61c34' ) : '#111216';
+			ctx.fillText( m.txt, rx, 2 );
+			rx += m.w + spaceW;
+
+		}
+
+		ctx.restore();
+		ctx.restore();
+
+	}
+
+	/**
+	 * Scrapbook / Mixed-Media Collage renderer: stop-motion stepped on-2s (12 fps) jitter,
+	 * jagged torn-paper card strip, translucent masking tape corners, highlighter swipes,
+	 * and organic marker handwriting.
+	 *
+	 * @private
+	 */
+	_renderScrapbook( ctx, W, H, cue, cueIdx, activeWordIdx, t, lineProgress, scale, opacity, kick, dropKick, st ) {
+
+		// Quantize jitter to authentic stop-motion "on 2s" (12 fps)!
+		const stepTick = Math.floor( t * ( st.steppedFps || 12 ) );
+		const jitterX = Math.sin( stepTick * 12.9898 + cueIdx ) * 4.5;
+		const jitterY = Math.cos( stepTick * 78.233 + cueIdx ) * 3.5;
+		const jitterRot = ( ( cueIdx % 2 === 0 ? - 1 : 1 ) * 0.035 ) + Math.sin( stepTick * 5.7 ) * 0.012;
+
+		const fontPx = Math.round( H * st.fontSizeRatio );
+		ctx.save();
+		ctx.globalAlpha = opacity;
+		ctx.font = `${ st.fontWeight } ${ fontPx }px ${ st.fontFamily }`;
+		ctx.textBaseline = 'middle';
+
+		const words = cue.words || [];
+		const spaceW = ctx.measureText( ' ' ).width * 1.3;
+		const measured = words.map( ( w ) => ( { txt: w.word, w: ctx.measureText( w.word ).width, meta: w } ) );
+		const totalW = measured.reduce( ( s, m ) => s + m.w, 0 ) + Math.max( 0, measured.length - 1 ) * spaceW;
+
+		const padX = fontPx * 0.9;
+		const cardW = Math.min( W * 0.80, totalW + padX * 2 );
+		const cardH = fontPx * 1.9;
+		const pop = 1.0 + kick * 0.055 + dropKick * 0.07;
+
+		ctx.translate( W * 0.5 + jitterX, H * 0.72 + jitterY );
+		ctx.rotate( jitterRot );
+		ctx.scale( pop, pop );
+
+		// 1. Procedural jagged ripped-paper cutout card with soft paper shadow
+		ctx.save();
+		ctx.shadowColor = 'rgba(0, 0, 0, 0.42)';
+		ctx.shadowBlur = 16;
+		ctx.shadowOffsetX = 4;
+		ctx.shadowOffsetY = 8;
+		ctx.fillStyle = st.pillColor || '#f4efe2';
+		ctx.beginPath();
+		const hw = cardW * 0.5;
+		const hh = cardH * 0.5;
+		const teeth = 18;
+		ctx.moveTo( - hw, - hh );
+		for ( let i = 1; i <= teeth; i ++ ) {
+
+			const u = i / teeth;
+			const jag = Math.sin( i * 19.3 + cueIdx * 3.7 ) * 5;
+			ctx.lineTo( - hw + u * cardW, - hh + jag );
+
+		}
+
+		for ( let i = 1; i <= 6; i ++ ) {
+
+			const v = i / 6;
+			const jag = Math.cos( i * 13.7 + cueIdx ) * 6;
+			ctx.lineTo( hw + jag, - hh + v * cardH );
+
+		}
+
+		for ( let i = teeth - 1; i >= 0; i -- ) {
+
+			const u = i / teeth;
+			const jag = Math.sin( i * 23.1 + cueIdx * 5.1 ) * 5;
+			ctx.lineTo( - hw + u * cardW, hh + jag );
+
+		}
+
+		ctx.closePath();
+		ctx.fill();
+		ctx.restore();
+
+		// 2. Translucent masking-tape strips pinned across top-left & bottom-right corners
+		const drawTape = ( tx, ty, rot ) => {
+
+			ctx.save();
+			ctx.translate( tx, ty );
+			ctx.rotate( rot );
+			ctx.fillStyle = 'rgba(235, 224, 184, 0.72)';
+			ctx.fillRect( - 44, - 14, 88, 28 );
+			ctx.restore();
+
+		};
+
+		drawTape( - hw + 18, - hh + 6, - 0.52 );
+		drawTape( hw - 18, hh - 6, - 0.44 );
+
+		// 3. Highlighter marker swipe under active word + marker ink text
+		const fitScale = Math.min( 1.0, ( cardW - 64 ) / Math.max( 1, totalW ) );
+		ctx.scale( fitScale, fitScale );
+		ctx.textAlign = 'left';
+		let rx = - totalW * 0.5;
+
+		for ( let i = 0; i < measured.length; i ++ ) {
+
+			const m = measured[ i ];
+			const isCur = i === activeWordIdx;
+
+			if ( isCur || m.meta.emphasis ) {
+
+				ctx.fillStyle = isCur ? ( st.secondaryAccent || '#ffe047' ) : 'rgba(255, 56, 100, 0.25)';
+				ctx.fillRect( rx - 6, - fontPx * 0.36, m.w + 12, fontPx * 0.78 );
+
+			}
+
+			ctx.fillStyle = ( isCur && m.meta.emphasis ) ? ( st.accentColor || '#ff3864' ) : ( st.textColor || '#191716' );
+			ctx.fillText( m.txt, rx, 2 );
+			rx += m.w + spaceW;
+
+		}
+
+		ctx.restore();
+
+	}
+
+	/**
+	 * Pure Kinetic Typography Choreography renderer: bold stacked Swiss-poster graphic blocks,
+	 * massive emphasis scale contrast, rhythmic geometric bars, and kinetic slant hits.
+	 *
+	 * @private
+	 */
+	_renderKineticPoster( ctx, W, H, cue, cueIdx, activeWordIdx, t, lineProgress, scale, opacity, kick, dropKick, st ) {
+
+		const words = cue.words || [];
+		if ( words.length === 0 ) return;
+
+		ctx.save();
+		ctx.globalAlpha = opacity;
+		ctx.translate( W * 0.5, H * 0.50 );
+
+		// Alternating kinetic poster orientation every cue (clean rhythmic choreography!)
+		const tilt = ( ( cueIdx % 3 ) - 1 ) * 0.055;
+		const punch = 1.0 + kick * 0.10 + dropKick * 0.14;
+		ctx.rotate( tilt );
+		ctx.scale( punch, punch );
+
+		// Stack words vertically in 2-3 high-impact poster rows
+		const perRow = words.length <= 3 ? 1 : 2;
+		const rows = [];
+
+		for ( let i = 0; i < words.length; i += perRow ) {
+
+			rows.push( words.slice( i, i + perRow ) );
+
+		}
+
+		const basePx = Math.round( H * ( rows.length <= 2 ? 0.13 : 0.095 ) );
+		const rowStep = basePx * 1.15;
+
+		// Bold accent bar framing the poster stack
+		const barH = rows.length * rowStep + 20;
+		ctx.fillStyle = st.accentColor || '#ff3b30';
+		ctx.fillRect( - W * 0.36, - barH * 0.5, 14, barH );
+
+		ctx.textBaseline = 'middle';
+		ctx.textAlign = 'left';
+
+		for ( let r = 0; r < rows.length; r ++ ) {
+
+			const ry = ( r - ( rows.length - 1 ) * 0.5 ) * rowStep;
+			const rowWords = rows[ r ];
+			const hasEmph = rowWords.some( ( w ) => w.emphasis );
+			const rowPx = hasEmph ? Math.round( basePx * 1.18 ) : basePx;
+			ctx.font = `900 ${ rowPx }px ${ st.fontFamily }`;
+			const lineStr = rowWords.map( ( w ) => w.word.toUpperCase() ).join( ' ' );
+			const slideIn = Math.max( 0, 1.0 - lineProgress * 6.0 ) * ( r % 2 === 0 ? - 65 : 65 );
+			const xStart = - W * 0.33 + slideIn;
+
+			ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+			ctx.shadowBlur = 20;
+			ctx.lineWidth = 6;
+			ctx.strokeStyle = '#090b10';
+			ctx.strokeText( lineStr, xStart, ry, W * 0.68 );
+			ctx.shadowBlur = 0;
+			ctx.fillStyle = hasEmph ? ( st.secondaryAccent || '#ffd60a' ) : '#ffffff';
+			ctx.fillText( lineStr, xStart, ry, W * 0.68 );
 
 		}
 

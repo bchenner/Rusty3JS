@@ -37,3 +37,8 @@ export {
 	SPECTRUM_MODES,
 	AudioSpectrumVisualizer
 } from './AudioSpectrumVisualizer.js';
+
+export {
+	DIEGETIC_PLACEMENTS,
+	DiegeticLyric3D
+} from './DiegeticLyric3D.js';

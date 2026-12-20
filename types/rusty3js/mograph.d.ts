@@ -774,7 +774,13 @@ export type LyricEditStyleName =
 	| 'HANDWRITTEN_LOFI'
 	| 'KARAOKE_SWEEP'
 	| 'EDITORIAL_MAGAZINE'
-	| 'THREE_D_FLY';
+	| 'THREE_D_FLY'
+	| 'AMV_KHANTRAST'
+	| 'MANGA_PANEL'
+	| 'SCRAPBOOK_COLLAGE'
+	| 'KINETIC_POSTER'
+	| 'LOFI_SERIF'
+	| 'PRACTICAL_INK';
 
 export interface LyricEditStyleConfig {
 	readonly id: LyricEditStyleName;
@@ -784,14 +790,17 @@ export interface LyricEditStyleConfig {
 	readonly fontSizeRatio: number;
 	readonly textColor: string;
 	readonly accentColor: string;
+	readonly secondaryAccent?: string;
 	readonly pillColor: string | null;
 	readonly strokeColor: string;
 	readonly strokeWidth: number;
 	readonly glowColor: string;
 	readonly glowBlur: number;
 	readonly uppercase: boolean;
+	readonly italic?: boolean;
 	readonly beatPop: number;
 	readonly driftPx: number;
+	readonly steppedFps?: number;
 	readonly layout: string;
 	readonly renderMode: string;
 	readonly unspokenColor?: string;
@@ -831,6 +840,8 @@ export interface LyricVideoDirectorOptions {
 	lyrics?: LyricInputSource;
 	style?: LyricEditStyleName | string;
 	styleOverrides?: Partial<LyricEditStyleConfig>;
+	renderLayer?: 'all' | 'background' | 'foreground';
+	artistTag?: string;
 	beatGrid?: Record<string, unknown> | null;
 	canvasWidth?: number;
 	canvasHeight?: number;
@@ -869,6 +880,8 @@ export declare class LyricVideoDirector implements GroupLike {
 	userData: Record<string, unknown>;
 	styleName: string;
 	style: LyricEditStyleConfig;
+	renderLayer: 'all' | 'background' | 'foreground';
+	artistTag: string;
 	cues: LyricLineCue[];
 	mesh: MeshLike;
 	material: MaterialLike;
@@ -878,6 +891,7 @@ export declare class LyricVideoDirector implements GroupLike {
 
 	setLyrics( input: LyricInputSource, beatGrid?: Record<string, unknown> | null ): this;
 	setStyle( styleName: LyricEditStyleName | string, overrides?: Partial<LyricEditStyleConfig> ): this;
+	applyScenePalette( palette: { primaryAccentHex?: string; secondaryAccentHex?: string; inkHex?: string } ): this;
 	evaluate( timeSeconds: number, beatState?: Record<string, unknown> | null ): LyricEvaluationState;
 	dispose(): void;
 }
@@ -934,5 +948,94 @@ export declare class AudioSpectrumVisualizer implements GroupLike {
 		beatState?: Record<string, unknown> | null,
 		audioSample?: Partial<AudioBandSample> | null
 	): this;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// DiegeticLyric3D (`examples/jsm/mograph/DiegeticLyric3D.js`)
+// ---------------------------------------------------------------------------
+
+export type DiegeticPlacementName =
+	| 'FLOATING_3D_SIGN'
+	| 'ROAD_SURFACE'
+	| 'BUILDING_WALL'
+	| 'SKY_MONOLITH'
+	| 'PLANAR_QUAD'
+	| 'WORLD_STAGE';
+
+export interface DiegeticPlacementConfig {
+	readonly id: DiegeticPlacementName;
+	readonly label: string;
+	readonly position: readonly [ number, number, number ];
+	readonly rotation: readonly [ number, number, number ];
+	readonly scale: number;
+	readonly extrusionLayers: number;
+	readonly extrusionDepth: number;
+	readonly cameraTrackGain: number;
+	readonly parallaxYaw: number;
+	readonly lightIntensity: number;
+}
+
+export declare const DIEGETIC_PLACEMENTS: Readonly<Record<DiegeticPlacementName, DiegeticPlacementConfig>>;
+
+export interface DiegeticLyric3DOptions {
+	placement?: DiegeticPlacementName | string;
+	style?: LyricEditStyleName | string;
+	styleOverrides?: Partial<LyricEditStyleConfig>;
+	lyrics?: LyricInputSource;
+	beatGrid?: Record<string, unknown> | null;
+	cameraTrack?: Record<string, unknown> | null;
+	planarCorners?: ReadonlyArray<readonly [ number, number ]> | null;
+	position?: readonly [ number, number, number ] | null;
+	rotation?: readonly [ number, number, number ] | null;
+	scale?: number | null;
+	planeWidth?: number;
+	planeHeight?: number;
+	canvasWidth?: number;
+	canvasHeight?: number;
+	enableSceneLights?: boolean;
+	fps?: number;
+}
+
+export declare class DiegeticLyric3D implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isDiegeticLyric3D: true;
+	name: string;
+	type: 'DiegeticLyric3D' | string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	quaternion: QuaternionLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	placementName: string;
+	placementConfig: DiegeticPlacementConfig;
+	fps: number;
+	cameraTrack: Record<string, unknown> | null;
+	planeWidth: number;
+	planeHeight: number;
+	rigGroup: GroupLike;
+	director: LyricVideoDirector;
+	sceneLights: Object3DLike[];
+
+	constructor( options?: DiegeticLyric3DOptions );
+
+	setPlacement( placementName: DiegeticPlacementName | string ): this;
+	setStyle( styleName: LyricEditStyleName | string, overrides?: Partial<LyricEditStyleConfig> ): this;
+	setPlanarCorners( corners: ReadonlyArray<readonly [ number, number ]> ): this;
+	evaluate(
+		timeSeconds: number,
+		beatState?: Record<string, unknown> | null,
+		options?: { sourceFrame?: number | null; cutStartFrame?: number }
+	): {
+		lyricState: LyricEvaluationState;
+		placement: string;
+		glowColor: [ number, number, number ];
+		glowIntensity: number;
+		cameraOffset: { offsetX: number; offsetY: number; scale: number; rot: number };
+	};
 	dispose(): void;
 }

@@ -173,3 +173,23 @@ export {
 	validateMusicVideoRecipe,
 	compileMusicVideo
 } from './MusicVideoComposer.js';
+
+export {
+	setTrackerWasmBridge,
+	getTrackerWasmBridge,
+	trackFrameMotion,
+	extractSubjectMatte,
+	extractScenePalette,
+	CameraMotionTrack
+} from './VideoMotionTracker.js';
+
+export {
+	WORLD_3D_THEMES,
+	LyricWorld3DStage
+} from './LyricWorld3DStage.js';
+
+export {
+	LYRIC_FORMAT_PRESETS,
+	resolveAspectPreset,
+	createFormatRecipe
+} from './LyricFormatTemplates.js';

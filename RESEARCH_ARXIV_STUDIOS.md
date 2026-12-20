@@ -255,6 +255,30 @@ Every signature lyric-video look & post-FX from After Effects, CapCut Pro, and D
 | **Text-Behind-Subject 3-Layer Sandwich** | After Effects *Roto Brush* / CapCut *Remove BG* | `VideoPlateClip` (`matteSource` foreground cutout plane) + GPU `compositeBehindSubjectNode(bg, lyrics, matte)` |
 | **Frame-Exact Existing-Video Ingestion** | DaVinci / NLE Frame Cache (zero `<video>` seek drift) | `VideoFrameBridge` (`probeMedia`, `extractAudioToWav`, `extractVideoFrames`, `createVideoClipServer`) + one-command `rusty3js-musicvideo` CLI |
 
+---
+
+## 12. Multi-Format Lyric Music Videos, Environmental Integration & Official Lyric AMV Suite (`v0.7.0`)
+
+Following real-world creator format research (After Effects 3D Camera Tracker / Mocha Pro, Khantrast Official Lyric AMVs, Cinema 4D 3D typography worlds, indie scrapbook stop-motion, practical rain-on-glass shoots, and manga comic edits) plus computer-vision literature (Bouguet 2001 Pyramidal Lucas-Kanade Optical Flow, Shi-Tomasi features + RANSAC similarity camera solving, morphological interior silhouette closure, and trajectory-aligned video text integration), Rusty3JS `v0.7.0` ships turnkey support for **all 9 popular lyric music-video formats** via one CLI flag (`--format <FORMAT>`):
+
+| # | Format Preset (`LYRIC_FORMAT_PRESETS`) | Signature Visual Technique | Rusty3JS `v0.7.0` Modules |
+|---|---|---|---|
+| **★** | **`AMV_KHANTRAST`** *(Khantrast Official Lyric AMV)* | 3-layer depth sandwich: giant slanted repeating word wall **behind** foreground character (automatic Rust/WASM directional-closure subject matte or `--matte`), bordered `PANIC!`-style foreground pill badge + sweeping crimson ribbon strings **in front**, auto scene-palette harmonization, Twixtor `AMV_SNAP` velocity, `S_Shake`, Deep Glow & 1–2 frame B&W/invert Impact Frames | `LyricVideoDirector` (`AMV_KHANTRAST` dual-layer), `VideoMotionTracker` (`extractSubjectMatte`, `extractScenePalette`), `VideoPlateClip` (`AMV_SNAP`), `MusicVideoFXNode` (`AMV_KHANTRAST`) |
+| **1** | **`TRACKED_WORLD`** | Rust/WASM Pyramidal LK + RANSAC camera tracking (`2.73×` vs JS) locks 3D extruded bevel signage (`FLOATING_3D_SIGN`, `BUILDING_WALL`, `ROAD_SURFACE`, `SKY_MONOLITH`, `PLANAR_QUAD`) into real footage while WebGPU `EnvironmentalLyricNode` adds neon light spill relighting, rippled wet-ground reflections, surface bump, cast shadows & beat shockwaves | `VideoMotionTracker`, `DiegeticLyric3D`, `EnvironmentalLyricNode` (`6 ENV_LYRIC_PRESETS`) |
+| **2** | **`WORLD_3D_FLYTHROUGH`** | Full procedural 3D cinema worlds (`NEON_TUNNEL`, `CELESTIAL_ATLAS`, `ARCHITECTURAL_HALL`, `CYBER_RAIN_ROOFTOP`) where a `PerspectiveCamera` glides smoothly along a 3D spline from illuminated extruded 3D lyric sculpture to sculpture with live 3D `PointLight`s & floor reflections | `LyricWorld3DStage` (works even with `none` input video!) |
+| **3** | **`SCRAPBOOK_COLLAGE`** | Ripped torn-paper cutout cards pinned with masking tape corners, highlighter swipes, marker handwriting, stop-motion stepped "on 2s" (12 fps) jitter, and warm paper fiber grain | `LyricVideoDirector` (`SCRAPBOOK_COLLAGE`) + `MusicVideoFXNode` (`SCRAPBOOK_PAPER`) |
+| **4** | **`PRACTICAL_RAIN_GLASS`** | Two-layer sparse organic refracting macro raindrops + condensation mist beads with crescent specular rim highlights sliding over glass + dreamy feathered ink & Deep Glow | `LyricVideoDirector` (`PRACTICAL_INK`) + `MusicVideoFXNode` (`RAIN_GLASS_MACRO`) |
+| **5** | **`VIRAL_VELOCITY`** | High-impact word-by-word kinetic pop pills + `AMV_SNAP` velocity speed-ramps + `DROP_STACCATO` cuts + `HYPE_DROP` FX (`--aspect 9:16 --fps 60` ready) | `LyricVideoDirector` (`VIRAL_KINETIC`) + `MusicVideoFXNode` (`HYPE_DROP`) |
+| **6** | **`KINETIC_CHOREOGRAPHY`** | Swiss-poster stacked bold word choreography with contrast-guarded auto-palette highlights, geometric accent rule bar, and rhythmic slant hits | `LyricVideoDirector` (`KINETIC_POSTER`) + `MusicVideoFXNode` (`CLEAN_POP`) |
+| **7** | **`MOOD_LOOP_LOFI`** | Airy italicized serif floating over slow-mo loop footage inside a warm curved retro CRT monitor with phosphor scanlines + `MIRROR_WAVE` audio visualizer | `LyricVideoDirector` (`LOFI_SERIF`) + `MusicVideoFXNode` (`RETRO_CRT_LOFI`) + `AudioSpectrumVisualizer` |
+| **8** | **`COMIC_MANGA_STORY`** | Radial anime speed-lines pulsing on beats, crisp ink outer border, hard-shadow slanted manga speech/caption box, Ben-Day halftone dot screen & Impact Frames | `LyricVideoDirector` (`MANGA_PANEL`) + `MusicVideoFXNode` (`MANGA_IMPACT`) |
+
+### New Rust/WASM Kernels Added in `v0.7.0` (`rust/rusty3js-wasm/src/tracker.rs`, ABI v700, 29 total kernels, 308 KB)
+- **Kernel #27 (`track_frame_motion_rgba`):** 3-level Pyramidal Lucas-Kanade optical flow + spatially stratified Shi-Tomasi corners + RANSAC 2D similarity camera solver (**2.73× faster** than V8 JS: `146.9 ms` vs `401.6 ms` for 120 frames at `256×144`).
+- **Kernel #28 (`extract_subject_matte_rgba`):** Border-vs-interior Mahalanobis contrast + portrait prior + temporal motion saliency + O(W×H) directional interior silhouette closure (preventing facial/shirt bleed on bright skies) + 3×3 feather (**1.58× faster** than V8 JS: `362.6 ms` vs `573.4 ms` for 120 frames at `320×180`).
+- **Kernel #29 (`extract_scene_palette_rgba`):** 64-bin quantized color clustering with chroma-boosted vivid accent extraction (**1.19× faster** than V8 JS: `0.37 ms/frame` at `320×180`).
+
+
 
 
 

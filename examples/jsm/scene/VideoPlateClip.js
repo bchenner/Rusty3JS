@@ -36,6 +36,7 @@ import {
 export const VELOCITY_MODES = Object.freeze( {
 	NORMAL: Object.freeze( { name: 'NORMAL', baseSpeed: 1.0, beatBoost: 0.0, dropBoost: 0.0 } ),
 	BEAT_RAMP: Object.freeze( { name: 'BEAT_RAMP', baseSpeed: 0.62, beatBoost: 1.55, dropBoost: 0.9 } ),
+	AMV_SNAP: Object.freeze( { name: 'AMV_SNAP', baseSpeed: 0.18, beatBoost: 3.10, dropBoost: 1.8 } ),
 	SLOW_MO: Object.freeze( { name: 'SLOW_MO', baseSpeed: 0.45, beatBoost: 0.35, dropBoost: 0.5 } ),
 	HALF_TIME: Object.freeze( { name: 'HALF_TIME', baseSpeed: 0.5, beatBoost: 0.0, dropBoost: 0.0 } ),
 	PULSE_FREEZE: Object.freeze( { name: 'PULSE_FREEZE', baseSpeed: 0.25, beatBoost: 2.35, dropBoost: 1.4 } )
@@ -242,6 +243,8 @@ export class VideoPlateClip extends Group {
 		this._streamingCanvas = null;
 		this._streamingCtx = null;
 		this._streamingCanvasTex = null;
+		this._streamingMatteCanvas = null;
+		this._streamingMatteCtx = null;
 		this._streamingMatteTex = null;
 		this._sourceAspect = this.plateWidth / this.plateHeight;
 
@@ -495,41 +498,45 @@ export class VideoPlateClip extends Group {
 			const iw = src.naturalWidth || src.videoWidth || src.width || 0;
 			const ih = src.naturalHeight || src.videoHeight || src.height || 0;
 
-			// In browsers, blit decoded video frames (ImageBitmap / HTMLImageElement / Canvas)
-			// into a single persistent CanvasTexture to avoid WebGPU texture/bind-group churn
-			// and guarantee consistent top-down orientation across WebGPU & WebGL.
-			if ( isColor && iw > 0 && ih > 0 && typeof document !== 'undefined' && typeof document.createElement === 'function' ) {
+			// In browsers, blit decoded video & matte frames (ImageBitmap / HTMLImageElement / Canvas)
+			// into persistent CanvasTextures to avoid WebGPU texture/bind-group churn and guarantee
+			// identical top-down UV orientation across WebGPU & WebGL for both color and matte plates.
+			if ( iw > 0 && ih > 0 && typeof document !== 'undefined' && typeof document.createElement === 'function' ) {
 
-				if ( ! this._streamingCanvas ) {
+				const cKey = isColor ? '_streamingCanvas' : '_streamingMatteCanvas';
+				const ctxKey = isColor ? '_streamingCtx' : '_streamingMatteCtx';
+				const texKey = isColor ? '_streamingCanvasTex' : '_streamingMatteTex';
 
-					this._streamingCanvas = document.createElement( 'canvas' );
-					this._streamingCanvas.width = iw;
-					this._streamingCanvas.height = ih;
-					this._streamingCtx = this._streamingCanvas.getContext( '2d' );
-					this._streamingCanvasTex = new CanvasTexture( this._streamingCanvas );
-					this._streamingCanvasTex.colorSpace = SRGBColorSpace;
-					this._streamingCanvasTex.minFilter = LinearFilter;
-					this._streamingCanvasTex.magFilter = LinearFilter;
-					this._ownedTextures.push( this._streamingCanvasTex );
+				if ( ! this[ cKey ] ) {
 
-				} else if ( this._streamingCanvas.width !== iw || this._streamingCanvas.height !== ih ) {
+					this[ cKey ] = document.createElement( 'canvas' );
+					this[ cKey ].width = iw;
+					this[ cKey ].height = ih;
+					this[ ctxKey ] = this[ cKey ].getContext( '2d' );
+					this[ texKey ] = new CanvasTexture( this[ cKey ] );
+					if ( isColor ) this[ texKey ].colorSpace = SRGBColorSpace;
+					this[ texKey ].minFilter = LinearFilter;
+					this[ texKey ].magFilter = LinearFilter;
+					this._ownedTextures.push( this[ texKey ] );
 
-					this._streamingCanvas.width = iw;
-					this._streamingCanvas.height = ih;
-					this._streamingCanvasTex.dispose();
-					this._streamingCanvasTex = new CanvasTexture( this._streamingCanvas );
-					this._streamingCanvasTex.colorSpace = SRGBColorSpace;
-					this._streamingCanvasTex.minFilter = LinearFilter;
-					this._streamingCanvasTex.magFilter = LinearFilter;
-					this._ownedTextures.push( this._streamingCanvasTex );
+				} else if ( this[ cKey ].width !== iw || this[ cKey ].height !== ih ) {
+
+					this[ cKey ].width = iw;
+					this[ cKey ].height = ih;
+					this[ texKey ].dispose();
+					this[ texKey ] = new CanvasTexture( this[ cKey ] );
+					if ( isColor ) this[ texKey ].colorSpace = SRGBColorSpace;
+					this[ texKey ].minFilter = LinearFilter;
+					this[ texKey ].magFilter = LinearFilter;
+					this._ownedTextures.push( this[ texKey ] );
 
 				}
 
-				if ( this._streamingCtx ) {
+				if ( this[ ctxKey ] ) {
 
-					this._streamingCtx.drawImage( src, 0, 0, iw, ih );
-					this._streamingCanvasTex.needsUpdate = true;
-					return this._streamingCanvasTex;
+					this[ ctxKey ].drawImage( src, 0, 0, iw, ih );
+					this[ texKey ].needsUpdate = true;
+					return this[ texKey ];
 
 				}
 

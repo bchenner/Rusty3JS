@@ -17,6 +17,12 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import {
+	CameraMotionTrack,
+	extractScenePalette,
+	extractSubjectMatte,
+	trackFrameMotion
+} from '../scene/VideoMotionTracker.js';
 
 /**
  * Probes any video or audio file via `ffprobe` and returns structured media metadata.
@@ -266,5 +272,199 @@ export function createVideoClipServer( clipMap, options = {} ) {
 		} );
 
 	} );
+
+}
+
+/**
+ * Decodes an existing video clip into a compact raw RGBA stream via FFmpeg and runs
+ * Rust/WASM Pyramidal Lucas-Kanade optical-flow + RANSAC camera motion tracking across
+ * every frame pair in one fast pass (zero temporary frame files!).
+ *
+ * @param {string} inputPath - Path to existing `.mp4` / `.mov` / `.webm` video.
+ * @param {Object} [options={}] - `{ fps = 30, trackWidth = 256, trackHeight = 144, maxFeatures = 96, maxSeconds = null, smoothing = 0.45, ffmpegPath = 'ffmpeg' }`.
+ * @return {CameraMotionTrack} Cumulative tracked camera trajectory ready for `DiegeticLyric3D`.
+ */
+export function trackVideoFileCamera( inputPath, options = {} ) {
+
+	const opts = options || {};
+	const ffmpeg = opts.ffmpegPath || 'ffmpeg';
+	const fps = Math.max( 1, Number( opts.fps ) || 30 );
+	const w = Math.max( 64, Math.floor( opts.trackWidth || 256 ) );
+	const h = Math.max( 64, Math.floor( opts.trackHeight || 144 ) );
+	const maxFeatures = Math.max( 16, Math.min( 192, Math.floor( opts.maxFeatures || 96 ) ) );
+
+	const args = [ '-v', 'error', '-i', inputPath ];
+
+	if ( opts.maxSeconds !== undefined && opts.maxSeconds !== null && Number( opts.maxSeconds ) > 0 ) {
+
+		args.push( '-t', String( Number( opts.maxSeconds ) ) );
+
+	}
+
+	args.push(
+		'-vf', `fps=${ fps },scale=${ w }:${ h }:flags=bilinear`,
+		'-f', 'rawvideo',
+		'-pix_fmt', 'rgba',
+		'pipe:1'
+	);
+
+	const res = spawnSync( ffmpeg, args, { maxBuffer: 512 * 1024 * 1024 } );
+
+	if ( res.status !== 0 ) {
+
+		throw new Error( `VideoFrameBridge.trackVideoFileCamera failed for "${ inputPath }": ${ res.stderr ? res.stderr.toString( 'utf8' ) : ( res.error?.message || 'ffmpeg error' ) }` );
+
+	}
+
+	const raw = res.stdout;
+	const frameBytes = w * h * 4;
+	const frameCount = Math.floor( raw.length / frameBytes );
+	const deltas = [];
+	let backend = 'js';
+
+	for ( let i = 1; i < frameCount; i ++ ) {
+
+		const prev = new Uint8Array( raw.buffer, raw.byteOffset + ( i - 1 ) * frameBytes, frameBytes );
+		const curr = new Uint8Array( raw.buffer, raw.byteOffset + i * frameBytes, frameBytes );
+		const d = trackFrameMotion( prev, curr, w, h, { maxFeatures, useWasm: opts.useWasm !== false } );
+		backend = d.backend;
+		deltas.push( d );
+
+	}
+
+	return CameraMotionTrack.fromDeltas( deltas, {
+		fps,
+		smoothing: opts.smoothing !== undefined ? opts.smoothing : 0.45,
+		backend
+	} );
+
+}
+
+/**
+ * Samples a representative midpoint frame from an existing video via FFmpeg and extracts its
+ * art-directed 4-color scene palette (dominant, primaryAccent, secondaryAccent, ink) via Rust/WASM.
+ *
+ * @param {string} inputPath - Path to existing video clip.
+ * @param {Object} [options={}] - `{ sampleTime = 0.5, sampleWidth = 256, sampleHeight = 144, ffmpegPath = 'ffmpeg' }`.
+ * @return {Object} Harmonized palette returned by `extractScenePalette()`.
+ */
+export function extractVideoPalette( inputPath, options = {} ) {
+
+	const opts = options || {};
+	const ffmpeg = opts.ffmpegPath || 'ffmpeg';
+	const w = Math.max( 32, Math.floor( opts.sampleWidth || 256 ) );
+	const h = Math.max( 32, Math.floor( opts.sampleHeight || 144 ) );
+	const ss = opts.sampleTime !== undefined ? Math.max( 0, Number( opts.sampleTime ) ) : 0.5;
+
+	const res = spawnSync( ffmpeg, [
+		'-v', 'error',
+		'-ss', String( ss ),
+		'-i', inputPath,
+		'-frames:v', '1',
+		'-vf', `scale=${ w }:${ h }:flags=bilinear`,
+		'-f', 'rawvideo',
+		'-pix_fmt', 'rgba',
+		'pipe:1'
+	], { maxBuffer: 32 * 1024 * 1024 } );
+
+	if ( res.status !== 0 || ! res.stdout || res.stdout.length < w * h * 4 ) {
+
+		// Fallback to frame 0 if seek exceeded short clip duration
+		const res0 = spawnSync( ffmpeg, [
+			'-v', 'error',
+			'-i', inputPath,
+			'-frames:v', '1',
+			'-vf', `scale=${ w }:${ h }:flags=bilinear`,
+			'-f', 'rawvideo',
+			'-pix_fmt', 'rgba',
+			'pipe:1'
+		], { maxBuffer: 32 * 1024 * 1024 } );
+
+		if ( res0.status !== 0 || ! res0.stdout || res0.stdout.length < w * h * 4 ) {
+
+			throw new Error( `VideoFrameBridge.extractVideoPalette failed for "${ inputPath }"` );
+
+		}
+
+		return extractScenePalette( new Uint8Array( res0.stdout.buffer, res0.stdout.byteOffset, w * h * 4 ), w, h );
+
+	}
+
+	return extractScenePalette( new Uint8Array( res.stdout.buffer, res.stdout.byteOffset, w * h * 4 ), w, h );
+
+}
+
+/**
+ * Generates per-frame foreground subject matte PNG sequences (`000000.png`, ...) for an existing video
+ * using Rust/WASM `extractSubjectMatte()` so Khantrast-style "Giant Lyrics Behind Subject" works
+ * automatically without requiring manual rotoscoping!
+ *
+ * @param {string} inputPath - Path to existing `.mp4` / `.mov` / `.webm` video.
+ * @param {string} outDir - Destination directory for numbered grayscale matte PNGs.
+ * @param {Object} [options={}] - `{ fps = 30, matteWidth = 320, matteHeight = 180, sensitivity = 1.15, maxSeconds = null, ffmpegPath = 'ffmpeg' }`.
+ * @return {{ outDir: string, format: 'png', fps: number, frameCount: number, backend: string }} Matte extraction metadata.
+ */
+export function extractVideoSubjectMattes( inputPath, outDir, options = {} ) {
+
+	const opts = options || {};
+	const ffmpeg = opts.ffmpegPath || 'ffmpeg';
+	const fps = Math.max( 1, Number( opts.fps ) || 30 );
+	const w = Math.max( 64, Math.floor( opts.matteWidth || 320 ) );
+	const h = Math.max( 64, Math.floor( opts.matteHeight || 180 ) );
+	const sensitivity = opts.sensitivity !== undefined ? Number( opts.sensitivity ) : 1.15;
+
+	fs.mkdirSync( outDir, { recursive: true } );
+
+	const decArgs = [ '-v', 'error', '-i', inputPath ];
+	if ( opts.maxSeconds !== undefined && opts.maxSeconds !== null && Number( opts.maxSeconds ) > 0 ) {
+
+		decArgs.push( '-t', String( Number( opts.maxSeconds ) ) );
+
+	}
+
+	decArgs.push( '-vf', `fps=${ fps },scale=${ w }:${ h }:flags=bilinear`, '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1' );
+	const dec = spawnSync( ffmpeg, decArgs, { maxBuffer: 512 * 1024 * 1024 } );
+
+	if ( dec.status !== 0 ) {
+
+		throw new Error( `VideoFrameBridge.extractVideoSubjectMattes decode failed: ${ dec.stderr ? dec.stderr.toString( 'utf8' ) : 'ffmpeg error' }` );
+
+	}
+
+	const raw = dec.stdout;
+	const frameBytes = w * h * 4;
+	const frameCount = Math.floor( raw.length / frameBytes );
+	const allMattes = Buffer.allocUnsafe( frameCount * frameBytes );
+	let backend = 'js';
+
+	for ( let i = 0; i < frameCount; i ++ ) {
+
+		const curr = new Uint8Array( raw.buffer, raw.byteOffset + i * frameBytes, frameBytes );
+		const prev = i > 0 ? new Uint8Array( raw.buffer, raw.byteOffset + ( i - 1 ) * frameBytes, frameBytes ) : null;
+		const res = extractSubjectMatte( curr, prev, w, h, { sensitivity, useWasm: opts.useWasm !== false } );
+		backend = res.backend;
+		allMattes.set( res.matteRGBA, i * frameBytes );
+
+	}
+
+	// Encode the entire matte sequence to numbered PNGs in one fast FFmpeg invocation
+	const enc = spawnSync( ffmpeg, [
+		'-y', '-v', 'error',
+		'-f', 'rawvideo',
+		'-pix_fmt', 'rgba',
+		'-s', `${ w }x${ h }`,
+		'-r', String( fps ),
+		'-i', 'pipe:0',
+		'-start_number', '0',
+		path.join( outDir, '%06d.png' )
+	], { input: allMattes, maxBuffer: 64 * 1024 * 1024 } );
+
+	if ( enc.status !== 0 ) {
+
+		throw new Error( `VideoFrameBridge.extractVideoSubjectMattes encode failed: ${ enc.stderr ? enc.stderr.toString( 'utf8' ) : 'ffmpeg error' }` );
+
+	}
+
+	return { outDir, format: 'png', fps, frameCount, backend };
 
 }

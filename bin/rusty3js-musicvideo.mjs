@@ -1,14 +1,18 @@
 #!/usr/bin/env node
 /**
- * Rusty3JS Beat-Synced Music Video & Kinetic Lyric Edit CLI (v0.6.0).
+ * Rusty3JS Multi-Format Beat-Synced Lyric Music Video & AMV CLI (v0.7.0).
  *
- * Turns existing generated video clip(s) (`.mp4`, `.mov`, `.webm`) + a song + lyrics
- * (`.lrc`, `.srt`, `.vtt`, Whisper `.json`, or bar-anchored JSON) into a beat-locked,
- * WebGPU-rendered lyrical music video in one command!
+ * Turns existing generated video clip(s) (`.mp4`, `.mov`, `.webm`) — OR a pure procedural
+ * 3D cinema world — + a song + lyrics (`.lrc`, `.srt`, `.vtt`, Whisper `.json`, or bar JSON)
+ * into ANY of the 9 popular lyric music-video formats in one command:
+ *
+ *   AMV_KHANTRAST | TRACKED_WORLD | WORLD_3D_FLYTHROUGH | SCRAPBOOK_COLLAGE |
+ *   PRACTICAL_RAIN_GLASS | VIRAL_VELOCITY | KINETIC_CHOREOGRAPHY |
+ *   MOOD_LOOP_LOFI | COMIC_MANGA_STORY
  *
  * Usage:
  *   rusty3js-musicvideo analyze <audioOrVideo> [--json]
- *   rusty3js-musicvideo edit <video.mp4> <audio> <lyrics> <out.mp4> [options]
+ *   rusty3js-musicvideo edit <video.mp4|none> <audio> <lyrics> <out.mp4> [--format AMV_KHANTRAST] [--aspect 16:9|9:16|1:1] [options]
  *   rusty3js-musicvideo render <recipe.json> <out.mp4> [options]
  */
 
@@ -27,11 +31,42 @@ import {
 	createVideoClipServer,
 	extractAudioToWav,
 	extractVideoFrames,
-	probeMedia
+	extractVideoPalette,
+	extractVideoSubjectMattes,
+	probeMedia,
+	trackVideoFileCamera
 } from '../examples/jsm/offline/VideoFrameBridge.js';
+import { LYRIC_FORMAT_PRESETS, resolveAspectPreset } from '../examples/jsm/scene/LyricFormatTemplates.js';
 
 const REPO_ROOT = path.resolve( path.dirname( fileURLToPath( import.meta.url ) ), '..' );
 const DEFAULT_PLAYER_PAGE = '/examples/rusty3js_music_video_player.html';
+
+const VALID_FORMATS = Object.keys( LYRIC_FORMAT_PRESETS );
+const VALID_WORLD_3D_THEMES = [
+	'NEON_TUNNEL',
+	'CELESTIAL_ATLAS',
+	'ARCHITECTURAL_HALL',
+	'CYBER_RAIN_ROOFTOP'
+];
+
+const VALID_ENVIRONMENTS = [
+	'NEON_WET_STREET',
+	'WALL_GRAFFITI_NEON',
+	'ROAD_PROJECTION',
+	'HOLOGRAM_STAGE',
+	'SKY_MONOLITH',
+	'SUNLIT_BILLBOARD',
+	'FLAT_OVERLAY'
+];
+
+const VALID_PLACEMENTS = [
+	'FLOATING_3D_SIGN',
+	'ROAD_SURFACE',
+	'BUILDING_WALL',
+	'SKY_MONOLITH',
+	'PLANAR_QUAD',
+	'WORLD_STAGE'
+];
 
 const VALID_STYLES = [
 	'VIRAL_KINETIC',
@@ -41,7 +76,13 @@ const VALID_STYLES = [
 	'HANDWRITTEN_LOFI',
 	'KARAOKE_SWEEP',
 	'EDITORIAL_MAGAZINE',
-	'THREE_D_FLY'
+	'THREE_D_FLY',
+	'AMV_KHANTRAST',
+	'MANGA_PANEL',
+	'SCRAPBOOK_COLLAGE',
+	'KINETIC_POSTER',
+	'LOFI_SERIF',
+	'PRACTICAL_INK'
 ];
 
 const VALID_FX_PRESETS = [
@@ -51,7 +92,12 @@ const VALID_FX_PRESETS = [
 	'NEON_CLUB',
 	'DREAMY_LIQUID',
 	'INDIE_FILM',
-	'HYPE_DROP'
+	'HYPE_DROP',
+	'AMV_KHANTRAST',
+	'MANGA_IMPACT',
+	'SCRAPBOOK_PAPER',
+	'RAIN_GLASS_MACRO',
+	'RETRO_CRT_LOFI'
 ];
 
 const VALID_CUT_MODES = [
@@ -65,6 +111,7 @@ const VALID_CUT_MODES = [
 const VALID_VELOCITY_MODES = [
 	'NORMAL',
 	'BEAT_RAMP',
+	'AMV_SNAP',
 	'SLOW_MO',
 	'HALF_TIME',
 	'PULSE_FREEZE'
@@ -79,26 +126,38 @@ const VALID_VISUALIZERS = [
 ];
 
 const USAGE = [
-	'Rusty3JS Beat-Synced Music Video & Kinetic Lyric Edit CLI (v0.6.0)',
+	'Rusty3JS Multi-Format Beat-Synced Lyric Music Video & AMV CLI (v0.7.0)',
 	'',
 	'Usage:',
 	'  rusty3js-musicvideo analyze <audioOrVideoPath> [--json]',
-	'  rusty3js-musicvideo edit <video.mp4> <audioPath> <lyricsPath> <out.mp4> [options]',
+	'  rusty3js-musicvideo edit <video.mp4|none> <audioPath> <lyricsPath> <out.mp4> [options]',
 	'  rusty3js-musicvideo render <recipe.json> <out.mp4> [options]',
 	'',
 	'Options for edit / render:',
-	`  --style <name>       Lyric style (${ VALID_STYLES.join( '|' ) }) [default: VIRAL_KINETIC]`,
-	`  --fx <name>          Music-video FX preset (${ VALID_FX_PRESETS.join( '|' ) }) [default: CLEAN_POP]`,
-	`  --cut <mode>         Beat cut strategy (${ VALID_CUT_MODES.join( '|' ) }) [default: ENERGY_ADAPTIVE]`,
-	`  --velocity <mode>    Speed-ramp mode (${ VALID_VELOCITY_MODES.join( '|' ) }) [default: BEAT_RAMP]`,
-	`  --visualizer <mode>  Audio visualizer (${ VALID_VISUALIZERS.join( '|' ) }) [default: RADIAL_RING]`,
+	`  --format <name>      Turnkey lyric format (${ VALID_FORMATS.join( '|' ) })`,
+	`  --world3d <theme>    3D world theme for WORLD_3D_FLYTHROUGH (${ VALID_WORLD_3D_THEMES.join( '|' ) })`,
+	'  --aspect <ratio>     Aspect ratio preset (16:9|9:16|1:1|4:5|21:9) [default: 16:9]',
+	`  --env <preset>       3D environmental lyric integration (${ VALID_ENVIRONMENTS.join( '|' ) })`,
+	`  --placement <mode>   3D world-space placement (${ VALID_PLACEMENTS.join( '|' ) })`,
+	`  --style <name>       Lyric typography style (${ VALID_STYLES.join( '|' ) })`,
+	`  --fx <name>          Music-video FX preset (${ VALID_FX_PRESETS.join( '|' ) })`,
+	`  --cut <mode>         Beat cut strategy (${ VALID_CUT_MODES.join( '|' ) })`,
+	`  --velocity <mode>    Speed-ramp mode (${ VALID_VELOCITY_MODES.join( '|' ) })`,
+	`  --visualizer <mode>  Audio visualizer (${ VALID_VISUALIZERS.join( '|' ) })`,
+	'  --artist-tag <text>  Optional giant background wall word for AMV_KHANTRAST (default: emphasis word)',
+	'  --matte <mask.mp4>   External foreground subject matte video for Text-Behind-Subject (repeatable)',
+	'  --auto-matte         Auto-generate foreground subject mattes via Rust/WASM (auto-on for AMV_KHANTRAST)',
+	'  --no-auto-matte      Disable automatic Rust/WASM foreground subject matte generation',
+	'  --auto-palette       Auto-match typography colors to clip grade via Rust/WASM',
+	'  --no-auto-palette    Disable automatic palette matching',
+	'  --no-track-camera    Skip Rust/WASM LK optical-flow camera tracking on input clips',
 	'  --clip <videoPath>   Additional input video clip (repeatable for multi-clip beat edits)',
-	'  --width <px>         Output width [default: 1280]',
-	'  --height <px>        Output height [default: 720]',
+	'  --width <px>         Output width (overrides --aspect)',
+	'  --height <px>        Output height (overrides --aspect)',
 	'  --fps <n>            Output framerate [default: 30]',
 	'  --duration <sec>     Trim output duration in seconds (default: song duration)',
-	'  --dim <0..0.85>      Background dim factor for lyric contrast [default: 0.16]',
-	'  --beat-zoom <float>  Beat zoom-punch amplitude [default: 0.045]',
+	'  --dim <0..0.85>      Background dim factor for lyric contrast',
+	'  --beat-zoom <float>  Beat zoom-punch amplitude',
 	'  --bitrate <bps>      H.264 encode bitrate [default: 24000000]',
 	'  --save-recipe <path> Save generated MusicVideoRecipe JSON to disk',
 	'  --stills <f1,f2,...> Also capture PNG stills at specific frame indices',
@@ -252,18 +311,26 @@ export function buildEditRecipe( params ) {
 
 	const {
 		title = 'Rusty3JS Beat-Synced Lyric Edit',
+		format = null,
+		world3DTheme = null,
 		width = 1280,
 		height = 720,
 		fps = 30,
 		duration = null,
-		style = 'VIRAL_KINETIC',
+		environment = 'NEON_WET_STREET',
+		placement = null,
+		style = 'NEON_SABER',
 		fxPreset = 'CLEAN_POP',
 		cutMode = 'ENERGY_ADAPTIVE',
 		velocityMode = 'BEAT_RAMP',
-		visualizer = 'RADIAL_RING',
-		dimBackground = 0.16,
+		visualizer = 'NONE',
+		dimBackground = 0.08,
 		beatZoomAmount = 0.045,
+		textBehindSubject = false,
+		artistTag = '',
+		palette = null,
 		clips = [],
+		cameraTracks = null,
 		lyrics = '',
 		beatGrid = null,
 		clipServerUrl = null
@@ -276,6 +343,7 @@ export function buildEditRecipe( params ) {
 		fps,
 		duration: duration !== null ? duration : ( beatGrid ? beatGrid.duration : 10.0 ),
 		bpm: beatGrid ? beatGrid.bpm : 124,
+		environment,
 		style,
 		fxPreset,
 		cutMode,
@@ -283,11 +351,18 @@ export function buildEditRecipe( params ) {
 		visualizer: visualizer === 'NONE' || visualizer === false ? false : visualizer,
 		dimBackground,
 		beatZoomAmount,
+		textBehindSubject: Boolean( textBehindSubject ),
 		clips,
 		lyrics,
 		beatGrid: beatGrid && typeof beatGrid.toJSON === 'function' ? beatGrid.toJSON() : beatGrid
 	};
 
+	if ( format ) recipe.format = format;
+	if ( world3DTheme ) recipe.world3DTheme = world3DTheme;
+	if ( placement ) recipe.placement = placement;
+	if ( artistTag ) recipe.artistTag = artistTag;
+	if ( palette ) recipe.palette = palette;
+	if ( cameraTracks ) recipe.cameraTracks = cameraTracks;
 	if ( clipServerUrl ) recipe.clipServerUrl = clipServerUrl;
 	return recipe;
 
@@ -355,7 +430,7 @@ async function executeMusicVideoRender( opts ) {
 
 		if ( verbose ) {
 
-			console.log( `[musicvideo] rendering ${ totalFrames } frames (${ finalRecipe.width }x${ finalRecipe.height } @ ${ finalRecipe.fps }fps, style=${ finalRecipe.style }, fx=${ finalRecipe.fxPreset })...` );
+			console.log( `[musicvideo] rendering ${ totalFrames } frames (${ finalRecipe.width }x${ finalRecipe.height } @ ${ finalRecipe.fps }fps, format=${ finalRecipe.format || 'CUSTOM' }, style=${ finalRecipe.style }, fx=${ finalRecipe.fxPreset })...` );
 
 		}
 
@@ -509,33 +584,75 @@ export async function runCli( argv ) {
 
 			if ( ! primaryVideo || ! audioPath || ! lyricsPath || ! outMp4 ) {
 
-				console.error( 'Error: "edit" requires <video.mp4> <audioPath> <lyricsPath> <out.mp4>.\n\n' + USAGE );
+				console.error( 'Error: "edit" requires <video.mp4|none> <audioPath> <lyricsPath> <out.mp4>.\n\n' + USAGE );
 				process.exit( 2 );
 
 			}
 
-			const style = String( getOpt( argv, '--style', 'VIRAL_KINETIC' ) ).trim().toUpperCase();
+			// Optional turnkey format preset (`--format`) sets cohesive defaults for all 9 popular lyric formats
+			const formatOpt = getOpt( argv, '--format', undefined );
+			const formatKey = formatOpt ? String( formatOpt ).trim().toUpperCase() : null;
+
+			if ( formatKey && ! VALID_FORMATS.includes( formatKey ) ) {
+
+				throw new Error( `Unknown --format "${ formatKey }". Valid: ${ VALID_FORMATS.join( ', ' ) }` );
+
+			}
+
+			const fmtPreset = formatKey ? LYRIC_FORMAT_PRESETS[ formatKey ] : null;
+
+			const world3dOpt = getOpt( argv, '--world3d', undefined );
+			const world3DTheme = world3dOpt
+				? String( world3dOpt ).trim().toUpperCase()
+				: ( fmtPreset ? fmtPreset.world3DTheme : null );
+
+			if ( world3DTheme && ! VALID_WORLD_3D_THEMES.includes( world3DTheme ) ) {
+
+				throw new Error( `Unknown --world3d "${ world3DTheme }". Valid: ${ VALID_WORLD_3D_THEMES.join( ', ' ) }` );
+
+			}
+
+			const environment = String( getOpt( argv, '--env', fmtPreset ? fmtPreset.environment : 'NEON_WET_STREET' ) ).trim().toUpperCase();
+			if ( ! VALID_ENVIRONMENTS.includes( environment ) ) throw new Error( `Unknown --env "${ environment }". Valid: ${ VALID_ENVIRONMENTS.join( ', ' ) }` );
+
+			const placementOpt = getOpt( argv, '--placement', undefined );
+			const placement = placementOpt
+				? String( placementOpt ).trim().toUpperCase()
+				: ( fmtPreset ? fmtPreset.placement : null );
+			if ( placement && ! VALID_PLACEMENTS.includes( placement ) ) throw new Error( `Unknown --placement "${ placement }". Valid: ${ VALID_PLACEMENTS.join( ', ' ) }` );
+
+			const style = String( getOpt( argv, '--style', fmtPreset ? fmtPreset.style : 'NEON_SABER' ) ).trim().toUpperCase();
 			if ( ! VALID_STYLES.includes( style ) ) throw new Error( `Unknown --style "${ style }". Valid: ${ VALID_STYLES.join( ', ' ) }` );
 
-			const fxPreset = String( getOpt( argv, '--fx', 'CLEAN_POP' ) ).trim().toUpperCase();
+			const fxPreset = String( getOpt( argv, '--fx', fmtPreset ? fmtPreset.fxPreset : 'CLEAN_POP' ) ).trim().toUpperCase();
 			if ( ! VALID_FX_PRESETS.includes( fxPreset ) ) throw new Error( `Unknown --fx "${ fxPreset }". Valid: ${ VALID_FX_PRESETS.join( ', ' ) }` );
 
-			const cutMode = String( getOpt( argv, '--cut', 'ENERGY_ADAPTIVE' ) ).trim().toUpperCase();
+			const cutMode = String( getOpt( argv, '--cut', fmtPreset ? fmtPreset.cutMode : 'ENERGY_ADAPTIVE' ) ).trim().toUpperCase();
 			if ( ! VALID_CUT_MODES.includes( cutMode ) ) throw new Error( `Unknown --cut "${ cutMode }". Valid: ${ VALID_CUT_MODES.join( ', ' ) }` );
 
-			const velocityMode = String( getOpt( argv, '--velocity', 'BEAT_RAMP' ) ).trim().toUpperCase();
+			const velocityMode = String( getOpt( argv, '--velocity', fmtPreset ? fmtPreset.velocityMode : 'BEAT_RAMP' ) ).trim().toUpperCase();
 			if ( ! VALID_VELOCITY_MODES.includes( velocityMode ) ) throw new Error( `Unknown --velocity "${ velocityMode }". Valid: ${ VALID_VELOCITY_MODES.join( ', ' ) }` );
 
-			const visualizer = String( getOpt( argv, '--visualizer', 'RADIAL_RING' ) ).trim().toUpperCase();
+			const defaultVis = fmtPreset && fmtPreset.visualizer
+				? ( typeof fmtPreset.visualizer === 'object' ? fmtPreset.visualizer.mode : String( fmtPreset.visualizer ) )
+				: 'NONE';
+			const visualizer = String( getOpt( argv, '--visualizer', defaultVis ) ).trim().toUpperCase();
 			if ( ! VALID_VISUALIZERS.includes( visualizer ) ) throw new Error( `Unknown --visualizer "${ visualizer }". Valid: ${ VALID_VISUALIZERS.join( ', ' ) }` );
 
-			const width = Math.max( 160, Math.floor( Number( getOpt( argv, '--width', '1280' ) ) ) );
-			const height = Math.max( 90, Math.floor( Number( getOpt( argv, '--height', '720' ) ) ) );
+			const aspectDims = resolveAspectPreset( getOpt( argv, '--aspect', '16:9' ) );
+			const widthOpt = getOpt( argv, '--width', undefined );
+			const heightOpt = getOpt( argv, '--height', undefined );
+			const width = widthOpt !== undefined ? Math.max( 160, Math.floor( Number( widthOpt ) ) ) : aspectDims.width;
+			const height = heightOpt !== undefined ? Math.max( 90, Math.floor( Number( heightOpt ) ) ) : aspectDims.height;
+
 			const fps = Math.max( 1, Math.floor( Number( getOpt( argv, '--fps', '30' ) ) ) );
 			const durationOpt = getOpt( argv, '--duration', undefined );
 			const requestedDuration = durationOpt !== undefined ? Math.max( 0.5, Number( durationOpt ) ) : null;
-			const dimBackground = Number( getOpt( argv, '--dim', '0.16' ) );
-			const beatZoomAmount = Number( getOpt( argv, '--beat-zoom', '0.045' ) );
+			const defaultDim = fmtPreset ? fmtPreset.dimBackground : ( environment === 'FLAT_OVERLAY' ? 0.16 : 0.06 );
+			const dimBackground = Number( getOpt( argv, '--dim', String( defaultDim ) ) );
+			const defaultBeatZoom = fmtPreset ? fmtPreset.beatZoomAmount : 0.045;
+			const beatZoomAmount = Number( getOpt( argv, '--beat-zoom', String( defaultBeatZoom ) ) );
+			const artistTag = getOpt( argv, '--artist-tag', '' );
 			const bitrate = Number( getOpt( argv, '--bitrate', '24000000' ) );
 			const saveRecipePath = getOpt( argv, '--save-recipe', undefined );
 			const stillsRaw = getOpt( argv, '--stills', undefined );
@@ -543,13 +660,39 @@ export async function runCli( argv ) {
 			const stillsDir = getOpt( argv, '--stills-dir', undefined );
 			const noAudio = hasFlag( argv, '--no-audio' );
 
-			const videoPaths = [ primaryVideo, ...getAllOpts( argv, '--clip' ) ].map( ( p ) => path.resolve( p ) );
+			const isPureWorld3D = Boolean( world3DTheme || formatKey === 'WORLD_3D_FLYTHROUGH' );
+			const isNoFootage = primaryVideo === '-' || primaryVideo.toLowerCase() === 'none';
+
+			if ( isNoFootage && ! isPureWorld3D ) {
+
+				throw new Error( 'Input video "none" is only supported with --format WORLD_3D_FLYTHROUGH (or --world3d <theme>).' );
+
+			}
+
+			const videoPaths = isNoFootage
+				? []
+				: [ primaryVideo, ...getAllOpts( argv, '--clip' ) ].map( ( p ) => path.resolve( p ) );
+			const mattePaths = getAllOpts( argv, '--matte' ).map( ( p ) => path.resolve( p ) );
 
 			for ( const vp of videoPaths ) {
 
 				if ( ! existsSync( vp ) ) throw new Error( `Input video clip not found: "${ vp }"` );
 
 			}
+
+			for ( const mp of mattePaths ) {
+
+				if ( ! existsSync( mp ) ) throw new Error( `Input matte video not found: "${ mp }"` );
+
+			}
+
+			const trackCamera = ! isPureWorld3D && ! hasFlag( argv, '--no-track-camera' ) && environment !== 'FLAT_OVERLAY';
+			const enableAutoMatte = ! isPureWorld3D && ! hasFlag( argv, '--no-auto-matte' ) && (
+				hasFlag( argv, '--auto-matte' ) || Boolean( fmtPreset && fmtPreset.autoMatte )
+			);
+			const enableAutoPalette = ! isPureWorld3D && ! hasFlag( argv, '--no-auto-palette' ) && (
+				hasFlag( argv, '--auto-palette' ) || Boolean( fmtPreset && fmtPreset.autoPalette )
+			);
 
 			const workDir = await fs.mkdtemp( path.join( os.tmpdir(), 'rusty3js-mv-work-' ) );
 
@@ -561,9 +704,11 @@ export async function runCli( argv ) {
 				const beatGrid = analyzed.beatGrid;
 				const duration = requestedDuration !== null ? Math.min( requestedDuration, beatGrid.duration ) : beatGrid.duration;
 
-				// 2. Extract frame-exact sequences for every input video clip
+				// 2. Extract frame-exact sequences, optional camera tracks, optional subject mattes & auto-palette
 				const clips = [];
 				const clipDirs = {};
+				const cameraTracks = trackCamera ? {} : null;
+				let scenePalette = null;
 
 				for ( let i = 0; i < videoPaths.length; i ++ ) {
 
@@ -586,8 +731,74 @@ export async function runCli( argv ) {
 						quality: 2
 					} );
 
+					// Auto-palette harmonization from primary clip via Rust/WASM
+					if ( i === 0 && enableAutoPalette ) {
+
+						scenePalette = extractVideoPalette( vp, { sampleTime: Math.min( 1.0, info.duration * 0.25 ) } );
+
+						if ( verbose ) {
+
+							console.log( `[musicvideo] auto-palette [${ scenePalette.backend }]: accent=${ scenePalette.primaryAccentHex }, secondary=${ scenePalette.secondaryAccentHex }` );
+
+						}
+
+					}
+
+					// Optional foreground subject matte (explicit --matte video OR Rust/WASM auto-matte!)
+					let matteClipId = null;
+					let matteFormat = null;
+
+					if ( mattePaths[ i ] ) {
+
+						matteClipId = `${ clipId }_matte`;
+						const matteDir = path.join( workDir, matteClipId );
+						const mEx = extractVideoFrames( mattePaths[ i ], matteDir, {
+							fps,
+							width,
+							height,
+							format: 'png'
+						} );
+						clipDirs[ matteClipId ] = { dir: matteDir, format: mEx.format };
+						matteFormat = mEx.format;
+
+					} else if ( enableAutoMatte ) {
+
+						matteClipId = `${ clipId }_matte`;
+						const matteDir = path.join( workDir, matteClipId );
+						const tM0 = performance.now();
+						const mRes = extractVideoSubjectMattes( vp, matteDir, {
+							fps,
+							matteWidth: width >= height ? 320 : 180,
+							matteHeight: width >= height ? 180 : 320,
+							sensitivity: 1.15
+						} );
+						clipDirs[ matteClipId ] = { dir: matteDir, format: mRes.format };
+						matteFormat = mRes.format;
+
+						if ( verbose ) {
+
+							console.log( `[musicvideo] extracted ${ mRes.frameCount } auto-subject mattes for ${ clipId } [${ mRes.backend }] in ${ ( performance.now() - tM0 ).toFixed( 0 ) }ms` );
+
+						}
+
+					}
+
+					if ( trackCamera ) {
+
+						const tTr0 = performance.now();
+						const tr = trackVideoFileCamera( vp, { fps, trackWidth: 256, trackHeight: 144, maxFeatures: 96 } );
+						cameraTracks[ clipId ] = tr.toJSON();
+
+						if ( verbose ) {
+
+							console.log( `[musicvideo] tracked ${ tr.frames.length } camera frames for ${ clipId } [${ tr.backend }] in ${ ( performance.now() - tTr0 ).toFixed( 0 ) }ms` );
+
+						}
+
+					}
+
 					clipDirs[ clipId ] = { dir: frameDir, format: extracted.format };
-					clips.push( {
+					const clipEntry = {
 						id: clipId,
 						src: vp,
 						fps: extracted.fps,
@@ -597,18 +808,34 @@ export async function runCli( argv ) {
 						trimStart: 0,
 						wrapMode: 'loop',
 						velocityMode
-					} );
+					};
+					if ( matteClipId ) {
+
+						clipEntry.matteClipId = matteClipId;
+						clipEntry.matteFormat = matteFormat || 'png';
+
+					}
+
+					clips.push( clipEntry );
 
 				}
 
 				// 3. Read lyrics & assemble MusicVideoRecipe
 				const lyrics = await readLyricsInput( lyricsPath );
+				const baseTitle = isNoFootage
+					? `Rusty3JS 3D World (${ world3DTheme || 'NEON_TUNNEL' })`
+					: `${ path.basename( primaryVideo, path.extname( primaryVideo ) ) } — ${ formatKey || style } Lyric Edit`;
+
 				const recipe = buildEditRecipe( {
-					title: `${ path.basename( primaryVideo, path.extname( primaryVideo ) ) } — Beat-Synced Lyric Edit`,
+					title: baseTitle,
+					format: formatKey,
+					world3DTheme,
 					width,
 					height,
 					fps,
 					duration,
+					environment,
+					placement,
 					style,
 					fxPreset,
 					cutMode,
@@ -616,7 +843,11 @@ export async function runCli( argv ) {
 					visualizer,
 					dimBackground,
 					beatZoomAmount,
+					textBehindSubject: Boolean( ( fmtPreset && fmtPreset.textBehindSubject ) || mattePaths.length > 0 || enableAutoMatte ),
+					artistTag,
+					palette: scenePalette,
 					clips,
+					cameraTracks,
 					lyrics,
 					beatGrid
 				} );
@@ -648,7 +879,7 @@ export async function runCli( argv ) {
 				const sec = ( ( performance.now() - t0 ) / 1000 ).toFixed( 2 );
 				console.log(
 					`Rendered beat-synced music video (${ result.totalFrames } frames, ${ result.width }x${ result.height } @ ${ result.fps }fps, ` +
-					`${ beatGrid.bpm.toFixed( 1 ) } BPM [${ analyzed.backend }], style=${ style }, fx=${ fxPreset }, audio=${ result.audioMuxed ? 'muxed' : 'none' }) ` +
+					`${ beatGrid.bpm.toFixed( 1 ) } BPM [${ analyzed.backend }], format=${ formatKey || 'CUSTOM' }, style=${ style }, fx=${ fxPreset }, audio=${ result.audioMuxed ? 'muxed' : 'none' }) ` +
 					`-> ${ result.outputPath } in ${ sec }s`
 				);
 
@@ -744,6 +975,28 @@ export async function runCli( argv ) {
 							c.duration = extracted.frameCount / extracted.fps;
 							c.format = extracted.format;
 
+							if ( c.matteSrc ) {
+
+								const mSrc = path.isAbsolute( c.matteSrc ) ? c.matteSrc : path.resolve( recipeDir, c.matteSrc );
+
+								if ( existsSync( mSrc ) ) {
+
+									const matteId = c.matteClipId || `${ clipId }_matte`;
+									const matteDir = path.join( workDir, matteId );
+									const mEx = extractVideoFrames( mSrc, matteDir, {
+										fps,
+										width,
+										height,
+										format: 'png'
+									} );
+									clipDirs[ matteId ] = { dir: matteDir, format: mEx.format };
+									c.matteClipId = matteId;
+									c.matteFormat = mEx.format;
+
+								}
+
+							}
+
 						}
 
 					}
@@ -820,6 +1073,10 @@ if ( isCliEntrypoint() ) {
 export {
 	USAGE,
 	DEFAULT_PLAYER_PAGE,
+	VALID_FORMATS,
+	VALID_WORLD_3D_THEMES,
+	VALID_ENVIRONMENTS,
+	VALID_PLACEMENTS,
 	VALID_STYLES,
 	VALID_FX_PRESETS,
 	VALID_CUT_MODES,

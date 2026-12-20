@@ -2182,7 +2182,12 @@ export type MusicVideoFXPresetName =
 	| 'NEON_CLUB'
 	| 'DREAMY_LIQUID'
 	| 'INDIE_FILM'
-	| 'HYPE_DROP';
+	| 'HYPE_DROP'
+	| 'AMV_KHANTRAST'
+	| 'MANGA_IMPACT'
+	| 'SCRAPBOOK_PAPER'
+	| 'RAIN_GLASS_MACRO'
+	| 'RETRO_CRT_LOFI';
 
 export interface MusicVideoFXPresetConfig {
 	readonly id: MusicVideoFXPresetName;
@@ -2196,6 +2201,13 @@ export interface MusicVideoFXPresetConfig {
 	readonly lightLeakTint: readonly [ number, number, number ];
 	readonly grainAmount: number;
 	readonly vignetteAmount: number;
+	readonly shakeAmount?: number;
+	readonly deepGlow?: number;
+	readonly impactOnDrop?: number;
+	readonly halftoneAmount?: number;
+	readonly rainGlassAmount?: number;
+	readonly crtCurveAmount?: number;
+	readonly paperGrainAmount?: number;
 }
 
 export declare const MUSIC_VIDEO_FX_PRESETS: Readonly<Record<MusicVideoFXPresetName, MusicVideoFXPresetConfig>>;
@@ -2215,6 +2227,13 @@ export interface MusicVideoFXOptions {
 	lightLeakTint?: Vec3Input | ColorInput | TSLNodeLike;
 	grainAmount?: number | TSLNodeLike;
 	vignetteAmount?: number | TSLNodeLike;
+	shakeAmount?: number | TSLNodeLike;
+	deepGlow?: number | TSLNodeLike;
+	impactFrame?: number | TSLNodeLike;
+	halftoneAmount?: number | TSLNodeLike;
+	rainGlassAmount?: number | TSLNodeLike;
+	crtCurveAmount?: number | TSLNodeLike;
+	paperGrainAmount?: number | TSLNodeLike;
 }
 
 export declare class MusicVideoFXNode implements TSLNodeLike {
@@ -2237,6 +2256,13 @@ export declare class MusicVideoFXNode implements TSLNodeLike {
 	lightLeakTint: TSLUniformNode<Vector3Like> | TSLNodeLike;
 	grainAmount: TSLUniformNode<number> | TSLNodeLike;
 	vignetteAmount: TSLUniformNode<number> | TSLNodeLike;
+	shakeAmount: TSLUniformNode<number> | TSLNodeLike;
+	deepGlow: TSLUniformNode<number> | TSLNodeLike;
+	impactFrame: TSLUniformNode<number> | TSLNodeLike;
+	halftoneAmount: TSLUniformNode<number> | TSLNodeLike;
+	rainGlassAmount: TSLUniformNode<number> | TSLNodeLike;
+	crtCurveAmount: TSLUniformNode<number> | TSLNodeLike;
+	paperGrainAmount: TSLUniformNode<number> | TSLNodeLike;
 
 	constructor( inputNode: TSLNodeLike, options?: MusicVideoFXOptions );
 
@@ -2261,3 +2287,108 @@ export declare function compositeBehindSubjectNode(
 		lyricOpacity?: number | TSLNodeLike;
 	}
 ): TSLNodeLike;
+
+// ---------------------------------------------------------------------------
+// EnvironmentalLyricNode (`examples/jsm/tsl/display/EnvironmentalLyricNode.js`)
+// ---------------------------------------------------------------------------
+
+export type EnvLyricPresetName =
+	| 'NEON_WET_STREET'
+	| 'WALL_GRAFFITI_NEON'
+	| 'ROAD_PROJECTION'
+	| 'HOLOGRAM_STAGE'
+	| 'SKY_MONOLITH'
+	| 'SUNLIT_BILLBOARD';
+
+export interface EnvLyricPresetConfig {
+	readonly id: EnvLyricPresetName;
+	readonly label: string;
+	readonly placement: string;
+	readonly recommendedStyle: string;
+	readonly lightSpillStrength: number;
+	readonly lightSpillRadius: number;
+	readonly reflectionStrength: number;
+	readonly groundHorizonY: number;
+	readonly reflectionStretch: number;
+	readonly reflectionRipple: number;
+	readonly surfaceDisplace: number;
+	readonly surfaceBlend: number;
+	readonly castShadowStrength: number;
+	readonly castShadowOffset: readonly [ number, number ];
+	readonly shockwaveStrength: number;
+	readonly hazeStrength: number;
+	readonly hazeTint: readonly [ number, number, number ];
+	readonly lightWrapStrength: number;
+	readonly foregroundHeadlightWrap: number;
+}
+
+export declare const ENV_LYRIC_PRESETS: Readonly<Record<EnvLyricPresetName, EnvLyricPresetConfig>>;
+
+export interface EnvironmentalLyricOptions {
+	preset?: EnvLyricPresetName | string;
+	occlusionNode?: TSLNodeLike | null;
+	uvNode?: TSLNodeLike | null;
+	time?: number | TSLNodeLike;
+	beatKick?: number | TSLNodeLike;
+	dropKick?: number | TSLNodeLike;
+	beatPhase?: number | TSLNodeLike;
+	lightSpillStrength?: number | TSLNodeLike;
+	lightSpillRadius?: number | TSLNodeLike;
+	reflectionStrength?: number | TSLNodeLike;
+	groundHorizonY?: number | TSLNodeLike;
+	reflectionStretch?: number | TSLNodeLike;
+	reflectionRipple?: number | TSLNodeLike;
+	surfaceDisplace?: number | TSLNodeLike;
+	surfaceBlend?: number | TSLNodeLike;
+	castShadowStrength?: number | TSLNodeLike;
+	castShadowOffset?: readonly [ number, number ] | TSLNodeLike;
+	shockwaveStrength?: number | TSLNodeLike;
+	hazeStrength?: number | TSLNodeLike;
+	hazeTint?: Vec3Input | ColorInput | TSLNodeLike;
+	lightWrapStrength?: number | TSLNodeLike;
+	foregroundHeadlightWrap?: number | TSLNodeLike;
+}
+
+export declare class EnvironmentalLyricNode implements TSLNodeLike {
+	static readonly type: 'EnvironmentalLyricNode';
+
+	readonly isNode: true;
+	readonly isEnvironmentalLyricNode: true;
+	presetName: string;
+	videoNode: TSLNodeLike;
+	lyricNode: TSLNodeLike;
+	occlusionNode: TSLNodeLike | null;
+	uvNode: TSLNodeLike | null;
+	time: TSLUniformNode<number> | TSLNodeLike;
+	beatKick: TSLUniformNode<number> | TSLNodeLike;
+	dropKick: TSLUniformNode<number> | TSLNodeLike;
+	beatPhase: TSLUniformNode<number> | TSLNodeLike;
+	lightSpillStrength: TSLUniformNode<number> | TSLNodeLike;
+	lightSpillRadius: TSLUniformNode<number> | TSLNodeLike;
+	reflectionStrength: TSLUniformNode<number> | TSLNodeLike;
+	groundHorizonY: TSLUniformNode<number> | TSLNodeLike;
+	reflectionStretch: TSLUniformNode<number> | TSLNodeLike;
+	reflectionRipple: TSLUniformNode<number> | TSLNodeLike;
+	surfaceDisplace: TSLUniformNode<number> | TSLNodeLike;
+	surfaceBlend: TSLUniformNode<number> | TSLNodeLike;
+	castShadowStrength: TSLUniformNode<number> | TSLNodeLike;
+	castShadowOffset: TSLUniformNode<Vector2Like> | TSLNodeLike;
+	shockwaveStrength: TSLUniformNode<number> | TSLNodeLike;
+	hazeStrength: TSLUniformNode<number> | TSLNodeLike;
+	hazeTint: TSLUniformNode<Vector3Like> | TSLNodeLike;
+	lightWrapStrength: TSLUniformNode<number> | TSLNodeLike;
+	foregroundHeadlightWrap: TSLUniformNode<number> | TSLNodeLike;
+
+	constructor( videoNode: TSLNodeLike, lyricNode: TSLNodeLike, options?: EnvironmentalLyricOptions );
+
+	setPreset( presetName: EnvLyricPresetName | string ): this;
+	syncBeat( beatState?: Record<string, unknown> ): this;
+	setup(): TSLNodeLike;
+	[ key: string ]: unknown;
+}
+
+export declare function environmentalLyricComposite(
+	videoNode: TSLNodeLike,
+	lyricNode: TSLNodeLike,
+	options?: EnvironmentalLyricOptions
+): EnvironmentalLyricNode;

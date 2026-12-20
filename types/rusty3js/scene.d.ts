@@ -2395,7 +2395,7 @@ export declare function generateSeamlessPBRTextureSet(
 // VideoPlateClip (`examples/jsm/scene/VideoPlateClip.js`)
 // ---------------------------------------------------------------------------
 
-export type VelocityModeName = 'NORMAL' | 'BEAT_RAMP' | 'SLOW_MO' | 'HALF_TIME' | 'PULSE_FREEZE';
+export type VelocityModeName = 'NORMAL' | 'BEAT_RAMP' | 'AMV_SNAP' | 'SLOW_MO' | 'HALF_TIME' | 'PULSE_FREEZE';
 
 export interface VelocityModeConfig {
 	readonly name: VelocityModeName;
@@ -2429,6 +2429,8 @@ export interface VideoClipDescriptor {
 	wrapMode?: 'loop' | 'ping-pong' | 'clamp';
 	velocityMode?: VelocityModeName | string;
 	matteClipId?: string | null;
+	matteFormat?: 'png' | 'jpg' | string;
+	matteSrc?: string;
 	format?: 'jpg' | 'png' | string;
 }
 
@@ -2523,6 +2525,7 @@ export declare function planBeatSyncedEdit(
 
 export interface MusicVideoRecipe {
 	title?: string;
+	format?: LyricFormatPresetName | string | null;
 	width?: number;
 	height?: number;
 	fps?: number;
@@ -2530,6 +2533,11 @@ export interface MusicVideoRecipe {
 	bpm?: number | null;
 	style?: string;
 	styleOverrides?: Record<string, unknown>;
+	environment?: string;
+	placement?: string | null;
+	world3DTheme?: World3DThemeName | string | null;
+	planarCorners?: ReadonlyArray<readonly [ number, number ]> | null;
+	envOptions?: Record<string, unknown>;
 	cutMode?: MusicVideoCutMode | string;
 	velocityMode?: VelocityModeName | string;
 	fxPreset?: string;
@@ -2538,7 +2546,10 @@ export interface MusicVideoRecipe {
 	dimBackground?: number;
 	beatZoomAmount?: number;
 	textBehindSubject?: boolean;
+	artistTag?: string;
+	palette?: ScenePaletteResult | Record<string, unknown> | null;
 	clips?: VideoClipDescriptor[];
+	cameraTracks?: Record<string, CameraMotionTrack | Record<string, unknown>> | null;
 	lyrics?: unknown;
 	audio?: string | { src?: string } | null;
 	beatGrid?: Record<string, unknown> | null;
@@ -2556,15 +2567,29 @@ export declare function validateMusicVideoRecipe( recipe: unknown ): MusicVideoR
 
 export interface CompiledMusicVideo {
 	recipe: MusicVideoRecipe;
+	isEnvironmental: boolean;
+	isWorld3D: boolean;
+	isDualLayerAmv: boolean;
 	scene: Object3DLike;
 	camera: CameraLike;
+	videoScene: Object3DLike;
+	videoCamera: CameraLike;
+	lyricScene: Object3DLike;
+	lyricCamera: CameraLike;
+	world3D: LyricWorld3DStage | null;
 	beatGrid: Record<string, unknown>;
 	cuts: PlannedBeatCut[];
-	videoPlate: VideoPlateClip;
+	videoPlate: VideoPlateClip | null;
+	diegeticLyric: Object3DLike | null;
 	lyricDirector: Object3DLike;
+	bgLyricDirector: Object3DLike | null;
+	fgLyricDirector: Object3DLike | null;
 	visualizer: Object3DLike | null;
+	cameraTracks: Record<string, CameraMotionTrack>;
 	duration: number;
 	totalFrames: number;
+	setStyle( styleName: string, overrides?: Record<string, unknown> ): void;
+	applyScenePalette( palette: ScenePaletteResult | Record<string, unknown> ): void;
 	evaluateTime( timeSeconds: number ): Record<string, unknown>;
 	evaluateFrame( frameIndex: number ): Record<string, unknown>;
 	prepareFrameAsync( frameIndex: number ): Promise<Record<string, unknown>>;
@@ -2582,3 +2607,239 @@ export declare function compileMusicVideo(
 		proceduralFallback?: boolean;
 	}
 ): CompiledMusicVideo;
+
+// ---------------------------------------------------------------------------
+// VideoMotionTracker (`examples/jsm/scene/VideoMotionTracker.js`)
+// ---------------------------------------------------------------------------
+
+export interface FrameMotionDelta {
+	dx: number;
+	dy: number;
+	scale: number;
+	rot: number;
+	inliers: number;
+	tracked: number;
+	confidence: number;
+	meanFlowPx: number;
+	backend: 'wasm' | 'js';
+}
+
+export type TrackerWasmBridgeFn = (
+	prevRGBA: Uint8Array | Uint8ClampedArray,
+	currRGBA: Uint8Array | Uint8ClampedArray,
+	width: number,
+	height: number,
+	maxFeatures?: number
+) => Omit<FrameMotionDelta, 'backend'> | null;
+
+export declare function setTrackerWasmBridge( bridge: TrackerWasmBridgeFn | null ): void;
+export declare function getTrackerWasmBridge(): TrackerWasmBridgeFn | null;
+
+export declare function trackFrameMotion(
+	prevRGBA: Uint8Array | Uint8ClampedArray,
+	currRGBA: Uint8Array | Uint8ClampedArray,
+	width: number,
+	height: number,
+	options?: { maxFeatures?: number; useWasm?: boolean }
+): FrameMotionDelta;
+
+export interface CameraMotionFrameSample {
+	frame: number;
+	dx: number;
+	dy: number;
+	scale: number;
+	rot: number;
+	cumX: number;
+	cumY: number;
+	cumScale: number;
+	cumRot: number;
+	confidence: number;
+}
+
+export declare class CameraMotionTrack {
+	readonly isCameraMotionTrack: true;
+	fps: number;
+	backend: string;
+	frames: CameraMotionFrameSample[];
+
+	constructor( data?: { fps?: number; backend?: string; frames?: CameraMotionFrameSample[] } );
+
+	static fromDeltas(
+		deltas: ReadonlyArray<Partial<FrameMotionDelta>>,
+		options?: { fps?: number; smoothing?: number; backend?: string }
+	): CameraMotionTrack;
+	static fromFrameSequence(
+		rgbaFrames: ReadonlyArray<Uint8Array | Uint8ClampedArray>,
+		width: number,
+		height: number,
+		options?: { fps?: number; maxFeatures?: number; smoothing?: number; useWasm?: boolean }
+	): CameraMotionTrack;
+	static fromJSON( json: string | Record<string, unknown> ): CameraMotionTrack;
+
+	sampleRelative(
+		frameIndex: number,
+		anchorFrame?: number,
+		options?: { maxOffset?: number; minScale?: number; maxScale?: number }
+	): { offsetX: number; offsetY: number; scale: number; rot: number; confidence: number };
+	toJSON(): { fps: number; backend: string; frames: CameraMotionFrameSample[] };
+}
+
+export interface SubjectMatteResult {
+	matteRGBA: Uint8Array;
+	width: number;
+	height: number;
+	foregroundPixels: number;
+	foregroundCoverage: number;
+	backend: 'wasm' | 'js';
+}
+
+export declare function extractSubjectMatte(
+	currRGBA: Uint8Array | Uint8ClampedArray,
+	prevRGBA: Uint8Array | Uint8ClampedArray | null,
+	width: number,
+	height: number,
+	options?: { sensitivity?: number; useWasm?: boolean }
+): SubjectMatteResult;
+
+export interface ScenePaletteResult {
+	dominant: [ number, number, number ];
+	primaryAccent: [ number, number, number ];
+	secondaryAccent: [ number, number, number ];
+	ink: [ number, number, number ];
+	dominantHex: string;
+	primaryAccentHex: string;
+	secondaryAccentHex: string;
+	inkHex: string;
+	meanLuma: number;
+	backend: 'wasm' | 'js';
+}
+
+export declare function extractScenePalette(
+	rgba: Uint8Array | Uint8ClampedArray,
+	width: number,
+	height: number,
+	options?: { useWasm?: boolean }
+): ScenePaletteResult;
+
+// ---------------------------------------------------------------------------
+// LyricWorld3DStage (`examples/jsm/scene/LyricWorld3DStage.js`)
+// ---------------------------------------------------------------------------
+
+export type World3DThemeName =
+	| 'NEON_TUNNEL'
+	| 'CELESTIAL_ATLAS'
+	| 'ARCHITECTURAL_HALL'
+	| 'CYBER_RAIN_ROOFTOP';
+
+export interface World3DThemeConfig {
+	readonly id: World3DThemeName;
+	readonly label: string;
+	readonly bgColor: string;
+	readonly fogColor: string;
+	readonly fogDensity: number;
+	readonly primaryHex: string;
+	readonly secondaryHex: string;
+	readonly textHex: string;
+	readonly floorHex: string;
+	readonly ambientIntensity: number;
+	readonly archCount: number;
+	readonly stationSpacing: number;
+	readonly hasReflectiveFloor: boolean;
+}
+
+export declare const WORLD_3D_THEMES: Readonly<Record<World3DThemeName, World3DThemeConfig>>;
+
+export interface LyricWorld3DStageOptions {
+	theme?: World3DThemeName | string;
+	lyrics?: unknown;
+	beatGrid?: Record<string, unknown> | null;
+	aspect?: number;
+	duration?: number;
+	palette?: ScenePaletteResult | Record<string, unknown> | null;
+}
+
+export declare class LyricWorld3DStage implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isLyricWorld3DStage: true;
+	name: string;
+	type: 'LyricWorld3DStage' | string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	quaternion: QuaternionLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	themeName: World3DThemeName;
+	theme: World3DThemeConfig;
+	beatGrid: Record<string, unknown> | null;
+	duration: number;
+	aspect: number;
+	cues: Array<Record<string, unknown>>;
+	scene: Object3DLike;
+	camera: CameraLike;
+
+	constructor( options?: LyricWorld3DStageOptions );
+
+	applyScenePalette( palette: ScenePaletteResult | Record<string, unknown> ): this;
+	evaluate(
+		timeSeconds: number,
+		beatState?: Record<string, unknown> | null
+	): {
+		time: number;
+		theme: World3DThemeName;
+		activeCueIndex: number;
+		activeCue: Record<string, unknown> | null;
+		cameraPosition: [ number, number, number ];
+	};
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// LyricFormatTemplates (`examples/jsm/scene/LyricFormatTemplates.js`)
+// ---------------------------------------------------------------------------
+
+export type LyricFormatPresetName =
+	| 'AMV_KHANTRAST'
+	| 'TRACKED_WORLD'
+	| 'WORLD_3D_FLYTHROUGH'
+	| 'SCRAPBOOK_COLLAGE'
+	| 'PRACTICAL_RAIN_GLASS'
+	| 'VIRAL_VELOCITY'
+	| 'KINETIC_CHOREOGRAPHY'
+	| 'MOOD_LOOP_LOFI'
+	| 'COMIC_MANGA_STORY';
+
+export interface LyricFormatPresetConfig {
+	readonly id: LyricFormatPresetName;
+	readonly label: string;
+	readonly description: string;
+	readonly mode: 'FOOTAGE' | 'ENVIRONMENTAL' | 'WORLD_3D';
+	readonly environment: string;
+	readonly placement: string | null;
+	readonly world3DTheme: World3DThemeName | null;
+	readonly style: string;
+	readonly fxPreset: string;
+	readonly cutMode: MusicVideoCutMode;
+	readonly velocityMode: VelocityModeName;
+	readonly visualizer: false | Readonly<{ mode: string; barCount?: number }>;
+	readonly dimBackground: number;
+	readonly beatZoomAmount: number;
+	readonly textBehindSubject: boolean;
+	readonly autoMatte: boolean;
+	readonly autoPalette: boolean;
+	readonly trackCamera: boolean;
+}
+
+export declare const LYRIC_FORMAT_PRESETS: Readonly<Record<LyricFormatPresetName, LyricFormatPresetConfig>>;
+
+export declare function resolveAspectPreset(
+	aspect?: string
+): { width: number; height: number; aspect: string };
+
+export declare function createFormatRecipe(
+	formatName: LyricFormatPresetName | string,
+	inputs?: MusicVideoRecipe & { aspect?: string }
+): MusicVideoRecipe;

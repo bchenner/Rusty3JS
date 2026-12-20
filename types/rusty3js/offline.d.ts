@@ -1771,3 +1771,41 @@ export declare function createVideoClipServer(
 	clipMap: Record<string, { dir: string; format?: string }>,
 	options?: { host?: string; port?: number }
 ): Promise<{ url: string; port: number; close: () => Promise<void> }>;
+
+export declare function trackVideoFileCamera(
+	inputPath: string,
+	options?: {
+		fps?: number;
+		trackWidth?: number;
+		trackHeight?: number;
+		maxFeatures?: number;
+		maxSeconds?: number | null;
+		smoothing?: number;
+		useWasm?: boolean;
+		ffmpegPath?: string;
+	}
+): Record<string, unknown>;
+
+export declare function extractVideoPalette(
+	inputPath: string,
+	options?: {
+		sampleWidth?: number;
+		sampleHeight?: number;
+		sampleTime?: number;
+		ffmpegPath?: string;
+	}
+): Record<string, unknown>;
+
+export declare function extractVideoSubjectMattes(
+	inputPath: string,
+	outDir: string,
+	options?: {
+		fps?: number;
+		matteWidth?: number;
+		matteHeight?: number;
+		sensitivity?: number;
+		maxSeconds?: number | null;
+		useWasm?: boolean;
+		ffmpegPath?: string;
+	}
+): { outDir: string; format: 'png'; fps: number; frameCount: number; backend: string };

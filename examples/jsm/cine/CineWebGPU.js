@@ -124,3 +124,8 @@ export {
 	musicVideoFX,
 	compositeBehindSubjectNode
 } from '../tsl/display/MusicVideoFXNode.js';
+export {
+	ENV_LYRIC_PRESETS,
+	EnvironmentalLyricNode,
+	environmentalLyricComposite
+} from '../tsl/display/EnvironmentalLyricNode.js';

@@ -1,15 +1,24 @@
 /**
- * Agent-Ready Music Video & Beat-Synced Lyric Edit Composer for Rusty3JS v0.6.0.
+ * Agent-Ready Music Video & Beat-Synced Lyric Edit Composer for Rusty3JS v0.7.0.
  *
- * Turns an existing generated video (or list of clips) + a song + lyrics into a complete,
- * beat-locked music video edit from a single declarative JSON recipe:
+ * Turns an existing generated video (or list of clips) + a song + lyrics into ANY of the
+ * 9 popular lyric music video formats from a single declarative JSON recipe:
  * - `planBeatSyncedEdit( beatGrid, clips, options )` — Rhythm-elastic auto-cut planner inspired
  *   by *BEAT* (arXiv 2026): slower 2-bar cuts during intros/verses, rapid 1-bar / half-bar cuts
  *   + velocity speed-ramps + flash/glitch FX hits right on chorus drops!
  * - `validateMusicVideoRecipe( recipe )` — Validates & normalizes a declarative MusicVideoRecipe JSON
- * - `compileMusicVideo( recipe, options )` — Builds a self-contained Three.js `Scene` + `OrthographicCamera`
- *   + `VideoPlateClip` + `LyricVideoDirector` + optional `AudioSpectrumVisualizer`, exposing pure-time
- *   deterministic `evaluateFrame( frameIndex )` & `evaluateTime( timeSeconds )` (100% WebGL + WebGPU safe!).
+ *   (including all 9 `LYRIC_FORMAT_PRESETS` and 4 `WORLD_3D_THEMES`).
+ * - `compileMusicVideo( recipe, options )` — Builds a self-contained Three.js stage supporting:
+ *   1. **Khantrast 3-Layer Depth Sandwich (`AMV_KHANTRAST`)**: background plate (`Z=-2`) ->
+ *      giant slanted repeating wall behind subject (`Z=0`) -> foreground subject cutout (`Z=+1.5`) ->
+ *      bordered callout badge & sweeping accent ribbons in front (`Z=+2.2`)!
+ *   2. **Dual-Pass 3D Environmental Stage (`TRACKED_WORLD`)**: camera-tracked `DiegeticLyric3D`
+ *      composited through WebGPU `EnvironmentalLyricNode` (neon light spill, reflections, bump, shadows).
+ *   3. **Full 3D World Fly-Through (`WORLD_3D_FLYTHROUGH`)**: procedural 3D cinema worlds via
+ *      `LyricWorld3DStage` (`NEON_TUNNEL`, `CELESTIAL_ATLAS`, `ARCHITECTURAL_HALL`, `CYBER_RAIN_ROOFTOP`).
+ *   4. **Scrapbook, Practical Rain-Glass, Viral Velocity, Kinetic Poster, Lofi CRT, Manga Comic**.
+ *
+ * 100% WebGL + WebGPU safe (imports strictly from `'three'` and WebGL-safe addons).
  *
  * @module MusicVideoComposer
  */
@@ -17,6 +26,7 @@
 import {
 	Color,
 	OrthographicCamera,
+	PerspectiveCamera,
 	Scene
 } from 'three';
 
@@ -33,9 +43,26 @@ import {
 	parseLyrics
 } from '../mograph/LyricVideoDirector.js';
 import {
+	DIEGETIC_PLACEMENTS,
+	DiegeticLyric3D
+} from '../mograph/DiegeticLyric3D.js';
+import {
 	SPECTRUM_MODES,
 	AudioSpectrumVisualizer
 } from '../mograph/AudioSpectrumVisualizer.js';
+import { CameraMotionTrack } from './VideoMotionTracker.js';
+import { WORLD_3D_THEMES, LyricWorld3DStage } from './LyricWorld3DStage.js';
+import { LYRIC_FORMAT_PRESETS } from './LyricFormatTemplates.js';
+
+const ENV_PRESET_DEFAULT_PLACEMENTS = Object.freeze( {
+	NEON_WET_STREET: 'FLOATING_3D_SIGN',
+	WALL_GRAFFITI_NEON: 'BUILDING_WALL',
+	ROAD_PROJECTION: 'ROAD_SURFACE',
+	HOLOGRAM_STAGE: 'FLOATING_3D_SIGN',
+	SKY_MONOLITH: 'SKY_MONOLITH',
+	SUNLIT_BILLBOARD: 'BUILDING_WALL',
+	FLAT_OVERLAY: null
+} );
 
 /**
  * Frozen beat-aligned cutting strategies for {@link planBeatSyncedEdit}.
@@ -227,6 +254,23 @@ export function validateMusicVideoRecipe( json ) {
 
 	}
 
+	// Optional high-level format preset (fills any omitted fields cleanly!)
+	let formatKey = null;
+	let formatPreset = null;
+
+	if ( json.format !== undefined && json.format !== null && String( json.format ).trim() !== '' ) {
+
+		formatKey = String( json.format ).trim().toUpperCase();
+		formatPreset = LYRIC_FORMAT_PRESETS[ formatKey ] || null;
+
+		if ( ! formatPreset ) {
+
+			errors.push( `Unknown lyric format "${ json.format }". Available: ${ Object.keys( LYRIC_FORMAT_PRESETS ).join( ', ' ) }.` );
+
+		}
+
+	}
+
 	const width = json.width !== undefined ? Math.floor( Number( json.width ) ) : 1280;
 	const height = json.height !== undefined ? Math.floor( Number( json.height ) ) : 720;
 	const fps = json.fps !== undefined ? Number( json.fps ) : 30;
@@ -235,7 +279,8 @@ export function validateMusicVideoRecipe( json ) {
 	if ( ! Number.isFinite( height ) || height < 90 || height % 2 !== 0 ) errors.push( 'height must be an even integer >= 90.' );
 	if ( ! Number.isFinite( fps ) || fps < 12 || fps > 120 ) errors.push( 'fps must be in [12, 120].' );
 
-	const styleKey = String( json.style || 'VIRAL_KINETIC' ).trim().toUpperCase();
+	const defaultStyle = formatPreset ? formatPreset.style : 'VIRAL_KINETIC';
+	const styleKey = String( json.style !== undefined ? json.style : defaultStyle ).trim().toUpperCase();
 
 	if ( ! LYRIC_EDIT_STYLES[ styleKey ] ) {
 
@@ -243,7 +288,8 @@ export function validateMusicVideoRecipe( json ) {
 
 	}
 
-	const cutModeKey = String( json.cutMode || 'ENERGY_ADAPTIVE' ).trim().toUpperCase();
+	const defaultCut = formatPreset ? formatPreset.cutMode : 'ENERGY_ADAPTIVE';
+	const cutModeKey = String( json.cutMode !== undefined ? json.cutMode : defaultCut ).trim().toUpperCase();
 
 	if ( ! CUT_MODES.includes( cutModeKey ) ) {
 
@@ -251,7 +297,8 @@ export function validateMusicVideoRecipe( json ) {
 
 	}
 
-	const velocityKey = String( json.velocityMode || 'BEAT_RAMP' ).trim().toUpperCase();
+	const defaultVel = formatPreset ? formatPreset.velocityMode : 'BEAT_RAMP';
+	const velocityKey = String( json.velocityMode !== undefined ? json.velocityMode : defaultVel ).trim().toUpperCase();
 
 	if ( ! VELOCITY_MODES[ velocityKey ] ) {
 
@@ -259,11 +306,12 @@ export function validateMusicVideoRecipe( json ) {
 
 	}
 
+	const rawVis = json.visualizer !== undefined ? json.visualizer : ( formatPreset ? formatPreset.visualizer : false );
 	let visualizer = null;
 
-	if ( json.visualizer && json.visualizer !== 'NONE' && json.visualizer !== false ) {
+	if ( rawVis && rawVis !== 'NONE' && rawVis !== false ) {
 
-		const vKey = String( typeof json.visualizer === 'string' ? json.visualizer : ( json.visualizer.mode || 'RADIAL_RING' ) ).trim().toUpperCase();
+		const vKey = String( typeof rawVis === 'string' ? rawVis : ( rawVis.mode || 'RADIAL_RING' ) ).trim().toUpperCase();
 
 		if ( ! SPECTRUM_MODES.includes( vKey ) ) {
 
@@ -271,11 +319,54 @@ export function validateMusicVideoRecipe( json ) {
 
 		} else {
 
-			visualizer = typeof json.visualizer === 'object'
-				? Object.assign( {}, json.visualizer, { mode: vKey } )
+			visualizer = typeof rawVis === 'object'
+				? Object.assign( {}, rawVis, { mode: vKey } )
 				: { mode: vKey };
 
 		}
+
+	}
+
+	const defaultEnv = formatPreset ? formatPreset.environment : 'NEON_WET_STREET';
+	const envKey = String( json.environment !== undefined ? json.environment : defaultEnv ).trim().toUpperCase();
+
+	if ( ! Object.prototype.hasOwnProperty.call( ENV_PRESET_DEFAULT_PLACEMENTS, envKey ) ) {
+
+		errors.push( `Unknown environment preset "${ json.environment }". Available: ${ Object.keys( ENV_PRESET_DEFAULT_PLACEMENTS ).join( ', ' ) }.` );
+
+	}
+
+	const defaultPlacement = formatPreset && formatPreset.placement !== undefined
+		? formatPreset.placement
+		: ( ENV_PRESET_DEFAULT_PLACEMENTS[ envKey ] || null );
+	const placementKey = json.placement
+		? String( json.placement ).trim().toUpperCase()
+		: defaultPlacement;
+
+	if ( placementKey && ! DIEGETIC_PLACEMENTS[ placementKey ] ) {
+
+		errors.push( `Unknown 3D lyric placement "${ json.placement }". Available: ${ Object.keys( DIEGETIC_PLACEMENTS ).join( ', ' ) }.` );
+
+	}
+
+	const rawWorld3D = json.world3DTheme !== undefined
+		? json.world3DTheme
+		: ( formatPreset ? formatPreset.world3DTheme : null );
+	let world3DTheme = null;
+
+	if ( rawWorld3D !== null && rawWorld3D !== undefined && String( rawWorld3D ).trim() !== '' ) {
+
+		world3DTheme = String( rawWorld3D ).trim().toUpperCase();
+
+		if ( ! WORLD_3D_THEMES[ world3DTheme ] ) {
+
+			errors.push( `Unknown world3DTheme "${ rawWorld3D }". Available: ${ Object.keys( WORLD_3D_THEMES ).join( ', ' ) }.` );
+
+		}
+
+	} else if ( formatKey === 'WORLD_3D_FLYTHROUGH' ) {
+
+		world3DTheme = 'NEON_TUNNEL';
 
 	}
 
@@ -283,8 +374,14 @@ export function validateMusicVideoRecipe( json ) {
 
 	if ( errors.length > 0 ) return { valid: false, errors, warnings, normalized: null };
 
+	const defaultFx = formatPreset ? formatPreset.fxPreset : 'CLEAN_POP';
+	const defaultDim = formatPreset ? formatPreset.dimBackground : ( envKey === 'FLAT_OVERLAY' ? 0.16 : 0.08 );
+	const defaultBeatZoom = formatPreset ? formatPreset.beatZoomAmount : 0.045;
+	const defaultBehind = formatPreset ? formatPreset.textBehindSubject : ( styleKey === 'AMV_KHANTRAST' );
+
 	const normalized = {
 		title: String( json.title || 'Rusty3JS Music Video' ),
+		format: formatKey,
 		width,
 		height,
 		fps,
@@ -292,15 +389,23 @@ export function validateMusicVideoRecipe( json ) {
 		bpm: json.bpm !== undefined ? Number( json.bpm ) : null,
 		style: styleKey,
 		styleOverrides: json.styleOverrides || {},
+		environment: envKey,
+		placement: placementKey,
+		world3DTheme,
+		planarCorners: Array.isArray( json.planarCorners ) ? json.planarCorners : null,
+		envOptions: Object.assign( {}, json.envOptions || {} ),
 		cutMode: cutModeKey,
 		velocityMode: velocityKey,
-		fxPreset: String( json.fxPreset || ( json.fx && json.fx.preset ) || 'CLEAN_POP' ).trim().toUpperCase(),
+		fxPreset: String( json.fxPreset || ( json.fx && json.fx.preset ) || defaultFx ).trim().toUpperCase(),
 		fx: Object.assign( {}, json.fx || {} ),
 		visualizer,
-		dimBackground: json.dimBackground !== undefined ? Number( json.dimBackground ) : 0.16,
-		beatZoomAmount: json.beatZoomAmount !== undefined ? Number( json.beatZoomAmount ) : 0.045,
-		textBehindSubject: Boolean( json.textBehindSubject ),
+		dimBackground: json.dimBackground !== undefined ? Number( json.dimBackground ) : defaultDim,
+		beatZoomAmount: json.beatZoomAmount !== undefined ? Number( json.beatZoomAmount ) : defaultBeatZoom,
+		textBehindSubject: json.textBehindSubject !== undefined ? Boolean( json.textBehindSubject ) : defaultBehind,
+		artistTag: json.artistTag ? String( json.artistTag ) : '',
+		palette: json.palette && typeof json.palette === 'object' ? Object.assign( {}, json.palette ) : null,
 		clips: Array.isArray( json.clips ) ? json.clips.slice() : [],
+		cameraTracks: json.cameraTracks || null,
 		lyrics: json.lyrics || '',
 		audio: json.audio || null,
 		beatGrid: json.beatGrid || null
@@ -311,28 +416,16 @@ export function validateMusicVideoRecipe( json ) {
 }
 
 /**
- * Compiles a validated `MusicVideoRecipe` into an executable, deterministic Rusty3JS scene
- * (100% WebGL + WebGPU compatible!) with frame-exact clip lookup, beat-locked kinetic lyrics,
- * optional audio spectrum visualizer, and FX telemetry for `MusicVideoFXNode`.
+ * Compiles a validated `MusicVideoRecipe` into an executable, deterministic Rusty3JS stage
+ * (100% WebGL + WebGPU compatible!) supporting all 9 lyric video formats:
+ * - Khantrast 3-Layer Depth Sandwich (`AMV_KHANTRAST` with behind-subject wall + foreground badge)
+ * - Dual-Pass 3D Environmental Signage (`TRACKED_WORLD` + `EnvironmentalLyricNode`)
+ * - Full 3D World Camera-Fly-Through (`WORLD_3D_FLYTHROUGH` + `LyricWorld3DStage`)
+ * - Scrapbook, Practical Rain Glass, Viral Velocity, Kinetic Poster, Lofi CRT, and Manga Comic!
  *
  * @param {Object} recipeJson - Declarative `MusicVideoRecipe` JSON.
  * @param {Object} [options={}] - `{ beatGrid, audioDriver, frameLoader, proceduralFallback = true }`.
- * @return {{
- *   recipe: Object,
- *   scene: Scene,
- *   camera: OrthographicCamera,
- *   beatGrid: BeatGrid,
- *   cuts: Array<Object>,
- *   videoPlate: VideoPlateClip,
- *   lyricDirector: LyricVideoDirector,
- *   visualizer: ?AudioSpectrumVisualizer,
- *   duration: number,
- *   totalFrames: number,
- *   evaluateTime: Function,
- *   evaluateFrame: Function,
- *   prepareFrameAsync: Function,
- *   dispose: Function
- * }} Compiled music-video player handle.
+ * @return {Object} Compiled music-video player handle.
  */
 export function compileMusicVideo( recipeJson, options = {} ) {
 
@@ -398,6 +491,7 @@ export function compileMusicVideo( recipeJson, options = {} ) {
 
 	const duration = recipe.duration !== null && recipe.duration > 0 ? recipe.duration : Math.max( 1.0, beatGrid.duration || 10.0 );
 	const totalFrames = Math.max( 1, Math.round( duration * recipe.fps ) );
+	const aspect = recipe.width / recipe.height;
 
 	// 2. Plan rhythm-elastic beat-locked clip cuts
 	const cuts = planBeatSyncedEdit( beatGrid, recipe.clips, {
@@ -406,26 +500,64 @@ export function compileMusicVideo( recipeJson, options = {} ) {
 		defaultVelocity: recipe.velocityMode
 	} );
 
-	// 3. Build 16:9 / 9:16 exact aspect-matched orthographic music-video stage
-	const aspect = recipe.width / recipe.height;
+	const normalizedLyrics = parseLyrics( recipe.lyrics, { beatGrid } );
+	const isWorld3D = Boolean( recipe.world3DTheme || recipe.format === 'WORLD_3D_FLYTHROUGH' );
+	const isEnvironmental = ! isWorld3D && recipe.environment !== 'FLAT_OVERLAY';
+
+	// 3A. Format #2 — Full 3D World Camera-Fly-Through Typography (`LyricWorld3DStage`)
+	let world3D = null;
+
+	if ( isWorld3D ) {
+
+		world3D = new LyricWorld3DStage( {
+			theme: recipe.world3DTheme || 'NEON_TUNNEL',
+			lyrics: normalizedLyrics,
+			beatGrid,
+			aspect,
+			duration,
+			palette: recipe.palette
+		} );
+
+	}
+
+	// 3B. Footage Plate Stage (always built unless pure 3D World)
 	const stageHeight = 9.0;
 	const stageWidth = stageHeight * aspect;
+	const cameraTracks = {};
 
-	const scene = new Scene();
-	scene.background = new Color( 0x07090f );
+	if ( recipe.cameraTracks && typeof recipe.cameraTracks === 'object' ) {
 
-	const camera = new OrthographicCamera(
-		- stageWidth * 0.5,
-		stageWidth * 0.5,
-		stageHeight * 0.5,
-		- stageHeight * 0.5,
-		0.1,
-		50
-	);
-	camera.position.set( 0, 0, 10 );
-	camera.lookAt( 0, 0, 0 );
+		for ( const cid of Object.keys( recipe.cameraTracks ) ) {
 
-	const videoPlate = new VideoPlateClip( {
+			const tr = recipe.cameraTracks[ cid ];
+			cameraTracks[ cid ] = tr && tr.isCameraMotionTrack ? tr : CameraMotionTrack.fromJSON( tr );
+
+		}
+
+	}
+
+	const videoScene = isWorld3D ? world3D.scene : new Scene();
+	if ( ! isWorld3D ) videoScene.background = new Color( 0x07090f );
+
+	const videoCamera = isWorld3D
+		? world3D.camera
+		: new OrthographicCamera(
+			- stageWidth * 0.5,
+			stageWidth * 0.5,
+			stageHeight * 0.5,
+			- stageHeight * 0.5,
+			0.1,
+			50
+		);
+
+	if ( ! isWorld3D ) {
+
+		videoCamera.position.set( 0, 0, 10 );
+		videoCamera.lookAt( 0, 0, 0 );
+
+	}
+
+	const videoPlate = isWorld3D ? null : new VideoPlateClip( {
 		width: stageWidth,
 		height: stageHeight,
 		fit: 'cover',
@@ -435,41 +567,147 @@ export function compileMusicVideo( recipeJson, options = {} ) {
 		dimBackground: recipe.dimBackground,
 		frameLoader: opts.frameLoader || null
 	} );
-	scene.add( videoPlate );
+	if ( videoPlate ) videoScene.add( videoPlate );
+
+	// Dual-pass 3D perspective stage for environmental lyrics
+	const lyricScene = isEnvironmental ? new Scene() : videoScene;
+	if ( isEnvironmental ) lyricScene.background = null;
+
+	const lyricCamera = isEnvironmental
+		? new PerspectiveCamera( 46, aspect, 0.1, 100 )
+		: videoCamera;
+
+	if ( isEnvironmental ) {
+
+		lyricCamera.position.set( 0, 0, 11.2 );
+		lyricCamera.lookAt( 0, 0, 0 );
+
+	}
 
 	let visualizer = null;
 
-	if ( recipe.visualizer ) {
+	if ( recipe.visualizer && ! isWorld3D ) {
 
 		visualizer = new AudioSpectrumVisualizer( Object.assign( {
 			mode: recipe.visualizer.mode,
 			barCount: 48,
 			radius: Math.min( stageWidth, stageHeight ) * 0.30,
 			width: stageWidth * 0.78,
-			maxBarHeight: stageHeight * 0.16
+			maxBarHeight: stageHeight * 0.15
 		}, recipe.visualizer ) );
-		visualizer.position.z = - 0.35;
-		if ( visualizer.mode === 'LINEAR_BARS' ) visualizer.position.y = - stageHeight * 0.44;
-		scene.add( visualizer );
+		visualizer.position.z = isEnvironmental ? - 2.4 : - 0.35;
+		if ( visualizer.mode === 'LINEAR_BARS' ) visualizer.position.y = - stageHeight * 0.42;
+		lyricScene.add( visualizer );
 
 	}
 
-	const normalizedLyrics = parseLyrics( recipe.lyrics, { beatGrid } );
-	const lyricDirector = new LyricVideoDirector( {
-		lyrics: normalizedLyrics,
-		style: recipe.style,
-		styleOverrides: recipe.styleOverrides,
-		beatGrid,
-		canvasWidth: recipe.width,
-		canvasHeight: recipe.height,
-		planeWidth: stageWidth,
-		planeHeight: stageHeight,
-		zIndex: 0.5
-	} );
-	scene.add( lyricDirector );
+	let diegeticLyric = null;
+	let lyricDirector = null;
+	let bgLyricDirector = null;
+	let fgLyricDirector = null;
+	const isDualLayerAmv = ! isWorld3D && ! isEnvironmental && recipe.style === 'AMV_KHANTRAST';
+
+	if ( isWorld3D ) {
+
+		// Lightweight mirror director for telemetry / HUD style readout
+		lyricDirector = new LyricVideoDirector( {
+			lyrics: normalizedLyrics,
+			style: recipe.style,
+			styleOverrides: recipe.styleOverrides,
+			beatGrid,
+			canvasWidth: 160,
+			canvasHeight: 90,
+			planeWidth: 1,
+			planeHeight: 1
+		} );
+
+	} else if ( isEnvironmental ) {
+
+		diegeticLyric = new DiegeticLyric3D( {
+			placement: recipe.placement || 'FLOATING_3D_SIGN',
+			style: recipe.style,
+			styleOverrides: recipe.styleOverrides,
+			lyrics: normalizedLyrics,
+			beatGrid,
+			planarCorners: recipe.planarCorners,
+			planeWidth: stageWidth * 0.92,
+			planeHeight: stageHeight * 0.92,
+			canvasWidth: recipe.width,
+			canvasHeight: recipe.height,
+			fps: recipe.fps
+		} );
+		if ( recipe.palette ) diegeticLyric.director.applyScenePalette( recipe.palette );
+		lyricDirector = diegeticLyric.director;
+		lyricScene.add( diegeticLyric );
+
+	} else if ( isDualLayerAmv ) {
+
+		// KHANTRAST 3-LAYER DEPTH SANDWICH:
+		// Z=-2.0: Background Footage -> Z=0.0: Giant Slanted Stacked Wall (BEHIND character!)
+		// -> Z=+1.5: Foreground Subject Cutout (videoPlate.foregroundMesh)
+		// -> Z=+2.2: Bordered PANIC!-style Callout Badge + Sweeping Accent Ribbons (IN FRONT!)
+		bgLyricDirector = new LyricVideoDirector( {
+			lyrics: normalizedLyrics,
+			style: 'AMV_KHANTRAST',
+			styleOverrides: recipe.styleOverrides,
+			renderLayer: 'background',
+			artistTag: recipe.artistTag,
+			beatGrid,
+			canvasWidth: recipe.width,
+			canvasHeight: recipe.height,
+			planeWidth: stageWidth,
+			planeHeight: stageHeight,
+			zIndex: 0.0
+		} );
+		fgLyricDirector = new LyricVideoDirector( {
+			lyrics: normalizedLyrics,
+			style: 'AMV_KHANTRAST',
+			styleOverrides: recipe.styleOverrides,
+			renderLayer: 'foreground',
+			artistTag: recipe.artistTag,
+			beatGrid,
+			canvasWidth: recipe.width,
+			canvasHeight: recipe.height,
+			planeWidth: stageWidth,
+			planeHeight: stageHeight,
+			zIndex: 2.2
+		} );
+
+		if ( recipe.palette ) {
+
+			bgLyricDirector.applyScenePalette( recipe.palette );
+			fgLyricDirector.applyScenePalette( recipe.palette );
+
+		}
+
+		videoScene.add( bgLyricDirector );
+		videoScene.add( fgLyricDirector );
+		lyricDirector = bgLyricDirector;
+
+	} else {
+
+		lyricDirector = new LyricVideoDirector( {
+			lyrics: normalizedLyrics,
+			style: recipe.style,
+			styleOverrides: recipe.styleOverrides,
+			artistTag: recipe.artistTag,
+			beatGrid,
+			canvasWidth: recipe.width,
+			canvasHeight: recipe.height,
+			planeWidth: stageWidth,
+			planeHeight: stageHeight,
+			zIndex: recipe.textBehindSubject ? 0.0 : 2.0
+		} );
+		if ( recipe.palette ) lyricDirector.applyScenePalette( recipe.palette );
+		videoScene.add( lyricDirector );
+
+	}
+
+	const scene = videoScene;
+	const camera = videoCamera;
 
 	const audioDriver = opts.audioDriver || null;
-	const useProceduralBackdrop = opts.proceduralFallback !== false && ! opts.frameLoader;
+	const useProceduralBackdrop = ! isWorld3D && opts.proceduralFallback !== false && ! opts.frameLoader;
 	const beatScratch = {};
 	const audioScratch = {};
 
@@ -489,6 +727,42 @@ export function compileMusicVideo( recipeJson, options = {} ) {
 
 	}
 
+	function setStyle( styleName, overrides = {} ) {
+
+		if ( diegeticLyric ) {
+
+			diegeticLyric.setStyle( styleName, overrides );
+
+		} else if ( bgLyricDirector && fgLyricDirector ) {
+
+			bgLyricDirector.setStyle( styleName, overrides );
+			fgLyricDirector.setStyle( styleName, overrides );
+			const isKhantrast = bgLyricDirector.styleName === 'AMV_KHANTRAST';
+			bgLyricDirector.renderLayer = isKhantrast ? 'background' : 'all';
+			fgLyricDirector.visible = isKhantrast;
+
+		} else if ( lyricDirector ) {
+
+			lyricDirector.setStyle( styleName, overrides );
+
+		}
+
+	}
+
+	function applyScenePalette( palette ) {
+
+		if ( world3D ) world3D.applyScenePalette( palette );
+		if ( diegeticLyric ) diegeticLyric.director.applyScenePalette( palette );
+		if ( bgLyricDirector ) bgLyricDirector.applyScenePalette( palette );
+		if ( fgLyricDirector ) fgLyricDirector.applyScenePalette( palette );
+		if ( lyricDirector && lyricDirector !== bgLyricDirector && ( ! diegeticLyric || lyricDirector !== diegeticLyric.director ) ) {
+
+			lyricDirector.applyScenePalette( palette );
+
+		}
+
+	}
+
 	function evaluateTime( timeSeconds ) {
 
 		const t = Math.max( 0, Number( timeSeconds ) || 0 );
@@ -500,15 +774,48 @@ export function compileMusicVideo( recipeJson, options = {} ) {
 
 		const clipFrame = resolveClipFrame( activeCut.clip, localTime, beatGrid.bpm );
 
-		if ( useProceduralBackdrop ) {
+		if ( videoPlate ) {
 
-			const rgba = synthesizeProceduralPlateRGBA( 64, 36, t, beatState, activeCut.index );
-			videoPlate.setFrame( { data: rgba, width: 64, height: 36 } );
+			if ( useProceduralBackdrop ) {
+
+				const rgba = synthesizeProceduralPlateRGBA( 64, 36, t, beatState, activeCut.index );
+				videoPlate.setFrame( { data: rgba, width: 64, height: 36 } );
+
+			}
+
+			videoPlate.evaluate( beatState, { zoomBoost: activeCut.zoomBoost * beatState.beatKick } );
 
 		}
 
-		videoPlate.evaluate( beatState, { zoomBoost: activeCut.zoomBoost * beatState.beatKick } );
-		const lyricState = lyricDirector.evaluate( t, beatState );
+		let lyricState = null;
+		let envState = null;
+		let worldState = null;
+
+		if ( world3D ) {
+
+			worldState = world3D.evaluate( t, beatState );
+			lyricState = lyricDirector.evaluate( t, beatState );
+
+		} else if ( diegeticLyric ) {
+
+			diegeticLyric.cameraTrack = cameraTracks[ activeCut.clipId ] || null;
+			envState = diegeticLyric.evaluate( t, beatState, {
+				sourceFrame: clipFrame.frameIndex,
+				cutStartFrame: Math.round( ( activeCut.clip.trimStart || 0 ) * ( activeCut.clip.fps || recipe.fps ) )
+			} );
+			lyricState = envState.lyricState;
+
+		} else if ( bgLyricDirector && fgLyricDirector ) {
+
+			lyricState = bgLyricDirector.evaluate( t, beatState );
+			if ( fgLyricDirector.visible ) fgLyricDirector.evaluate( t, beatState );
+
+		} else {
+
+			lyricState = lyricDirector.evaluate( t, beatState );
+
+		}
+
 		if ( visualizer ) visualizer.evaluate( t, beatState, audioSample );
 
 		return {
@@ -520,6 +827,10 @@ export function compileMusicVideo( recipeJson, options = {} ) {
 			sourceFrame: clipFrame.frameIndex,
 			sourceTime: clipFrame.sourceTime,
 			lyricState,
+			envState,
+			worldState,
+			format: recipe.format,
+			environment: recipe.environment,
 			fxPreset: recipe.fxPreset
 		};
 
@@ -538,7 +849,7 @@ export function compileMusicVideo( recipeJson, options = {} ) {
 		const localTime = Math.max( 0, t - activeCut.start );
 		const clipFrame = resolveClipFrame( activeCut.clip, localTime, beatGrid.bpm );
 
-		if ( opts.frameLoader ) {
+		if ( videoPlate && opts.frameLoader ) {
 
 			await videoPlate.loadClipFrame( activeCut.clipId, clipFrame.frameIndex, activeCut.clip.matteClipId || null );
 
@@ -550,23 +861,52 @@ export function compileMusicVideo( recipeJson, options = {} ) {
 
 	function dispose() {
 
-		videoPlate.dispose();
-		lyricDirector.dispose();
+		if ( videoPlate ) videoPlate.dispose();
+		if ( world3D ) world3D.dispose();
+		if ( diegeticLyric ) {
+
+			diegeticLyric.dispose();
+
+		} else if ( bgLyricDirector && fgLyricDirector ) {
+
+			bgLyricDirector.dispose();
+			fgLyricDirector.dispose();
+
+		} else if ( lyricDirector ) {
+
+			lyricDirector.dispose();
+
+		}
+
 		if ( visualizer ) visualizer.dispose();
 
 	}
 
 	return {
 		recipe,
+		isEnvironmental,
+		isWorld3D,
+		isDualLayerAmv,
 		scene,
 		camera,
+		videoScene,
+		videoCamera,
+		lyricScene,
+		lyricCamera,
+		world3D,
 		beatGrid,
 		cuts,
 		videoPlate,
+		diegeticLyric,
 		lyricDirector,
+		bgLyricDirector,
+		fgLyricDirector,
 		visualizer,
+		cameraTracks,
 		duration,
 		totalFrames,
+		setStyle,
+		applyScenePalette,
 		evaluateTime,
 		evaluateFrame,
 		prepareFrameAsync,

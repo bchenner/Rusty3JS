@@ -205,7 +205,7 @@ describe( 'Rusty3JS v0.6.0 — Music Video & Beat-Synced Lyric Edit Suite', () =
 	it( 'VideoPlateClip computes exact velocity speed-ramps, wraps clips cleanly, and toggles Text-Behind-Subject matte', async () => {
 
 		const modes = Object.keys( VELOCITY_MODES );
-		assert.equal( modes.length, 5 );
+		assert.equal( modes.length, 6 );
 
 		// Analytical monotonicity within clip duration
 		for ( const m of modes ) {
@@ -263,9 +263,9 @@ describe( 'Rusty3JS v0.6.0 — Music Video & Beat-Synced Lyric Edit Suite', () =
 
 	} );
 
-	it( 'LyricVideoDirector parses LRC, Enhanced LRC, SRT, VTT, Whisper JSON & bar cues across all 8 signature styles', () => {
+	it( 'LyricVideoDirector parses LRC, Enhanced LRC, SRT, VTT, Whisper JSON & bar cues across all 14 signature styles', () => {
 
-		assert.equal( Object.keys( LYRIC_EDIT_STYLES ).length, 8 );
+		assert.equal( Object.keys( LYRIC_EDIT_STYLES ).length, 14 );
 
 		// 1. Enhanced word-level LRC
 		const enhanced = parseLyrics( '[00:01.00]<00:01.00>Turn <00:01.40>up <00:01.80>*THE* <00:02.10>LIGHTS' );
@@ -352,9 +352,9 @@ describe( 'Rusty3JS v0.6.0 — Music Video & Beat-Synced Lyric Edit Suite', () =
 
 	} );
 
-	it( 'MusicVideoFXNode & compositeBehindSubjectNode compile cleanly to WGSL with ZERO pow() calls across all 7 presets', () => {
+	it( 'MusicVideoFXNode & compositeBehindSubjectNode compile cleanly to WGSL with ZERO pow() calls across all 12 presets', () => {
 
-		assert.equal( Object.keys( MUSIC_VIDEO_FX_PRESETS ).length, 7 );
+		assert.equal( Object.keys( MUSIC_VIDEO_FX_PRESETS ).length, 12 );
 
 		const texA = new DataTexture( new Uint8Array( [ 255, 80, 40, 255 ] ), 1, 1, RGBAFormat, UnsignedByteType );
 		const texB = new DataTexture( new Uint8Array( [ 255, 255, 255, 200 ] ), 1, 1, RGBAFormat, UnsignedByteType );

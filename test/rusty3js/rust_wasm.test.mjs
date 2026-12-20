@@ -33,6 +33,11 @@ import {
 	generateSeamlessPBRTextureSet
 } from '../../examples/jsm/scene/MeshTextureBaker.js';
 import { analyzeBeatGrid } from '../../examples/jsm/fx/BeatGridAnalyzer.js';
+import {
+	trackFrameMotion,
+	extractSubjectMatte,
+	extractScenePalette
+} from '../../examples/jsm/scene/VideoMotionTracker.js';
 import { Box3, BoxGeometry, DirectionalLight, Mesh, MeshStandardMaterial, Scene, SphereGeometry, Vector3 } from 'three';
 
 function makeTestFrame( width, height, seedOffset = 0 ) {
@@ -61,7 +66,7 @@ function makeTestFrame( width, height, seedOffset = 0 ) {
 
 describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 
-	it( 'loads rusty3js_core.wasm automatically in Node.js and reports all 26 kernels', async () => {
+	it( 'loads rusty3js_core.wasm automatically in Node.js and reports all 29 kernels', async () => {
 
 		const ok = await initRustyWasm();
 		assert.equal( ok, true );
@@ -70,9 +75,9 @@ describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 		const info = getRustyWasmInfo();
 		assert.equal( info.ready, true );
 		assert.equal( info.enabled, true );
-		assert.equal( info.version, 600 );
+		assert.equal( info.version, 700 );
 		assert.ok( info.memoryBytes > 0 );
-		assert.equal( info.kernels.length, 26 );
+		assert.equal( info.kernels.length, 29 );
 		assert.deepEqual( info.kernels, KERNEL_NAMES );
 
 	} );
@@ -600,6 +605,132 @@ describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 		assert.ok( Math.abs( gridW.bpm - gridJS.bpm ) <= 0.25, `WASM (${ gridW.bpm }) vs JS (${ gridJS.bpm }) BPM drift` );
 		assert.ok( Math.abs( gridW.beats.length - gridJS.beats.length ) <= 1, 'Beat count parity mismatch' );
 		assert.ok( gridW.bars.length >= 4, 'Should detect bars cleanly' );
+
+	} );
+
+	it( 'matches pure JS numerically for v0.7.0 Optical-Flow Camera Motion Tracker (trackFrameMotion)', () => {
+
+		const w = 160;
+		const h = 90;
+
+		function makeTexturedFrame( shiftX, shiftY ) {
+
+			const buf = new Uint8Array( w * h * 4 );
+
+			for ( let y = 0; y < h; y ++ ) {
+
+				for ( let x = 0; x < w; x ++ ) {
+
+					const sx = x - shiftX;
+					const sy = y - shiftY;
+					// Rich high-contrast checkerboard + brick corners for strong Shi-Tomasi features
+					const c1 = Math.sin( sx * 0.35 ) * Math.cos( sy * 0.35 );
+					const c2 = Math.sin( sx * 0.72 + sy * 0.41 ) * 0.5;
+					const v = Math.max( 0, Math.min( 255, Math.round( 128 + 90 * c1 + 35 * c2 ) ) );
+					const o = ( y * w + x ) * 4;
+					buf[ o ] = v;
+					buf[ o + 1 ] = v;
+					buf[ o + 2 ] = v;
+					buf[ o + 3 ] = 255;
+
+				}
+
+			}
+
+			return buf;
+
+		}
+
+		const prev = makeTexturedFrame( 0, 0 );
+		const curr = makeTexturedFrame( 4.0, - 2.0 );
+
+		setRustyWasmEnabled( false );
+		const jsRes = trackFrameMotion( prev, curr, w, h, { maxFeatures: 64 } );
+
+		setRustyWasmEnabled( true );
+		const wRes = trackFrameMotion( prev, curr, w, h, { maxFeatures: 64 } );
+
+		assert.equal( jsRes.backend, 'js' );
+		assert.equal( wRes.backend, 'wasm' );
+		assert.ok( wRes.inliers >= 12, `Expected >= 12 RANSAC inliers, got ${ wRes.inliers }` );
+		assert.ok( Math.abs( wRes.dx * w - 4.0 ) < 0.6, `Expected dx ~4px, got ${ ( wRes.dx * w ).toFixed( 2 ) }px` );
+		assert.ok( Math.abs( wRes.dy * h - ( - 2.0 ) ) < 0.6, `Expected dy ~-2px, got ${ ( wRes.dy * h ).toFixed( 2 ) }px` );
+		assert.ok( Math.abs( wRes.dx - jsRes.dx ) < 0.004, `WASM vs JS dx mismatch: ${ wRes.dx } vs ${ jsRes.dx }` );
+		assert.ok( Math.abs( wRes.dy - jsRes.dy ) < 0.004, `WASM vs JS dy mismatch: ${ wRes.dy } vs ${ jsRes.dy }` );
+
+	} );
+
+	it( 'matches pure JS numerically for v0.7.0 Subject Matte Extraction & Scene Palette Harmonizer', () => {
+
+		const w = 96;
+		const h = 64;
+		const frame = new Uint8Array( w * h * 4 );
+
+		for ( let y = 0; y < h; y ++ ) {
+
+			for ( let x = 0; x < w; x ++ ) {
+
+				const dx = ( x - w * 0.5 ) / ( w * 0.22 );
+				const dy = ( y - h * 0.52 ) / ( h * 0.34 );
+				const inSubject = ( dx * dx + dy * dy ) <= 1.0;
+				const o = ( y * w + x ) * 4;
+
+				if ( inSubject ) {
+
+					// Vibrant warm orange-gold hero character silhouette
+					frame[ o ] = 242;
+					frame[ o + 1 ] = 128;
+					frame[ o + 2 ] = 38;
+
+				} else {
+
+					// Cool deep slate background
+					frame[ o ] = 22;
+					frame[ o + 1 ] = 30;
+					frame[ o + 2 ] = 48;
+
+				}
+
+				frame[ o + 3 ] = 255;
+
+			}
+
+		}
+
+		// 1. Subject Matte Rust/WASM vs JS parity
+		setRustyWasmEnabled( false );
+		const matteJS = extractSubjectMatte( frame, null, w, h, { sensitivity: 1.15 } );
+		const palJS = extractScenePalette( frame, w, h );
+
+		setRustyWasmEnabled( true );
+		const matteW = extractSubjectMatte( frame, null, w, h, { sensitivity: 1.15 } );
+		const palW = extractScenePalette( frame, w, h );
+
+		assert.equal( matteJS.backend, 'js' );
+		assert.equal( matteW.backend, 'wasm' );
+		assert.equal( matteW.matteRGBA.length, matteJS.matteRGBA.length );
+
+		let maxAlphaDiff = 0;
+
+		for ( let i = 0; i < matteJS.matteRGBA.length; i += 4 ) {
+
+			maxAlphaDiff = Math.max( maxAlphaDiff, Math.abs( matteW.matteRGBA[ i ] - matteJS.matteRGBA[ i ] ) );
+
+		}
+
+		assert.ok( maxAlphaDiff <= 2, `Subject matte WASM vs JS diff ${ maxAlphaDiff } exceeded 2` );
+		assert.ok( matteW.foregroundCoverage > 0.10 && matteW.foregroundCoverage < 0.70, `Unexpected subject coverage ${ matteW.foregroundCoverage }` );
+
+		// Center pixel must be strong foreground while corner pixel stays background
+		const centerO = ( Math.floor( h * 0.5 ) * w + Math.floor( w * 0.5 ) ) * 4;
+		assert.ok( matteW.matteRGBA[ centerO ] > 180, 'Center subject pixel should have high matte alpha' );
+		assert.ok( matteW.matteRGBA[ 0 ] < 60, 'Top-left background corner should have low matte alpha' );
+
+		// 2. Scene Palette Rust/WASM vs JS parity
+		assert.equal( palJS.backend, 'js' );
+		assert.equal( palW.backend, 'wasm' );
+		assert.equal( palW.primaryAccentHex, palJS.primaryAccentHex );
+		assert.ok( palW.primaryAccent[ 0 ] > palW.primaryAccent[ 2 ], 'Warm subject image should extract warm red/orange accent' );
 
 	} );
 

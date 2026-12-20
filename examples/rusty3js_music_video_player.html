@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Rusty3JS v0.6 — Beat-Synced Music Video &amp; Kinetic Lyric Editor (WebGPU)</title>
+<title>Rusty3JS v0.7 — Multi-Format Lyric Music Video &amp; AMV Engine (WebGPU)</title>
 <style>
 	* { box-sizing: border-box; }
 	:root {
@@ -12,7 +12,7 @@
 		--border: rgba(255, 255, 255, 0.14);
 		--text: #edf2fa;
 		--muted: #9aa7bf;
-		--accent: #ff2e63;
+		--accent: #ff5200;
 		--cyan: #00e5ff;
 		--gold: #ffe047;
 	}
@@ -68,7 +68,7 @@
 		bottom: 16px;
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
+		gap: 6px;
 		padding: 10px 14px;
 		border-radius: 12px;
 		background: var(--surface);
@@ -87,7 +87,7 @@
 	#hud .group {
 		display: flex;
 		align-items: center;
-		gap: 5px;
+		gap: 4px;
 		flex-wrap: wrap;
 	}
 	#hud .label {
@@ -103,23 +103,27 @@
 		border: 1px solid rgba(255, 255, 255, 0.16);
 		background: rgba(255, 255, 255, 0.06);
 		color: #e2e8f4;
-		padding: 4px 8px;
+		padding: 3px 7px;
 		border-radius: 6px;
 		cursor: pointer;
-		font-size: 11px;
+		font-size: 10px;
 	}
 	#hud button:hover {
 		background: rgba(255, 255, 255, 0.14);
 	}
 	#hud button.active {
 		background: var(--accent);
-		border-color: #ff6b92;
+		border-color: #ff8a4c;
 		color: #fff;
 		font-weight: 600;
 	}
 	#hud button.fx.active {
 		background: #0088cc;
 		border-color: var(--cyan);
+	}
+	#hud button.fmt.active {
+		background: #8b2cf5;
+		border-color: #c78aff;
 	}
 	#scrubber {
 		flex: 1 1 200px;
@@ -162,11 +166,11 @@
 </script>
 </head>
 <body>
-<div id="statusBanner">Initializing Rusty3JS WebGPU Music Video Engine&hellip;</div>
+<div id="statusBanner">Initializing Rusty3JS v0.7 WebGPU Multi-Format Lyric Engine&hellip;</div>
 <div id="stage"></div>
 <div id="badge">
-	<span id="badgeTitle">Rusty3JS v0.6 Music Video &amp; Lyric Engine</span>
-	<span class="sub" id="badgeMeta">WebGPU TSL Post-FX + Beat-Grid Director</span>
+	<span id="badgeTitle">Rusty3JS v0.7 Multi-Format Lyric Music Video Engine</span>
+	<span class="sub" id="badgeMeta">WebGPU TSL Post-FX + 9 Lyric Formats + Khantrast AMV</span>
 </div>
 <div id="hud">
 	<div class="row">
@@ -177,6 +181,12 @@
 		</div>
 		<input id="scrubber" type="range" min="0" max="239" value="0" step="1" aria-label="Timeline frame scrubber" />
 		<span id="frameLabel">Frame 000 / 240 &middot; Bar 1 &middot; Beat 1</span>
+	</div>
+	<div class="row">
+		<div class="group" id="formatButtons"><span class="label">Format</span></div>
+	</div>
+	<div class="row">
+		<div class="group" id="envButtons"><span class="label">Environment</span></div>
 	</div>
 	<div class="row">
 		<div class="group" id="styleButtons"><span class="label">Lyric Style</span></div>
@@ -191,7 +201,14 @@ import * as THREE from 'three/webgpu';
 import { pass } from 'three/tsl';
 import { initRustyWasm } from 'three/addons/wasm/RustyWasmCore.js';
 import { compileMusicVideo } from 'three/addons/scene/MusicVideoComposer.js';
+import { LYRIC_FORMAT_PRESETS, resolveAspectPreset } from 'three/addons/scene/LyricFormatTemplates.js';
+import { WORLD_3D_THEMES } from 'three/addons/scene/LyricWorld3DStage.js';
 import { LYRIC_EDIT_STYLES } from 'three/addons/mograph/LyricVideoDirector.js';
+import { DIEGETIC_PLACEMENTS } from 'three/addons/mograph/DiegeticLyric3D.js';
+import {
+	ENV_LYRIC_PRESETS,
+	environmentalLyricComposite
+} from 'three/addons/tsl/display/EnvironmentalLyricNode.js';
 import {
 	MUSIC_VIDEO_FX_PRESETS,
 	musicVideoFX
@@ -230,21 +247,16 @@ function showFatalError( err ) {
 function createBuiltInDemoRecipe() {
 
 	return {
-		title: 'Rusty3JS v0.6 — Midnight Pulse Demo',
+		title: 'Rusty3JS v0.7 — Official Lyric AMV Demo',
+		format: 'AMV_KHANTRAST',
 		width: 1280,
 		height: 720,
 		fps: 30,
 		duration: 8.0,
 		bpm: 124,
-		style: 'VIRAL_KINETIC',
-		cutMode: 'ENERGY_ADAPTIVE',
-		velocityMode: 'BEAT_RAMP',
-		fxPreset: 'NEON_CLUB',
-		visualizer: { mode: 'RADIAL_RING', barCount: 52 },
-		dimBackground: 0.14,
-		beatZoomAmount: 0.055,
+		artistTag: 'PANIC!',
 		lyrics: [
-			'[00:00.20]<00:00.20>Feel <00:00.68>the <00:01.00>*BASSLINE* <00:01.60>kick',
+			'[00:00.20]<00:00.20>Feel <00:00.68>the <00:01.00>*PANIC!* <00:01.60>kick',
 			'[00:02.10]<00:02.10>City <00:02.55>lights <00:03.00>begin <00:03.40>to <00:03.70>*GLOW*',
 			'[00:04.05]<00:04.05>Every <00:04.50>frame <00:04.95>locked <00:05.35>to <00:05.65>*THE* <00:05.90>*BEAT*',
 			'[00:06.15]<00:06.15>Drop <00:06.55>the <00:06.90>*NEON* <00:07.35>afterglow'
@@ -354,21 +366,58 @@ async function boot() {
 
 	}
 
-	// Apply URL parameter overrides (handy for instant style/FX preview & still sweeps)
+	// Apply URL parameter overrides (handy for instant format/world3d/env/style/FX preview & still sweeps)
+	const overrideFormat = params.get( 'format' ) ? params.get( 'format' ).trim().toUpperCase() : null;
+	const overrideWorld3D = params.get( 'world3d' ) ? params.get( 'world3d' ).trim().toUpperCase() : null;
+	const overrideAspect = params.get( 'aspect' ) ? params.get( 'aspect' ).trim() : null;
 	const overrideW = params.has( 'w' ) ? Math.max( 160, Math.floor( Number( params.get( 'w' ) ) ) || 1280 ) : null;
 	const overrideH = params.has( 'h' ) ? Math.max( 90, Math.floor( Number( params.get( 'h' ) ) ) || 720 ) : null;
 	const overrideStyle = params.get( 'style' ) ? params.get( 'style' ).trim().toUpperCase() : null;
 	const overrideFx = params.get( 'fx' ) ? params.get( 'fx' ).trim().toUpperCase() : null;
+	const overrideEnv = params.get( 'env' ) ? params.get( 'env' ).trim().toUpperCase() : null;
+	const overridePlacement = params.get( 'placement' ) ? params.get( 'placement' ).trim().toUpperCase() : null;
 	const overrideVis = params.get( 'visualizer' ) ? params.get( 'visualizer' ).trim().toUpperCase() : null;
+	const overrideArtistTag = params.get( 'artistTag' );
 
 	const recipeInput = Object.assign( {}, rawRecipe );
+
+	if ( overrideFormat && LYRIC_FORMAT_PRESETS[ overrideFormat ] ) {
+
+		const fp = LYRIC_FORMAT_PRESETS[ overrideFormat ];
+		recipeInput.format = fp.id;
+		recipeInput.environment = fp.environment;
+		recipeInput.placement = fp.placement;
+		recipeInput.world3DTheme = fp.world3DTheme;
+		recipeInput.style = fp.style;
+		recipeInput.fxPreset = fp.fxPreset;
+		recipeInput.cutMode = fp.cutMode;
+		recipeInput.velocityMode = fp.velocityMode;
+		recipeInput.visualizer = fp.visualizer;
+		recipeInput.dimBackground = fp.dimBackground;
+		recipeInput.beatZoomAmount = fp.beatZoomAmount;
+		recipeInput.textBehindSubject = fp.textBehindSubject;
+
+	}
+
+	if ( overrideAspect ) {
+
+		const dims = resolveAspectPreset( overrideAspect );
+		recipeInput.width = dims.width;
+		recipeInput.height = dims.height;
+
+	}
+
 	if ( overrideW !== null ) recipeInput.width = overrideW;
 	if ( overrideH !== null ) recipeInput.height = overrideH;
+	if ( overrideWorld3D && WORLD_3D_THEMES[ overrideWorld3D ] ) recipeInput.world3DTheme = overrideWorld3D;
 	if ( overrideStyle && LYRIC_EDIT_STYLES[ overrideStyle ] ) recipeInput.style = overrideStyle;
 	if ( overrideFx && MUSIC_VIDEO_FX_PRESETS[ overrideFx ] ) recipeInput.fxPreset = overrideFx;
+	if ( overrideEnv && ( ENV_LYRIC_PRESETS[ overrideEnv ] || overrideEnv === 'FLAT_OVERLAY' ) ) recipeInput.environment = overrideEnv;
+	if ( overridePlacement && DIEGETIC_PLACEMENTS[ overridePlacement ] ) recipeInput.placement = overridePlacement;
 	if ( overrideVis ) recipeInput.visualizer = overrideVis === 'NONE' ? false : overrideVis;
+	if ( overrideArtistTag !== null ) recipeInput.artistTag = overrideArtistTag;
 
-	// Determine frame loader if clipBase is supplied via URL or recipe metadata
+	// Determine frame loader if clipBase is supplied via URL or recipe metadata (including paired matteClipId formats!)
 	const clipBase = clipBaseParam || ( recipeInput.clipServerUrl ? String( recipeInput.clipServerUrl ).replace( /\/$/, '' ) : '' );
 	const clipFormats = {};
 
@@ -378,6 +427,7 @@ async function boot() {
 
 			const c = recipeInput.clips[ i ];
 			if ( c && c.id ) clipFormats[ c.id ] = c.format || 'jpg';
+			if ( c && c.matteClipId ) clipFormats[ c.matteClipId ] = c.matteFormat || 'png';
 
 		}
 
@@ -396,19 +446,45 @@ async function boot() {
 	const fps = mv.recipe.fps;
 	const totalFrames = mv.totalFrames;
 
-	// 4. Initialize WebGPU Renderer & RenderPipeline with MusicVideoFXNode
+	// 4. Initialize WebGPU Renderer & RenderPipeline with EnvironmentalLyricNode + MusicVideoFXNode
 	const renderer = new THREE.WebGPURenderer( { antialias: true } );
 	await renderer.init();
 	renderer.setPixelRatio( 1 );
 	renderer.setSize( width, height, false );
+	renderer.setClearColor( 0x000000, 0 );
 	renderer.toneMapping = THREE.NoToneMapping;
 	renderer.toneMappingExposure = 1.0;
 
 	const stage = document.getElementById( 'stage' );
 	stage.appendChild( renderer.domElement );
 
-	const scenePass = pass( mv.scene, mv.camera );
-	const fxNode = musicVideoFX( scenePass.getTextureNode( 'output' ), Object.assign( {
+	let envNode = null;
+	let upstreamNode = null;
+
+	if ( mv.isWorld3D && mv.world3D ) {
+
+		const worldPass = pass( mv.world3D.scene, mv.world3D.camera );
+		upstreamNode = worldPass.getTextureNode( 'output' );
+
+	} else if ( mv.isEnvironmental ) {
+
+		const videoPass = pass( mv.videoScene, mv.videoCamera );
+		const lyricPass = pass( mv.lyricScene, mv.lyricCamera );
+		envNode = environmentalLyricComposite(
+			videoPass.getTextureNode( 'output' ),
+			lyricPass.getTextureNode( 'output' ),
+			Object.assign( { preset: mv.recipe.environment }, mv.recipe.envOptions || {} )
+		);
+		upstreamNode = envNode;
+
+	} else {
+
+		const scenePass = pass( mv.scene, mv.camera );
+		upstreamNode = scenePass.getTextureNode( 'output' );
+
+	}
+
+	const fxNode = musicVideoFX( upstreamNode, Object.assign( {
 		preset: mv.recipe.fxPreset
 	}, mv.recipe.fx || {} ) );
 
@@ -423,6 +499,7 @@ async function boot() {
 
 		const safeFrame = ( ( Math.floor( frameIndex ) % totalFrames ) + totalFrames ) % totalFrames;
 		lastEval = await mv.prepareFrameAsync( safeFrame );
+		if ( envNode ) envNode.syncBeat( lastEval.beatState );
 		fxNode.syncBeat( lastEval.beatState, lastEval.cutFlash );
 		return lastEval;
 
@@ -435,6 +512,7 @@ async function boot() {
 		if ( ! lastEval || Math.abs( lastEval.time - ( safeFrame / fps ) ) > 0.0005 ) {
 
 			lastEval = mv.evaluateFrame( safeFrame );
+			if ( envNode ) envNode.syncBeat( lastEval.beatState );
 			fxNode.syncBeat( lastEval.beatState, lastEval.cutFlash );
 
 		}
@@ -459,6 +537,8 @@ async function boot() {
 	const btnPlay = document.getElementById( 'btnPlay' );
 	const btnPrev = document.getElementById( 'btnPrev' );
 	const btnNext = document.getElementById( 'btnNext' );
+	const formatButtonsEl = document.getElementById( 'formatButtons' );
+	const envButtonsEl = document.getElementById( 'envButtons' );
 	const styleButtonsEl = document.getElementById( 'styleButtons' );
 	const fxButtonsEl = document.getElementById( 'fxButtons' );
 
@@ -468,14 +548,33 @@ async function boot() {
 		scrubberEl.value = String( f );
 		const b = ev && ev.beatState ? ev.beatState : { barIndex: 0, beatInBar: 0, energy: 0 };
 		frameLabelEl.textContent = `Frame ${ String( f ).padStart( 3, '0' ) } / ${ totalFrames } · Bar ${ ( b.barIndex || 0 ) + 1 } · Beat ${ ( b.beatInBar || 0 ) + 1 }`;
-		badgeMetaEl.textContent = `${ mv.beatGrid.bpm.toFixed( 1 ) } BPM · ${ width }x${ height } @ ${ fps }fps · Style: ${ mv.lyricDirector.styleName } · FX: ${ fxNode.presetName }`;
+		const fmtLabel = mv.recipe.format ? ` · Format: ${ mv.recipe.format }` : '';
+		const worldLabel = mv.isWorld3D ? ` · 3D: ${ mv.world3D.themeName }` : '';
+		const envLabel = envNode ? ` · Env: ${ envNode.presetName }` : '';
+		badgeMetaEl.textContent = `${ mv.beatGrid.bpm.toFixed( 1 ) } BPM · ${ width }x${ height } @ ${ fps }fps${ fmtLabel }${ worldLabel }${ envLabel } · Style: ${ mv.lyricDirector.styleName } · FX: ${ fxNode.presetName }`;
+
+	}
+
+	function setEnvironment( envName ) {
+
+		if ( ! envNode || ! ENV_LYRIC_PRESETS[ envName ] ) return;
+		const p = ENV_LYRIC_PRESETS[ envName ];
+		envNode.setPreset( envName );
+		if ( mv.diegeticLyric && p.placement ) mv.diegeticLyric.setPlacement( p.placement );
+		lastEval = null;
+		renderFrameSync( currentFrame );
+		for ( const btn of envButtonsEl.querySelectorAll( 'button' ) ) {
+
+			btn.classList.toggle( 'active', btn.dataset.env === envName );
+
+		}
 
 	}
 
 	function setStyle( styleName ) {
 
 		if ( ! LYRIC_EDIT_STYLES[ styleName ] ) return;
-		mv.lyricDirector.setStyle( styleName );
+		mv.setStyle( styleName );
 		lastEval = null;
 		renderFrameSync( currentFrame );
 		for ( const btn of styleButtonsEl.querySelectorAll( 'button' ) ) {
@@ -503,6 +602,43 @@ async function boot() {
 	if ( ! hideHud ) {
 
 		badgeTitleEl.textContent = mv.recipe.title;
+
+		for ( const key of Object.keys( LYRIC_FORMAT_PRESETS ) ) {
+
+			const btn = document.createElement( 'button' );
+			btn.className = 'fmt';
+			btn.textContent = key;
+			btn.dataset.format = key;
+			btn.classList.toggle( 'active', key === mv.recipe.format );
+			btn.addEventListener( 'click', () => {
+
+				const next = new URL( location.href );
+				next.searchParams.set( 'format', key );
+				location.href = next.toString();
+
+			} );
+			formatButtonsEl.appendChild( btn );
+
+		}
+
+		if ( envNode ) {
+
+			for ( const key of Object.keys( ENV_LYRIC_PRESETS ) ) {
+
+				const btn = document.createElement( 'button' );
+				btn.textContent = key;
+				btn.dataset.env = key;
+				btn.classList.toggle( 'active', key === envNode.presetName );
+				btn.addEventListener( 'click', () => setEnvironment( key ) );
+				envButtonsEl.appendChild( btn );
+
+			}
+
+		} else {
+
+			envButtonsEl.parentElement.style.display = 'none';
+
+		}
 
 		for ( const key of Object.keys( LYRIC_EDIT_STYLES ) ) {
 
@@ -605,9 +741,11 @@ async function boot() {
 		canvas: renderer.domElement,
 		prepareFrame,
 		renderFrameSync,
+		setEnvironment,
 		setStyle,
 		setFxPreset,
 		musicVideo: mv,
+		envNode,
 		fxNode
 	};
 	window.RUSTY3JS_READY = true;

@@ -374,3 +374,44 @@ export declare function wasmAnalyzeBeatGrid(
 	sampleRate: number,
 	options?: WasmBeatGridOptions
 ): WasmBeatGridResult | null;
+
+export interface WasmFrameMotionResult {
+	dx: number;
+	dy: number;
+	scale: number;
+	rot: number;
+	inliers: number;
+	tracked: number;
+	confidence: number;
+	meanFlowPx: number;
+}
+
+export declare function wasmTrackFrameMotion(
+	prevRGBA: RGBAByteBuffer,
+	currRGBA: RGBAByteBuffer,
+	width: number,
+	height: number,
+	maxFeatures?: number
+): WasmFrameMotionResult | null;
+
+export declare function wasmExtractSubjectMatte(
+	currRGBA: RGBAByteBuffer,
+	prevRGBA: RGBAByteBuffer | null,
+	width: number,
+	height: number,
+	sensitivity?: number
+): { matteRGBA: Uint8Array; foregroundPixels: number } | null;
+
+export interface WasmScenePaletteResult {
+	dominant: [ number, number, number ];
+	primaryAccent: [ number, number, number ];
+	secondaryAccent: [ number, number, number ];
+	ink: [ number, number, number ];
+	meanLuma: number;
+}
+
+export declare function wasmExtractScenePalette(
+	rgba: RGBAByteBuffer,
+	width: number,
+	height: number
+): WasmScenePaletteResult | null;
