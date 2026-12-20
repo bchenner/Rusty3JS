@@ -6,6 +6,7 @@
 //! near-native speed with zero `wasm-bindgen` runtime overhead.
 
 mod audio;
+mod baking;
 mod metrics;
 mod modeling;
 mod physics;
@@ -16,6 +17,7 @@ mod sdf;
 use std::alloc::{alloc, dealloc, Layout};
 
 pub use audio::*;
+pub use baking::*;
 pub use metrics::*;
 pub use modeling::*;
 pub use physics::*;
@@ -26,7 +28,7 @@ pub use sdf::*;
 /// ABI version returned to JavaScript bridge for compatibility checks.
 #[no_mangle]
 pub extern "C" fn rusty3js_wasm_version() -> u32 {
-    400 // v0.4.0
+    500 // v0.5.0
 }
 
 /// Allocates `size` bytes aligned to 8 bytes in WASM linear memory.

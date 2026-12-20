@@ -37,7 +37,10 @@ const KERNEL_NAMES = Object.freeze( [
 	'xpbd_step_rigid_bodies',
 	'bake_irradiance_probes_sh',
 	'sdf_sample_grid',
-	'sdf_mesh_surface_nets'
+	'sdf_mesh_surface_nets',
+	'bake_mesh_ao_bent_thickness',
+	'bake_high_to_low_normal',
+	'generate_seamless_pbr_maps'
 ] );
 
 /**
@@ -1715,6 +1718,229 @@ function wasmSdfMeshSurfaceNets( ops, opCount, minX, minY, minZ, maxX, maxY, max
 
 }
 
+/**
+ * Rust/WASM BVH-accelerated 2D UV Ambient Occlusion, Bent Normal & SSS Thickness baker (`baking.rs`).
+ *
+ * @param {Float32Array} positions - Vertex positions (`vertCount * 3`).
+ * @param {Float32Array} normals - Vertex normals (`vertCount * 3`).
+ * @param {Float32Array} uvs - Vertex UVs (`vertCount * 2`).
+ * @param {Uint32Array} indices - Triangle indices.
+ * @param {number} width - Output width.
+ * @param {number} height - Output height.
+ * @param {number} samples - Hemisphere rays per texel.
+ * @param {number} maxDistance - Maximum occlusion distance.
+ * @param {number} bias - Ray origin bias.
+ * @param {number} dilationPx - UV gutter dilation passes.
+ * @param {boolean} bakeThickness - Whether to bake inward SSS thickness.
+ * @return {?{ aoRGBA: Uint8Array, bentRGBA: Uint8Array, thickRGBA: ?Uint8Array, covered: number }} Baked buffers or `null`.
+ */
+function wasmBakeMeshAOBentThickness( positions, normals, uvs, indices, width, height, samples, maxDistance, bias, dilationPx, bakeThickness ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.bake_mesh_ao_bent_thickness !== 'function' ) return null;
+
+	const vertCount = ( positions.length / 3 ) | 0;
+	const idxCount = indices.length | 0;
+	const totalPx = ( width | 0 ) * ( height | 0 );
+	if ( vertCount <= 0 || idxCount < 3 || totalPx <= 0 ) return null;
+
+	const posBytes = positions.byteLength;
+	const normBytes = normals.byteLength;
+	const uvBytes = uvs.byteLength;
+	const idxBytes = indices.byteLength;
+	const rgbaBytes = totalPx * 4;
+
+	const pPos = _alloc( exp, posBytes );
+	const pNorm = _alloc( exp, normBytes );
+	const pUv = _alloc( exp, uvBytes );
+	const pIdx = _alloc( exp, idxBytes );
+	const pAo = _alloc( exp, rgbaBytes );
+	const pBent = _alloc( exp, rgbaBytes );
+	const pThick = bakeThickness ? _alloc( exp, rgbaBytes ) : 0;
+
+	try {
+
+		const buf = exp.memory.buffer;
+		new Float32Array( buf, pPos, positions.length ).set( positions );
+		new Float32Array( buf, pNorm, normals.length ).set( normals );
+		new Float32Array( buf, pUv, uvs.length ).set( uvs );
+		new Uint32Array( buf, pIdx, indices.length ).set( indices );
+
+		const covered = exp.bake_mesh_ao_bent_thickness(
+			pPos, pNorm, pUv, vertCount,
+			pIdx, idxCount,
+			width | 0, height | 0,
+			samples >>> 0, maxDistance, bias,
+			dilationPx >>> 0, bakeThickness ? 1 : 0,
+			pAo, pBent, pThick
+		);
+
+		const aoRGBA = new Uint8Array( rgbaBytes );
+		const bentRGBA = new Uint8Array( rgbaBytes );
+		const memBuf = exp.memory.buffer;
+		aoRGBA.set( new Uint8Array( memBuf, pAo, rgbaBytes ) );
+		bentRGBA.set( new Uint8Array( memBuf, pBent, rgbaBytes ) );
+
+		let thickRGBA = null;
+
+		if ( bakeThickness && pThick ) {
+
+			thickRGBA = new Uint8Array( rgbaBytes );
+			thickRGBA.set( new Uint8Array( memBuf, pThick, rgbaBytes ) );
+
+		}
+
+		return { aoRGBA, bentRGBA, thickRGBA, covered };
+
+	} finally {
+
+		if ( pThick ) _dealloc( exp, pThick, rgbaBytes );
+		_dealloc( exp, pBent, rgbaBytes );
+		_dealloc( exp, pAo, rgbaBytes );
+		_dealloc( exp, pIdx, idxBytes );
+		_dealloc( exp, pUv, uvBytes );
+		_dealloc( exp, pNorm, normBytes );
+		_dealloc( exp, pPos, posBytes );
+
+	}
+
+}
+
+/**
+ * Rust/WASM BVH-accelerated high-poly -> low-poly tangent-space normal map baker (`baking.rs`).
+ *
+ * @param {Float32Array} lowPos - Low-poly positions.
+ * @param {Float32Array} lowNorm - Low-poly normals.
+ * @param {Float32Array} lowUv - Low-poly UVs.
+ * @param {Uint32Array} lowIdx - Low-poly indices.
+ * @param {Float32Array} hiPos - High-poly positions.
+ * @param {Float32Array} hiNorm - High-poly normals.
+ * @param {Uint32Array} hiIdx - High-poly indices.
+ * @param {number} width - Texture width.
+ * @param {number} height - Texture height.
+ * @param {number} cageOffset - Cage offset distance.
+ * @param {number} maxRayDistance - Maximum ray distance.
+ * @param {number} dilationPx - Gutter dilation passes.
+ * @return {?{ normalRGBA: Uint8Array, hits: number }} Baked normal buffer or `null`.
+ */
+function wasmBakeHighToLowNormal( lowPos, lowNorm, lowUv, lowIdx, hiPos, hiNorm, hiIdx, width, height, cageOffset, maxRayDistance, dilationPx ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.bake_high_to_low_normal !== 'function' ) return null;
+
+	const lowV = ( lowPos.length / 3 ) | 0;
+	const hiV = ( hiPos.length / 3 ) | 0;
+	const totalPx = ( width | 0 ) * ( height | 0 );
+	if ( lowV <= 0 || hiV <= 0 || lowIdx.length < 3 || hiIdx.length < 3 || totalPx <= 0 ) return null;
+
+	const rgbaBytes = totalPx * 4;
+	const pLowPos = _alloc( exp, lowPos.byteLength );
+	const pLowNorm = _alloc( exp, lowNorm.byteLength );
+	const pLowUv = _alloc( exp, lowUv.byteLength );
+	const pLowIdx = _alloc( exp, lowIdx.byteLength );
+	const pHiPos = _alloc( exp, hiPos.byteLength );
+	const pHiNorm = _alloc( exp, hiNorm.byteLength );
+	const pHiIdx = _alloc( exp, hiIdx.byteLength );
+	const pOut = _alloc( exp, rgbaBytes );
+
+	try {
+
+		const buf = exp.memory.buffer;
+		new Float32Array( buf, pLowPos, lowPos.length ).set( lowPos );
+		new Float32Array( buf, pLowNorm, lowNorm.length ).set( lowNorm );
+		new Float32Array( buf, pLowUv, lowUv.length ).set( lowUv );
+		new Uint32Array( buf, pLowIdx, lowIdx.length ).set( lowIdx );
+		new Float32Array( buf, pHiPos, hiPos.length ).set( hiPos );
+		new Float32Array( buf, pHiNorm, hiNorm.length ).set( hiNorm );
+		new Uint32Array( buf, pHiIdx, hiIdx.length ).set( hiIdx );
+
+		const hits = exp.bake_high_to_low_normal(
+			pLowPos, pLowNorm, pLowUv, lowV, pLowIdx, lowIdx.length,
+			pHiPos, pHiNorm, hiV, pHiIdx, hiIdx.length,
+			width | 0, height | 0,
+			cageOffset, maxRayDistance, dilationPx >>> 0,
+			pOut
+		);
+
+		const normalRGBA = new Uint8Array( rgbaBytes );
+		normalRGBA.set( new Uint8Array( exp.memory.buffer, pOut, rgbaBytes ) );
+		return { normalRGBA, hits };
+
+	} finally {
+
+		_dealloc( exp, pOut, rgbaBytes );
+		_dealloc( exp, pHiIdx, hiIdx.byteLength );
+		_dealloc( exp, pHiNorm, hiNorm.byteLength );
+		_dealloc( exp, pHiPos, hiPos.byteLength );
+		_dealloc( exp, pLowIdx, lowIdx.byteLength );
+		_dealloc( exp, pLowUv, lowUv.byteLength );
+		_dealloc( exp, pLowNorm, lowNorm.byteLength );
+		_dealloc( exp, pLowPos, lowPos.byteLength );
+
+	}
+
+}
+
+/**
+ * Rust/WASM seamless tileable 2D PBR map generator (`baking.rs`).
+ *
+ * @param {number} width - Texture width.
+ * @param {number} height - Texture height.
+ * @param {number} presetId - Preset index (`0..5`).
+ * @param {number} seed - Unsigned 32-bit seed.
+ * @param {number} scale - Tile period scale.
+ * @param {number} normalStrength - Sobel normal strength.
+ * @param {number} baseR - Linear/sRGB base R in `[0, 1]`.
+ * @param {number} baseG - Base G in `[0, 1]`.
+ * @param {number} baseB - Base B in `[0, 1]`.
+ * @return {?{ albedoRGBA: Uint8Array, normalRGBA: Uint8Array, roughRGBA: Uint8Array, aoRGBA: Uint8Array }} Seamless buffers or `null`.
+ */
+function wasmGenerateSeamlessPBRMaps( width, height, presetId, seed, scale, normalStrength, baseR, baseG, baseB ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.generate_seamless_pbr_maps !== 'function' ) return null;
+
+	const totalPx = ( width | 0 ) * ( height | 0 );
+	if ( totalPx <= 0 ) return null;
+	const rgbaBytes = totalPx * 4;
+
+	const pAlbedo = _alloc( exp, rgbaBytes );
+	const pNormal = _alloc( exp, rgbaBytes );
+	const pRough = _alloc( exp, rgbaBytes );
+	const pAo = _alloc( exp, rgbaBytes );
+
+	try {
+
+		const written = exp.generate_seamless_pbr_maps(
+			width | 0, height | 0, presetId >>> 0, seed >>> 0,
+			scale, normalStrength, baseR, baseG, baseB,
+			pAlbedo, pNormal, pRough, pAo
+		);
+
+		if ( written !== totalPx ) return null;
+
+		const memBuf = exp.memory.buffer;
+		const albedoRGBA = new Uint8Array( rgbaBytes );
+		const normalRGBA = new Uint8Array( rgbaBytes );
+		const roughRGBA = new Uint8Array( rgbaBytes );
+		const aoRGBA = new Uint8Array( rgbaBytes );
+		albedoRGBA.set( new Uint8Array( memBuf, pAlbedo, rgbaBytes ) );
+		normalRGBA.set( new Uint8Array( memBuf, pNormal, rgbaBytes ) );
+		roughRGBA.set( new Uint8Array( memBuf, pRough, rgbaBytes ) );
+		aoRGBA.set( new Uint8Array( memBuf, pAo, rgbaBytes ) );
+		return { albedoRGBA, normalRGBA, roughRGBA, aoRGBA };
+
+	} finally {
+
+		_dealloc( exp, pAo, rgbaBytes );
+		_dealloc( exp, pRough, rgbaBytes );
+		_dealloc( exp, pNormal, rgbaBytes );
+		_dealloc( exp, pAlbedo, rgbaBytes );
+
+	}
+
+}
+
 export {
 	KERNEL_NAMES,
 	initRustyWasm,
@@ -1741,5 +1967,8 @@ export {
 	wasmXpbdStepRigidBodies,
 	wasmBakeIrradianceProbesSH,
 	wasmSdfSampleGrid,
-	wasmSdfMeshSurfaceNets
+	wasmSdfMeshSurfaceNets,
+	wasmBakeMeshAOBentThickness,
+	wasmBakeHighToLowNormal,
+	wasmGenerateSeamlessPBRMaps
 };

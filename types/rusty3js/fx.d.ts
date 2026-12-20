@@ -550,3 +550,61 @@ export declare class PhysicsWorld {
 	reset(): this;
 	dispose(): void;
 }
+
+// ---------------------------------------------------------------------------
+// CharacterClothAttachment (`examples/jsm/fx/CharacterClothAttachment.js`)
+// ---------------------------------------------------------------------------
+
+export type ClothGarmentPresetName = 'HERO_CAPE' | 'FLOWING_SCARF' | 'TRAVEL_PONCHO';
+
+export interface ClothGarmentPresetConfig {
+	readonly name: ClothGarmentPresetName;
+	readonly widthRatio: number;
+	readonly lengthRatio: number;
+	readonly segX: number;
+	readonly segY: number;
+	readonly backOffsetRatio: number;
+	readonly collarHeightRatio: number;
+	readonly color: number;
+	readonly roughness: number;
+	readonly stretchCompliance: number;
+	readonly bendCompliance: number;
+	readonly damping: number;
+}
+
+export declare const CLOTH_GARMENT_PRESETS: Readonly<Record<ClothGarmentPresetName, ClothGarmentPresetConfig>>;
+
+export interface AttachCharacterClothOptions {
+	preset?: ClothGarmentPresetName | string;
+	material?: MaterialLike | null;
+	color?: ColorRepresentation;
+	width?: number;
+	length?: number;
+	segX?: number;
+	segY?: number;
+	wind?: ParticleVec3Input | { direction?: ParticleVec3Input; strength?: number; turbulence?: number };
+	colliderPadding?: number;
+}
+
+export interface AttachedCharacterClothHandle {
+	readonly preset: ClothGarmentPresetName;
+	readonly mesh: MeshLike;
+	readonly clothBody: ClothBody;
+	readonly physicsWorld: PhysicsWorld;
+	readonly ownsWorld: boolean;
+	readonly colliders: {
+		torso: Record<string, unknown>;
+		pelvis: Record<string, unknown>;
+		head: Record<string, unknown>;
+	};
+	syncAnchors(): void;
+	step( dt?: number ): void;
+	evaluate( timeSeconds: number, poseCallback?: ( ( t: number ) => void ) | null, options?: { preRollSeconds?: number; dt?: number } ): void;
+	dispose(): void;
+}
+
+export declare function attachCharacterCloth(
+	characterRig: Record<string, unknown>,
+	physicsWorld?: PhysicsWorld | null,
+	options?: AttachCharacterClothOptions
+): AttachedCharacterClothHandle;

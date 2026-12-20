@@ -303,3 +303,44 @@ export declare function wasmSdfMeshSurfaceNets(
 	ny: number,
 	nz: number
 ): { positions: Float32Array; normals: Float32Array; indices: Uint32Array } | null;
+
+export declare function wasmBakeMeshAOBentThickness(
+	positions: Float32Array,
+	normals: Float32Array,
+	uvs: Float32Array,
+	indices: Uint32Array,
+	width: number,
+	height: number,
+	samples: number,
+	maxDistance: number,
+	bias: number,
+	dilationPx: number,
+	bakeThickness: boolean
+): { aoRGBA: Uint8Array; bentRGBA: Uint8Array; thickRGBA: Uint8Array | null; covered: number } | null;
+
+export declare function wasmBakeHighToLowNormal(
+	lowPos: Float32Array,
+	lowNorm: Float32Array,
+	lowUv: Float32Array,
+	lowIdx: Uint32Array,
+	hiPos: Float32Array,
+	hiNorm: Float32Array,
+	hiIdx: Uint32Array,
+	width: number,
+	height: number,
+	cageOffset: number,
+	maxRayDistance: number,
+	dilationPx: number
+): { normalRGBA: Uint8Array; hits: number } | null;
+
+export declare function wasmGenerateSeamlessPBRMaps(
+	width: number,
+	height: number,
+	presetId: number,
+	seed: number,
+	scale: number,
+	normalStrength: number,
+	baseR: number,
+	baseG: number,
+	baseB: number
+): { albedoRGBA: Uint8Array; normalRGBA: Uint8Array; roughRGBA: Uint8Array; aoRGBA: Uint8Array } | null;

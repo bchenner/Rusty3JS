@@ -55,6 +55,7 @@ export {
 	WATER_PRESETS,
 	gerstnerWavesNode,
 	causticsPatternNode,
+	shorelineFoamNode,
 	createWaterMaterial
 } from '../tsl/materials/WaterSurfaceNode.js';
 export {

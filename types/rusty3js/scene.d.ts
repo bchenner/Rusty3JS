@@ -1333,6 +1333,7 @@ export declare function buildExteriorWorld(
 // ---------------------------------------------------------------------------
 
 export declare const BLUEPRINT_SCHEMA_VERSION: 1;
+export declare const SUPPORTED_BLUEPRINT_SCHEMA_VERSIONS: readonly [ 1, 2 ];
 
 export interface MovieBlueprintValidationResult {
 	valid: boolean;
@@ -1348,6 +1349,11 @@ export interface CompiledMovieBlueprint {
 	set: FurnishedStudioHandle | ExteriorWorldHandle;
 	cast: Record<string, Record<string, unknown>>;
 	props: PropGroup[];
+	sdfSculpts?: Array<Record<string, unknown>>;
+	gobos?: Array<Record<string, unknown>>;
+	pcgGroups?: GroupLike[];
+	overlay2d?: Record<string, unknown> | null;
+	cinemaOptions?: Record<string, unknown>;
 	choreographer: Record<string, unknown> | null;
 	blockingRig: Record<string, unknown> | null;
 	manifest: Record<string, unknown>;
@@ -2214,3 +2220,173 @@ export declare class PCGScatterVolume {
 		result: PCGEvaluationResult;
 	};
 }
+
+// ---------------------------------------------------------------------------
+// MeshTextureBaker (`examples/jsm/scene/MeshTextureBaker.js`)
+// ---------------------------------------------------------------------------
+
+export type SeamlessTexturePresetName =
+	| 'PLASTER'
+	| 'BRICK_STONE'
+	| 'WOOD_PLANKS'
+	| 'BRUSHED_METAL'
+	| 'CONCRETE'
+	| 'FABRIC_WEAVE';
+
+export interface SeamlessTexturePresetConfig {
+	readonly id: number;
+	readonly name: SeamlessTexturePresetName;
+	readonly color: string;
+	readonly scale: number;
+	readonly normalStrength: number;
+}
+
+export declare const SEAMLESS_TEXTURE_PRESETS: Readonly<Record<SeamlessTexturePresetName, SeamlessTexturePresetConfig>>;
+
+export interface BakingWasmBridge {
+	bakeMeshAOBentThickness?: (
+		positions: Float32Array,
+		normals: Float32Array,
+		uvs: Float32Array,
+		indices: Uint32Array,
+		width: number,
+		height: number,
+		samples: number,
+		maxDistance: number,
+		bias: number,
+		dilationPx: number,
+		bakeThickness: boolean
+	) => { aoRGBA: Uint8Array; bentRGBA: Uint8Array; thickRGBA: Uint8Array | null; covered: number } | null;
+	bakeHighToLowNormal?: (
+		lowPos: Float32Array,
+		lowNorm: Float32Array,
+		lowUv: Float32Array,
+		lowIdx: Uint32Array,
+		hiPos: Float32Array,
+		hiNorm: Float32Array,
+		hiIdx: Uint32Array,
+		width: number,
+		height: number,
+		cageOffset: number,
+		maxRayDistance: number,
+		dilationPx: number
+	) => { normalRGBA: Uint8Array; hits: number } | null;
+	generateSeamlessPBRMaps?: (
+		width: number,
+		height: number,
+		presetId: number,
+		seed: number,
+		scale: number,
+		normalStrength: number,
+		baseR: number,
+		baseG: number,
+		baseB: number
+	) => { albedoRGBA: Uint8Array; normalRGBA: Uint8Array; roughRGBA: Uint8Array; aoRGBA: Uint8Array } | null;
+}
+
+export declare function setBakingWasmBridge( bridge: BakingWasmBridge | null ): void;
+export declare function getBakingWasmBridge(): BakingWasmBridge | null;
+
+export interface BakeMeshMapsOptions {
+	size?: number;
+	width?: number;
+	height?: number;
+	samples?: number;
+	maxDistance?: number;
+	bias?: number;
+	dilation?: number;
+	dilationPx?: number;
+	bakeThickness?: boolean;
+	thickness?: boolean;
+	useWasm?: boolean;
+}
+
+export interface BakeMeshMapsResult {
+	aoMap: TextureLike;
+	bentNormalMap: TextureLike;
+	thicknessMap: TextureLike | null;
+	buffers: {
+		aoRGBA: Uint8Array;
+		bentRGBA: Uint8Array;
+		thickRGBA: Uint8Array | null;
+	};
+	width: number;
+	height: number;
+	coveredTexels: number;
+	coveragePercent: number;
+	backend: 'wasm' | 'js';
+	elapsedMs: number;
+	applyToMaterial( material: MaterialLike ): MaterialLike;
+	dispose(): void;
+}
+
+export interface BakeHighToLowNormalOptions {
+	size?: number;
+	width?: number;
+	height?: number;
+	cageOffset?: number;
+	maxRayDistance?: number;
+	dilation?: number;
+	dilationPx?: number;
+	useWasm?: boolean;
+}
+
+export interface BakeHighToLowNormalResult {
+	normalMap: TextureLike;
+	normalRGBA: Uint8Array;
+	width: number;
+	height: number;
+	hitCount: number;
+	backend: 'wasm' | 'js';
+	elapsedMs: number;
+	applyToMaterial( material: MaterialLike ): MaterialLike;
+	dispose(): void;
+}
+
+export interface GenerateSeamlessPBRTextureSetOptions {
+	size?: number;
+	width?: number;
+	height?: number;
+	seed?: number;
+	scale?: number;
+	normalStrength?: number;
+	color?: ColorRepresentation;
+	repeat?: number | readonly [ number, number ];
+	useWasm?: boolean;
+}
+
+export interface SeamlessPBRTextureSetResult {
+	preset: SeamlessTexturePresetName;
+	map: TextureLike;
+	normalMap: TextureLike;
+	roughnessMap: TextureLike;
+	aoMap: TextureLike;
+	buffers: {
+		albedoRGBA: Uint8Array;
+		normalRGBA: Uint8Array;
+		roughRGBA: Uint8Array;
+		aoRGBA: Uint8Array;
+	};
+	width: number;
+	height: number;
+	backend: 'wasm' | 'js';
+	elapsedMs: number;
+	applyToMaterial( material: MaterialLike, options?: { repeat?: number | readonly [ number, number ] } ): MaterialLike;
+	dispose(): void;
+}
+
+export declare function bakeMeshMaps(
+	meshOrGeometry: MeshLike | BufferGeometryLike,
+	options?: BakeMeshMapsOptions
+): BakeMeshMapsResult;
+
+export declare function bakeHighToLowNormalMap(
+	lowPoly: MeshLike | BufferGeometryLike,
+	highPoly: MeshLike | BufferGeometryLike,
+	options?: BakeHighToLowNormalOptions
+): BakeHighToLowNormalResult;
+
+export declare function generateSeamlessPBRTextureSet(
+	presetName?: SeamlessTexturePresetName | string,
+	options?: GenerateSeamlessPBRTextureSetOptions
+): SeamlessPBRTextureSetResult;

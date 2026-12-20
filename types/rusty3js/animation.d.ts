@@ -2000,3 +2000,120 @@ export declare function attachSecondaryMotion(
 	presetName?: SecondaryMotionPresetName | string,
 	options?: SecondaryMotionOptions
 ): SecondaryMotionHandle;
+
+// ---------------------------------------------------------------------------
+// CharacterLocomotion (`examples/jsm/animation/CharacterLocomotion.js`)
+// ---------------------------------------------------------------------------
+
+export interface CharacterLocomotionOptions {
+	gait?: string | Record<string, unknown>;
+	speed?: number;
+	path?: CurveLike<Vector3Like> | null;
+	pathDuration?: number;
+	loop?: boolean;
+	heightFn?: ( ( x: number, z: number ) => number ) | null;
+	normalFn?: ( ( x: number, z: number, target: Vector3Like ) => Vector3Like ) | null;
+	terrain?: Object3DLike | Record<string, unknown> | null;
+	floorY?: number;
+	bankStrength?: number;
+	maxBankRad?: number;
+	slopeLean?: number;
+	footConform?: number;
+	pelvisDropFactor?: number;
+	raycastHeight?: number;
+}
+
+export interface CharacterLocomotionState {
+	position: Vector3Like;
+	rootGroundY: number;
+	leftGroundY: number;
+	rightGroundY: number;
+	leftFootY: number;
+	rightFootY: number;
+	bankAngleRad: number;
+	slopePitchRad: number;
+}
+
+export declare class CharacterLocomotion {
+	readonly isCharacterLocomotion: true;
+	rig: StylizedCharacterHandle;
+	walker: WalkCycleGenerator;
+	heightFn: ( ( x: number, z: number ) => number ) | null;
+	normalFn: ( ( x: number, z: number, target: Vector3Like ) => Vector3Like ) | null;
+	terrain: Object3DLike | Record<string, unknown> | null;
+	floorY: number;
+	bankStrength: number;
+	maxBankRad: number;
+	slopeLean: number;
+	footConform: number;
+	pelvisDropFactor: number;
+	raycastHeight: number;
+
+	constructor( characterRig: StylizedCharacterHandle, options?: CharacterLocomotionOptions );
+
+	setGait( gait: string | Record<string, unknown> ): this;
+	setPath( path: CurveLike<Vector3Like> | null, duration?: number, loop?: boolean ): this;
+	sampleGround( x: number, z: number, outNormal?: Vector3Like ): number;
+	evaluate( timeSeconds: number ): CharacterLocomotionState;
+}
+
+// ---------------------------------------------------------------------------
+// ExpressiveGazeRig (`examples/jsm/animation/ExpressiveGazeRig.js`)
+// ---------------------------------------------------------------------------
+
+export type GazeTargetInput =
+	| Object3DLike
+	| Vector3Like
+	| readonly [ number, number, number ]
+	| ( ( timeSeconds: number ) => Object3DLike | Vector3Like | readonly [ number, number, number ] | null | undefined )
+	| null;
+
+export interface ExpressiveGazeRigOptions {
+	seed?: number;
+	target?: GazeTargetInput;
+	maxHeadYawDeg?: number;
+	maxHeadPitchDeg?: number;
+	maxEyeYawDeg?: number;
+	maxEyePitchDeg?: number;
+	eyeLeadSeconds?: number;
+	chestFollowWeight?: number;
+	neckShare?: number;
+	saccadeAmplitudeDeg?: number;
+	saccadeIntervalSeconds?: number;
+	blinkThresholdDeg?: number;
+	additive?: boolean;
+}
+
+export interface ExpressiveGazeState {
+	headYaw: number;
+	headPitch: number;
+	eyeYaw: number;
+	eyePitch: number;
+	saccadeYaw: number;
+	saccadePitch: number;
+	gazeBlink: number;
+}
+
+export declare class ExpressiveGazeRig {
+	readonly isExpressiveGazeRig: true;
+	rig: StylizedCharacterHandle | Record<string, unknown>;
+	seed: number;
+	maxHeadYaw: number;
+	maxHeadPitch: number;
+	maxEyeYaw: number;
+	maxEyePitch: number;
+	eyeLeadSeconds: number;
+	chestFollowWeight: number;
+	neckShare: number;
+	saccadeAmplitudeRad: number;
+	saccadeInterval: number;
+	blinkThresholdRad: number;
+	additive: boolean;
+
+	constructor( characterRig: StylizedCharacterHandle | Record<string, unknown>, options?: ExpressiveGazeRigOptions );
+
+	setTarget( target: GazeTargetInput ): this;
+	lookAt( target: GazeTargetInput, startTime?: number, options?: { transitionSeconds?: number; weight?: number } ): this;
+	clearCues(): this;
+	evaluate( timeSeconds: number ): ExpressiveGazeState;
+}

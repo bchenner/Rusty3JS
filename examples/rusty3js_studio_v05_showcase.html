@@ -1,0 +1,599 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rusty3JS v0.5 — Studio Production Suite: UV Baking, Seamless PBR, Pixar Character CFX, Gobos &amp; Shoreline Water (WebGPU)</title>
+<style>
+	* { box-sizing: border-box; }
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		background: #0b0d14;
+		color: #f3efe8;
+		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+		overflow: hidden;
+	}
+	#stage {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+	}
+	canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	#hud {
+		position: fixed;
+		top: 14px;
+		left: 16px;
+		padding: 10px 14px;
+		border-radius: 10px;
+		background: rgba(11, 13, 20, 0.84);
+		border: 1px solid rgba(255, 255, 255, 0.14);
+		backdrop-filter: blur(10px);
+		font-size: 12px;
+		line-height: 1.5;
+		z-index: 20;
+	}
+	#hud b { color: #f6c478; }
+	#hud .meta { color: #a8b2c2; font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../src/Three.WebGPU.js",
+    "three/webgpu": "../src/Three.WebGPU.js",
+    "three/tsl": "../src/Three.TSL.js",
+    "three/addons/": "./jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="stage"></div>
+<div id="hud">
+	<div><b>Rusty3JS v0.5 Studio Production Suite</b> &mdash; Rust/WASM UV Baking + Seamless PBR + Pixar Locomotion/Gaze/Cape + Cinema Gobos + Shoreline Foam</div>
+	<div class="meta" id="meta">Initializing WebGPU + Rust/WASM&hellip;</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import { initRustyWasm, isRustyWasmReady } from 'three/addons/wasm/RustyWasmCore.js';
+import { CineCamera } from 'three/addons/cine/CineCamera.js';
+import { createCinemaPipeline } from 'three/addons/cine/CinemaPipeline.js';
+import { physicalSky } from 'three/addons/tsl/display/PhysicalSkyNode.js';
+import { createWaterMaterial } from 'three/addons/tsl/materials/WaterSurfaceNode.js';
+import { createStudioEnvironmentTexture } from 'three/addons/environments/StudioHDRIEnvironment.js';
+import { GoboLightProjector } from 'three/addons/lights/GoboLightProjector.js';
+import { createBeveledBoxGeometry } from 'three/addons/scene/GeometryModifiers.js';
+import {
+	bakeMeshMaps,
+	bakeHighToLowNormalMap,
+	generateSeamlessPBRTextureSet
+} from 'three/addons/scene/MeshTextureBaker.js';
+import { buildStylizedCharacter } from 'three/addons/animation/StylizedCharacterBuilder.js';
+import { CharacterLocomotion } from 'three/addons/animation/CharacterLocomotion.js';
+import { ExpressiveGazeRig } from 'three/addons/animation/ExpressiveGazeRig.js';
+import { attachCharacterCloth } from 'three/addons/fx/CharacterClothAttachment.js';
+
+const params = new URLSearchParams( location.search );
+const hideHud = (
+	params.get( 'headless' ) === '1' ||
+	params.get( 'hud' ) === '0' ||
+	navigator.webdriver === true
+);
+const width = Math.max( 160, Math.floor( Number( params.get( 'w' ) || 1280 ) ) );
+const height = Math.max( 90, Math.floor( Number( params.get( 'h' ) || 720 ) ) );
+const fps = 30;
+const TOTAL_FRAMES = 75;
+
+if ( hideHud ) {
+
+	document.getElementById( 'hud' ).style.display = 'none';
+
+}
+
+// Gently rising coastal promenade height function (0.44m at front rim -> 0.86m upper terrace)
+function promenadeHeight( x, z ) {
+
+	const slope = THREE.MathUtils.clamp( ( 3.2 - z ) / 6.8, 0, 1 );
+	const smooth = slope * slope * ( 3 - 2 * slope );
+	const camber = Math.cos( THREE.MathUtils.clamp( x * 0.22, - 1.4, 1.4 ) ) * 0.05;
+	return 0.44 + smooth * 0.40 + camber;
+
+}
+
+async function boot() {
+
+	// 1. Initialize Rust/WASM 25-kernel core (BVH UV Baking, Seamless PBR, XPBD Cloth)
+	await initRustyWasm();
+
+	// 2. WebGPU Renderer (Blender AgX PUNCHY runs inside CinemaPipeline)
+	const renderer = new THREE.WebGPURenderer( { antialias: true } );
+	renderer.setPixelRatio( 1 );
+	renderer.setSize( width, height, false );
+	renderer.shadowMap.enabled = true;
+	renderer.shadowMap.type = THREE.PCFShadowMap;
+	renderer.toneMapping = THREE.NoToneMapping;
+	renderer.outputColorSpace = THREE.SRGBColorSpace;
+	await renderer.init();
+
+	document.getElementById( 'stage' ).appendChild( renderer.domElement );
+
+	// 3. Scene + Physical Golden-Hour Coastal Sky + Calibrated Studio HDRI
+	const scene = new THREE.Scene();
+	const skyNode = physicalSky( { preset: 'GOLDEN_HOUR', exposure: 0.72 } );
+	scene.backgroundNode = skyNode;
+	scene.fog = new THREE.FogExp2( 0xd8a67c, 0.0042 );
+
+	const envHandle = createStudioEnvironmentTexture( renderer, 'GOLDEN_HOUR', { exposure: 0.95 } );
+	scene.environment = envHandle.texture;
+	scene.environmentIntensity = 0.78;
+
+	// 4. Locked Full-Frame 36mm Cinema Camera (frames pier, hero + billowing cape, sculptures, gobo & ocean shoreline foam)
+	const camera = new CineCamera( {
+		focalLength: 36,
+		sensorPreset: 'FULL_FRAME',
+		aspect: width / height,
+		fStop: 4.0,
+		focusDistance: 10.6
+	} );
+	camera.position.set( 3.45, 4.15, 10.45 );
+	camera.lookAt( - 0.15, 1.25, - 0.55 );
+	camera.updateProjectionMatrix();
+
+	// 5. Golden-Hour Directional Sun + Cool Ocean Sky Fill + Hollywood Cinema Gobo Projector
+	const sunLight = new THREE.DirectionalLight( 0xffdcb0, 3.3 );
+	sunLight.position.set( 9.5, 6.2, 5.5 );
+	sunLight.castShadow = true;
+	sunLight.shadow.mapSize.set( 2048, 2048 );
+	sunLight.shadow.camera.near = 1.0;
+	sunLight.shadow.camera.far = 36.0;
+	sunLight.shadow.camera.left = - 12;
+	sunLight.shadow.camera.right = 12;
+	sunLight.shadow.camera.top = 12;
+	sunLight.shadow.camera.bottom = - 12;
+	sunLight.shadow.bias = - 0.0004;
+	sunLight.shadow.normalBias = 0.025;
+	scene.add( sunLight );
+
+	const hemiLight = new THREE.HemisphereLight( 0x90b8ec, 0x45352a, 0.72 );
+	scene.add( hemiLight );
+
+	const rimLight = new THREE.DirectionalLight( 0x7cb0ff, 1.2 );
+	rimLight.position.set( - 7.5, 4.0, - 6.0 );
+	scene.add( rimLight );
+
+	// Hollywood Cinema Gobo Light Projector — dappled pergola/foliage sunlight across the wooden pier & character!
+	const goboProjector = new GoboLightProjector( {
+		preset: 'DAPPLED_FOLIAGE',
+		color: 0xffd28c,
+		intensity: 145,
+		distance: 26,
+		angle: 0.76,
+		penumbra: 0.22,
+		decay: 1.4,
+		textureSize: 256,
+		softnessPx: 2,
+		position: [ - 4.4, 5.6, 3.3 ],
+		target: [ - 0.25, 0.75, 0.35 ],
+		castShadow: true,
+		shadowMapSize: 1024
+	} );
+	scene.add( goboProjector );
+
+	// 6. Rust/WASM Seamless Tileable 2D PBR Texture Sets (512x512 Albedo + Normal + Roughness + AO!)
+	const woodTex = generateSeamlessPBRTextureSet( 'WOOD_PLANKS', {
+		size: 512,
+		seed: 17,
+		scale: 4,
+		normalStrength: 1.5,
+		color: '#9a6e47',
+		repeat: [ 2.2, 2.2 ]
+	} );
+	const brickTex = generateSeamlessPBRTextureSet( 'BRICK_STONE', {
+		size: 512,
+		seed: 42,
+		scale: 5,
+		normalStrength: 3.6,
+		color: '#9c634b',
+		repeat: [ 2.4, 1.4 ]
+	} );
+	const plasterTex = generateSeamlessPBRTextureSet( 'PLASTER', {
+		size: 512,
+		seed: 88,
+		scale: 5,
+		normalStrength: 2.0,
+		color: '#dfd3bf',
+		repeat: [ 2.0, 2.0 ]
+	} );
+
+	const matWoodDeck = new THREE.MeshStandardMaterial( { color: 0xffffff, roughness: 0.78, metalness: 0.0 } );
+	woodTex.applyToMaterial( matWoodDeck );
+	matWoodDeck.normalScale.set( 0.62, 0.62 );
+	matWoodDeck.aoMapIntensity = 0.75;
+
+	const matBrickWall = new THREE.MeshStandardMaterial( { color: 0xffffff, roughness: 0.88, metalness: 0.0 } );
+	brickTex.applyToMaterial( matBrickWall );
+	matBrickWall.normalScale.set( 1.35, 1.35 );
+	matBrickWall.aoMapIntensity = 0.92;
+
+	const matPlaster = new THREE.MeshStandardMaterial( { color: 0xffffff, roughness: 0.86, metalness: 0.0 } );
+	plasterTex.applyToMaterial( matPlaster );
+
+	// 7. Animated Golden-Hour Ocean + UE5-Style Shoreline Intersection Foam around the Island Pier!
+	const waterMat = createWaterMaterial( 'OCEAN_GOLDEN', {
+		deepColor: 0x052038,
+		shallowColor: 0x0e6b7c,
+		skyColor: 0x1e4c78,
+		foamColor: 0xf7fafd,
+		fresnelStrength: 0.20,
+		roughness: 0.14,
+		clearcoat: 0.35,
+		opacity: 0.98,
+		amplitude: 0.13,
+		choppiness: 0.74,
+		speed: 1.05,
+		shorelineFoam: {
+			shoreCenter: [ 0.0, - 0.6 ],
+			islandRadius: 5.35,
+			depthThreshold: 2.25,
+			strength: 1.0,
+			scale: 1.45,
+			speed: 1.2
+		}
+	} );
+	const oceanGeo = new THREE.PlaneGeometry( 140, 140, 128, 128 );
+	oceanGeo.rotateX( - Math.PI * 0.5 );
+	const oceanMesh = new THREE.Mesh( oceanGeo, waterMat );
+	oceanMesh.position.y = 0.0;
+	oceanMesh.receiveShadow = true;
+	scene.add( oceanMesh );
+
+	// 8. Sloped Circular Timber Promenade Pier + Curved Brick Seawall Quay (cleanly nested, zero z-fighting!)
+	const quayGeo = new THREE.CylinderGeometry( 5.05, 5.45, 0.92, 64 );
+	const quayMesh = new THREE.Mesh( quayGeo, matBrickWall );
+	quayMesh.position.set( 0.0, - 0.06, - 0.6 );
+	quayMesh.receiveShadow = true;
+	quayMesh.castShadow = true;
+	scene.add( quayMesh );
+
+	// Circular sloped wooden deck nested cleanly above the brick quay rim, matching promenadeHeight(x, z)!
+	const deckRings = new THREE.PlaneGeometry( 9.5, 9.5, 56, 56 );
+	deckRings.rotateX( - Math.PI * 0.5 );
+	const drPos = deckRings.attributes.position;
+
+	for ( let i = 0; i < drPos.count; i ++ ) {
+
+		let x = drPos.getX( i );
+		let z = drPos.getZ( i );
+		const dist = Math.hypot( x, z );
+
+		if ( dist > 4.78 ) {
+
+			const s = 4.78 / dist;
+			x *= s;
+			z *= s;
+
+		}
+
+		drPos.setXYZ( i, x, promenadeHeight( x, z - 0.6 ), z - 0.6 );
+
+	}
+
+	deckRings.computeVertexNormals();
+	const deckMesh = new THREE.Mesh( deckRings, matWoodDeck );
+	deckMesh.receiveShadow = true;
+	deckMesh.castShadow = true;
+	scene.add( deckMesh );
+
+	// Coastal plaster pergola archway on left with overhead timber rafters (motivates dappled cinema gobo light)
+	const archGroup = new THREE.Group();
+	const colGeo = createBeveledBoxGeometry( 0.48, 3.15, 0.48, 2, 0.03 );
+	const beamGeo = createBeveledBoxGeometry( 0.30, 0.22, 3.8, 2, 0.02 );
+	const rafterGeo = createBeveledBoxGeometry( 1.25, 0.14, 0.16, 2, 0.015 );
+	const colA = new THREE.Mesh( colGeo, matPlaster );
+	colA.position.set( - 3.05, 1.98, 1.15 );
+	colA.castShadow = true;
+	colA.receiveShadow = true;
+	const colB = new THREE.Mesh( colGeo, matPlaster );
+	colB.position.set( - 3.05, 1.98, - 1.85 );
+	colB.castShadow = true;
+	colB.receiveShadow = true;
+	const lintel = new THREE.Mesh( beamGeo, matWoodDeck );
+	lintel.position.set( - 3.05, 3.55, - 0.35 );
+	lintel.castShadow = true;
+	archGroup.add( colA, colB, lintel );
+
+	for ( let r = 0; r < 6; r ++ ) {
+
+		const raf = new THREE.Mesh( rafterGeo, matWoodDeck );
+		raf.position.set( - 2.65, 3.72, - 1.9 + r * 0.62 );
+		raf.castShadow = true;
+		archGroup.add( raf );
+
+	}
+
+	scene.add( archGroup );
+
+	// Low harbor stone bollards along the waterfront edge
+	const bollardGeo = new THREE.CylinderGeometry( 0.14, 0.18, 0.56, 16 );
+	for ( let i = 0; i < 5; i ++ ) {
+
+		const ang = - 0.65 + i * 0.38;
+		const bx = Math.sin( ang ) * 4.25;
+		const bz = - 0.6 + Math.cos( ang ) * 4.25;
+		const by = promenadeHeight( bx, bz );
+		const bMesh = new THREE.Mesh( bollardGeo, matBrickWall );
+		bMesh.position.set( bx, by + 0.25, bz );
+		bMesh.castShadow = true;
+		bMesh.receiveShadow = true;
+		scene.add( bMesh );
+
+	}
+
+	// 9. Rust/WASM BVH UV-Baked Hero Bronze Sculpture + High-to-Low Normal-Baked Relic Orb!
+	const plinthX = 1.65;
+	const plinthZ = - 0.85;
+	const plinthGroundY = promenadeHeight( plinthX, plinthZ );
+	const heroPlinth = new THREE.Mesh( createBeveledBoxGeometry( 1.24, 0.92, 1.24, 3, 0.04 ), matBrickWall );
+	heroPlinth.position.set( plinthX, plinthGroundY + 0.44, plinthZ );
+	heroPlinth.castShadow = true;
+	heroPlinth.receiveShadow = true;
+	scene.add( heroPlinth );
+
+	// 9a. Hero Bronze Knot with real Rust/WASM raytraced 2D UV Ambient Occlusion map!
+	const knotGeo = new THREE.TorusKnotGeometry( 0.44, 0.155, 72, 18 );
+	const knotBaked = bakeMeshMaps( knotGeo, {
+		size: 128,
+		samples: 16,
+		maxDistance: 0.95,
+		dilation: 4,
+		bakeThickness: false
+	} );
+	const matBakedBronze = new THREE.MeshStandardMaterial( {
+		color: 0xd49b4b,
+		roughness: 0.32,
+		metalness: 0.88,
+		aoMapIntensity: 1.0
+	} );
+	knotBaked.applyToMaterial( matBakedBronze );
+	const knotMesh = new THREE.Mesh( knotGeo, matBakedBronze );
+	knotMesh.position.set( plinthX, plinthGroundY + 1.52, plinthZ );
+	knotMesh.castShadow = true;
+	knotMesh.receiveShadow = true;
+	scene.add( knotMesh );
+
+	// 9b. Low-Poly Pedestal Orb carrying real Rust/WASM High-to-Low Sculpted Normal Map!
+	const orbPlinthX = - 1.95;
+	const orbPlinthZ = - 1.35;
+	const orbPlinthY = promenadeHeight( orbPlinthX, orbPlinthZ );
+	const orbPlinth = new THREE.Mesh( createBeveledBoxGeometry( 0.92, 0.72, 0.92, 3, 0.03 ), matPlaster );
+	orbPlinth.position.set( orbPlinthX, orbPlinthY + 0.34, orbPlinthZ );
+	orbPlinth.castShadow = true;
+	orbPlinth.receiveShadow = true;
+	scene.add( orbPlinth );
+
+	const lowOrbGeo = new THREE.SphereGeometry( 0.38, 18, 12 );
+	const hiOrbGeo = new THREE.SphereGeometry( 0.38, 48, 36 );
+	const hp = hiOrbGeo.attributes.position;
+
+	for ( let i = 0; i < hp.count; i ++ ) {
+
+		const x = hp.getX( i );
+		const y = hp.getY( i );
+		const z = hp.getZ( i );
+		const carve = 1.0 + 0.075 * Math.sin( x * 24.0 ) * Math.cos( y * 24.0 ) + 0.035 * Math.sin( z * 34.0 );
+		hp.setXYZ( i, x * carve, y * carve, z * carve );
+
+	}
+
+	hiOrbGeo.computeVertexNormals();
+	const orbNormalBake = bakeHighToLowNormalMap( lowOrbGeo, hiOrbGeo, {
+		size: 256,
+		cageOffset: 0.08,
+		maxRayDistance: 0.25,
+		dilation: 4
+	} );
+	hiOrbGeo.dispose();
+
+	const matBakedOrb = new THREE.MeshStandardMaterial( {
+		color: 0x3b7a8c,
+		roughness: 0.36,
+		metalness: 0.55
+	} );
+	orbNormalBake.applyToMaterial( matBakedOrb );
+	matBakedOrb.normalScale.set( 1.5, 1.5 );
+	const orbMesh = new THREE.Mesh( lowOrbGeo, matBakedOrb );
+	orbMesh.position.set( orbPlinthX, orbPlinthY + 1.08, orbPlinthZ );
+	orbMesh.castShadow = true;
+	orbMesh.receiveShadow = true;
+	scene.add( orbMesh );
+
+	// 10. Pixar-Style Hero Character Walking Along Sloped Deck + Expressive Gaze + Flowing Rust/WASM XPBD Cape!
+	const heroRig = buildStylizedCharacter( 'HERO_STYLIZED', {
+		height: 1.78,
+		scarf: false,
+		colors: {
+			primary: 0x244775,
+			secondary: 0x1a263a,
+			accent: 0xf0b85b,
+			skin: 0xe6b595,
+			hair: 0x2d1e17
+		}
+	} );
+	scene.add( heroRig.root );
+
+	// Walks gently forward-right in 3/4 view toward the bronze sculpture so face, stride & billowing cape read clearly!
+	const walkPath = new THREE.CatmullRomCurve3( [
+		new THREE.Vector3( - 1.55, 0, - 0.45 ),
+		new THREE.Vector3( - 0.72, 0, 0.25 ),
+		new THREE.Vector3( 0.05, 0, 1.05 ),
+		new THREE.Vector3( 0.85, 0, 1.85 )
+	] );
+
+	const locomotion = new CharacterLocomotion( heroRig, {
+		gait: 'WALK_CASUAL',
+		path: walkPath,
+		pathDuration: 5.5,
+		loop: true,
+		heightFn: promenadeHeight,
+		bankStrength: 0.22,
+		slopeLean: 0.35,
+		footConform: 0.78
+	} );
+
+	const gazeRig = new ExpressiveGazeRig( heroRig, {
+		seed: 55,
+		eyeLeadSeconds: 0.14,
+		saccadeAmplitudeDeg: 2.5,
+		additive: true
+	} );
+	gazeRig.lookAt( knotMesh.position, 0.0, { transitionSeconds: 0.4 } );
+	gazeRig.lookAt( camera.position, 1.15, { transitionSeconds: 0.38 } );
+
+	// One-call Rust/WASM XPBD crimson hero cape billowing dramatically out to the side in the coastal cross-breeze!
+	const capeHandle = attachCharacterCloth( heroRig, null, {
+		preset: 'HERO_CAPE',
+		color: 0xc92a35,
+		width: 0.72,
+		length: 1.15,
+		segX: 12,
+		segY: 16,
+		wind: [ - 5.2, 0.65, - 1.2 ]
+	} );
+	scene.add( capeHandle.mesh );
+
+	// 11. Unified CinemaPipeline (UE5 Contact Shadows + Blender AgX PUNCHY + Film Halation/Grain/Vignette)
+	const pipeline = createCinemaPipeline( renderer, scene, camera, {
+		contactShadows: {
+			light: sunLight,
+			intensity: 0.5,
+			maxDistance: 0.34,
+			thickness: 0.18,
+			bias: 0.055,
+			softness: 0.82,
+			fadeDistance: 24.0,
+			steps: 24,
+			useSTBN: true,
+			shadowColor: '#1a2030'
+		},
+		agx: { look: 'PUNCHY', exposure: 0.96 },
+		cinePost: {
+			halationStrength: 0.10,
+			halationThreshold: 1.55,
+			grainIntensity: 0.005,
+			vignetteIntensity: 0.13
+		},
+		warmUpFrames: 4,
+		fps
+	} );
+
+	pipeline.notifyCameraCut();
+
+	function poseHeroAt( t ) {
+
+		locomotion.evaluate( t );
+		gazeRig.evaluate( t );
+
+	}
+
+	function evaluateAtFrame( frameIndex ) {
+
+		const t = Math.max( 0, frameIndex / fps ) + 1.35;
+		waterMat.userData.setTime( t );
+		knotMesh.rotation.y = 0.45 + t * 0.35;
+		orbMesh.rotation.y = - 0.3 + t * 0.25;
+		capeHandle.evaluate( t, poseHeroAt, { preRollSeconds: 0.55 } );
+
+	}
+
+	function renderFrameSync( frameIndex, target = null ) {
+
+		evaluateAtFrame( frameIndex );
+		pipeline.renderFrame( frameIndex, null, target );
+
+	}
+
+	async function renderFrame( frameIndex ) {
+
+		renderFrameSync( frameIndex, null );
+		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	}
+
+	const startFrame = params.has( 'frame' ) ? Math.max( 0, Math.floor( Number( params.get( 'frame' ) ) || 0 ) ) : 12;
+	await renderFrame( startFrame );
+
+	document.getElementById( 'meta' ).textContent =
+		`WASM=${ isRustyWasmReady() ? 'ON (25 kernels)' : 'OFF' } | AO Bake=${ knotBaked.backend } (${ knotBaked.elapsedMs.toFixed( 0 ) }ms) | Hi->Lo Normal=${ orbNormalBake.backend } (${ orbNormalBake.elapsedMs.toFixed( 0 ) }ms) | Seamless PBR=${ woodTex.backend } | Cape=XPBD | Gobo=${ goboProjector.preset }`;
+
+	window.renderFrame = renderFrame;
+	window.__rusty3js = {
+		width,
+		height,
+		fps,
+		durationInFrames: TOTAL_FRAMES,
+		canvas: renderer.domElement,
+		renderer,
+		scene,
+		camera,
+		pipeline,
+		renderFrameSync: ( f ) => renderFrameSync( f, null ),
+		capturePng: async ( f ) => {
+
+			const rt = new THREE.RenderTarget( width, height );
+			renderFrameSync( f, rt );
+			const px = await renderer.readRenderTargetPixelsAsync( rt, 0, 0, width, height );
+			const stride = px.length / height;
+			const c2 = Object.assign( document.createElement( 'canvas' ), { width, height } );
+			const ctx = c2.getContext( '2d' );
+			const img = ctx.createImageData( width, height );
+
+			for ( let y = 0; y < height; y ++ ) {
+
+				img.data.set( px.subarray( y * stride, y * stride + width * 4 ), y * width * 4 );
+
+			}
+
+			ctx.putImageData( img, 0, 0 );
+			rt.dispose();
+			return c2.toDataURL( 'image/png' );
+
+		}
+	};
+	window.RUSTY3JS_READY = true;
+
+	if ( ! hideHud ) {
+
+		let f = startFrame;
+
+		function tick() {
+
+			f = ( f + 1 ) % TOTAL_FRAMES;
+			renderFrame( f ).then( () => requestAnimationFrame( tick ) );
+
+		}
+
+		requestAnimationFrame( tick );
+
+	}
+
+}
+
+boot().catch( ( err ) => {
+
+	console.error( err );
+	document.getElementById( 'meta' ).textContent = 'Error: ' + err.message;
+	if ( hideHud ) throw err;
+
+} );
+</script>
+</body>
+</html>

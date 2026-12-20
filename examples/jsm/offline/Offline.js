@@ -54,3 +54,9 @@ export {
 	getDeprecationWarningsEnabled,
 	resetDeprecationWarnings
 } from '../utils/RustyDeprecation.js';
+
+export {
+	evaluatePreflightShots,
+	formatPreflightConsoleTable,
+	formatPreflightHTMLReport
+} from './PreflightShotQA.js';

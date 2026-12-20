@@ -80,6 +80,7 @@ export {
 
 export {
 	BLUEPRINT_SCHEMA_VERSION,
+	SUPPORTED_BLUEPRINT_SCHEMA_VERSIONS,
 	validateMovieBlueprint,
 	compileMovieBlueprint
 } from './MovieBlueprint.js';
@@ -148,3 +149,12 @@ export {
 export {
 	PCGScatterVolume
 } from './PCGScatterVolume.js';
+
+export {
+	SEAMLESS_TEXTURE_PRESETS,
+	setBakingWasmBridge,
+	getBakingWasmBridge,
+	bakeMeshMaps,
+	bakeHighToLowNormalMap,
+	generateSeamlessPBRTextureSet
+} from './MeshTextureBaker.js';

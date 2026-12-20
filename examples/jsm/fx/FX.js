@@ -19,3 +19,8 @@ export {
 	setPhysicsWasmBridge,
 	getPhysicsWasmBridge
 } from './PhysicsWorld.js';
+
+export {
+	CLOTH_GARMENT_PRESETS,
+	attachCharacterCloth
+} from './CharacterClothAttachment.js';

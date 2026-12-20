@@ -1655,3 +1655,74 @@ export declare function warnGameOnlyDeprecated( moduleName: string, replacement?
 export declare function setDeprecationWarningsEnabled( enabled: boolean ): void;
 export declare function getDeprecationWarningsEnabled(): boolean;
 export declare function resetDeprecationWarnings(): void;
+
+// ---------------------------------------------------------------------------
+// PreflightShotQA (`examples/jsm/offline/PreflightShotQA.js`)
+// ---------------------------------------------------------------------------
+
+export interface PreflightShotFrameInput {
+	shotId?: string;
+	label?: string;
+	frameIndex?: number;
+	rgba: Uint8Array | Uint8ClampedArray;
+	width: number;
+	height: number;
+	dataUrl?: string | null;
+	target?: string;
+	subjectMask?: Uint8Array | null;
+}
+
+export interface PreflightShotQAOptions {
+	target?: string;
+	minScore?: number;
+	warnScore?: number;
+	maxClippedPercent?: number;
+	maxCrushedPercent?: number;
+}
+
+export interface PreflightShotEntryReport {
+	shotId: string;
+	label: string;
+	frameIndex: number;
+	width: number;
+	height: number;
+	status: 'PASS' | 'WARN' | 'FAIL';
+	passed: boolean;
+	lightingScore: number;
+	lightingGrade: string;
+	keyToFillRatio: number;
+	clippedPercent: number;
+	crushedPercent: number;
+	meanLuma: number;
+	stdLuma: number;
+	dataUrl: string | null;
+	blankCheck: Record<string, unknown>;
+	lighting: Record<string, unknown>;
+	scopesSummary: Record<string, unknown> | null;
+	warnings: string[];
+	failures: string[];
+}
+
+export interface PreflightShotQAReport {
+	passed: boolean;
+	totalShots: number;
+	passCount: number;
+	warnCount: number;
+	failCount: number;
+	meanLightingScore: number;
+	shots: PreflightShotEntryReport[];
+	warnings: string[];
+	failures: string[];
+}
+
+export declare function evaluatePreflightShots(
+	shotFrames: readonly PreflightShotFrameInput[],
+	options?: PreflightShotQAOptions
+): PreflightShotQAReport;
+
+export declare function formatPreflightConsoleTable( report: PreflightShotQAReport ): string;
+
+export declare function formatPreflightHTMLReport(
+	report: PreflightShotQAReport,
+	options?: { title?: string }
+): string;

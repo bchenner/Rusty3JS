@@ -15,8 +15,12 @@
  */
 
 import {
+	BoxGeometry,
+	CatmullRomCurve3,
 	Group,
 	MathUtils,
+	Mesh,
+	MeshStandardMaterial,
 	Scene,
 	Vector3
 } from 'three';
@@ -33,6 +37,16 @@ import {
 	PROP_CATALOG,
 	StudioPropKit
 } from './StudioPropKit.js';
+import {
+	SDF_SCULPT_PRESETS,
+	SDFSculptor,
+	buildSDFPreset
+} from './SDFSculptor.js';
+import { PCGScatterVolume } from './PCGScatterVolume.js';
+import {
+	GOBO_PRESETS,
+	GoboLightProjector
+} from '../lights/GoboLightProjector.js';
 import {
 	CHARACTER_ARCHETYPES,
 	buildStylizedCharacter
@@ -63,12 +77,23 @@ import {
 } from '../offline/ShotManifest.js';
 
 /**
- * Current declarative MovieBlueprint JSON schema version.
+ * Default declarative MovieBlueprint JSON schema version (`1` for backward compatibility;
+ * both `1` and `2` are accepted by {@link validateMovieBlueprint}).
  *
  * @constant
  * @type {number}
  */
 export const BLUEPRINT_SCHEMA_VERSION = 1;
+
+/**
+ * Supported MovieBlueprint schema versions (`1` = classic, `2` = full v0.5 cinema extensions).
+ *
+ * @constant
+ * @type {ReadonlyArray<number>}
+ */
+export const SUPPORTED_BLUEPRINT_SCHEMA_VERSIONS = Object.freeze( [ 1, 2 ] );
+
+const _AGX_LOOK_KEYS = Object.freeze( [ 'BASE', 'PUNCHY', 'HIGH_CONTRAST', 'LOW_CONTRAST', 'GOLDEN', 'GREYSCALE' ] );
 
 // Module-scoped scratch vectors for zero-allocation frame evaluation
 const _vCamPos = /*@__PURE__*/ new Vector3();
@@ -267,14 +292,14 @@ export function validateMovieBlueprint( json ) {
 
 	}
 
-	// 1. schemaVersion
+	// 1. schemaVersion (supports v1 classic and v2 full cinema extensions)
 	let schemaVersion = BLUEPRINT_SCHEMA_VERSION;
 
 	if ( json.schemaVersion !== undefined && json.schemaVersion !== null ) {
 
-		if ( ! Number.isInteger( json.schemaVersion ) || json.schemaVersion !== BLUEPRINT_SCHEMA_VERSION ) {
+		if ( ! Number.isInteger( json.schemaVersion ) || SUPPORTED_BLUEPRINT_SCHEMA_VERSIONS.indexOf( json.schemaVersion ) === - 1 ) {
 
-			errors.push( `Blueprint "schemaVersion" must be ${ BLUEPRINT_SCHEMA_VERSION } (received ${ json.schemaVersion }).` );
+			errors.push( `Blueprint "schemaVersion" must be one of ${ SUPPORTED_BLUEPRINT_SCHEMA_VERSIONS.join( ', ' ) } (received ${ json.schemaVersion }).` );
 
 		} else {
 
@@ -1250,6 +1275,180 @@ export function validateMovieBlueprint( json ) {
 
 	}
 
+	// Optional v2 cinema pipeline extensions (agxLook, contactShadows, warmUpFrames, sdfSculpts, pcgScatter, gobos, overlays2d)
+	let agxLook = null;
+
+	if ( json.agxLook !== undefined && json.agxLook !== null ) {
+
+		const key = typeof json.agxLook === 'string' ? json.agxLook.trim().toUpperCase() : '';
+
+		if ( _AGX_LOOK_KEYS.indexOf( key ) === - 1 ) {
+
+			errors.push( `Blueprint "agxLook" unknown preset "${ json.agxLook }". Expected one of: ${ _AGX_LOOK_KEYS.join( ', ' ) }.` );
+
+		} else {
+
+			agxLook = key;
+
+		}
+
+	}
+
+	let warmUpFrames = 0;
+
+	if ( json.warmUpFrames !== undefined && json.warmUpFrames !== null ) {
+
+		if ( ! Number.isInteger( json.warmUpFrames ) || json.warmUpFrames < 0 ) {
+
+			errors.push( `Blueprint "warmUpFrames" must be a non-negative integer (received ${ json.warmUpFrames }).` );
+
+		} else {
+
+			warmUpFrames = json.warmUpFrames;
+
+		}
+
+	}
+
+	const contactShadows = ( json.contactShadows === true || _isPlainObject( json.contactShadows ) )
+		? ( _isPlainObject( json.contactShadows ) ? _cloneJson( json.contactShadows ) : true )
+		: false;
+
+	const normalizedSdfSculpts = [];
+
+	if ( json.sdfSculpts !== undefined && json.sdfSculpts !== null ) {
+
+		if ( ! Array.isArray( json.sdfSculpts ) ) {
+
+			errors.push( 'Blueprint "sdfSculpts" must be an array when provided.' );
+
+		} else {
+
+			for ( let i = 0; i < json.sdfSculpts.length; i ++ ) {
+
+				const sc = json.sdfSculpts[ i ];
+				const label = `sdfSculpts[${ i }]`;
+
+				if ( ! _isPlainObject( sc ) ) {
+
+					errors.push( `${ label } must be an object.` );
+					continue;
+
+				}
+
+				let presetName = null;
+
+				if ( sc.preset !== undefined && sc.preset !== null ) {
+
+					const pk = String( sc.preset ).trim().toUpperCase();
+
+					if ( ! SDF_SCULPT_PRESETS[ pk ] ) {
+
+						errors.push( `${ label }.preset unknown SDF preset "${ sc.preset }". Available: ${ Object.keys( SDF_SCULPT_PRESETS ).join( ', ' ) }.` );
+						continue;
+
+					}
+
+					presetName = pk;
+
+				} else if ( ! Array.isArray( sc.ops ) || sc.ops.length === 0 ) {
+
+					errors.push( `${ label } requires either a valid "preset" or a non-empty "ops" array.` );
+					continue;
+
+				}
+
+				const position = sc.position !== undefined ? _parseVec3( sc.position, `${ label }.position`, errors ) : [ 0, 0, 0 ];
+				normalizedSdfSculpts.push( {
+					name: typeof sc.name === 'string' && sc.name.trim().length > 0 ? sc.name.trim() : `BlueprintSDF_${ i }`,
+					preset: presetName,
+					ops: Array.isArray( sc.ops ) ? _cloneJson( sc.ops ) : null,
+					resolution: sc.resolution !== undefined ? _cloneJson( sc.resolution ) : undefined,
+					position: position || [ 0, 0, 0 ],
+					rotationY: typeof sc.rotationY === 'number' && Number.isFinite( sc.rotationY ) ? sc.rotationY : 0,
+					scale: typeof sc.scale === 'number' && Number.isFinite( sc.scale ) && sc.scale > 0 ? sc.scale : 1.0,
+					color: sc.color !== undefined ? sc.color : 0xd0c6b6,
+					roughness: typeof sc.roughness === 'number' ? sc.roughness : 0.42,
+					metalness: typeof sc.metalness === 'number' ? sc.metalness : 0.15,
+					substratePreset: typeof sc.substratePreset === 'string' ? sc.substratePreset.trim().toUpperCase() : null
+				} );
+
+			}
+
+		}
+
+	}
+
+	const normalizedGobos = [];
+
+	if ( json.gobos !== undefined && json.gobos !== null ) {
+
+		if ( ! Array.isArray( json.gobos ) ) {
+
+			errors.push( 'Blueprint "gobos" must be an array when provided.' );
+
+		} else {
+
+			for ( let i = 0; i < json.gobos.length; i ++ ) {
+
+				const g = json.gobos[ i ];
+				const label = `gobos[${ i }]`;
+
+				if ( ! _isPlainObject( g ) ) {
+
+					errors.push( `${ label } must be an object.` );
+					continue;
+
+				}
+
+				const pk = String( g.preset || 'VENETIAN_BLINDS' ).trim().toUpperCase();
+
+				if ( ! GOBO_PRESETS[ pk ] ) {
+
+					errors.push( `${ label }.preset unknown gobo preset "${ g.preset }". Available: ${ Object.keys( GOBO_PRESETS ).join( ', ' ) }.` );
+					continue;
+
+				}
+
+				const position = g.position !== undefined ? _parseVec3( g.position, `${ label }.position`, errors ) : [ 4, 4, 4 ];
+				const target = g.target !== undefined ? _parseVec3( g.target, `${ label }.target`, errors ) : [ 0, 1, 0 ];
+				normalizedGobos.push( {
+					preset: pk,
+					position: position || [ 4, 4, 4 ],
+					target: target || [ 0, 1, 0 ],
+					color: g.color !== undefined ? g.color : 0xfff0d8,
+					intensity: typeof g.intensity === 'number' && Number.isFinite( g.intensity ) ? g.intensity : 35,
+					angle: typeof g.angle === 'number' && Number.isFinite( g.angle ) ? g.angle : 0.58,
+					penumbra: typeof g.penumbra === 'number' && Number.isFinite( g.penumbra ) ? g.penumbra : 0.32,
+					softnessPx: typeof g.softnessPx === 'number' ? g.softnessPx : undefined,
+					rotationDeg: typeof g.rotationDeg === 'number' ? g.rotationDeg : undefined,
+					castShadow: g.castShadow !== undefined ? Boolean( g.castShadow ) : true
+				} );
+
+			}
+
+		}
+
+	}
+
+	let normalizedPcgScatter = null;
+
+	if ( json.pcgScatter !== undefined && json.pcgScatter !== null ) {
+
+		if ( ! _isPlainObject( json.pcgScatter ) ) {
+
+			errors.push( 'Blueprint "pcgScatter" must be a plain object when provided.' );
+
+		} else {
+
+			normalizedPcgScatter = _cloneJson( json.pcgScatter );
+
+		}
+
+	}
+
+	const normalizedOverlays2d = Array.isArray( json.overlays2d ) ? _cloneJson( json.overlays2d ) : [];
+
 	const valid = errors.length === 0;
 
 	if ( ! valid ) {
@@ -1268,10 +1467,17 @@ export function validateMovieBlueprint( json ) {
 		look,
 		lens,
 		lut,
+		agxLook,
+		contactShadows,
+		warmUpFrames,
 		duration: requestedDuration,
 		set: normalizedSet,
 		cast: normalizedCast,
 		props: normalizedProps,
+		sdfSculpts: normalizedSdfSculpts,
+		gobos: normalizedGobos,
+		pcgScatter: normalizedPcgScatter,
+		overlays2d: normalizedOverlays2d,
 		dialogue: normalizedDialogue,
 		shots: normalizedShots,
 		blocking: {
@@ -1593,6 +1799,137 @@ export function compileMovieBlueprint( json, options = {} ) {
 
 	}
 
+	// 4b. Spawn v2 Rust/WASM SDFSculptor meshes, GoboLightProjectors, and PCGScatterVolume props
+	const sdfSculpts = [];
+	const sdfGroup = new Group();
+	sdfGroup.name = 'BlueprintSDFSculpts';
+	scene.add( sdfGroup );
+
+	for ( let i = 0; i < ( blueprint.sdfSculpts || [] ).length; i ++ ) {
+
+		const sc = blueprint.sdfSculpts[ i ];
+		const built = sc.preset
+			? buildSDFPreset( sc.preset, sc.resolution !== undefined ? { resolution: sc.resolution } : {} )
+			: SDFSculptor.fromJSON( { ops: sc.ops, resolution: sc.resolution } ).build();
+		built.geometry.computeBoundingBox();
+
+		const mat = new MeshStandardMaterial( {
+			color: sc.color,
+			roughness: sc.roughness,
+			metalness: sc.metalness
+		} );
+		const mesh = new Mesh( built.geometry, mat );
+		mesh.name = sc.name;
+		mesh.scale.setScalar( sc.scale );
+		const groundOffset = built.geometry.boundingBox ? - built.geometry.boundingBox.min.y * sc.scale : 0;
+		const px = sc.position[ 0 ];
+		const pz = sc.position[ 2 ];
+		const baseY = set.terrain ? set.terrain.sampleHeight( px, pz ) : 0;
+		mesh.position.set( px, baseY + sc.position[ 1 ] + groundOffset, pz );
+		mesh.rotation.y = sc.rotationY;
+		mesh.castShadow = castShadow;
+		mesh.receiveShadow = receiveShadow;
+		mesh.userData.substratePreset = sc.substratePreset;
+		sdfGroup.add( mesh );
+		sdfSculpts.push( { mesh, geometry: built.geometry, material: mat, spec: sc, built } );
+
+	}
+
+	const gobos = [];
+
+	for ( let i = 0; i < ( blueprint.gobos || [] ).length; i ++ ) {
+
+		const g = blueprint.gobos[ i ];
+		const projector = new GoboLightProjector( {
+			preset: g.preset,
+			position: g.position,
+			target: g.target,
+			color: g.color,
+			intensity: g.intensity,
+			angle: g.angle,
+			penumbra: g.penumbra,
+			softnessPx: g.softnessPx,
+			rotationDeg: g.rotationDeg,
+			castShadow: g.castShadow
+		} );
+		scene.add( projector );
+		gobos.push( projector );
+
+	}
+
+	const pcgGroups = [];
+
+	if ( blueprint.pcgScatter ) {
+
+		const pcgSpec = blueprint.pcgScatter;
+		const pcgVol = new PCGScatterVolume( {
+			bounds: pcgSpec.bounds || { minX: - 14, maxX: 14, minZ: - 14, maxZ: 14 },
+			seed: pcgSpec.seed !== undefined ? pcgSpec.seed : 42,
+			heightFn: set.terrain && typeof set.terrain.sampleHeight === 'function'
+				? ( x, z ) => set.terrain.sampleHeight( x, z )
+				: null
+		} );
+
+		if ( Array.isArray( pcgSpec.excludeSplines ) ) {
+
+			for ( let i = 0; i < pcgSpec.excludeSplines.length; i ++ ) {
+
+				const sp = pcgSpec.excludeSplines[ i ];
+				if ( Array.isArray( sp.points ) && sp.points.length >= 2 ) {
+
+					const curve = new CatmullRomCurve3( sp.points.map( ( p ) => new Vector3( p[ 0 ] || 0, p[ 1 ] || 0, p[ 2 ] || 0 ) ) );
+					pcgVol.excludeSpline( curve, sp.width !== undefined ? sp.width : 3.0 );
+
+				}
+
+			}
+
+		}
+
+		if ( Array.isArray( pcgSpec.excludeZones ) ) {
+
+			for ( let i = 0; i < pcgSpec.excludeZones.length; i ++ ) {
+
+				const z = pcgSpec.excludeZones[ i ];
+				if ( z.center ) pcgVol.excludeZone( z.center, z.radius !== undefined ? z.radius : 2.0 );
+
+			}
+
+		}
+
+		if ( pcgSpec.excludeCameraCorridor && pcgSpec.excludeCameraCorridor.from && pcgSpec.excludeCameraCorridor.to ) {
+
+			const cc = pcgSpec.excludeCameraCorridor;
+			pcgVol.excludeCameraCorridor( cc.from, cc.to, cc.radius !== undefined ? cc.radius : 2.0 );
+
+		}
+
+		const ownedPcgGeos = [];
+		const ownedPcgMats = [];
+
+		if ( Array.isArray( pcgSpec.species ) ) {
+
+			for ( let i = 0; i < pcgSpec.species.length; i ++ ) {
+
+				const sp = pcgSpec.species[ i ];
+				if ( ! sp || ! sp.name ) continue;
+				const g = new BoxGeometry( sp.size || 0.6, sp.height || 1.2, sp.size || 0.6 );
+				g.translate( 0, ( sp.height || 1.2 ) * 0.5, 0 );
+				const m = new MeshStandardMaterial( { color: sp.color !== undefined ? sp.color : 0x4b6b45, roughness: 0.82 } );
+				ownedPcgGeos.push( g );
+				ownedPcgMats.push( m );
+				pcgVol.addSpecies( sp.name, Object.assign( {}, sp, { geometry: g, material: m } ) );
+
+			}
+
+		}
+
+		const pcgBuilt = pcgVol.buildInstancedMeshes();
+		scene.add( pcgBuilt.group );
+		pcgGroups.push( { group: pcgBuilt.group, result: pcgBuilt.result, geometries: ownedPcgGeos, materials: ownedPcgMats } );
+
+	}
+
 	// 5. Configure CineCamera + Look + Lens + LUT metadata
 	const aspect = blueprint.width / blueprint.height;
 	const camera = new CineCamera( {
@@ -1772,6 +2109,7 @@ export function compileMovieBlueprint( json, options = {} ) {
 			height: blueprint.height,
 			fps: blueprint.fps,
 			renderer: blueprint.renderer,
+			warmUpFrames: blueprint.warmUpFrames || 0,
 			sets: [ blueprint.set.preset ],
 			shots: rawShots
 		} );
@@ -1933,6 +2271,7 @@ export function compileMovieBlueprint( json, options = {} ) {
 			height: blueprint.height,
 			fps: blueprint.fps,
 			renderer: blueprint.renderer,
+			warmUpFrames: blueprint.warmUpFrames || 0,
 			sets: [ blueprint.set.preset ],
 			shots: rawShots
 		} );
@@ -2032,6 +2371,7 @@ export function compileMovieBlueprint( json, options = {} ) {
 			height: blueprint.height,
 			fps: blueprint.fps,
 			renderer: blueprint.renderer,
+			warmUpFrames: blueprint.warmUpFrames || 0,
 			sets: [ blueprint.set.preset ],
 			shots: rawShots
 		} );
@@ -2245,6 +2585,32 @@ export function compileMovieBlueprint( json, options = {} ) {
 
 		props.length = 0;
 
+		for ( let i = 0; i < sdfSculpts.length; i ++ ) {
+
+			sdfSculpts[ i ].geometry.dispose();
+			sdfSculpts[ i ].material.dispose();
+
+		}
+
+		sdfSculpts.length = 0;
+
+		for ( let i = 0; i < gobos.length; i ++ ) {
+
+			gobos[ i ].dispose();
+
+		}
+
+		gobos.length = 0;
+
+		for ( let i = 0; i < pcgGroups.length; i ++ ) {
+
+			for ( let j = 0; j < pcgGroups[ i ].geometries.length; j ++ ) pcgGroups[ i ].geometries[ j ].dispose();
+			for ( let j = 0; j < pcgGroups[ i ].materials.length; j ++ ) pcgGroups[ i ].materials[ j ].dispose();
+
+		}
+
+		pcgGroups.length = 0;
+
 		if ( set && typeof set.dispose === 'function' ) {
 
 			set.dispose();
@@ -2256,6 +2622,18 @@ export function compileMovieBlueprint( json, options = {} ) {
 
 	}
 
+	const cinemaOptions = {
+		agx: blueprint.agxLook || false,
+		contactShadows: blueprint.contactShadows || false,
+		warmUpFrames: blueprint.warmUpFrames || 0,
+		look: blueprint.look,
+		lens: blueprint.lens,
+		lut: blueprint.lut,
+		fps
+	};
+
+	scene.userData.cinemaOptions = cinemaOptions;
+
 	// Initialize scene, actors, crowd, and camera cleanly at frame 0
 	evaluateFrame( 0 );
 
@@ -2266,6 +2644,11 @@ export function compileMovieBlueprint( json, options = {} ) {
 		set,
 		cast,
 		props,
+		sdfSculpts,
+		gobos,
+		pcgGroups,
+		overlays2d: blueprint.overlays2d || [],
+		cinemaOptions,
 		choreographer,
 		blockingRig,
 		manifest,

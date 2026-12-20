@@ -908,14 +908,60 @@ export function createWaterMaterial( options = {}, presetOverrides = undefined )
 		fragWave.foamMask.add( foamBreakup )
 	).mul( smoothstep( float( 0.35 ), float( 0.72 ), foamNoiseA ) );
 
-	material.colorNode = max( mix( reflectedColor, foamColor, foamFactor ), vec3( 0.0 ) );
+	// 5. Optional UE5-style shoreline intersection foam & wet-edge froth (zero pow() calls)
+	const shoreOpts = ( opts.shorelineFoam && typeof opts.shorelineFoam === 'object' )
+		? opts.shorelineFoam
+		: ( opts.shorelineFoam === true ? {} : null );
+
+	let combinedFoam = foamFactor;
+	let shoreUniforms = null;
+
+	if ( shoreOpts !== null || opts.shoreDistanceNode !== undefined ) {
+
+		const sOpts = shoreOpts || {};
+		const shoreDepthU = _toFloatUniform( sOpts.depthThreshold, 0.85 );
+		const shoreStrengthU = _toFloatUniform( sOpts.strength, 0.85 );
+		const shoreScaleU = _toFloatUniform( sOpts.scale, 1.4 );
+		const shoreSpeedU = _toFloatUniform( sOpts.speed, 1.1 );
+
+		let shoreDistNode = opts.shoreDistanceNode || sOpts.distanceNode || null;
+
+		if ( shoreDistNode === null ) {
+
+			// Analytical radial shoreline / island proximity fallback when no external depth node is supplied
+			const centerX = Array.isArray( sOpts.shoreCenter ) ? ( sOpts.shoreCenter[ 0 ] || 0 ) : 0;
+			const centerZ = Array.isArray( sOpts.shoreCenter ) ? ( sOpts.shoreCenter[ 1 ] || 0 ) : 0;
+			const radiusVal = sOpts.islandRadius !== undefined ? Math.max( 0.01, sOpts.islandRadius ) : 4.5;
+			const dVec = vec2( positionWorld.x.sub( centerX ), positionWorld.z.sub( centerZ ) );
+			shoreDistNode = abs( sqrt( dot( dVec, dVec ).add( 1e-6 ) ).sub( radiusVal ) );
+
+		}
+
+		const shoreFoam = shorelineFoamNode( shoreDistNode, {
+			time,
+			depthThreshold: shoreDepthU,
+			strength: shoreStrengthU,
+			scale: shoreScaleU,
+			speed: shoreSpeedU
+		} );
+		combinedFoam = clamp( max( foamFactor, shoreFoam ), float( 0.0 ), float( 1.0 ) );
+		shoreUniforms = {
+			depthThreshold: shoreDepthU,
+			strength: shoreStrengthU,
+			scale: shoreScaleU,
+			speed: shoreSpeedU
+		};
+
+	}
+
+	material.colorNode = max( mix( reflectedColor, foamColor, combinedFoam ), vec3( 0.0 ) );
 	material.roughnessNode = clamp(
-		mix( float( baseRoughness ), float( 0.78 ), foamFactor ),
+		mix( float( baseRoughness ), float( 0.78 ), combinedFoam ),
 		float( 0.02 ),
 		float( 0.98 )
 	);
 	material.opacityNode = clamp(
-		max( mix( opacity, float( 1.0 ), fresnel.mul( 0.65 ) ), foamFactor ),
+		max( mix( opacity, float( 1.0 ), fresnel.mul( 0.65 ) ), combinedFoam ),
 		float( 0.05 ),
 		float( 1.0 )
 	);
@@ -935,7 +981,8 @@ export function createWaterMaterial( options = {}, presetOverrides = undefined )
 		rippleScale,
 		rippleStrength,
 		depthAttenuation,
-		fresnelStrength
+		fresnelStrength,
+		shoreline: shoreUniforms
 	};
 	material.userData.setTime = ( t ) => {
 
@@ -944,5 +991,42 @@ export function createWaterMaterial( options = {}, presetOverrides = undefined )
 	};
 
 	return material;
+
+}
+
+/**
+ * Pure-TSL shoreline intersection foam & wave-wash froth node (zero `pow()` hazards).
+ *
+ * Accepts any positive distance-to-shoreline scalar node (analytical distance, terrain height
+ * difference `waterY - terrainY`, or linearized depth delta) and emits animated breaking-wave
+ * shoreline foam ribbons in `[ 0, 1 ]`.
+ *
+ * @tsl
+ * @function
+ * @param {Node<float>|number} distanceToShoreNode - Non-negative distance to shoreline/obstacle in meters.
+ * @param {Object} [options={}] - `{ time, depthThreshold = 0.85, strength = 0.85, scale = 1.4, speed = 1.1 }`.
+ * @return {Node<float>} Animated shoreline foam mask in `[ 0, 1 ]`.
+ */
+export function shorelineFoamNode( distanceToShoreNode, options = {} ) {
+
+	const opts = options || {};
+	const tNode = _toFloatUniform( opts.time, 0.0 );
+	const depthThreshold = _toFloatUniform( opts.depthThreshold, 0.85 );
+	const strength = _toFloatUniform( opts.strength, 0.85 );
+	const scale = _toFloatUniform( opts.scale, 1.4 );
+	const speed = _toFloatUniform( opts.speed, 1.1 );
+
+	const dist = max( float( distanceToShoreNode ), float( 0.0 ) );
+	const prox = float( 1.0 ).sub( smoothstep( float( 0.0 ), max( depthThreshold, float( 0.05 ) ), dist ) );
+
+	const nCoord = vec2( positionWorld.x, positionWorld.z ).mul( scale ).add( vec2( tNode.mul( 0.28 ), tNode.mul( - 0.19 ) ) );
+	const breakup = _valueNoise2D( nCoord ).mul( 0.65 ).add( _valueNoise2D( nCoord.mul( 2.4 ).add( vec2( 4.2, 9.7 ) ) ).mul( 0.35 ) );
+
+	// Animated shoreline lapping wave ribbons + solid contact edge right at dist ~ 0
+	const waveLines = sin( dist.mul( 14.0 ).sub( tNode.mul( speed ).mul( 3.2 ) ).add( breakup.mul( 4.0 ) ) ).mul( 0.5 ).add( 0.5 );
+	const contactEdge = float( 1.0 ).sub( smoothstep( float( 0.0 ), max( depthThreshold.mul( 0.25 ), float( 0.04 ) ), dist ) );
+	const ribbonMask = smoothstep( float( 0.42 ), float( 0.84 ), waveLines.mul( 0.65 ).add( breakup.mul( 0.55 ) ) );
+
+	return clamp( max( contactEdge, prox.mul( ribbonMask ) ).mul( strength ), float( 0.0 ), float( 1.0 ) );
 
 }

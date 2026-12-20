@@ -1301,6 +1301,22 @@ export declare function causticsPatternNode(
 ): CausticsPatternNode;
 export declare function causticsPatternNode( options?: CausticsPatternOptions ): CausticsPatternNode;
 
+export interface ShorelineFoamOptions {
+	distanceNode?: TSLNodeLike | null;
+	shoreCenter?: Vec2Input;
+	islandRadius?: number;
+	depthThreshold?: number | TSLNodeLike;
+	scale?: number | TSLNodeLike;
+	speed?: number | TSLNodeLike;
+	strength?: number | TSLNodeLike;
+	time?: number | TSLNodeLike;
+}
+
+export declare function shorelineFoamNode(
+	distanceToShoreNode: TSLNodeLike | number,
+	options?: ShorelineFoamOptions
+): TSLNodeLike;
+
 export interface WaterMaterialOptions {
 	preset?: WaterPresetName | string;
 	waves?: readonly GerstnerWaveConfig[];
@@ -1318,6 +1334,8 @@ export interface WaterMaterialOptions {
 	rippleStrength?: number | TSLNodeLike;
 	depthAttenuation?: number | TSLNodeLike;
 	fresnelStrength?: number | TSLNodeLike;
+	shorelineFoam?: boolean | ShorelineFoamOptions;
+	shoreDistanceNode?: TSLNodeLike | null;
 	roughness?: number;
 	clearcoat?: number;
 	clearcoatRoughness?: number;

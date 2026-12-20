@@ -27,7 +27,12 @@ import { subdivideMesh, smoothMesh, displaceMesh } from '../../examples/jsm/scen
 import { PhysicsWorld, ClothBody, RigidBody } from '../../examples/jsm/fx/PhysicsWorld.js';
 import { IrradianceProbeVolume } from '../../examples/jsm/cine/IrradianceProbeVolume.js';
 import { buildSDFPreset } from '../../examples/jsm/scene/SDFSculptor.js';
-import { Box3, BoxGeometry, DirectionalLight, Mesh, MeshStandardMaterial, Scene, Vector3 } from 'three';
+import {
+	bakeMeshMaps,
+	bakeHighToLowNormalMap,
+	generateSeamlessPBRTextureSet
+} from '../../examples/jsm/scene/MeshTextureBaker.js';
+import { Box3, BoxGeometry, DirectionalLight, Mesh, MeshStandardMaterial, Scene, SphereGeometry, Vector3 } from 'three';
 
 function makeTestFrame( width, height, seedOffset = 0 ) {
 
@@ -55,7 +60,7 @@ function makeTestFrame( width, height, seedOffset = 0 ) {
 
 describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 
-	it( 'loads rusty3js_core.wasm automatically in Node.js and reports all 22 kernels', async () => {
+	it( 'loads rusty3js_core.wasm automatically in Node.js and reports all 25 kernels', async () => {
 
 		const ok = await initRustyWasm();
 		assert.equal( ok, true );
@@ -64,9 +69,9 @@ describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 		const info = getRustyWasmInfo();
 		assert.equal( info.ready, true );
 		assert.equal( info.enabled, true );
-		assert.equal( info.version, 400 );
+		assert.equal( info.version, 500 );
 		assert.ok( info.memoryBytes > 0 );
-		assert.equal( info.kernels.length, 22 );
+		assert.equal( info.kernels.length, 25 );
 		assert.deepEqual( info.kernels, KERNEL_NAMES );
 
 	} );
@@ -476,6 +481,86 @@ describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 		assert.ok( maxDiff < 1e-4, `SDFSculptor WASM vs JS maxPosDiff ${ maxDiff } exceeded 1e-4` );
 		jsBuilt.geometry.dispose();
 		wasmBuilt.geometry.dispose();
+
+	} );
+
+	it( 'matches pure-JS MeshTextureBaker BVH UV baking and seamless PBR synthesis via RustyWasmCore', () => {
+
+		const lowGeo = new SphereGeometry( 1.0, 12, 8 );
+		const hiGeo = new SphereGeometry( 1.0, 24, 16 );
+		const hiPos = hiGeo.getAttribute( 'position' );
+
+		for ( let i = 0; i < hiPos.count; i ++ ) {
+
+			const x = hiPos.getX( i );
+			const y = hiPos.getY( i );
+			const z = hiPos.getZ( i );
+			const bump = 1.0 + 0.05 * Math.sin( x * 7.0 ) * Math.cos( y * 7.0 );
+			hiPos.setXYZ( i, x * bump, y * bump, z * bump );
+
+		}
+
+		hiGeo.computeVertexNormals();
+
+		// 1. bakeMeshMaps (AO + Bent Normal + Thickness)
+		setRustyWasmEnabled( false );
+		const mapsJS = bakeMeshMaps( lowGeo, { size: 32, samples: 8, maxDistance: 1.5, dilation: 2, bakeThickness: true } );
+		setRustyWasmEnabled( true );
+		const mapsW = bakeMeshMaps( lowGeo, { size: 32, samples: 8, maxDistance: 1.5, dilation: 2, bakeThickness: true } );
+
+		assert.equal( mapsJS.backend, 'js' );
+		assert.equal( mapsW.backend, 'wasm' );
+		assert.equal( mapsW.coveredTexels, mapsJS.coveredTexels );
+
+		let aoMeanDiff = 0;
+
+		for ( let i = 0; i < mapsJS.buffers.aoRGBA.length; i += 4 ) {
+
+			aoMeanDiff += Math.abs( mapsW.buffers.aoRGBA[ i ] - mapsJS.buffers.aoRGBA[ i ] );
+
+		}
+
+		aoMeanDiff /= ( mapsJS.buffers.aoRGBA.length / 4 );
+		assert.ok( aoMeanDiff < 4.0, `bakeMeshMaps AO WASM vs JS mean diff ${ aoMeanDiff } too large` );
+
+		// 2. bakeHighToLowNormalMap
+		setRustyWasmEnabled( false );
+		const normJS = bakeHighToLowNormalMap( lowGeo, hiGeo, { size: 32, cageOffset: 0.12, maxRayDistance: 0.35, dilation: 2 } );
+		setRustyWasmEnabled( true );
+		const normW = bakeHighToLowNormalMap( lowGeo, hiGeo, { size: 32, cageOffset: 0.12, maxRayDistance: 0.35, dilation: 2 } );
+
+		assert.equal( normJS.backend, 'js' );
+		assert.equal( normW.backend, 'wasm' );
+		assert.ok( normW.hitCount > 0 );
+		assert.ok( Math.abs( normW.hitCount - normJS.hitCount ) <= 16 );
+
+		// 3. generateSeamlessPBRTextureSet
+		setRustyWasmEnabled( false );
+		const texJS = generateSeamlessPBRTextureSet( 'BRICK_STONE', { size: 64, seed: 11 } );
+		setRustyWasmEnabled( true );
+		const texW = generateSeamlessPBRTextureSet( 'BRICK_STONE', { size: 64, seed: 11 } );
+
+		assert.equal( texJS.backend, 'js' );
+		assert.equal( texW.backend, 'wasm' );
+
+		let maxAlbDiff = 0;
+
+		for ( let i = 0; i < texJS.buffers.albedoRGBA.length; i ++ ) {
+
+			maxAlbDiff = Math.max( maxAlbDiff, Math.abs( texW.buffers.albedoRGBA[ i ] - texJS.buffers.albedoRGBA[ i ] ) );
+
+		}
+
+		assert.ok( maxAlbDiff <= 2, `Seamless PBR albedo WASM vs JS maxDiff ${ maxAlbDiff } exceeded 2` );
+
+		mapsJS.dispose();
+		mapsW.dispose();
+		normJS.dispose();
+		normW.dispose();
+		texJS.dispose();
+		texW.dispose();
+		lowGeo.dispose();
+		hiGeo.dispose();
 
 	} );
 

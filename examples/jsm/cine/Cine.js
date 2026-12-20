@@ -98,3 +98,13 @@ export {
 	extractSceneForProbeBake,
 	bakeIrradianceProbesJS
 } from './IrradianceProbeVolume.js';
+export {
+	GOBO_PRESETS,
+	createGoboTexture,
+	GoboLightProjector
+} from '../lights/GoboLightProjector.js';
+export {
+	computeLightingAdjustments,
+	applyLightingAdjustments,
+	autoTuneSceneLighting
+} from './AutoLightingTuner.js';

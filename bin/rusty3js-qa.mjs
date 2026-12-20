@@ -15,7 +15,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { probeMedia } from '../examples/jsm/offline/AudioTrackMuxer.js';
@@ -27,11 +27,17 @@ import {
 	computeSSIM,
 	evaluateShotQA
 } from '../examples/jsm/offline/FrameQualityMetrics.js';
+import {
+	evaluatePreflightShots,
+	formatPreflightConsoleTable,
+	formatPreflightHTMLReport
+} from '../examples/jsm/offline/PreflightShotQA.js';
 
 const USAGE = [
 	'Usage:',
-	'  rusty3js-qa check   <media.mp4>               [--min-fps 24] [--require-bt709] [--require-audio] [--sample-frames 5] [--max-clipped 0.15] [--max-crushed 0.35] [--json]',
-	'  rusty3js-qa compare <imageA.png> <imageB.png> [--min-psnr 38] [--min-ssim 0.96] [--diff heatmap.png] [--gain 6] [--json]'
+	'  rusty3js-qa check     <media.mp4>               [--min-fps 24] [--require-bt709] [--require-audio] [--sample-frames 5] [--max-clipped 0.15] [--max-crushed 0.35] [--json]',
+	'  rusty3js-qa compare   <imageA.png> <imageB.png> [--min-psnr 38] [--min-ssim 0.96] [--diff heatmap.png] [--gain 6] [--json]',
+	'  rusty3js-qa preflight <stillsDir|img1.png,...>  [--target STUDIO_PORTRAIT] [--min-score 55] [--html report.html] [--json]'
 ].join( '\n' );
 
 const argv = process.argv.slice( 2 );
@@ -755,8 +761,115 @@ function runCompare( imageAPath, imageBPath ) {
 
 }
 
+function runPreflight( targetInput ) {
+
+	const jsonOut = hasFlag( '--json' );
+	const targetProfile = getOpt( '--target', 'STUDIO_PORTRAIT' );
+	const minScore = parseNumericOpt( '--min-score', 55, { min: 0 } );
+	const htmlPath = getOpt( '--html', undefined );
+
+	const imageFiles = [];
+	const parts = String( targetInput ).split( ',' ).map( ( s ) => s.trim() ).filter( Boolean );
+
+	for ( let i = 0; i < parts.length; i ++ ) {
+
+		const abs = path.resolve( parts[ i ] );
+
+		if ( ! existsSync( abs ) ) {
+
+			throw new Error( `Preflight target not found: ${ abs }` );
+
+		}
+
+		const st = statSync( abs );
+
+		if ( st.isDirectory() ) {
+
+			const entries = readdirSync( abs )
+				.filter( ( f ) => /\.(png|jpe?g|webp)$/i.test( f ) )
+				.sort();
+
+			for ( let j = 0; j < entries.length; j ++ ) {
+
+				imageFiles.push( path.join( abs, entries[ j ] ) );
+
+			}
+
+		} else {
+
+			imageFiles.push( abs );
+
+		}
+
+	}
+
+	if ( imageFiles.length === 0 ) {
+
+		throw new Error( `No PNG/JPEG still images found in "${ targetInput }".` );
+
+	}
+
+	const shotFrames = [];
+
+	for ( let i = 0; i < imageFiles.length; i ++ ) {
+
+		const imgPath = imageFiles[ i ];
+		const info = probeMedia( imgPath );
+		const rgba = decodeRawRGBAFrame( imgPath, info.width, info.height );
+		let dataUrl = null;
+
+		if ( htmlPath ) {
+
+			const ext = path.extname( imgPath ).toLowerCase();
+			const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'image/png';
+			dataUrl = `data:${ mime };base64,${ readFileSync( imgPath ).toString( 'base64' ) }`;
+
+		}
+
+		shotFrames.push( {
+			shotId: path.basename( imgPath, path.extname( imgPath ) ),
+			frameIndex: i,
+			rgba,
+			width: info.width,
+			height: info.height,
+			dataUrl
+		} );
+
+	}
+
+	const report = evaluatePreflightShots( shotFrames, {
+		target: targetProfile,
+		minScore
+	} );
+
+	if ( htmlPath ) {
+
+		const absHtml = path.resolve( htmlPath );
+		mkdirSync( path.dirname( absHtml ), { recursive: true } );
+		writeFileSync( absHtml, formatPreflightHTMLReport( report, { title: `Rusty3JS Pre-Flight QA — ${ path.basename( targetInput ) }` } ), 'utf8' );
+
+	}
+
+	if ( jsonOut ) {
+
+		const clean = Object.assign( {}, report, {
+			shots: report.shots.map( ( s ) => Object.assign( {}, s, { dataUrl: undefined } ) )
+		} );
+		console.log( JSON.stringify( clean, null, 2 ) );
+
+	} else {
+
+		console.log( formatPreflightConsoleTable( report ) );
+		if ( htmlPath ) console.log( `  HTML Contact Sheet: ${ path.resolve( htmlPath ) }` );
+
+	}
+
+	return report.passed ? 0 : 1;
+
+}
+
 // Validate CLI subcommand and positional arguments
-if ( mode === 'check' ) {
+if ( mode === 'check' || mode === 'preflight' ) {
 
 	if ( ! argv[ 1 ] || argv[ 1 ].startsWith( '--' ) ) {
 
@@ -785,7 +898,7 @@ try {
 
 	const exitCode = mode === 'check'
 		? runCheck( argv[ 1 ] )
-		: runCompare( argv[ 1 ], argv[ 2 ] );
+		: ( mode === 'preflight' ? runPreflight( argv[ 1 ] ) : runCompare( argv[ 1 ], argv[ 2 ] ) );
 
 	process.exit( exitCode );
 

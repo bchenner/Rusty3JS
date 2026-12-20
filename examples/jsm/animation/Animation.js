@@ -63,3 +63,5 @@ export {
 	createSecondaryMotionRig,
 	attachSecondaryMotion
 } from './SecondaryMotionPresets.js';
+export { CharacterLocomotion } from './CharacterLocomotion.js';
+export { ExpressiveGazeRig } from './ExpressiveGazeRig.js';

@@ -2438,3 +2438,161 @@ export declare class IrradianceProbeVolume {
 	createDebugHelper( options?: { radius?: number } ): Object3DLike & { updateFromVolume(): void; dispose(): void };
 	dispose(): void;
 }
+
+// ---------------------------------------------------------------------------
+// GoboLightProjector (`examples/jsm/lights/GoboLightProjector.js`)
+// ---------------------------------------------------------------------------
+
+export type GoboPresetName =
+	| 'VENETIAN_BLINDS'
+	| 'DAPPLED_FOLIAGE'
+	| 'WINDOW_MULLIONS'
+	| 'CATHEDRAL_ARCH'
+	| 'SOFTBOX_GRID'
+	| 'CONCRETE_SLATS';
+
+export interface GoboPresetConfig {
+	readonly name: GoboPresetName;
+	readonly label: string;
+	readonly softnessPx: number;
+	readonly rotationDeg: number;
+	readonly vignette: number;
+	readonly [ key: string ]: unknown;
+}
+
+export declare const GOBO_PRESETS: Readonly<Record<GoboPresetName, GoboPresetConfig>>;
+
+export interface CreateGoboTextureOptions {
+	size?: number;
+	softnessPx?: number;
+	rotationDeg?: number;
+	vignette?: number;
+	slatCount?: number;
+	dutyCycle?: number;
+	leafCount?: number;
+	cols?: number;
+	rows?: number;
+	barWidth?: number;
+	cells?: number;
+	seed?: number;
+	invert?: boolean;
+}
+
+export interface GoboTextureHandle {
+	texture: TextureLike & { image: { data: Uint8Array; width: number; height: number } };
+	data: Uint8Array;
+	size: number;
+	preset: GoboPresetName;
+	dispose(): void;
+}
+
+export declare function createGoboTexture(
+	presetName?: GoboPresetName | string,
+	options?: CreateGoboTextureOptions
+): GoboTextureHandle;
+
+export interface GoboLightProjectorOptions extends CreateGoboTextureOptions {
+	preset?: GoboPresetName | string;
+	color?: ColorRepresentation;
+	intensity?: number;
+	distance?: number;
+	angle?: number;
+	penumbra?: number;
+	decay?: number;
+	textureSize?: number;
+	position?: Vector3Like | readonly [ number, number, number ];
+	target?: Vector3Like | readonly [ number, number, number ];
+	castShadow?: boolean;
+	shadowMapSize?: number;
+}
+
+export declare class GoboLightProjector implements GroupLike {
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	readonly isGoboLightProjector: true;
+	name: string;
+	position: Vector3ObjectLike;
+	rotation: EulerObjectLike;
+	quaternion: QuaternionLike;
+	scale: Vector3ObjectLike;
+	visible: boolean;
+	parent: Object3DLike | null;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	preset: GoboPresetName;
+	light: SpotLightLike;
+
+	constructor( options?: GoboLightProjectorOptions );
+
+	setPreset( presetName: GoboPresetName | string, options?: CreateGoboTextureOptions ): this;
+	setSoftness( softnessPx: number ): this;
+	aimAt( target: Vector3Like | Object3DLike | readonly [ number, number, number ] ): this;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// AutoLightingTuner (`examples/jsm/cine/AutoLightingTuner.js`)
+// ---------------------------------------------------------------------------
+
+export interface LightingAdjustmentResult {
+	exposureGain: number;
+	keyGain: number;
+	fillGain: number;
+	rimGain: number;
+	envGain: number;
+	converged: boolean;
+	score: number;
+	grade: string;
+	actions: string[];
+}
+
+export interface AutoTuneSceneLightingOptions {
+	captureFrame: ( iteration: number ) => Promise<{
+		rgba: RGBAPixelBuffer;
+		width: number;
+		height: number;
+		subjectMask?: Uint8Array | null;
+		normalRGBA?: RGBAPixelBuffer | null;
+	}> | {
+		rgba: RGBAPixelBuffer;
+		width: number;
+		height: number;
+		subjectMask?: Uint8Array | null;
+		normalRGBA?: RGBAPixelBuffer | null;
+	};
+	lights?: Object3DLike | Record<string, unknown> | null;
+	renderer?: RendererExposureTarget | Record<string, unknown> | null;
+	target?: LightingTargetName | Record<string, unknown>;
+	maxIterations?: number;
+	targetScore?: number;
+	damping?: number;
+	subjectMask?: Uint8Array | null;
+	normalRGBA?: RGBAPixelBuffer | null;
+	keyDirection?: readonly [ number, number, number ];
+}
+
+export interface AutoTuneSceneLightingResult {
+	converged: boolean;
+	iterations: number;
+	initialScore: number;
+	finalScore: number;
+	finalGrade: string;
+	finalReport: LightingQualityReport | null;
+	history: Array<Record<string, unknown>>;
+}
+
+export declare function computeLightingAdjustments(
+	report: LightingQualityReport | Record<string, unknown>,
+	targetProfile?: LightingTargetName | Record<string, unknown>,
+	options?: { damping?: number; targetScore?: number }
+): LightingAdjustmentResult;
+
+export declare function applyLightingAdjustments(
+	lightsOrRig: Object3DLike | Record<string, unknown> | null,
+	adjustments: LightingAdjustmentResult,
+	renderer?: RendererExposureTarget | Record<string, unknown> | null
+): LightingAdjustmentResult;
+
+export declare function autoTuneSceneLighting(
+	options: AutoTuneSceneLightingOptions
+): Promise<AutoTuneSceneLightingResult>;
