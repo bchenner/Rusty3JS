@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<title>Rusty3JS v0.9.0 — Camera Blockage, Mesh Phasing &amp; Toggleable Collision Physics QA</title>
+	<style>
+		* { box-sizing: border-box; margin: 0; padding: 0; }
+		html, body { width: 100%; height: 100%; overflow: hidden; background: #14171c; font-family: system-ui, -apple-system, sans-serif; }
+		canvas { display: block; width: 100%; height: 100%; }
+		#hud {
+			position: fixed;
+			top: 14px;
+			left: 14px;
+			right: 14px;
+			display: flex;
+			justify-content: space-between;
+			align-items: flex-start;
+			gap: 12px;
+			pointer-events: none;
+			z-index: 10;
+		}
+		.card {
+			background: rgba( 12, 15, 20, 0.84 );
+			border: 1px solid rgba( 255, 255, 255, 0.14 );
+			border-radius: 10px;
+			padding: 10px 14px;
+			color: #f3f5f8;
+			backdrop-filter: blur( 8px );
+		}
+		.title { font-size: 13px; font-weight: 700; letter-spacing: 0.02em; }
+		.sub { font-size: 11px; color: #b2bcc9; margin-top: 3px; font-family: ui-monospace, SFMono-Regular, monospace; }
+		.badge {
+			display: inline-block;
+			font-family: ui-monospace, SFMono-Regular, monospace;
+			font-size: 12px;
+			font-weight: 700;
+			padding: 5px 11px;
+			border-radius: 999px;
+			letter-spacing: 0.04em;
+		}
+		.badge.fail { background: rgba( 220, 38, 38, 0.25 ); border: 1px solid #ef4444; color: #fecaca; }
+		.badge.pass { background: rgba( 22, 163, 74, 0.25 ); border: 1px solid #22c55e; color: #bbf7d0; }
+	</style>
+	<script type="importmap">
+		{
+			"imports": {
+				"three": "../src/Three.js",
+				"three/addons/": "./jsm/"
+			}
+		}
+	</script>
+</head>
+<body>
+	<div id="hud">
+		<div class="card">
+			<div id="hud-title" class="title">Rusty3JS v0.9.0 — Scene Diagnostics &amp; Collision Physics QA</div>
+			<div id="hud-sub" class="sub">Initializing WebGL2 + Rust/WASM MicroDetailPBR...</div>
+		</div>
+		<div id="hud-badge" class="badge fail">LOADING</div>
+	</div>
+	<script type="module">
+		import * as THREE from 'three';
+		import { initRustyWasm, getRustyWasmInfo } from 'three/addons/wasm/RustyWasmCore.js';
+		import { createMicroPBRMaterial } from 'three/addons/scene/MicroDetailPBR.js';
+		import {
+			detectCameraBlockage,
+			detectMeshPhasing,
+			SceneDiagnosticsOverlay
+		} from 'three/addons/scene/SceneDiagnostics.js';
+		import {
+			COLLISION_LAYERS,
+			COLLISION_MODES,
+			COLLISION_SHAPES,
+			SceneCollisionSystem
+		} from 'three/addons/fx/SceneCollisionSystem.js';
+
+		const params = new URLSearchParams( window.location.search );
+		const WIDTH = Number( params.get( 'width' ) || 1280 );
+		const HEIGHT = Number( params.get( 'height' ) || 720 );
+
+		await initRustyWasm();
+		const wasmInfo = getRustyWasmInfo();
+
+		// Pure WebGL2 Renderer (proves PatchWork Animate WebGL2 compatibility for all v0.9.0 non-WebGPU modules!)
+		const renderer = new THREE.WebGLRenderer( { antialias: true, preserveDrawingBuffer: true } );
+		renderer.setSize( WIDTH, HEIGHT, false );
+		renderer.setPixelRatio( 1 );
+		renderer.shadowMap.enabled = true;
+		renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+		renderer.toneMapping = THREE.AgXToneMapping;
+		renderer.toneMappingExposure = 1.05;
+		renderer.outputColorSpace = THREE.SRGBColorSpace;
+		document.body.appendChild( renderer.domElement );
+
+		// Shared high-detail Rust/WASM MicroDetailPBR materials
+		const matTravertine = createMicroPBRMaterial( 'TRAVERTINE_ASHLAR', { size: 512, repeat: [ 4, 4 ] } );
+		const matConcrete = createMicroPBRMaterial( 'BOARD_FORMED_CONCRETE', { size: 512, repeat: [ 2, 2 ] } );
+		const matWalnut = createMicroPBRMaterial( 'DARK_WALNUT_WOOD', { size: 512, repeat: [ 1, 1 ] } );
+		const matBronze = createMicroPBRMaterial( 'HAMMERED_ANTIQUE_BRONZE', { size: 512, repeat: [ 1, 1 ] } );
+		const matTitanium = createMicroPBRMaterial( 'BRUSHED_TITANIUM', { size: 512, repeat: [ 1, 1 ] } );
+		const matWalker = new THREE.MeshStandardMaterial( { color: 0x2563eb, roughness: 0.34, metalness: 0.15 } );
+		const matGold = new THREE.MeshStandardMaterial( { color: 0xe5b14c, roughness: 0.22, metalness: 0.92 } );
+		const matCrimson = new THREE.MeshStandardMaterial( { color: 0xd9463e, roughness: 0.36, metalness: 0.12 } );
+
+		function addStudioLighting( scene ) {
+
+			scene.background = new THREE.Color( 0x1a1e26 );
+			const hemi = new THREE.HemisphereLight( 0xcfdff2, 0x3b342e, 0.72 );
+			scene.add( hemi );
+
+			const key = new THREE.DirectionalLight( 0xfff1dc, 2.3 );
+			key.position.set( 5.5, 9.0, 6.0 );
+			key.castShadow = true;
+			key.shadow.mapSize.set( 2048, 2048 );
+			key.shadow.camera.left = - 7;
+			key.shadow.camera.right = 7;
+			key.shadow.camera.top = 7;
+			key.shadow.camera.bottom = - 7;
+			key.shadow.camera.near = 1;
+			key.shadow.camera.far = 24;
+			key.shadow.bias = - 0.0004;
+			key.shadow.normalBias = 0.025;
+			scene.add( key );
+
+			const rim = new THREE.DirectionalLight( 0x9bc0ff, 0.75 );
+			rim.position.set( - 5.5, 4.5, - 4.5 );
+			scene.add( rim );
+
+		}
+
+		function addGalleryFloorAndWalls( scene ) {
+
+			const floor = new THREE.Mesh( new THREE.PlaneGeometry( 18, 18 ), matTravertine );
+			floor.name = 'TravertineFloor';
+			floor.rotation.x = - Math.PI / 2;
+			floor.position.y = 0;
+			floor.receiveShadow = true;
+			scene.add( floor );
+
+			const backWall = new THREE.Mesh( new THREE.BoxGeometry( 18, 6.0, 0.4 ), matConcrete );
+			backWall.name = 'GalleryBackWall';
+			backWall.position.set( 0, 3.0, - 5.2 );
+			backWall.receiveShadow = true;
+			scene.add( backWall );
+
+		}
+
+		// =========================================================================
+		// SCENARIO A (Shots 0 & 1): Camera Blockage Detection vs Spring-Arm Fix
+		// =========================================================================
+		function buildCameraBlockageScenario( enableCollisionFix ) {
+
+			const scene = new THREE.Scene();
+			addStudioLighting( scene );
+			addGalleryFloorAndWalls( scene );
+
+			// Hero centerpiece on walnut plinth
+			const plinth = new THREE.Mesh( new THREE.BoxGeometry( 1.2, 0.9, 1.2 ), matWalnut );
+			plinth.name = 'HeroPlinth';
+			plinth.position.set( 0, 0.45, 0 );
+			plinth.castShadow = true;
+			plinth.receiveShadow = true;
+			scene.add( plinth );
+
+			const hero = new THREE.Group();
+			hero.name = 'HeroSculpture';
+			hero.position.set( 0, 1.48, 0 );
+
+			const ringOuter = new THREE.Mesh( new THREE.TorusGeometry( 0.48, 0.055, 24, 64 ), matBronze );
+			ringOuter.castShadow = true;
+			hero.add( ringOuter );
+
+			const ringInner = new THREE.Mesh( new THREE.TorusGeometry( 0.31, 0.04, 20, 48 ), matTitanium );
+			ringInner.rotation.y = Math.PI / 3;
+			ringInner.rotation.x = Math.PI / 5;
+			ringInner.castShadow = true;
+			hero.add( ringInner );
+
+			const core = new THREE.Mesh( new THREE.OctahedronGeometry( 0.16, 1 ), matGold );
+			core.castShadow = true;
+			hero.add( core );
+			scene.add( hero );
+
+			// Concrete structural column placed directly on the camera-to-hero sightline
+			const pillar = new THREE.Mesh( new THREE.BoxGeometry( 0.92, 4.4, 0.92 ), matConcrete );
+			pillar.name = 'BlockingColumn';
+			pillar.position.set( 0.14, 2.2, 2.35 );
+			pillar.castShadow = true;
+			pillar.receiveShadow = true;
+			scene.add( pillar );
+
+			// Decorative side column for architectural framing
+			const sidePillar = new THREE.Mesh( new THREE.BoxGeometry( 0.7, 4.4, 0.7 ), matConcrete );
+			sidePillar.name = 'SideColumnLeft';
+			sidePillar.position.set( - 2.6, 2.2, 1.0 );
+			sidePillar.castShadow = true;
+			sidePillar.receiveShadow = true;
+			scene.add( sidePillar );
+
+			const camera = new THREE.PerspectiveCamera( 42, WIDTH / HEIGHT, 0.1, 60 );
+			const targetPos = new THREE.Vector3( 0, 1.45, 0 );
+			camera.position.set( 0.24, 1.52, 5.1 );
+			camera.lookAt( targetPos );
+
+			// Toggleable collision system (starts OFF by default!)
+			const collision = new SceneCollisionSystem( { enabled: false, floorY: 0 } );
+			collision.registerObject( pillar, {
+				mode: COLLISION_MODES.STATIC,
+				shape: COLLISION_SHAPES.BOX,
+				layer: COLLISION_LAYERS.ENVIRONMENT
+			} );
+			collision.registerObject( sidePillar, {
+				mode: COLLISION_MODES.STATIC,
+				shape: COLLISION_SHAPES.BOX,
+				layer: COLLISION_LAYERS.ENVIRONMENT
+			} );
+
+			let springResult = { adjusted: false, distance: camera.position.distanceTo( targetPos ) };
+
+			if ( enableCollisionFix ) {
+
+				collision.setEnabled( true );
+				springResult = collision.resolveCameraCollision( camera, targetPos, {
+					cameraRadius: 0.26,
+					minDistance: 1.25
+				} );
+				camera.lookAt( targetPos );
+
+			}
+
+			scene.updateMatrixWorld( true );
+			camera.updateMatrixWorld( true );
+
+			const blockage = detectCameraBlockage( scene, camera, hero, {
+				gridResolution: 3,
+				clearanceRadius: 0.18
+			} );
+
+			// Visual debug overlay highlights blocked sightlines & column when blocked
+			const overlay = new SceneDiagnosticsOverlay( { showClearRays: true } );
+			overlay.updateFromReport( blockage );
+			scene.add( overlay );
+
+			return {
+				scene,
+				camera,
+				title: enableCollisionFix
+					? 'SHOT 2 — CAMERA COLLISION ON (Spring-Arm Cleared)'
+					: 'SHOT 1 — CAMERA BLOCKAGE DETECTED (Collision OFF)',
+				subtitle: enableCollisionFix
+					? `blocked=${ blockage.blocked } | blockers=${ blockage.blockers.length } | springArmAdjusted=${ springResult.adjusted } (dist ${ springResult.distance.toFixed( 2 ) }m) | WebGL2 + WASM v${ wasmInfo.version }`
+					: `blocked=${ blockage.blocked } | blocker=${ blockage.blockers[ 0 ]?.name || 'none' } | occluded=${ ( blockage.occludedFraction * 100 ).toFixed( 0 ) }% | severity=${ blockage.severity }`,
+				passed: ! blockage.blocked,
+				report: { blockage, springResult }
+			};
+
+		}
+
+		// =========================================================================
+		// SCENARIO B (Shots 2 & 3): Exact Mesh Phasing & Floor Sink vs Collision ON
+		// =========================================================================
+		function buildPhasingAndCollisionScenario( enableCollisionPhysics ) {
+
+			const scene = new THREE.Scene();
+			addStudioLighting( scene );
+			addGalleryFloorAndWalls( scene );
+
+			// 1. Concrete divider wall at x = 0.0 (width 0.40 => surface at x = -0.20 and +0.20)
+			const dividerWall = new THREE.Mesh( new THREE.BoxGeometry( 0.4, 2.2, 2.4 ), matConcrete );
+			dividerWall.name = 'ConcreteDividerWall';
+			dividerWall.position.set( 0.0, 1.1, - 0.1 );
+			dividerWall.castShadow = true;
+			dividerWall.receiveShadow = true;
+			scene.add( dividerWall );
+
+			// 2. Kinematic character/prop moving right toward & into ConcreteDividerWall
+			const walker = new THREE.Mesh( new THREE.CapsuleGeometry( 0.28, 0.9, 12, 20 ), matCrimson );
+			walker.name = 'KinematicWalker';
+			walker.position.set( - 1.45, 0.74, - 0.1 );
+			walker.castShadow = true;
+			walker.receiveShadow = true;
+			scene.add( walker );
+
+			// 3. Dynamic bronze crate (starts suspended, or sunk below floor when physics OFF)
+			const crate = new THREE.Mesh( new THREE.BoxGeometry( 0.68, 0.68, 0.68 ), matBronze );
+			crate.name = 'BronzeCrate';
+			crate.position.set( 1.55, 1.35, 0.45 );
+			crate.castShadow = true;
+			crate.receiveShadow = true;
+			scene.add( crate );
+
+			// Secondary dynamic titanium block stacked above crate
+			const topBlock = new THREE.Mesh( new THREE.BoxGeometry( 0.46, 0.46, 0.46 ), matTitanium );
+			topBlock.name = 'TitaniumBlock';
+			topBlock.position.set( 1.55, 2.25, 0.45 );
+			topBlock.castShadow = true;
+			topBlock.receiveShadow = true;
+			scene.add( topBlock );
+
+			// 4. Control A: Flush resting walnut pedestal on y = 0 (MUST NOT trigger false positive!)
+			const flushPedestal = new THREE.Mesh( new THREE.BoxGeometry( 0.85, 0.6, 0.85 ), matWalnut );
+			flushPedestal.name = 'FlushWalnutPedestal';
+			flushPedestal.position.set( - 2.65, 0.3, 0.65 );
+			flushPedestal.castShadow = true;
+			flushPedestal.receiveShadow = true;
+			scene.add( flushPedestal );
+
+			// 5. Control B: Concave U-shaped stone archway + floating gold orb inside (MUST NOT false-positive!)
+			const archway = new THREE.Group();
+			archway.name = 'ConcaveArchway';
+			const legL = new THREE.Mesh( new THREE.BoxGeometry( 0.3, 1.8, 0.45 ), matConcrete );
+			legL.position.set( - 0.72, 0.9, 0 );
+			legL.castShadow = true;
+			const legR = new THREE.Mesh( new THREE.BoxGeometry( 0.3, 1.8, 0.45 ), matConcrete );
+			legR.position.set( 0.72, 0.9, 0 );
+			legR.castShadow = true;
+			const lintel = new THREE.Mesh( new THREE.BoxGeometry( 1.74, 0.32, 0.45 ), matConcrete );
+			lintel.position.set( 0, 1.96, 0 );
+			lintel.castShadow = true;
+			archway.add( legL, legR, lintel );
+			archway.position.set( 2.95, 0, - 1.35 );
+			scene.add( archway );
+
+			const archOrb = new THREE.Mesh( new THREE.SphereGeometry( 0.28, 24, 20 ), matGold );
+			archOrb.name = 'ArchwayGoldOrb';
+			archOrb.position.set( 2.95, 1.05, - 1.35 );
+			archOrb.castShadow = true;
+			scene.add( archOrb );
+
+			// Set up toggleable deterministic collision physics (OFF by default!)
+			const collision = new SceneCollisionSystem( {
+				enabled: false,
+				gravity: [ 0, - 9.81, 0 ],
+				floorY: 0,
+				floorRestitution: 0.28,
+				floorFriction: 0.65
+			} );
+
+			collision.registerObject( dividerWall, {
+				mode: COLLISION_MODES.STATIC,
+				shape: COLLISION_SHAPES.BOX,
+				layer: COLLISION_LAYERS.ENVIRONMENT
+			} );
+			collision.registerObject( walker, {
+				mode: COLLISION_MODES.KINEMATIC,
+				shape: COLLISION_SHAPES.CAPSULE,
+				velocity: [ 1.65, 0, 0 ],
+				preventPhasing: true,
+				layer: COLLISION_LAYERS.CHARACTER
+			} );
+			collision.registerObject( crate, {
+				mode: COLLISION_MODES.DYNAMIC,
+				shape: COLLISION_SHAPES.BOX,
+				mass: 2.0,
+				restitution: 0.25,
+				layer: COLLISION_LAYERS.PROP
+			} );
+			collision.registerObject( topBlock, {
+				mode: COLLISION_MODES.DYNAMIC,
+				shape: COLLISION_SHAPES.BOX,
+				mass: 1.0,
+				restitution: 0.22,
+				layer: COLLISION_LAYERS.PROP
+			} );
+
+			if ( enableCollisionPhysics ) {
+
+				// Flip the master toggle ON and evaluate deterministically at t = 1.25s!
+				collision.setEnabled( true );
+				collision.evaluate( 1.25 );
+				// Recolor walker to cool cobalt when collision prevents phasing
+				walker.material = matWalker;
+
+			} else {
+
+				// Simulate naive un-collided animation at t = 1.0s: walker drives straight into wall & crate sinks into floor
+				walker.position.x = - 0.18;
+				crate.position.y = 0.08; // bottom sits at -0.26m (sinking 0.26m below travertine floor!)
+				topBlock.position.y = 0.56;
+
+			}
+
+			scene.updateMatrixWorld( true );
+
+			const phasing = detectMeshPhasing( scene, {
+				floorY: 0,
+				floorTolerance: 0.015,
+				penetrationEpsilon: 0.005
+			} );
+
+			const overlay = new SceneDiagnosticsOverlay();
+			overlay.updateFromReport( phasing );
+			scene.add( overlay );
+
+			const camera = new THREE.PerspectiveCamera( 40, WIDTH / HEIGHT, 0.1, 60 );
+			camera.position.set( 0.4, 3.05, 6.95 );
+			camera.lookAt( 0.35, 0.85, - 0.2 );
+
+			return {
+				scene,
+				camera,
+				title: enableCollisionPhysics
+					? 'SHOT 4 — COLLISION PHYSICS ON (Anti-Phasing + Floor Bounce)'
+					: 'SHOT 3 — MESH PHASING & FLOOR SINK DETECTED (Collision OFF)',
+				subtitle: enableCollisionPhysics
+					? `hasPhasing=${ phasing.hasPhasing } | pairs=${ phasing.pairCount } | floorSinks=${ phasing.floorSinkCount } | walkerX=${ walker.position.x.toFixed( 2 ) }m (stopped flush!) | crateBottomY=${ ( crate.position.y - 0.34 ).toFixed( 3 ) }m`
+					: `hasPhasing=${ phasing.hasPhasing } | pairs=${ phasing.pairCount } (${ phasing.pairs.map( ( p ) => `${ p.nameA }×${ p.nameB }` ).join( ', ' ) }) | floorSinks=${ phasing.floorSinkCount } (${ phasing.floorSinking.map( ( f ) => f.name ).join( ', ' ) }) | 0 false positives!`,
+				passed: ! phasing.hasPhasing,
+				report: { phasing }
+			};
+
+		}
+
+		const scenarios = [
+			() => buildCameraBlockageScenario( false ),
+			() => buildCameraBlockageScenario( true ),
+			() => buildPhasingAndCollisionScenario( false ),
+			() => buildPhasingAndCollisionScenario( true )
+		];
+
+		const hudTitle = document.getElementById( 'hud-title' );
+		const hudSub = document.getElementById( 'hud-sub' );
+		const hudBadge = document.getElementById( 'hud-badge' );
+
+		const lastReports = {};
+
+		function renderFrame( frameIndex ) {
+
+			const idx = Math.max( 0, Math.min( 3, Math.floor( frameIndex ) % 4 ) );
+			const built = scenarios[ idx ]();
+			lastReports[ idx ] = built.report;
+
+			hudTitle.textContent = built.title;
+			hudSub.textContent = built.subtitle;
+			hudBadge.textContent = built.passed ? 'QA PASS — 0 ISSUES' : 'QA ALERT — ISSUE DETECTED';
+			hudBadge.className = built.passed ? 'badge pass' : 'badge fail';
+
+			renderer.render( built.scene, built.camera );
+			return built.report;
+
+		}
+
+		const startFrame = Number( params.get( 'frame' ) || 0 );
+		renderFrame( startFrame );
+
+		window.addEventListener( 'keydown', ( e ) => {
+
+			if ( e.key >= '1' && e.key <= '4' ) renderFrame( Number( e.key ) - 1 );
+
+		} );
+
+		// Deterministic Rusty3JS offline capture hooks
+		window.__RUSTY_DIAG_REPORTS = lastReports;
+		window.renderFrame = async ( f ) => renderFrame( f );
+		window.__rusty3js = {
+			width: WIDTH,
+			height: HEIGHT,
+			fps: 30,
+			durationInFrames: 4,
+			canvas: renderer.domElement,
+			renderer,
+			renderFrameSync: ( f ) => renderFrame( f )
+		};
+		window.RUSTY3JS_READY = true;
+	</script>
+</body>
+</html>

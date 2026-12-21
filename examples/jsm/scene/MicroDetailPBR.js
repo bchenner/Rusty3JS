@@ -453,50 +453,57 @@ function _evalTravertineAshlar( u, v, s, seed, out ) {
 	const edgeDist = Math.min( dxEdge * 2, dyEdge );
 
 	const chipNoise = _periodicFbm( u, v, 16 * s, 16 * s, 3, 0.55, ( seed + 47 ) >>> 0 );
-	const mortarHalf = 0.028 + ( chipNoise - 0.5 ) * 0.010;
-	const bevelWidth = 0.068;
+	const mortarHalf = 0.0085 + ( chipNoise - 0.5 ) * 0.003;
+	const bevelWidth = 0.019;
 
 	const stoneMask = _smoothstep( mortarHalf, mortarHalf + bevelWidth, edgeDist );
-	const edgeWear = _smoothstep( mortarHalf + 0.006, mortarHalf + bevelWidth * 0.65, edgeDist )
+	const edgeWear = _smoothstep( mortarHalf + 0.002, mortarHalf + bevelWidth * 0.65, edgeDist )
 		* ( 1 - _smoothstep( mortarHalf + bevelWidth * 0.65, mortarHalf + bevelWidth * 1.65, edgeDist ) );
 
 	const blockVar = _periodicHash2( colI, rowI, cols, rows, ( seed + 73 ) >>> 0 );
 	const blockWarm = _periodicHash2( colI, rowI, cols, rows, ( seed + 131 ) >>> 0 );
 
-	const strataWarp = ( _periodicFbm( u, v, 3 * s, 6 * s, 3, 0.5, ( seed + 199 ) >>> 0 ) - 0.5 ) * 0.045;
+	const warpU = ( _periodicFbm( u, v, 4 * s, 4 * s, 3, 0.5, ( seed + 173 ) >>> 0 ) - 0.5 ) * 0.032;
+	const strataWarp = ( _periodicFbm( u + warpU, v, 3 * s, 6 * s, 3, 0.5, ( seed + 199 ) >>> 0 ) - 0.5 ) * 0.042;
+	const uWarped = u + warpU;
 	const vStrata = v + strataWarp;
-	const veins = _periodicFbm( u, vStrata, 2 * s, 16 * s, 4, 0.52, ( seed + 257 ) >>> 0 );
-	const poreField = _periodicFbm( u, vStrata, 6 * s, 34 * s, 3, 0.55, ( seed + 313 ) >>> 0 );
-	const microGrain = _periodicNoise2( u, v, 48 * s, 48 * s, ( seed + 401 ) >>> 0 );
+	const veins = _periodicFbm( uWarped, vStrata, 2 * s, 18 * s, 4, 0.52, ( seed + 257 ) >>> 0 );
+	const macroCloud = _periodicFbm( u, v, 2 * s, 2 * s, 3, 0.5, ( seed + 281 ) >>> 0 );
+	const poreA = _periodicFbm( uWarped, vStrata, 10 * s, 44 * s, 3, 0.54, ( seed + 313 ) >>> 0 );
+	const poreB = _periodicFbm( uWarped + 0.004, vStrata + 0.001, 10 * s, 44 * s, 3, 0.54, ( seed + 313 ) >>> 0 );
+	const poreField = Math.min( poreA, poreB * 0.55 + poreA * 0.45 );
+	const microGrain = _periodicNoise2( u, v, 64 * s, 64 * s, ( seed + 401 ) >>> 0 );
+	const fineSpeck = _periodicNoise2( u, v, 112 * s, 112 * s, ( seed + 463 ) >>> 0 );
 
-	const poreCut = _smoothstep( 0.32, 0.21, poreField ) * stoneMask;
-	const blockHeightStep = ( blockVar - 0.5 ) * 0.06;
+	const poreCut = _smoothstep( 0.27, 0.18, poreField ) * stoneMask;
+	const blockHeightStep = ( blockVar - 0.5 ) * 0.035;
 
-	const mortarH = 0.14 + microGrain * 0.08 + chipNoise * 0.06;
-	const stoneH = 0.78 + blockHeightStep + ( veins - 0.5 ) * 0.09 + ( microGrain - 0.5 ) * 0.04 - poreCut * 0.34;
+	const mortarH = 0.44 + microGrain * 0.05 + chipNoise * 0.04;
+	const stoneH = 0.74 + blockHeightStep + ( veins - 0.5 ) * 0.065 + ( microGrain - 0.5 ) * 0.028 - poreCut * 0.16;
 	out.height = _clamp01( _lerp( mortarH, stoneH, stoneMask ) );
 
-	const baseR = 0.44 + blockVar * 0.10 + ( blockWarm - 0.5 ) * 0.04 + ( veins - 0.5 ) * 0.12;
-	const baseG = 0.385 + blockVar * 0.09 + ( blockWarm - 0.5 ) * 0.02 + ( veins - 0.5 ) * 0.105;
-	const baseB = 0.31 + blockVar * 0.075 - ( blockWarm - 0.5 ) * 0.015 + ( veins - 0.5 ) * 0.085;
+	const baseR = 0.43 + blockVar * 0.065 + ( blockWarm - 0.5 ) * 0.030 + ( veins - 0.5 ) * 0.075 + ( macroCloud - 0.5 ) * 0.035 + ( fineSpeck - 0.5 ) * 0.018;
+	const baseG = 0.385 + blockVar * 0.058 + ( blockWarm - 0.5 ) * 0.018 + ( veins - 0.5 ) * 0.068 + ( macroCloud - 0.5 ) * 0.030 + ( fineSpeck - 0.5 ) * 0.016;
+	const baseB = 0.32 + blockVar * 0.048 - ( blockWarm - 0.5 ) * 0.012 + ( veins - 0.5 ) * 0.055 + ( macroCloud - 0.5 ) * 0.025 + ( fineSpeck - 0.5 ) * 0.014;
 
-	const wearBoost = edgeWear * ( 0.045 + chipNoise * 0.035 );
-	const stoneR = _lerp( baseR + wearBoost, 0.20, poreCut * 0.78 );
-	const stoneG = _lerp( baseG + wearBoost * 0.94, 0.17, poreCut * 0.78 );
-	const stoneB = _lerp( baseB + wearBoost * 0.86, 0.135, poreCut * 0.78 );
+	const wearBoost = edgeWear * ( 0.028 + chipNoise * 0.022 );
+	const stoneR = _lerp( baseR + wearBoost, 0.28, poreCut * 0.42 );
+	const stoneG = _lerp( baseG + wearBoost * 0.94, 0.245, poreCut * 0.42 );
+	const stoneB = _lerp( baseB + wearBoost * 0.88, 0.205, poreCut * 0.42 );
 
-	const mortarR = 0.095 + microGrain * 0.025;
-	const mortarG = 0.088 + microGrain * 0.022;
-	const mortarB = 0.078 + microGrain * 0.020;
+	const mortarR = 0.245 + microGrain * 0.028;
+	const mortarG = 0.228 + microGrain * 0.025;
+	const mortarB = 0.204 + microGrain * 0.022;
 
-	out.r = _clamp( _lerp( mortarR, stoneR, stoneMask ), 0.04, 0.64 );
-	out.g = _clamp( _lerp( mortarG, stoneG, stoneMask ), 0.04, 0.64 );
-	out.b = _clamp( _lerp( mortarB, stoneB, stoneMask ), 0.04, 0.64 );
+	out.r = _clamp( _lerp( mortarR, stoneR, stoneMask ), 0.06, 0.64 );
+	out.g = _clamp( _lerp( mortarG, stoneG, stoneMask ), 0.06, 0.64 );
+	out.b = _clamp( _lerp( mortarB, stoneB, stoneMask ), 0.06, 0.64 );
 
-	const stoneRough = 0.45 + ( 1 - veins ) * 0.13 + ( microGrain - 0.5 ) * 0.07 + edgeWear * 0.10;
-	const stoneRoughPored = _lerp( stoneRough, 0.84, poreCut * 0.85 );
-	out.roughness = _clamp( _lerp( 0.90 + ( microGrain - 0.5 ) * 0.06, stoneRoughPored, stoneMask ), 0.28, 0.96 );
-	out.baseAo = _clamp( _lerp( 0.36, 0.98, stoneMask ) - poreCut * 0.34, 0.24, 1.0 );
+	const smudge = _periodicFbm( u, v, 5 * s, 5 * s, 3, 0.5, ( seed + 521 ) >>> 0 );
+	const stoneRough = 0.44 + ( 1 - veins ) * 0.11 + ( smudge - 0.5 ) * 0.12 + ( microGrain - 0.5 ) * 0.06 + edgeWear * 0.06;
+	const stoneRoughPored = _lerp( stoneRough, 0.78, poreCut * 0.65 );
+	out.roughness = _clamp( _lerp( 0.84 + ( microGrain - 0.5 ) * 0.05, stoneRoughPored, stoneMask ), 0.28, 0.90 );
+	out.baseAo = _clamp( _lerp( 0.68, 0.98, stoneMask ) - poreCut * 0.18, 0.45, 1.0 );
 
 }
 
@@ -511,23 +518,24 @@ function _evalBoardFormedConcrete( u, v, s, seed, out ) {
 	const plankShift = _periodicHash2( 1, plankI, 2, planks, ( seed + 53 ) >>> 0 );
 
 	const seamEdge = Math.min( plankF, 1 - plankF );
-	const seamMask = _smoothstep( 0.018, 0.062, seamEdge );
-	const finRidge = _smoothstep( 0.015, 0.045, seamEdge ) * ( 1 - _smoothstep( 0.045, 0.10, seamEdge ) );
+	const seamMask = _smoothstep( 0.005, 0.022, seamEdge );
+	const finRidge = _smoothstep( 0.006, 0.024, seamEdge ) * ( 1 - _smoothstep( 0.024, 0.055, seamEdge ) );
 
 	const cols = 2 * s;
 	const buttOffset = ( plankI & 1 ) !== 0 ? 0.5 : 0;
 	const uxCoord = u * cols + buttOffset;
 	const colI = Math.floor( uxCoord );
 	const colF = uxCoord - colI;
-	const vSeamMask = _smoothstep( 0.008, 0.026, Math.min( colF, 1 - colF ) );
+	const vSeamMask = _smoothstep( 0.004, 0.015, Math.min( colF, 1 - colF ) );
 	const panelVar = _periodicHash2( colI, plankI, cols, planks, ( seed + 97 ) >>> 0 );
 
-	const grainWarp = ( _periodicFbm( u, v, 3 * s, 6 * s, 3, 0.5, ( seed + 149 ) >>> 0 ) - 0.5 ) * 0.04;
+	const warpU = ( _periodicFbm( u, v, 3 * s, 3 * s, 3, 0.5, ( seed + 127 ) >>> 0 ) - 0.5 ) * 0.025;
+	const grainWarp = ( _periodicFbm( u + warpU, v, 3 * s, 6 * s, 3, 0.5, ( seed + 149 ) >>> 0 ) - 0.5 ) * 0.032;
 	const woodImprint = _periodicFbm(
-		u + plankShift * 0.5,
+		u + warpU + plankShift * 0.5,
 		v + grainWarp,
 		2 * s,
-		32 * s,
+		36 * s,
 		4,
 		0.54,
 		( seed + 211 ) >>> 0
@@ -540,50 +548,55 @@ function _evalBoardFormedConcrete( u, v, s, seed, out ) {
 	const tx = ( tu - Math.floor( tu ) ) - 0.5;
 	const ty = ( tv - Math.floor( tv ) ) - 0.5;
 	const tieDist = Math.sqrt( tx * tx + ty * ty );
-	const tieRInner = 0.042;
-	const tieROuter = 0.074;
+	const tieRInner = 0.013;
+	const tieROuter = 0.023;
 	const tieCone = _smoothstep( tieROuter, tieRInner, tieDist );
-	const tieLip = _smoothstep( tieROuter + 0.024, tieROuter, tieDist ) * ( 1 - tieCone );
+	const tieLip = _smoothstep( tieROuter + 0.010, tieROuter, tieDist ) * ( 1 - tieCone );
 
-	const macroCloud = _periodicFbm( u, v, 3 * s, 3 * s, 4, 0.52, ( seed + 283 ) >>> 0 );
-	const fineGrit = _periodicNoise2( u, v, 56 * s, 56 * s, ( seed + 347 ) >>> 0 );
-	const bugholeN = _periodicNoise2( u, v, 44 * s, 44 * s, ( seed + 419 ) >>> 0 );
-	const bughole = _smoothstep( 0.14, 0.055, bugholeN );
+	const macroCloud = _periodicFbm( u + warpU, v, 3 * s, 3 * s, 4, 0.52, ( seed + 283 ) >>> 0 );
+	const mesoPaste = _periodicFbm( u, v, 14 * s, 14 * s, 3, 0.52, ( seed + 311 ) >>> 0 );
+	const fineGrit = _periodicNoise2( u, v, 72 * s, 72 * s, ( seed + 347 ) >>> 0 );
+	const bugholeA = _periodicNoise2( u, v, 78 * s, 78 * s, ( seed + 419 ) >>> 0 );
+	const bugholeB = _periodicNoise2( u + 0.002, v + 0.003, 78 * s, 78 * s, ( seed + 419 ) >>> 0 );
+	const bughole = _smoothstep( 0.085, 0.035, Math.min( bugholeA, bugholeB ) );
 
-	const plankStep = ( plankVar - 0.5 ) * 0.08 + ( panelVar - 0.5 ) * 0.03;
-	const seamTotal = seamMask * ( 0.35 + 0.65 * vSeamMask );
-	const baseH = 0.70
+	const plankStep = ( plankVar - 0.5 ) * 0.042 + ( panelVar - 0.5 ) * 0.018;
+	const seamTotal = seamMask * ( 0.55 + 0.45 * vSeamMask );
+	const baseH = 0.68
 		+ plankStep
-		+ ( woodImprint - 0.5 ) * 0.14
-		+ finRidge * 0.055
-		+ ( macroCloud - 0.5 ) * 0.06
-		+ ( fineGrit - 0.5 ) * 0.035
-		- bughole * 0.26;
-	const hWithSeams = _lerp( 0.32, baseH, seamTotal );
-	out.height = _clamp01( hWithSeams + tieLip * 0.045 - tieCone * 0.52 );
+		+ ( woodImprint - 0.5 ) * 0.075
+		+ finRidge * 0.026
+		+ ( macroCloud - 0.5 ) * 0.045
+		+ ( mesoPaste - 0.5 ) * 0.035
+		+ ( fineGrit - 0.5 ) * 0.025
+		- bughole * 0.11;
+	const hWithSeams = _lerp( 0.52, baseH, seamTotal );
+	out.height = _clamp01( hWithSeams + tieLip * 0.018 - tieCone * 0.18 );
 
-	const tonal = 0.255
-		+ ( plankVar - 0.5 ) * 0.048
-		+ ( panelVar - 0.5 ) * 0.025
-		+ ( macroCloud - 0.5 ) * 0.075
-		+ ( woodImprint - 0.5 ) * 0.045
-		+ ( fineGrit - 0.5 ) * 0.02;
-	const toneSeamed = _lerp( 0.12, tonal, seamTotal );
-	const tonePitted = _lerp( toneSeamed, 0.105, bughole * 0.72 );
-	const toneFinal = _lerp( tonePitted, 0.068, tieCone * 0.88 );
+	const tonal = 0.275
+		+ ( plankVar - 0.5 ) * 0.032
+		+ ( panelVar - 0.5 ) * 0.018
+		+ ( macroCloud - 0.5 ) * 0.068
+		+ ( mesoPaste - 0.5 ) * 0.032
+		+ ( woodImprint - 0.5 ) * 0.026
+		+ ( fineGrit - 0.5 ) * 0.018;
+	const toneSeamed = _lerp( 0.205, tonal, seamTotal );
+	const tonePitted = _lerp( toneSeamed, 0.175, bughole * 0.45 );
+	const toneFinal = _lerp( tonePitted, 0.185, tieCone * 0.62 );
 
-	out.r = _clamp( toneFinal * 1.015, 0.045, 0.55 );
-	out.g = _clamp( toneFinal * 1.000, 0.045, 0.55 );
-	out.b = _clamp( toneFinal * 0.975, 0.045, 0.55 );
+	out.r = _clamp( toneFinal * 1.012, 0.06, 0.55 );
+	out.g = _clamp( toneFinal * 1.000, 0.06, 0.55 );
+	out.b = _clamp( toneFinal * 0.980, 0.06, 0.55 );
 
-	const faceRough = 0.61
+	const faceRough = 0.62
 		+ ( 1 - macroCloud ) * 0.14
-		+ ( 1 - woodImprint ) * 0.09
-		+ ( fineGrit - 0.5 ) * 0.06;
-	const roughSeamed = _lerp( 0.86, faceRough, seamTotal );
-	const roughPitted = _lerp( roughSeamed, 0.90, bughole * 0.8 );
-	out.roughness = _clamp( _lerp( roughPitted, 0.92, tieCone * 0.9 ), 0.38, 0.96 );
-	out.baseAo = _clamp( _lerp( 0.54, 0.98, seamTotal ) - bughole * 0.24 - tieCone * 0.58, 0.22, 1.0 );
+		+ ( mesoPaste - 0.5 ) * 0.09
+		+ ( 1 - woodImprint ) * 0.06
+		+ ( fineGrit - 0.5 ) * 0.05;
+	const roughSeamed = _lerp( 0.82, faceRough, seamTotal );
+	const roughPitted = _lerp( roughSeamed, 0.85, bughole * 0.55 );
+	out.roughness = _clamp( _lerp( roughPitted, 0.84, tieCone * 0.65 ), 0.42, 0.90 );
+	out.baseAo = _clamp( _lerp( 0.76, 0.98, seamTotal ) - bughole * 0.12 - tieCone * 0.24, 0.48, 1.0 );
 
 }
 
@@ -684,91 +697,97 @@ function _evalCarbonFiberTwill( u, v, s, seed, out ) {
 
 function _evalDarkWalnutWood( u, v, s, seed, out ) {
 
-	const warpX = ( _periodicFbm( u, v, 2 * s, 2 * s, 4, 0.52, ( seed + 23 ) >>> 0 ) - 0.5 ) * 0.34;
-	const warpY = ( _periodicFbm( u, v, 2 * s, 2 * s, 3, 0.50, ( seed + 79 ) >>> 0 ) - 0.5 ) * 0.14;
+	const warpX = ( _periodicFbm( u, v, 2 * s, 2 * s, 4, 0.50, ( seed + 23 ) >>> 0 ) - 0.5 ) * 0.16;
+	const warpY = ( _periodicFbm( u, v, 2 * s, 2 * s, 3, 0.48, ( seed + 79 ) >>> 0 ) - 0.5 ) * 0.08;
 
-	const cathedral = 0.38 * Math.sin( ( v + warpY ) * s * _TAU );
-	const ringPhase = ( u + warpX ) * ( 5 * s ) + cathedral;
+	const cathedral = 0.22 * Math.sin( ( v + warpY ) * s * _TAU );
+	const ringPhase = ( u + warpX ) * ( 3 * s ) + cathedral;
 	const rawWave = 0.5 + 0.5 * Math.sin( ringPhase * _TAU );
-	const growthRing = Math.sqrt( rawWave ) * ( 0.76 + 0.24 * rawWave );
+	const growthRing = rawWave * 0.55 + Math.sqrt( rawWave ) * 0.45;
 
-	const fibers = _periodicFbm( u + warpX * 0.25, v, 44 * s, 4 * s, 3, 0.55, ( seed + 163 ) >>> 0 );
+	const fibersCoarse = _periodicFbm( u + warpX * 0.35, v, 36 * s, 3 * s, 3, 0.54, ( seed + 163 ) >>> 0 );
+	const fibersFine = _periodicFbm( u + warpX * 0.20, v, 96 * s, 6 * s, 3, 0.52, ( seed + 197 ) >>> 0 );
+	const fibers = fibersCoarse * 0.58 + fibersFine * 0.42;
 	const heartVar = _periodicFbm( u, v, 3 * s, 2 * s, 3, 0.5, ( seed + 227 ) >>> 0 );
 
-	const poreNoise = _periodicNoise2( u + warpX * 0.2, v, 56 * s, 12 * s, ( seed + 307 ) >>> 0 );
+	const poreNoise = _periodicNoise2( u + warpX * 0.2, v, 72 * s, 10 * s, ( seed + 307 ) >>> 0 );
 	const poreCluster = _periodicNoise2( u, v, 14 * s, 6 * s, ( seed + 379 ) >>> 0 );
-	const openPore = _smoothstep( 0.18, 0.08, poreNoise ) * _smoothstep( 0.32, 0.68, poreCluster );
+	const openPore = _smoothstep( 0.14, 0.055, poreNoise ) * _smoothstep( 0.38, 0.72, poreCluster );
 
-	out.height = _clamp01( 0.64 + ( growthRing - 0.5 ) * 0.18 + ( fibers - 0.5 ) * 0.12 - openPore * 0.42 );
+	out.height = _clamp01( 0.64 + ( growthRing - 0.5 ) * 0.08 + ( fibers - 0.5 ) * 0.10 - openPore * 0.20 );
 
-	const lateR = 0.068;
-	const lateG = 0.044;
-	const lateB = 0.040;
-	const earlyR = 0.215 + ( heartVar - 0.5 ) * 0.06;
-	const earlyG = 0.125 + ( heartVar - 0.5 ) * 0.036;
-	const earlyB = 0.072 + ( heartVar - 0.5 ) * 0.020;
+	const lateR = 0.088;
+	const lateG = 0.054;
+	const lateB = 0.036;
+	const earlyR = 0.172 + ( heartVar - 0.5 ) * 0.038;
+	const earlyG = 0.106 + ( heartVar - 0.5 ) * 0.024;
+	const earlyB = 0.064 + ( heartVar - 0.5 ) * 0.015;
 
-	const band = _clamp01( growthRing * 0.78 + fibers * 0.22 );
+	const band = _clamp01( growthRing * 0.48 + fibers * 0.52 );
 	const woodR = _lerp( lateR, earlyR, band );
 	const woodG = _lerp( lateG, earlyG, band );
 	const woodB = _lerp( lateB, earlyB, band );
 
-	out.r = _clamp( _lerp( woodR, 0.045, openPore * 0.82 ), 0.04, 0.45 );
-	out.g = _clamp( _lerp( woodG, 0.040, openPore * 0.82 ), 0.04, 0.35 );
-	out.b = _clamp( _lerp( woodB, 0.040, openPore * 0.82 ), 0.04, 0.28 );
+	out.r = _clamp( _lerp( woodR, 0.055, openPore * 0.42 ), 0.045, 0.45 );
+	out.g = _clamp( _lerp( woodG, 0.042, openPore * 0.42 ), 0.040, 0.35 );
+	out.b = _clamp( _lerp( woodB, 0.034, openPore * 0.42 ), 0.032, 0.28 );
 
-	const satin = 0.27 + band * 0.15 + ( 1 - fibers ) * 0.07;
-	out.roughness = _clamp( _lerp( satin, 0.80, openPore * 0.88 ), 0.22, 0.88 );
-	out.baseAo = _clamp( 0.86 + growthRing * 0.12 - openPore * 0.42, 0.32, 1.0 );
+	const oilSmudge = _periodicFbm( u, v, 4 * s, 4 * s, 3, 0.5, ( seed + 443 ) >>> 0 );
+	const satin = 0.30 + band * 0.10 + ( 1 - fibers ) * 0.08 + ( oilSmudge - 0.5 ) * 0.09;
+	out.roughness = _clamp( _lerp( satin, 0.66, openPore * 0.65 ), 0.22, 0.80 );
+	out.baseAo = _clamp( 0.88 + growthRing * 0.08 - openPore * 0.20, 0.45, 1.0 );
 
 }
 
 function _evalHammeredAntiqueBronze( u, v, s, seed, out ) {
 
-	const cells = 10 * s;
-	const vMain = _periodicVoronoi( u, v, cells, cells, 0.82, ( seed + 31 ) >>> 0 );
+	const cells = 18 * s;
+	const warpU = ( _periodicFbm( u, v, 4 * s, 4 * s, 3, 0.5, ( seed + 17 ) >>> 0 ) - 0.5 ) * 0.022;
+	const warpV = ( _periodicFbm( u, v, 4 * s, 4 * s, 3, 0.5, ( seed + 59 ) >>> 0 ) - 0.5 ) * 0.022;
+	const vMain = _periodicVoronoi( u + warpU, v + warpV, cells, cells, 0.80, ( seed + 31 ) >>> 0 );
 	const f1 = vMain.f1;
 	const edgeDist = vMain.edgeDist;
 	const cellId = vMain.cellId;
 
-	const vSub = _periodicVoronoi( u, v, cells * 2, cells * 2, 0.78, ( seed + 157 ) >>> 0 );
+	const vSub = _periodicVoronoi( u + warpU, v + warpV, cells * 2, cells * 2, 0.76, ( seed + 157 ) >>> 0 );
 	const f1Sub = vSub.f1;
 
-	const cupT = _clamp01( f1 / 0.68 );
-	const cup = cupT * Math.sqrt( cupT );
-	const ridge = _smoothstep( 0.16, 0.0, edgeDist );
-	const subT = _clamp01( f1Sub / 0.72 );
-	const subPeen = subT * Math.sqrt( subT );
+	const cupT = _clamp01( f1 / 0.72 );
+	const cup = cupT * cupT;
+	const ridge = _smoothstep( 0.14, 0.0, edgeDist );
+	const subT = _clamp01( f1Sub / 0.74 );
+	const subPeen = subT * subT;
 
-	const patinaCloud = _periodicFbm( u, v, 4 * s, 4 * s, 4, 0.55, ( seed + 241 ) >>> 0 );
-	const metalGrit = _periodicNoise2( u, v, 48 * s, 48 * s, ( seed + 331 ) >>> 0 );
+	const brush = _periodicFbm( u + warpU, v, 4 * s, 48 * s, 3, 0.54, ( seed + 211 ) >>> 0 );
+	const patinaCloud = _periodicFbm( u, v, 4 * s, 4 * s, 4, 0.54, ( seed + 241 ) >>> 0 );
+	const metalGrit = _periodicNoise2( u, v, 64 * s, 64 * s, ( seed + 331 ) >>> 0 );
 
 	const invCup = Math.max( 0, 1 - cup );
-	const creviceWeight = invCup * Math.sqrt( invCup ) * ( 1 - ridge * 0.85 );
-	const patinaMask = _smoothstep( 0.44, 0.72, patinaCloud + creviceWeight * 0.34 - ridge * 0.25 )
-		* _smoothstep( 0.08, 0.55, creviceWeight );
+	const creviceWeight = invCup * invCup * ( 1 - ridge * 0.85 );
+	const patinaMask = _smoothstep( 0.56, 0.82, patinaCloud + creviceWeight * 0.22 - ridge * 0.20 )
+		* _smoothstep( 0.16, 0.62, creviceWeight );
 
 	out.height = _clamp01(
-		0.18 + cup * 0.58 + ridge * 0.14 + ( subPeen - 0.5 ) * 0.08 + ( metalGrit - 0.5 ) * 0.04
-			- patinaMask * 0.06
+		0.48 + cup * 0.16 + ridge * 0.045 + ( subPeen - 0.5 ) * 0.04 + ( brush - 0.5 ) * 0.05 + ( metalGrit - 0.5 ) * 0.025
+			- patinaMask * 0.03
 	);
 
-	const burnish = _clamp01( cup * 0.65 + ridge * 0.45 + ( cellId - 0.5 ) * 0.16 );
-	const bronzeR = _lerp( 0.24, 0.58, burnish );
-	const bronzeG = _lerp( 0.155, 0.405, burnish );
-	const bronzeB = _lerp( 0.085, 0.215, burnish );
+	const burnish = _clamp01( 0.45 + cup * 0.25 + ridge * 0.22 + ( brush - 0.5 ) * 0.14 + ( cellId - 0.5 ) * 0.08 );
+	const bronzeR = _lerp( 0.32, 0.54, burnish );
+	const bronzeG = _lerp( 0.22, 0.385, burnish );
+	const bronzeB = _lerp( 0.13, 0.225, burnish );
 
-	const patinaR = 0.13 + patinaCloud * 0.04;
-	const patinaG = 0.275 + patinaCloud * 0.06;
-	const patinaB = 0.225 + patinaCloud * 0.05;
+	const patinaR = 0.19 + patinaCloud * 0.04;
+	const patinaG = 0.235 + patinaCloud * 0.05;
+	const patinaB = 0.185 + patinaCloud * 0.04;
 
-	out.r = _clamp( _lerp( bronzeR, patinaR, patinaMask * 0.68 ), 0.05, 0.64 );
-	out.g = _clamp( _lerp( bronzeG, patinaG, patinaMask * 0.68 ), 0.05, 0.60 );
-	out.b = _clamp( _lerp( bronzeB, patinaB, patinaMask * 0.68 ), 0.05, 0.50 );
+	out.r = _clamp( _lerp( bronzeR, patinaR, patinaMask * 0.34 ), 0.08, 0.64 );
+	out.g = _clamp( _lerp( bronzeG, patinaG, patinaMask * 0.34 ), 0.08, 0.60 );
+	out.b = _clamp( _lerp( bronzeB, patinaB, patinaMask * 0.34 ), 0.06, 0.50 );
 
-	const metalRough = _lerp( 0.45, 0.21, burnish ) + ( metalGrit - 0.5 ) * 0.05;
-	out.roughness = _clamp( _lerp( metalRough, 0.78, patinaMask * 0.85 ), 0.18, 0.88 );
-	out.baseAo = _clamp( 0.56 + cup * 0.36 + ridge * 0.08 - patinaMask * 0.18, 0.32, 1.0 );
+	const metalRough = _lerp( 0.42, 0.23, burnish ) + ( 1 - brush ) * 0.06 + ( patinaCloud - 0.5 ) * 0.08 + ( metalGrit - 0.5 ) * 0.04;
+	out.roughness = _clamp( _lerp( metalRough, 0.64, patinaMask * 0.55 ), 0.20, 0.78 );
+	out.baseAo = _clamp( 0.80 + cup * 0.14 + ridge * 0.06 - patinaMask * 0.10, 0.55, 1.0 );
 
 }
 

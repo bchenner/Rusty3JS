@@ -1063,3 +1063,228 @@ export declare class BezierMask2D {
 	pointInMask( nx: number, ny: number ): boolean;
 	dispose(): void;
 }
+
+// ---------------------------------------------------------------------------
+// Surface2DAnimation (2D Animations on Any 3D Object)
+// ---------------------------------------------------------------------------
+
+export type Surface2DProjectionMode =
+	| 'FLAT_PLANE'
+	| 'SPHERICAL_PATCH'
+	| 'CYLINDRICAL_PATCH'
+	| 'ELLIPSOIDAL_PATCH'
+	| 'MATERIAL_MAP'
+	| 'EMISSIVE_SCREEN';
+
+export declare const SURFACE_2D_PROJECTIONS: Readonly<{
+	FLAT_PLANE: 'FLAT_PLANE';
+	SPHERICAL_PATCH: 'SPHERICAL_PATCH';
+	CYLINDRICAL_PATCH: 'CYLINDRICAL_PATCH';
+	ELLIPSOIDAL_PATCH: 'ELLIPSOIDAL_PATCH';
+	MATERIAL_MAP: 'MATERIAL_MAP';
+	EMISSIVE_SCREEN: 'EMISSIVE_SCREEN';
+}>;
+
+export interface ConformalSurfaceGeometryOptions {
+	projection?: Surface2DProjectionMode | string;
+	radius?: number;
+	radiusX?: number;
+	radiusY?: number;
+	radiusZ?: number;
+	width?: number;
+	height?: number;
+	arcHorizontal?: number;
+	arcVertical?: number;
+	surfaceOffset?: number;
+	segmentsX?: number;
+	segmentsY?: number;
+}
+
+export declare function createConformalSurfaceGeometry(
+	options?: ConformalSurfaceGeometryOptions
+): Record<string, unknown>;
+
+export interface Surface2DAnimationOptions {
+	width?: number;
+	height?: number;
+	fps?: number;
+	projection?: Surface2DProjectionMode | string;
+	draw?: ( ctx: Record<string, unknown>, timeSeconds: number, state: Record<string, unknown> ) => void;
+	flipbook?: {
+		image?: unknown;
+		texture?: Record<string, unknown>;
+		cols?: number;
+		rows?: number;
+		frameCount?: number;
+		fps?: number;
+		loop?: boolean;
+		startFrame?: number;
+		frameOrder?: ReadonlyArray<number>;
+	};
+	stage2D?: Stage2D;
+	frames?: ReadonlyArray<unknown>;
+	emissive?: boolean;
+	emissiveColor?: ColorRepresentation;
+	emissiveIntensity?: number;
+	transparent?: boolean;
+	alphaTest?: number;
+	roughness?: number;
+	metalness?: number;
+	background?: string | null;
+	anisotropy?: number;
+}
+
+export declare class Surface2DAnimation {
+	readonly isSurface2DAnimation: true;
+	readonly width: number;
+	readonly height: number;
+	readonly mode: string;
+	readonly texture: Record<string, unknown>;
+	readonly material: Record<string, unknown> | null;
+	readonly drawCount: number;
+	readonly cacheHits: number;
+	currentTime: number;
+	fps: number;
+	emissive: boolean;
+
+	constructor( options?: Surface2DAnimationOptions );
+
+	setDrawCallback( drawFn: ( ctx: Record<string, unknown>, timeSeconds: number, state: Record<string, unknown> ) => void ): this;
+	setRenderer( renderer: Record<string, unknown> | null ): this;
+	markDirty(): this;
+	setFrame( frameIndex: number ): this;
+	renderStage( renderer: Record<string, unknown>, timeSeconds?: number ): this;
+	evaluate( timeSeconds?: number, renderer?: Record<string, unknown> | null ): Record<string, unknown>;
+	getPixelBuffer(): Uint8Array;
+	getAlphaCoverage( threshold?: number ): number;
+	createMaterial( options?: Record<string, unknown> ): Record<string, unknown>;
+	attachToMesh( targetMesh: Object3DLike, options?: Record<string, unknown> ): Object3DLike;
+	dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// Animated2DFaceRig (Stylized 2D Facial Animation on 3D Characters)
+// ---------------------------------------------------------------------------
+
+export type Face2DStyleName =
+	| 'PIXAR_VECTOR'
+	| 'ANIME_CEL'
+	| 'LEGO_MINIFIG'
+	| 'ROBOT_LED'
+	| 'MINIMAL_MOTION';
+
+export type Face2DExpressionName =
+	| 'NEUTRAL'
+	| 'HAPPY'
+	| 'EXCITED'
+	| 'SAD'
+	| 'ANGRY'
+	| 'SURPRISED'
+	| 'SMUG'
+	| 'WORRIED'
+	| 'WINK_LEFT'
+	| 'WINK_RIGHT'
+	| 'SLEEPY'
+	| 'DETERMINED';
+
+export type Viseme2DCode =
+	| 'sil'
+	| 'PP'
+	| 'FF'
+	| 'TH'
+	| 'DD'
+	| 'kk'
+	| 'CH'
+	| 'SS'
+	| 'nn'
+	| 'RR'
+	| 'aa'
+	| 'E'
+	| 'ih'
+	| 'oh'
+	| 'ou';
+
+export declare const FACE_2D_STYLES: Readonly<Record<Face2DStyleName, Readonly<Record<string, unknown>>>>;
+export declare const FACE_2D_EXPRESSIONS: Readonly<Record<Face2DExpressionName, Readonly<Record<string, unknown>>>>;
+export declare const VISEME_2D_SHAPES: Readonly<Record<Viseme2DCode, Readonly<{
+	open: number;
+	width: number;
+	round: number;
+	teeth: number;
+	tongue: number;
+	lipPress: number;
+}>>>;
+
+export interface Animated2DFaceRigOptions {
+	style?: Face2DStyleName | string;
+	expression?: Face2DExpressionName | string;
+	width?: number;
+	height?: number;
+	projection?: Surface2DProjectionMode | string;
+	stepFps?: number;
+	autoBlink?: boolean;
+	autoSaccades?: boolean;
+	seed?: number;
+	emissive?: boolean;
+	emissiveIntensity?: number;
+	palette?: Record<string, unknown>;
+	background?: string | null;
+}
+
+export interface Animated2DFaceEvaluation {
+	time: number;
+	expression: string;
+	viseme: string;
+	blinkAmount: number;
+	gazeX: number;
+	gazeY: number;
+	mouthOpen: number;
+	frameIndex: number;
+}
+
+export declare class Animated2DFaceRig {
+	readonly isAnimated2DFaceRig: true;
+	readonly surface: Surface2DAnimation;
+	readonly texture: Record<string, unknown>;
+	headObject: Object3DLike | null;
+	patchMesh: Object3DLike | null;
+	style: string;
+	expression: string;
+	autoBlink: boolean;
+	autoSaccades: boolean;
+
+	constructor( options?: Animated2DFaceRigOptions );
+
+	setStyle( styleName: Face2DStyleName | string, paletteOverrides?: Record<string, unknown> ): this;
+	setExpression( name: Face2DExpressionName | string, weight?: number ): this;
+	addExpressionKeyframe( timeSeconds: number, name: Face2DExpressionName | string, transitionDuration?: number ): this;
+	clearExpressionKeyframes(): this;
+	setLipSyncTrack( lipSyncTrack: Record<string, unknown> | null ): this;
+	setViseme( visemeCode: Viseme2DCode | string, intensity?: number ): this;
+	setVisemeSequence( visemesOrText: string | ReadonlyArray<string | Record<string, unknown>>, options?: Record<string, unknown> ): this;
+	setEmotionBadge( badgeName: string | null ): this;
+	setGaze( x: number, y: number ): this;
+	lookAtWorld( worldPos: Vector3Like | readonly [ number, number, number ], headObject?: Object3DLike | null ): this;
+	evaluateAutoBlink( timeSeconds: number ): number;
+	attachToHead( headObject: Object3DLike, options?: Record<string, unknown> ): Object3DLike;
+	evaluate( timeSeconds?: number ): Animated2DFaceEvaluation;
+	dispose( options?: { restore3DFeatures?: boolean } ): void;
+}
+
+export declare function attach2DFaceToCharacter(
+	characterOrHead: Object3DLike | Record<string, unknown>,
+	options?: Animated2DFaceRigOptions & {
+		hide3DFeatures?: boolean;
+		projection?: Surface2DProjectionMode | string;
+		arcHorizontal?: number;
+		arcVertical?: number;
+		surfaceOffset?: number;
+		axis?: string | Vector3Like | readonly [ number, number, number ];
+	}
+): {
+	rig: Animated2DFaceRig;
+	head: Object3DLike;
+	patch: Object3DLike;
+	hiddenFeatures: Object3DLike[];
+	dispose: ( options?: { restore3DFeatures?: boolean } ) => void;
+};

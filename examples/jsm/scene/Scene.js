@@ -272,3 +272,35 @@ export {
 	diagnoseSceneIntegrity,
 	SceneDiagnosticsOverlay
 } from './SceneDiagnostics.js';
+
+export {
+	STUDIO_SCANNED_MATERIALS,
+	STUDIO_SCANNED_HDRIS,
+	resolvePolyHavenTextureUrls,
+	resolvePolyHavenHDRIUrl,
+	resolveAmbientCGUrls,
+	searchPolyHavenAssets,
+	calibrateMaterialAlbedo,
+	createProceduralStudioHDRI,
+	loadScannedMaterial,
+	loadScannedHDRI,
+	downloadStudioPack
+} from './StudioAssetLibrary.js';
+
+export {
+	LOOKDEV_WEATHERING_PRESETS,
+	computeWeightedNormals,
+	createMicroBeveledBoxGeometry,
+	createMicroBeveledCylinderGeometry,
+	synthesizeRoughnessImperfectionTexture,
+	bakeMeshLookdevMasks,
+	applyStudioLookdev
+} from './StudioLookdevPass.js';
+
+export {
+	IMAGE_PBR_CLASSES,
+	setImageToPBRWasmBridge,
+	getImageToPBRWasmBridge,
+	decomposeImageToPBR,
+	createMaterialFromImage
+} from './ImageToPBR.js';

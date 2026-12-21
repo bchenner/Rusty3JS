@@ -170,3 +170,12 @@ export {
 	GPUParticleSystem,
 	createGPUParticleSystem
 } from '../fx/GPUParticleSystem.js';
+
+export {
+	HEX_TILING_PRESETS,
+	evaluateHexLatticeCPU,
+	hexTileTextureNode,
+	hexTileNormalNode,
+	parallaxOcclusionUVNode,
+	applyHexTilingToNodeMaterial
+} from '../tsl/materials/HexTilingNode.js';

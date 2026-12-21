@@ -228,59 +228,68 @@ fn eval_travertine_ashlar(u: f32, v: f32, s: i32, seed: u32) -> SampleOut {
     let edge_dist = (dx_edge * 2.0).min(dy_edge);
 
     let chip_noise = periodic_fbm(u, v, 16 * s, 16 * s, 3, 0.55, seed.wrapping_add(47));
-    let mortar_half = 0.028 + (chip_noise - 0.5) * 0.010;
-    let bevel_width = 0.068;
+    // Hairline precision-cut architectural limestone mortar seam (subtle, never cartoon black!)
+    let mortar_half = 0.0085 + (chip_noise - 0.5) * 0.003;
+    let bevel_width = 0.019;
 
     let stone_mask = smoothstep(mortar_half, mortar_half + bevel_width, edge_dist);
-    let edge_wear = smoothstep(mortar_half + 0.006, mortar_half + bevel_width * 0.65, edge_dist)
+    let edge_wear = smoothstep(mortar_half + 0.002, mortar_half + bevel_width * 0.65, edge_dist)
         * (1.0 - smoothstep(mortar_half + bevel_width * 0.65, mortar_half + bevel_width * 1.65, edge_dist));
 
     // Per-block quarry variation
     let block_var = periodic_hash2(col_i, row_i, cols, rows, seed.wrapping_add(73));
     let block_warm = periodic_hash2(col_i, row_i, cols, rows, seed.wrapping_add(131));
 
-    // Signature travertine horizontal sedimentary strata & elongated travertine pores
-    let strata_warp = (periodic_fbm(u, v, 3 * s, 6 * s, 3, 0.5, seed.wrapping_add(199)) - 0.5) * 0.045;
+    // Substance Designer Directional Warp + Slope-Blur sedimentary travertine bedding & fine mineral pores
+    let warp_u = (periodic_fbm(u, v, 4 * s, 4 * s, 3, 0.5, seed.wrapping_add(173)) - 0.5) * 0.032;
+    let strata_warp = (periodic_fbm(u + warp_u, v, 3 * s, 6 * s, 3, 0.5, seed.wrapping_add(199)) - 0.5) * 0.042;
+    let u_warped = u + warp_u;
     let v_strata = v + strata_warp;
-    let veins = periodic_fbm(u, v_strata, 2 * s, 16 * s, 4, 0.52, seed.wrapping_add(257));
-    let pore_field = periodic_fbm(u, v_strata, 6 * s, 34 * s, 3, 0.55, seed.wrapping_add(313));
-    let micro_grain = periodic_noise2(u, v, 48 * s, 48 * s, seed.wrapping_add(401));
+    let veins = periodic_fbm(u_warped, v_strata, 2 * s, 18 * s, 4, 0.52, seed.wrapping_add(257));
+    let macro_cloud = periodic_fbm(u, v, 2 * s, 2 * s, 3, 0.5, seed.wrapping_add(281));
+    // Slope-blurred directional mineral pits (subtle elongated millimeters, not dark blobs)
+    let pore_a = periodic_fbm(u_warped, v_strata, 10 * s, 44 * s, 3, 0.54, seed.wrapping_add(313));
+    let pore_b = periodic_fbm(u_warped + 0.004, v_strata + 0.001, 10 * s, 44 * s, 3, 0.54, seed.wrapping_add(313));
+    let pore_field = pore_a.min(pore_b * 0.55 + pore_a * 0.45);
+    let micro_grain = periodic_noise2(u, v, 64 * s, 64 * s, seed.wrapping_add(401));
+    let fine_speck = periodic_noise2(u, v, 112 * s, 112 * s, seed.wrapping_add(463));
 
-    // Crisp recessed sedimentary travertine cavities
-    let pore_cut = smoothstep(0.32, 0.21, pore_field) * stone_mask;
-    let block_height_step = (block_var - 0.5) * 0.06;
+    // Subtle recessed sedimentary travertine micro-cavities
+    let pore_cut = smoothstep(0.27, 0.18, pore_field) * stone_mask;
+    let block_height_step = (block_var - 0.5) * 0.035;
 
     // Mortar surface has gritty aggregate height
-    let mortar_h = 0.14 + micro_grain * 0.08 + chip_noise * 0.06;
-    let stone_h = 0.78 + block_height_step + (veins - 0.5) * 0.09 + (micro_grain - 0.5) * 0.04 - pore_cut * 0.34;
+    let mortar_h = 0.44 + micro_grain * 0.05 + chip_noise * 0.04;
+    let stone_h = 0.74 + block_height_step + (veins - 0.5) * 0.065 + (micro_grain - 0.5) * 0.028 - pore_cut * 0.16;
     let height = clamp01(lerp(mortar_h, stone_h, stone_mask));
 
-    // Blender Cycles calibrated linear albedo: warm honed Roman travertine [0.08 .. 0.61]
-    let base_r = 0.44 + block_var * 0.10 + (block_warm - 0.5) * 0.04 + (veins - 0.5) * 0.12;
-    let base_g = 0.385 + block_var * 0.09 + (block_warm - 0.5) * 0.02 + (veins - 0.5) * 0.105;
-    let base_b = 0.31 + block_var * 0.075 - (block_warm - 0.5) * 0.015 + (veins - 0.5) * 0.085;
+    // Calibrated Roman travertine linear albedo (subtle natural limestone variance, 30..240 sRGB)
+    let base_r = 0.43 + block_var * 0.065 + (block_warm - 0.5) * 0.030 + (veins - 0.5) * 0.075 + (macro_cloud - 0.5) * 0.035 + (fine_speck - 0.5) * 0.018;
+    let base_g = 0.385 + block_var * 0.058 + (block_warm - 0.5) * 0.018 + (veins - 0.5) * 0.068 + (macro_cloud - 0.5) * 0.030 + (fine_speck - 0.5) * 0.016;
+    let base_b = 0.32 + block_var * 0.048 - (block_warm - 0.5) * 0.012 + (veins - 0.5) * 0.055 + (macro_cloud - 0.5) * 0.025 + (fine_speck - 0.5) * 0.014;
 
     // Subtle dusty paler edge wear on block chamfers
-    let wear_boost = edge_wear * (0.045 + chip_noise * 0.035);
-    let stone_r = lerp(base_r + wear_boost, 0.20, pore_cut * 0.78);
-    let stone_g = lerp(base_g + wear_boost * 0.94, 0.17, pore_cut * 0.78);
-    let stone_b = lerp(base_b + wear_boost * 0.86, 0.135, pore_cut * 0.78);
+    let wear_boost = edge_wear * (0.028 + chip_noise * 0.022);
+    let stone_r = lerp(base_r + wear_boost, 0.28, pore_cut * 0.42);
+    let stone_g = lerp(base_g + wear_boost * 0.94, 0.245, pore_cut * 0.42);
+    let stone_b = lerp(base_b + wear_boost * 0.88, 0.205, pore_cut * 0.42);
 
-    // Recessed architectural dark lime-cement mortar
-    let mortar_r = 0.095 + micro_grain * 0.025;
-    let mortar_g = 0.088 + micro_grain * 0.022;
-    let mortar_b = 0.078 + micro_grain * 0.020;
+    // Warm lime-cement mortar (realistic recessed grey-sandstone, never black!)
+    let mortar_r = 0.245 + micro_grain * 0.028;
+    let mortar_g = 0.228 + micro_grain * 0.025;
+    let mortar_b = 0.204 + micro_grain * 0.022;
 
-    let r = lerp(mortar_r, stone_r, stone_mask).clamp(0.04, 0.64);
-    let g = lerp(mortar_g, stone_g, stone_mask).clamp(0.04, 0.64);
-    let b = lerp(mortar_b, stone_b, stone_mask).clamp(0.04, 0.64);
+    let r = lerp(mortar_r, stone_r, stone_mask).clamp(0.06, 0.64);
+    let g = lerp(mortar_g, stone_g, stone_mask).clamp(0.06, 0.64);
+    let b = lerp(mortar_b, stone_b, stone_mask).clamp(0.06, 0.64);
 
-    // Non-flat organic honed stone roughness (honed face 0.42..0.58, pores 0.82, mortar 0.91)
-    let stone_rough = 0.45 + (1.0 - veins) * 0.13 + (micro_grain - 0.5) * 0.07 + edge_wear * 0.10;
-    let stone_rough_pored = lerp(stone_rough, 0.84, pore_cut * 0.85);
-    let roughness = lerp(0.90 + (micro_grain - 0.5) * 0.06, stone_rough_pored, stone_mask).clamp(0.28, 0.96);
+    // Multi-layer honed stone roughness breakup (satin honed stone 0.40..0.62, pores 0.78, mortar 0.86)
+    let smudge = periodic_fbm(u, v, 5 * s, 5 * s, 3, 0.5, seed.wrapping_add(521));
+    let stone_rough = 0.44 + (1.0 - veins) * 0.11 + (smudge - 0.5) * 0.12 + (micro_grain - 0.5) * 0.06 + edge_wear * 0.06;
+    let stone_rough_pored = lerp(stone_rough, 0.78, pore_cut * 0.65);
+    let roughness = lerp(0.84 + (micro_grain - 0.5) * 0.05, stone_rough_pored, stone_mask).clamp(0.28, 0.90);
 
-    let base_ao = (lerp(0.36, 0.98, stone_mask) - pore_cut * 0.34).clamp(0.24, 1.0);
+    let base_ao = (lerp(0.68, 0.98, stone_mask) - pore_cut * 0.18).clamp(0.45, 1.0);
 
     SampleOut {
         height,
@@ -305,11 +314,10 @@ fn eval_board_formed_concrete(u: f32, v: f32, s: i32, seed: u32) -> SampleOut {
     let plank_var = periodic_hash2(0, plank_i, 1, planks, seed.wrapping_add(19));
     let plank_shift = periodic_hash2(1, plank_i, 2, planks, seed.wrapping_add(53));
 
-    // Horizontal formwork seam fin/groove between timber planks
+    // Hairline architectural formwork seam between timber boards (subtle realistic impression)
     let seam_edge = plank_f.min(1.0 - plank_f);
-    let seam_mask = smoothstep(0.018, 0.062, seam_edge);
-    // Subtle cast concrete ridge fin right next to plank joint
-    let fin_ridge = smoothstep(0.015, 0.045, seam_edge) * (1.0 - smoothstep(0.045, 0.10, seam_edge));
+    let seam_mask = smoothstep(0.005, 0.022, seam_edge);
+    let fin_ridge = smoothstep(0.006, 0.024, seam_edge) * (1.0 - smoothstep(0.024, 0.055, seam_edge));
 
     // Vertical formwork butt joints staggered per plank
     let cols = 2 * s;
@@ -317,76 +325,82 @@ fn eval_board_formed_concrete(u: f32, v: f32, s: i32, seed: u32) -> SampleOut {
     let ux_coord = u * (cols as f32) + butt_offset;
     let col_i = ux_coord.floor() as i32;
     let col_f = ux_coord - (col_i as f32);
-    let v_seam_mask = smoothstep(0.008, 0.026, col_f.min(1.0 - col_f));
+    let v_seam_mask = smoothstep(0.004, 0.015, col_f.min(1.0 - col_f));
     let panel_var = periodic_hash2(col_i, plank_i, cols, planks, seed.wrapping_add(97));
 
-    // Imprinted horizontal cedar timber grain transferred onto cast concrete
-    let grain_warp = (periodic_fbm(u, v, 3 * s, 6 * s, 3, 0.5, seed.wrapping_add(149)) - 0.5) * 0.04;
+    // Directional-Warped subtle cedar formwork grain transferred onto cast concrete
+    let warp_u = (periodic_fbm(u, v, 3 * s, 3 * s, 3, 0.5, seed.wrapping_add(127)) - 0.5) * 0.025;
+    let grain_warp = (periodic_fbm(u + warp_u, v, 3 * s, 6 * s, 3, 0.5, seed.wrapping_add(149)) - 0.5) * 0.032;
     let wood_imprint = periodic_fbm(
-        u + plank_shift * 0.5,
+        u + warp_u + plank_shift * 0.5,
         v + grain_warp,
         2 * s,
-        32 * s,
+        36 * s,
         4,
         0.54,
         seed.wrapping_add(211),
     );
 
-    // Signature Tadao Ando circular tie-rod cone dimples (2x2 architectural grid per scale)
+    // Realistic architectural tie-rod mortar plugs (tiny 1.6% radius, subtle concrete tone — NEVER cartoon holes!)
     let tie_cols = 2 * s;
     let tie_rows = 2 * s;
     let tx = (u * (tie_cols as f32)).fract() - 0.5;
     let ty = (v * (tie_rows as f32)).fract() - 0.5;
     let tie_dist = (tx * tx + ty * ty).sqrt();
-    let tie_r_inner = 0.042;
-    let tie_r_outer = 0.074;
-    let tie_cone = smoothstep(tie_r_outer, tie_r_inner, tie_dist); // 1 inside cone hole, 0 outside
-    let tie_lip = smoothstep(tie_r_outer + 0.024, tie_r_outer, tie_dist) * (1.0 - tie_cone);
+    let tie_r_inner = 0.013;
+    let tie_r_outer = 0.023;
+    let tie_cone = smoothstep(tie_r_outer, tie_r_inner, tie_dist);
+    let tie_lip = smoothstep(tie_r_outer + 0.010, tie_r_outer, tie_dist) * (1.0 - tie_cone);
 
-    // Cast concrete aggregate bug-holes (fine air bubbles) & macro moisture/mineral variation
-    let macro_cloud = periodic_fbm(u, v, 3 * s, 3 * s, 4, 0.52, seed.wrapping_add(283));
-    let fine_grit = periodic_noise2(u, v, 56 * s, 56 * s, seed.wrapping_add(347));
-    let bughole_n = periodic_noise2(u, v, 44 * s, 44 * s, seed.wrapping_add(419));
-    let bughole = smoothstep(0.14, 0.055, bughole_n);
+    // 3-tier aggregate paste: macro curing moisture cloud + meso sand paste + fine pinprick air bubbles
+    let macro_cloud = periodic_fbm(u + warp_u, v, 3 * s, 3 * s, 4, 0.52, seed.wrapping_add(283));
+    let meso_paste = periodic_fbm(u, v, 14 * s, 14 * s, 3, 0.52, seed.wrapping_add(311));
+    let fine_grit = periodic_noise2(u, v, 72 * s, 72 * s, seed.wrapping_add(347));
+    let bughole_a = periodic_noise2(u, v, 78 * s, 78 * s, seed.wrapping_add(419));
+    let bughole_b = periodic_noise2(u + 0.002, v + 0.003, 78 * s, 78 * s, seed.wrapping_add(419));
+    let bughole = smoothstep(0.085, 0.035, bughole_a.min(bughole_b));
 
     // Combine precision cast heightfield
-    let plank_step = (plank_var - 0.5) * 0.08 + (panel_var - 0.5) * 0.03;
-    let seam_total = seam_mask * (0.35 + 0.65 * v_seam_mask);
-    let base_h = 0.70
+    let plank_step = (plank_var - 0.5) * 0.042 + (panel_var - 0.5) * 0.018;
+    let seam_total = seam_mask * (0.55 + 0.45 * v_seam_mask);
+    let base_h = 0.68
         + plank_step
-        + (wood_imprint - 0.5) * 0.14
-        + fin_ridge * 0.055
-        + (macro_cloud - 0.5) * 0.06
-        + (fine_grit - 0.5) * 0.035
-        - bughole * 0.26;
-    let h_with_seams = lerp(0.32, base_h, seam_total);
-    let height = clamp01(h_with_seams + tie_lip * 0.045 - tie_cone * 0.52);
+        + (wood_imprint - 0.5) * 0.075
+        + fin_ridge * 0.026
+        + (macro_cloud - 0.5) * 0.045
+        + (meso_paste - 0.5) * 0.035
+        + (fine_grit - 0.5) * 0.025
+        - bughole * 0.11;
+    let h_with_seams = lerp(0.52, base_h, seam_total);
+    let height = clamp01(h_with_seams + tie_lip * 0.018 - tie_cone * 0.18);
 
-    // Architectural cool-warm neutral concrete linear albedo [0.06 .. 0.36]
-    let tonal = 0.255
-        + (plank_var - 0.5) * 0.048
-        + (panel_var - 0.5) * 0.025
-        + (macro_cloud - 0.5) * 0.075
-        + (wood_imprint - 0.5) * 0.045
-        + (fine_grit - 0.5) * 0.02;
-    let tone_seamed = lerp(0.12, tonal, seam_total);
-    let tone_pitted = lerp(tone_seamed, 0.105, bughole * 0.72);
-    let tone_final = lerp(tone_pitted, 0.068, tie_cone * 0.88);
+    // Museum-grade architectural concrete linear albedo (soft calibrated grey-mineral 0.18..0.38)
+    let tonal = 0.275
+        + (plank_var - 0.5) * 0.032
+        + (panel_var - 0.5) * 0.018
+        + (macro_cloud - 0.5) * 0.068
+        + (meso_paste - 0.5) * 0.032
+        + (wood_imprint - 0.5) * 0.026
+        + (fine_grit - 0.5) * 0.018;
+    let tone_seamed = lerp(0.205, tonal, seam_total);
+    let tone_pitted = lerp(tone_seamed, 0.175, bughole * 0.45);
+    let tone_final = lerp(tone_pitted, 0.185, tie_cone * 0.62);
 
-    let r = (tone_final * 1.015).clamp(0.045, 0.55);
-    let g = (tone_final * 1.000).clamp(0.045, 0.55);
-    let b = (tone_final * 0.975).clamp(0.045, 0.55);
+    let r = (tone_final * 1.012).clamp(0.06, 0.55);
+    let g = (tone_final * 1.000).clamp(0.06, 0.55);
+    let b = (tone_final * 0.980).clamp(0.06, 0.55);
 
-    // Realistic cast cement paste roughness breakup (trowel/formwork sheen 0.50..0.76, seams/cones 0.88)
-    let face_rough = 0.61
+    // Realistic cast cement paste multi-layer roughness breakup (0.52..0.86)
+    let face_rough = 0.62
         + (1.0 - macro_cloud) * 0.14
-        + (1.0 - wood_imprint) * 0.09
-        + (fine_grit - 0.5) * 0.06;
-    let rough_seamed = lerp(0.86, face_rough, seam_total);
-    let rough_pitted = lerp(rough_seamed, 0.90, bughole * 0.8);
-    let roughness = lerp(rough_pitted, 0.92, tie_cone * 0.9).clamp(0.38, 0.96);
+        + (meso_paste - 0.5) * 0.09
+        + (1.0 - wood_imprint) * 0.06
+        + (fine_grit - 0.5) * 0.05;
+    let rough_seamed = lerp(0.82, face_rough, seam_total);
+    let rough_pitted = lerp(rough_seamed, 0.85, bughole * 0.55);
+    let roughness = lerp(rough_pitted, 0.84, tie_cone * 0.65).clamp(0.42, 0.90);
 
-    let base_ao = (lerp(0.54, 0.98, seam_total) - bughole * 0.24 - tie_cone * 0.58).clamp(0.22, 1.0);
+    let base_ao = (lerp(0.76, 0.98, seam_total) - bughole * 0.12 - tie_cone * 0.24).clamp(0.48, 1.0);
 
     SampleOut {
         height,
@@ -529,55 +543,55 @@ fn eval_carbon_fiber_twill(u: f32, v: f32, s: i32, seed: u32) -> SampleOut {
 /// growth rings, fine longitudinal wood fibers, recessed open vessel pores, and satin oil finish.
 #[inline(always)]
 fn eval_dark_walnut_wood(u: f32, v: f32, s: i32, seed: u32) -> SampleOut {
-    // Low-frequency organic domain warp for flowing natural cathedral wood grain
-    let warp_x = (periodic_fbm(u, v, 2 * s, 2 * s, 4, 0.52, seed.wrapping_add(23)) - 0.5) * 0.34;
-    let warp_y = (periodic_fbm(u, v, 2 * s, 2 * s, 3, 0.50, seed.wrapping_add(79)) - 0.5) * 0.14;
+    // Substance Designer Directional-Warped fine longitudinal American black walnut grain (NO zebra stripes!)
+    let warp_x = (periodic_fbm(u, v, 2 * s, 2 * s, 4, 0.50, seed.wrapping_add(23)) - 0.5) * 0.16;
+    let warp_y = (periodic_fbm(u, v, 2 * s, 2 * s, 3, 0.48, seed.wrapping_add(79)) - 0.5) * 0.08;
 
-    // Strictly periodic cathedral ring coordinate (integer periods in u & v)
-    let cathedral = 0.38 * ((v + warp_y) * (s as f32) * TAU).sin();
-    let ring_phase = (u + warp_x) * ((5 * s) as f32) + cathedral;
+    // Gentle elongated cathedral ring flow with soft natural wood-fiber dominance
+    let cathedral = 0.22 * ((v + warp_y) * (s as f32) * TAU).sin();
+    let ring_phase = (u + warp_x) * ((3 * s) as f32) + cathedral;
     let raw_wave = 0.5 + 0.5 * (ring_phase * TAU).sin();
-    // Asymmetric springwood/latewood ring profile (sharper dark winter growth bands)
-    let growth_ring = raw_wave.sqrt() * (0.76 + 0.24 * raw_wave);
+    let growth_ring = raw_wave * 0.55 + raw_wave.sqrt() * 0.45;
 
-    // Fine longitudinal hardwood fibers running along V
-    let fibers = periodic_fbm(u + warp_x * 0.25, v, 44 * s, 4 * s, 3, 0.55, seed.wrapping_add(163));
+    // Fine directional hardwood fibers running cleanly along V (high anisotropy!)
+    let fibers_coarse = periodic_fbm(u + warp_x * 0.35, v, 36 * s, 3 * s, 3, 0.54, seed.wrapping_add(163));
+    let fibers_fine = periodic_fbm(u + warp_x * 0.20, v, 96 * s, 6 * s, 3, 0.52, seed.wrapping_add(197));
+    let fibers = fibers_coarse * 0.58 + fibers_fine * 0.42;
     let heart_var = periodic_fbm(u, v, 3 * s, 2 * s, 3, 0.5, seed.wrapping_add(227));
 
-    // Characteristic walnut open vessel pores (elongated recessed micro-dashes along V)
-    let pore_noise = periodic_noise2(u + warp_x * 0.2, v, 56 * s, 12 * s, seed.wrapping_add(307));
+    // Delicate open walnut vessel pores (fine thin longitudinal dashes, never dark spots)
+    let pore_noise = periodic_noise2(u + warp_x * 0.2, v, 72 * s, 10 * s, seed.wrapping_add(307));
     let pore_cluster = periodic_noise2(u, v, 14 * s, 6 * s, seed.wrapping_add(379));
-    let open_pore = smoothstep(0.18, 0.08, pore_noise) * smoothstep(0.32, 0.68, pore_cluster);
+    let open_pore = smoothstep(0.14, 0.055, pore_noise) * smoothstep(0.38, 0.72, pore_cluster);
 
     let height = clamp01(
-        0.64 + (growth_ring - 0.5) * 0.18 + (fibers - 0.5) * 0.12 - open_pore * 0.42,
+        0.64 + (growth_ring - 0.5) * 0.08 + (fibers - 0.5) * 0.10 - open_pore * 0.20,
     );
 
-    // Rich chocolate-espresso walnut heartwood (linear calibrated warm hardwood)
-    // Latewood (dark ring) -> Earlywood (warm amber-walnut)
-    let late_r = 0.068;
-    let late_g = 0.044;
-    let late_b = 0.040;
-    let early_r = 0.215 + (heart_var - 0.5) * 0.06;
-    let early_g = 0.125 + (heart_var - 0.5) * 0.036;
-    let early_b = 0.072 + (heart_var - 0.5) * 0.020;
+    // Rich satin American black walnut heartwood (natural ~1.9x wood contrast, zero zebra banding!)
+    let late_r = 0.088;
+    let late_g = 0.054;
+    let late_b = 0.036;
+    let early_r = 0.172 + (heart_var - 0.5) * 0.038;
+    let early_g = 0.106 + (heart_var - 0.5) * 0.024;
+    let early_b = 0.064 + (heart_var - 0.5) * 0.015;
 
-    let band = (growth_ring * 0.78 + fibers * 0.22).clamp(0.0, 1.0);
+    let band = (growth_ring * 0.48 + fibers * 0.52).clamp(0.0, 1.0);
     let wood_r = lerp(late_r, early_r, band);
     let wood_g = lerp(late_g, early_g, band);
     let wood_b = lerp(late_b, early_b, band);
 
-    // Deep umber open pores
-    let r = lerp(wood_r, 0.045, open_pore * 0.82).clamp(0.04, 0.45);
-    let g = lerp(wood_g, 0.040, open_pore * 0.82).clamp(0.04, 0.35);
-    let b = lerp(wood_b, 0.040, open_pore * 0.82).clamp(0.04, 0.28);
+    // Subtle recessed walnut pores
+    let r = lerp(wood_r, 0.055, open_pore * 0.42).clamp(0.045, 0.45);
+    let g = lerp(wood_g, 0.042, open_pore * 0.42).clamp(0.040, 0.35);
+    let b = lerp(wood_b, 0.034, open_pore * 0.42).clamp(0.032, 0.28);
 
-    // Hand-rubbed Danish oil satin roughness: denser latewood is slightly smoother than springwood;
-    // recessed open pores jump up to dry matte roughness!
-    let satin = 0.27 + band * 0.15 + (1.0 - fibers) * 0.07;
-    let roughness = lerp(satin, 0.80, open_pore * 0.88).clamp(0.22, 0.88);
+    // Hand-rubbed Danish oil satin roughness breakup (0.24..0.58)
+    let oil_smudge = periodic_fbm(u, v, 4 * s, 4 * s, 3, 0.5, seed.wrapping_add(443));
+    let satin = 0.30 + band * 0.10 + (1.0 - fibers) * 0.08 + (oil_smudge - 0.5) * 0.09;
+    let roughness = lerp(satin, 0.66, open_pore * 0.65).clamp(0.22, 0.80);
 
-    let base_ao = (0.86 + growth_ring * 0.12 - open_pore * 0.42).clamp(0.32, 1.0);
+    let base_ao = (0.88 + growth_ring * 0.08 - open_pore * 0.20).clamp(0.45, 1.0);
 
     SampleOut {
         height,
@@ -594,52 +608,55 @@ fn eval_dark_walnut_wood(u: f32, v: f32, s: i32, seed: u32) -> SampleOut {
 /// selectively into deep forging crevices.
 #[inline(always)]
 fn eval_hammered_antique_bronze(u: f32, v: f32, s: i32, seed: u32) -> SampleOut {
-    let cells = 10 * s;
-    let (f1, edge_dist, cell_id) = periodic_voronoi(u, v, cells, cells, 0.82, seed.wrapping_add(31));
-    let (f1_sub, _, _) = periodic_voronoi(u, v, cells * 2, cells * 2, 0.78, seed.wrapping_add(157));
+    // Fine artisan hand-peened bronze (subtle shallow hammered facets + Directional-Warped micro-polish — NO giant bubbles!)
+    let cells = 18 * s;
+    let warp_u = (periodic_fbm(u, v, 4 * s, 4 * s, 3, 0.5, seed.wrapping_add(17)) - 0.5) * 0.022;
+    let warp_v = (periodic_fbm(u, v, 4 * s, 4 * s, 3, 0.5, seed.wrapping_add(59)) - 0.5) * 0.022;
+    let (f1, edge_dist, cell_id) = periodic_voronoi(u + warp_u, v + warp_v, cells, cells, 0.80, seed.wrapping_add(31));
+    let (f1_sub, _, _) = periodic_voronoi(u + warp_u, v + warp_v, cells * 2, cells * 2, 0.76, seed.wrapping_add(157));
 
-    // Concave hemispherical hammer dimple: lowest at cell center, rising cleanly to crisp ridges
-    let cup_t = (f1 / 0.68).clamp(0.0, 1.0);
-    let cup = cup_t * cup_t.sqrt();
-    let ridge = smoothstep(0.16, 0.0, edge_dist);
-    let sub_t = (f1_sub / 0.72).clamp(0.0, 1.0);
-    let sub_peen = sub_t * sub_t.sqrt();
+    // Gentle shallow hammered facet (real hand-beaten metalwork has subtle 0.2mm dimples, not deep craters)
+    let cup_t = (f1 / 0.72).clamp(0.0, 1.0);
+    let cup = cup_t * cup_t;
+    let ridge = smoothstep(0.14, 0.0, edge_dist);
+    let sub_t = (f1_sub / 0.74).clamp(0.0, 1.0);
+    let sub_peen = sub_t * sub_t;
 
-    // Organic forging micro-chatter & patina cloud distribution
-    let patina_cloud = periodic_fbm(u, v, 4 * s, 4 * s, 4, 0.55, seed.wrapping_add(241));
-    let metal_grit = periodic_noise2(u, v, 48 * s, 48 * s, seed.wrapping_add(331));
+    // Fine directional satin hand-buffing + subtle aged patina cloud
+    let brush = periodic_fbm(u + warp_u, v, 4 * s, 48 * s, 3, 0.54, seed.wrapping_add(211));
+    let patina_cloud = periodic_fbm(u, v, 4 * s, 4 * s, 4, 0.54, seed.wrapping_add(241));
+    let metal_grit = periodic_noise2(u, v, 64 * s, 64 * s, seed.wrapping_add(331));
 
-    // Oxidized patina settles selectively inside deeper dimples & forged micro-pits
     let inv_cup = (1.0 - cup).max(0.0);
-    let crevice_weight = inv_cup * inv_cup.sqrt() * (1.0 - ridge * 0.85);
-    let patina_mask = smoothstep(0.44, 0.72, patina_cloud + crevice_weight * 0.34 - ridge * 0.25)
-        * smoothstep(0.08, 0.55, crevice_weight);
+    let crevice_weight = inv_cup * inv_cup * (1.0 - ridge * 0.85);
+    let patina_mask = smoothstep(0.56, 0.82, patina_cloud + crevice_weight * 0.22 - ridge * 0.20)
+        * smoothstep(0.16, 0.62, crevice_weight);
 
     let height = clamp01(
-        0.18 + cup * 0.58 + ridge * 0.14 + (sub_peen - 0.5) * 0.08 + (metal_grit - 0.5) * 0.04
-            - patina_mask * 0.06,
+        0.48 + cup * 0.16 + ridge * 0.045 + (sub_peen - 0.5) * 0.04 + (brush - 0.5) * 0.05 + (metal_grit - 0.5) * 0.025
+            - patina_mask * 0.03,
     );
 
-    // Physical bronze metallic F0: burnished golden-bronze ridges vs dark aged umber dimples
-    let burnish = (cup * 0.65 + ridge * 0.45 + (cell_id - 0.5) * 0.16).clamp(0.0, 1.0);
-    let bronze_r = lerp(0.24, 0.58, burnish);
-    let bronze_g = lerp(0.155, 0.405, burnish);
-    let bronze_b = lerp(0.085, 0.215, burnish);
+    // Physical architectural antique bronze F0 reflectance: refined burnished bronze with subtle aged variation
+    let burnish = (0.45 + cup * 0.25 + ridge * 0.22 + (brush - 0.5) * 0.14 + (cell_id - 0.5) * 0.08).clamp(0.0, 1.0);
+    let bronze_r = lerp(0.32, 0.54, burnish);
+    let bronze_g = lerp(0.22, 0.385, burnish);
+    let bronze_b = lerp(0.13, 0.225, burnish);
 
-    // Dusty antique verdigris/turquoise copper-oxide patina in crevices
-    let patina_r = 0.13 + patina_cloud * 0.04;
-    let patina_g = 0.275 + patina_cloud * 0.06;
-    let patina_b = 0.225 + patina_cloud * 0.05;
+    // Subtle warm-umber & faint oxidized bronze tarnish in deep micro-recesses
+    let patina_r = 0.19 + patina_cloud * 0.04;
+    let patina_g = 0.235 + patina_cloud * 0.05;
+    let patina_b = 0.185 + patina_cloud * 0.04;
 
-    let r = lerp(bronze_r, patina_r, patina_mask * 0.68).clamp(0.05, 0.64);
-    let g = lerp(bronze_g, patina_g, patina_mask * 0.68).clamp(0.05, 0.60);
-    let b = lerp(bronze_b, patina_b, patina_mask * 0.68).clamp(0.05, 0.50);
+    let r = lerp(bronze_r, patina_r, patina_mask * 0.34).clamp(0.08, 0.64);
+    let g = lerp(bronze_g, patina_g, patina_mask * 0.34).clamp(0.08, 0.60);
+    let b = lerp(bronze_b, patina_b, patina_mask * 0.34).clamp(0.06, 0.50);
 
-    // Burnished crests gleaming satin metal (0.20..0.30); dimples aged (0.42); patina matte oxide (0.76)
-    let metal_rough = lerp(0.45, 0.21, burnish) + (metal_grit - 0.5) * 0.05;
-    let roughness = lerp(metal_rough, 0.78, patina_mask * 0.85).clamp(0.18, 0.88);
+    // Refined metallic roughness breakup (satin hand-finished bronze 0.24..0.52)
+    let metal_rough = lerp(0.42, 0.23, burnish) + (1.0 - brush) * 0.06 + (patina_cloud - 0.5) * 0.08 + (metal_grit - 0.5) * 0.04;
+    let roughness = lerp(metal_rough, 0.64, patina_mask * 0.55).clamp(0.20, 0.78);
 
-    let base_ao = (0.56 + cup * 0.36 + ridge * 0.08 - patina_mask * 0.18).clamp(0.32, 1.0);
+    let base_ao = (0.80 + cup * 0.14 + ridge * 0.06 - patina_mask * 0.10).clamp(0.55, 1.0);
 
     SampleOut {
         height,

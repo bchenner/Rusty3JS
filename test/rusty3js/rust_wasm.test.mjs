@@ -45,6 +45,7 @@ import { sortSplatsByDepth } from '../../examples/jsm/scene/GaussianSplatCloud.j
 import { bakeSmartMaterialMaps } from '../../examples/jsm/scene/SmartMaterialBaker.js';
 import { buildBVH_SAH, intersectBVHRay } from '../../examples/jsm/cine/WebGPUPathTracer.js';
 import { synthesizeMicroPBRMaps } from '../../examples/jsm/scene/MicroDetailPBR.js';
+import { decomposeImageToPBR } from '../../examples/jsm/scene/ImageToPBR.js';
 import { Box3, BoxGeometry, DirectionalLight, Mesh, MeshStandardMaterial, Scene, SphereGeometry, Vector3 } from 'three';
 
 function makeTestFrame( width, height, seedOffset = 0 ) {
@@ -73,7 +74,7 @@ function makeTestFrame( width, height, seedOffset = 0 ) {
 
 describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 
-	it( 'loads rusty3js_core.wasm automatically in Node.js and reports all 36 kernels', async () => {
+	it( 'loads rusty3js_core.wasm automatically in Node.js and reports all 37 kernels', async () => {
 
 		const ok = await initRustyWasm();
 		assert.equal( ok, true );
@@ -82,9 +83,9 @@ describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 		const info = getRustyWasmInfo();
 		assert.equal( info.ready, true );
 		assert.equal( info.enabled, true );
-		assert.equal( info.version, 900 );
+		assert.equal( info.version, 1000 );
 		assert.ok( info.memoryBytes > 0 );
-		assert.equal( info.kernels.length, 36 );
+		assert.equal( info.kernels.length, 37 );
 		assert.deepEqual( info.kernels, KERNEL_NAMES );
 
 	} );
@@ -937,6 +938,37 @@ describe( 'Rusty3JS Rust/WebAssembly Core Acceleration (rusty3js/wasm)', () => {
 		assert.ok( maxMpDiff <= 1, `MicroDetailPBR WASM vs JS maxDiff ${ maxMpDiff } exceeded 1` );
 		mpJS.dispose();
 		mpW.dispose();
+
+		// 37. Chord-inspired Photo-to-PBR 5-map material decomposer parity
+		const photoW = 48;
+		const photoH = 48;
+		const srcPhoto = makeTestFrame( photoW, photoH, 5 );
+		setRustyWasmEnabled( false );
+		const pbrJS = decomposeImageToPBR( srcPhoto, photoW, photoH, { materialClass: 'STONE', makeSeamless: true } );
+		setRustyWasmEnabled( true );
+		const pbrW = decomposeImageToPBR( srcPhoto, photoW, photoH, { materialClass: 'STONE', makeSeamless: true } );
+
+		assert.equal( pbrJS.backend, 'js' );
+		assert.equal( pbrW.backend, 'wasm' );
+
+		let maxPbrDiff = 0;
+
+		for ( let i = 0; i < pbrJS.buffers.albedoRGBA.length; i ++ ) {
+
+			maxPbrDiff = Math.max(
+				maxPbrDiff,
+				Math.abs( pbrW.buffers.albedoRGBA[ i ] - pbrJS.buffers.albedoRGBA[ i ] ),
+				Math.abs( pbrW.buffers.normalRGBA[ i ] - pbrJS.buffers.normalRGBA[ i ] ),
+				Math.abs( pbrW.buffers.roughnessRGBA[ i ] - pbrJS.buffers.roughnessRGBA[ i ] ),
+				Math.abs( pbrW.buffers.aoRGBA[ i ] - pbrJS.buffers.aoRGBA[ i ] ),
+				Math.abs( pbrW.buffers.heightRGBA[ i ] - pbrJS.buffers.heightRGBA[ i ] )
+			);
+
+		}
+
+		assert.ok( maxPbrDiff <= 2, `ImageToPBR WASM vs JS maxDiff ${ maxPbrDiff } exceeded 2` );
+		pbrJS.dispose();
+		pbrW.dispose();
 
 	} );
 

@@ -51,7 +51,8 @@ const KERNEL_NAMES = Object.freeze( [
 	'bake_smart_material_maps',
 	'step_fluid_smoke_2d',
 	'build_bvh_sah',
-	'synthesize_micro_pbr'
+	'synthesize_micro_pbr',
+	'decompose_image_to_pbr'
 ] );
 
 /**
@@ -2614,6 +2615,101 @@ function wasmSynthesizeMicroPBR( presetId, width, height, seed = 1337, detailSca
 
 }
 
+/**
+ * Rust/WASM Chord-inspired photo-to-PBR 5-map material decomposer (`image_to_pbr.rs`).
+ *
+ * @param {Uint8Array|Uint8ClampedArray} srcRGBA - Input RGBA8 image pixels (`width * height * 4`).
+ * @param {number} width - Image width (`2..4096`).
+ * @param {number} height - Image height (`2..4096`).
+ * @param {number} [materialClassId=0] - Class ID (`0=STONE..5=ORGANIC`).
+ * @param {number|boolean} [makeSeamless=1] - Enable toroidal cross-fade seamless synthesis.
+ * @param {number} [delightStrength=0.75] - Multi-scale illumination delighting strength `[0..1]`.
+ * @param {number} [normalStrength=1.8] - Multi-scale Scharr tangent normal strength.
+ * @param {number} [roughnessBase=0.55] - Target mean physical roughness `[0.05..0.95]`.
+ * @param {number} [roughnessVariance=0.22] - Roughness spread `[0..0.45]`.
+ * @return {?{ albedoRGBA: Uint8Array, normalRGBA: Uint8Array, roughnessRGBA: Uint8Array, aoRGBA: Uint8Array, heightRGBA: Uint8Array }} Decomposed PBR maps or `null`.
+ */
+function wasmDecomposeImageToPBR(
+	srcRGBA,
+	width,
+	height,
+	materialClassId = 0,
+	makeSeamless = 1,
+	delightStrength = 0.75,
+	normalStrength = 1.8,
+	roughnessBase = 0.55,
+	roughnessVariance = 0.22
+) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.decompose_image_to_pbr !== 'function' ) return null;
+
+	const w = width >>> 0;
+	const h = height >>> 0;
+	if ( w < 2 || h < 2 || ! srcRGBA ) return null;
+
+	const bytes = w * h * 4;
+	if ( srcRGBA.length < bytes ) return null;
+
+	const pSrc = _alloc( exp, bytes );
+	const pAlb = _alloc( exp, bytes );
+	const pNorm = _alloc( exp, bytes );
+	const pRough = _alloc( exp, bytes );
+	const pAo = _alloc( exp, bytes );
+	const pHeight = _alloc( exp, bytes );
+
+	try {
+
+		new Uint8Array( exp.memory.buffer, pSrc, bytes ).set(
+			srcRGBA.length === bytes ? srcRGBA : srcRGBA.subarray( 0, bytes )
+		);
+
+		const ok = exp.decompose_image_to_pbr(
+			pSrc,
+			w,
+			h,
+			materialClassId >>> 0,
+			makeSeamless ? 1 : 0,
+			Number.isFinite( delightStrength ) ? delightStrength : 0.75,
+			Number.isFinite( normalStrength ) ? normalStrength : 1.8,
+			Number.isFinite( roughnessBase ) ? roughnessBase : 0.55,
+			Number.isFinite( roughnessVariance ) ? roughnessVariance : 0.22,
+			pAlb,
+			pNorm,
+			pRough,
+			pAo,
+			pHeight
+		);
+		if ( ! ok ) return null;
+
+		const albedoRGBA = new Uint8Array( bytes );
+		const normalRGBA = new Uint8Array( bytes );
+		const roughnessRGBA = new Uint8Array( bytes );
+		const aoRGBA = new Uint8Array( bytes );
+		const heightRGBA = new Uint8Array( bytes );
+
+		const memBuf = exp.memory.buffer;
+		albedoRGBA.set( new Uint8Array( memBuf, pAlb, bytes ) );
+		normalRGBA.set( new Uint8Array( memBuf, pNorm, bytes ) );
+		roughnessRGBA.set( new Uint8Array( memBuf, pRough, bytes ) );
+		aoRGBA.set( new Uint8Array( memBuf, pAo, bytes ) );
+		heightRGBA.set( new Uint8Array( memBuf, pHeight, bytes ) );
+
+		return { albedoRGBA, normalRGBA, roughnessRGBA, aoRGBA, heightRGBA };
+
+	} finally {
+
+		_dealloc( exp, pHeight, bytes );
+		_dealloc( exp, pAo, bytes );
+		_dealloc( exp, pRough, bytes );
+		_dealloc( exp, pNorm, bytes );
+		_dealloc( exp, pAlb, bytes );
+		_dealloc( exp, pSrc, bytes );
+
+	}
+
+}
+
 export {
 	KERNEL_NAMES,
 	initRustyWasm,
@@ -2654,5 +2750,6 @@ export {
 	wasmBakeSmartMaterialMaps,
 	wasmStepFluidSmoke2D,
 	wasmBuildBVHSah,
-	wasmSynthesizeMicroPBR
+	wasmSynthesizeMicroPBR,
+	wasmDecomposeImageToPBR
 };

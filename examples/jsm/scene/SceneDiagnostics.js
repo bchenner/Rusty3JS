@@ -2798,6 +2798,13 @@ class SceneDiagnosticsOverlay extends Group {
 		this.userData.ignorePhasing = true;
 
 		this.markerRadius = options.markerRadius !== undefined ? options.markerRadius : 0.06;
+		this.xray = options.xray !== undefined ? Boolean( options.xray ) : true;
+		this.showBoundingBoxes = options.showBoundingBoxes !== undefined ? Boolean( options.showBoundingBoxes ) : true;
+
+		const xrayDepthTest = ! this.xray;
+		const phasingColor = options.phasingMarkerColor !== undefined ? options.phasingMarkerColor : 0xff00ff;
+		const floorSinkColor = options.floorSinkMarkerColor !== undefined ? options.floorSinkMarkerColor : 0xffaa00;
+		const blockedColor = options.blockedRayColor !== undefined ? options.blockedRayColor : 0xff2244;
 
 		this._sphereGeometry = new SphereGeometry( this.markerRadius, 12, 8 );
 		this._clearLineMaterial = new LineBasicMaterial( {
@@ -2805,17 +2812,46 @@ class SceneDiagnosticsOverlay extends Group {
 			depthTest: true
 		} );
 		this._blockedLineMaterial = new LineBasicMaterial( {
-			color: options.blockedRayColor !== undefined ? options.blockedRayColor : 0xff2244,
-			depthTest: true
+			color: blockedColor,
+			depthTest: xrayDepthTest,
+			depthWrite: ! this.xray,
+			transparent: this.xray,
+			opacity: 0.95
 		} );
 		this._hitMarkerMaterial = new MeshBasicMaterial( {
-			color: options.hitMarkerColor !== undefined ? options.hitMarkerColor : 0xff2244
+			color: options.hitMarkerColor !== undefined ? options.hitMarkerColor : 0xff2244,
+			depthTest: xrayDepthTest,
+			depthWrite: ! this.xray,
+			transparent: this.xray,
+			opacity: 0.95
 		} );
 		this._phasingMarkerMaterial = new MeshBasicMaterial( {
-			color: options.phasingMarkerColor !== undefined ? options.phasingMarkerColor : 0xff00ff
+			color: phasingColor,
+			depthTest: xrayDepthTest,
+			depthWrite: ! this.xray,
+			transparent: this.xray,
+			opacity: 0.95
+		} );
+		this._phasingBoxMaterial = new LineBasicMaterial( {
+			color: phasingColor,
+			depthTest: xrayDepthTest,
+			depthWrite: ! this.xray,
+			transparent: this.xray,
+			opacity: 0.92
 		} );
 		this._floorSinkMarkerMaterial = new MeshBasicMaterial( {
-			color: options.floorSinkMarkerColor !== undefined ? options.floorSinkMarkerColor : 0xffaa00
+			color: floorSinkColor,
+			depthTest: xrayDepthTest,
+			depthWrite: ! this.xray,
+			transparent: this.xray,
+			opacity: 0.95
+		} );
+		this._floorSinkBoxMaterial = new LineBasicMaterial( {
+			color: floorSinkColor,
+			depthTest: xrayDepthTest,
+			depthWrite: ! this.xray,
+			transparent: this.xray,
+			opacity: 0.92
 		} );
 
 		this._ownedGeometries = [];
@@ -2828,7 +2864,33 @@ class SceneDiagnosticsOverlay extends Group {
 		child.userData.isDiagnosticsOverlay = true;
 		child.userData.ignoreCameraBlockage = true;
 		child.userData.ignorePhasing = true;
+		if ( this.xray ) child.renderOrder = 999;
 		return child;
+
+	}
+
+	_pushBoxEdges( targetPositions, box ) {
+
+		const minX = box.min.x, minY = box.min.y, minZ = box.min.z;
+		const maxX = box.max.x, maxY = box.max.y, maxZ = box.max.z;
+
+		targetPositions.push(
+			// Bottom face
+			minX, minY, minZ, maxX, minY, minZ,
+			maxX, minY, minZ, maxX, minY, maxZ,
+			maxX, minY, maxZ, minX, minY, maxZ,
+			minX, minY, maxZ, minX, minY, minZ,
+			// Top face
+			minX, maxY, minZ, maxX, maxY, minZ,
+			maxX, maxY, minZ, maxX, maxY, maxZ,
+			maxX, maxY, maxZ, minX, maxY, maxZ,
+			minX, maxY, maxZ, minX, maxY, minZ,
+			// Vertical pillars
+			minX, minY, minZ, minX, maxY, minZ,
+			maxX, minY, minZ, maxX, maxY, minZ,
+			maxX, minY, maxZ, maxX, maxY, maxZ,
+			minX, minY, maxZ, minX, maxY, maxZ
+		);
 
 	}
 
@@ -2936,10 +2998,42 @@ class SceneDiagnosticsOverlay extends Group {
 
 			}
 
+			if ( this.showBoundingBoxes && Array.isArray( blockage.blockers ) && blockage.blockers.length > 0 ) {
+
+				const blockerBoxPositions = [];
+
+				for ( let i = 0; i < blockage.blockers.length; i ++ ) {
+
+					const obj = blockage.blockers[ i ].object;
+
+					if ( obj && obj.isObject3D ) {
+
+						_computeSubjectWorldBox( obj, _boxTmp );
+						if ( ! _boxTmp.isEmpty() ) this._pushBoxEdges( blockerBoxPositions, _boxTmp );
+
+					}
+
+				}
+
+				if ( blockerBoxPositions.length > 0 ) {
+
+					const geo = new BufferGeometry();
+					geo.setAttribute( 'position', new Float32BufferAttribute( blockerBoxPositions, 3 ) );
+					this._ownedGeometries.push( geo );
+					const lines = new LineSegments( geo, this._blockedLineMaterial );
+					this.add( this._tagChild( lines, 'BlockerBoundingBoxes' ) );
+
+				}
+
+			}
+
 		}
 
-		// 2. Mesh phasing contact markers (magenta spheres)
-		if ( phasing && Array.isArray( phasing.pairs ) ) {
+		// 2. Mesh phasing contact markers (X-ray magenta spheres + wireframe bounding boxes)
+		if ( phasing && Array.isArray( phasing.pairs ) && phasing.pairs.length > 0 ) {
+
+			const phasingBoxPositions = [];
+			const boxedPhasing = new Set();
 
 			for ( let i = 0; i < phasing.pairs.length; i ++ ) {
 
@@ -2951,12 +3045,40 @@ class SceneDiagnosticsOverlay extends Group {
 				marker.scale.setScalar( scale );
 				this.add( this._tagChild( marker, `PhasingContactMarker_${ i }` ) );
 
+				if ( this.showBoundingBoxes ) {
+
+					for ( const obj of [ pair.objectA, pair.objectB ] ) {
+
+						if ( obj && obj.isObject3D && ! boxedPhasing.has( obj ) ) {
+
+							boxedPhasing.add( obj );
+							_computeSubjectWorldBox( obj, _boxTmp );
+							if ( ! _boxTmp.isEmpty() ) this._pushBoxEdges( phasingBoxPositions, _boxTmp );
+
+						}
+
+					}
+
+				}
+
+			}
+
+			if ( phasingBoxPositions.length > 0 ) {
+
+				const geo = new BufferGeometry();
+				geo.setAttribute( 'position', new Float32BufferAttribute( phasingBoxPositions, 3 ) );
+				this._ownedGeometries.push( geo );
+				const lines = new LineSegments( geo, this._phasingBoxMaterial );
+				this.add( this._tagChild( lines, 'PhasingBoundingBoxes' ) );
+
 			}
 
 		}
 
-		// 3. Floor-sinking markers
-		if ( phasing && Array.isArray( phasing.floorSinking ) ) {
+		// 3. Floor-sinking markers (X-ray amber spheres + wireframe bounding boxes)
+		if ( phasing && Array.isArray( phasing.floorSinking ) && phasing.floorSinking.length > 0 ) {
+
+			const sinkBoxPositions = [];
 
 			for ( let i = 0; i < phasing.floorSinking.length; i ++ ) {
 
@@ -2968,6 +3090,7 @@ class SceneDiagnosticsOverlay extends Group {
 					_computeSubjectWorldBox( sink.object, _boxTmp );
 					_boxTmp.getCenter( _vCenter );
 					marker.position.set( _vCenter.x, sink.lowestY, _vCenter.z );
+					if ( this.showBoundingBoxes && ! _boxTmp.isEmpty() ) this._pushBoxEdges( sinkBoxPositions, _boxTmp );
 
 				} else {
 
@@ -2976,6 +3099,16 @@ class SceneDiagnosticsOverlay extends Group {
 				}
 
 				this.add( this._tagChild( marker, `FloorSinkMarker_${ i }` ) );
+
+			}
+
+			if ( sinkBoxPositions.length > 0 ) {
+
+				const geo = new BufferGeometry();
+				geo.setAttribute( 'position', new Float32BufferAttribute( sinkBoxPositions, 3 ) );
+				this._ownedGeometries.push( geo );
+				const lines = new LineSegments( geo, this._floorSinkBoxMaterial );
+				this.add( this._tagChild( lines, 'FloorSinkBoundingBoxes' ) );
 
 			}
 
@@ -3016,7 +3149,9 @@ class SceneDiagnosticsOverlay extends Group {
 		if ( this._blockedLineMaterial ) this._blockedLineMaterial.dispose();
 		if ( this._hitMarkerMaterial ) this._hitMarkerMaterial.dispose();
 		if ( this._phasingMarkerMaterial ) this._phasingMarkerMaterial.dispose();
+		if ( this._phasingBoxMaterial ) this._phasingBoxMaterial.dispose();
 		if ( this._floorSinkMarkerMaterial ) this._floorSinkMarkerMaterial.dispose();
+		if ( this._floorSinkBoxMaterial ) this._floorSinkBoxMaterial.dispose();
 
 	}
 

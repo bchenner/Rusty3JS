@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rusty3JS v0.9.0 — Director Brief: The Forge Sanctum (Pre-Flight QA + WebGPU)</title>
+<style>
+	* { box-sizing: border-box; }
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		background: #06080d;
+		color: #f3f1ec;
+		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+		overflow: hidden;
+	}
+	#stage {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+	}
+	canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	#hud {
+		position: fixed;
+		top: 14px;
+		left: 16px;
+		padding: 10px 14px;
+		border-radius: 10px;
+		background: rgba( 10, 14, 22, 0.86 );
+		border: 1px solid rgba( 255, 255, 255, 0.14 );
+		font-size: 12px;
+		z-index: 20;
+	}
+	#hud b { color: #ffcf6d; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../src/Three.WebGPU.js",
+    "three/webgpu": "../src/Three.WebGPU.js",
+    "three/tsl": "../src/Three.TSL.js",
+    "three/addons/": "./jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="stage"></div>
+<div id="hud">
+	<div><b>Rusty3JS v0.9.0 Director Brief</b> — The Forge Sanctum (4s 720p30 Hero Reveal)</div>
+	<div id="meta">Initializing WebGPU + Rust/WASM + Pre-Flight Diagnostics&hellip;</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import { initRustyWasm, getRustyWasmInfo } from 'three/addons/wasm/RustyWasmCore.js';
+import {
+	CineCamera,
+	createCinemaPipeline,
+	createPCSSFilter,
+	RaymarchedFireVolume,
+	createGPUParticleSystem
+} from 'three/addons/cine/CineWebGPU.js';
+import { createStudioEnvironmentTexture } from 'three/addons/environments/StudioHDRIEnvironment.js';
+import {
+	createMicroPBRMaterial,
+	buildIndustrialForgeHearth,
+	buildKineticStudioSculpture,
+	buildOpticalCrystalStillLife,
+	auditCameraTrackBlockage,
+	detectMeshPhasing
+} from 'three/addons/scene/Scene.js';
+
+const params = new URLSearchParams( location.search );
+const hideHud = (
+	params.get( 'headless' ) === '1' ||
+	params.get( 'hud' ) === '0' ||
+	navigator.webdriver === true
+);
+const width = Math.max( 160, Math.floor( Number( params.get( 'w' ) || 1280 ) ) );
+const height = Math.max( 90, Math.floor( Number( params.get( 'h' ) || 720 ) ) );
+const fps = Math.max( 12, Math.floor( Number( params.get( 'fps' ) || 30 ) ) );
+const totalFrames = Math.max( 2, Math.floor( Number( params.get( 'frames' ) || 120 ) ) );
+
+if ( hideHud ) document.getElementById( 'hud' ).style.display = 'none';
+
+async function boot() {
+
+	await initRustyWasm();
+	const wasmInfo = getRustyWasmInfo();
+
+	const renderer = new THREE.WebGPURenderer( { antialias: true } );
+	renderer.setPixelRatio( 1 );
+	renderer.setSize( width, height, false );
+	renderer.shadowMap.enabled = true;
+	renderer.shadowMap.type = THREE.PCFShadowMap;
+	renderer.toneMapping = THREE.NoToneMapping;
+	await renderer.init();
+
+	document.getElementById( 'stage' ).appendChild( renderer.domElement );
+	const aspect = width / height;
+
+	const scene = new THREE.Scene();
+	scene.background = new THREE.Color( 0x070a10 );
+	const envTex = createStudioEnvironmentTexture( renderer, 'COOL_PRODUCT', { exposure: 0.32 } ).texture;
+	scene.environment = envTex;
+	scene.environmentIntensity = 0.38;
+
+	const camera = new CineCamera( {
+		focalLength: 36,
+		fStop: 2.8,
+		focusDistance: 5.4,
+		aspect,
+		near: 0.1,
+		far: 90
+	} );
+
+	// Cool moonlight rim directional light (PCSS soft shadows) + subtle ambient hemisphere
+	const rimKey = new THREE.DirectionalLight( 0x8bb8f4, 2.35 );
+	rimKey.position.set( - 5.5, 7.6, - 4.8 );
+	rimKey.castShadow = true;
+	rimKey.shadow.mapSize.set( 2048, 2048 );
+	rimKey.shadow.camera.near = 1;
+	rimKey.shadow.camera.far = 26;
+	rimKey.shadow.camera.left = - 8;
+	rimKey.shadow.camera.right = 8;
+	rimKey.shadow.camera.top = 8;
+	rimKey.shadow.camera.bottom = - 3;
+	rimKey.shadow.bias = - 0.0004;
+	rimKey.shadow.filterNode = createPCSSFilter( { lightSize: 0.14, blockerSamples: 8, pcfSamples: 12 } );
+	scene.add( rimKey );
+
+	scene.add( new THREE.HemisphereLight( 0x42567a, 0x130e0b, 0.28 ) );
+
+	// 1. Rust/WASM 512x512 MicroDetailPBR Architectural Chamber
+	const floorMat = createMicroPBRMaterial( 'TRAVERTINE_ASHLAR', {
+		width: 512,
+		height: 512,
+		repeat: [ 5, 5 ],
+		normalScale: 1.2,
+		roughness: 0.70,
+		clearcoat: 0.16,
+		clearcoatRoughness: 0.28,
+		seed: 17
+	} );
+	const floor = new THREE.Mesh( new THREE.PlaneGeometry( 26, 26 ), floorMat );
+	floor.name = 'SanctumFloor';
+	floor.rotation.x = - Math.PI / 2;
+	floor.receiveShadow = true;
+	scene.add( floor );
+
+	const wallMat = createMicroPBRMaterial( 'BOARD_FORMED_CONCRETE', {
+		width: 512,
+		height: 512,
+		repeat: [ 3, 2 ],
+		normalScale: 1.35,
+		seed: 29
+	} );
+	const backWall = new THREE.Mesh( new THREE.BoxGeometry( 20, 8.5, 0.4 ), wallMat );
+	backWall.name = 'SanctumBackWall';
+	backWall.position.set( 0, 4.25, - 4.5 );
+	backWall.receiveShadow = true;
+	scene.add( backWall );
+
+	const bronzeMat = createMicroPBRMaterial( 'HAMMERED_ANTIQUE_BRONZE', { width: 256, height: 256, repeat: [ 1, 3 ], seed: 53 } );
+	const walnutMat = createMicroPBRMaterial( 'DARK_WALNUT_WOOD', { width: 256, height: 256, repeat: [ 1, 1 ], seed: 41 } );
+
+	for ( const px of [ - 4.6, 4.6 ] ) {
+
+		const pilaster = new THREE.Mesh( new THREE.BoxGeometry( 1.15, 8.5, 0.85 ), wallMat );
+		pilaster.name = px < 0 ? 'PilasterLeft' : 'PilasterRight';
+		pilaster.position.set( px, 4.25, - 3.9 );
+		pilaster.castShadow = true;
+		pilaster.receiveShadow = true;
+		scene.add( pilaster );
+
+		const trim = new THREE.Mesh( new THREE.BoxGeometry( 0.08, 8.5, 0.90 ), bronzeMat );
+		trim.name = px < 0 ? 'BronzeTrimLeft' : 'BronzeTrimRight';
+		trim.position.set( px + ( px < 0 ? 0.62 : - 0.62 ), 4.25, - 3.88 );
+		scene.add( trim );
+
+	}
+
+	// 2. Hero Centerpiece: Industrial Forge Hearth
+	const hearthScale = 1.24;
+	const hearth = buildIndustrialForgeHearth( {
+		scale: hearthScale,
+		textureSize: 512,
+		seed: 61
+	} );
+	hearth.name = 'HeroForgeHearth';
+	hearth.position.set( 0, 0, 0 );
+	scene.add( hearth );
+
+	const fireAnchorY = ( hearth.userData.fireAnchor ? hearth.userData.fireAnchor.y : 0.76 ) * hearthScale;
+
+	// 3. Flanking Right Hero Prop: Rotating Kinetic Bronze/Titanium Sculpture on Walnut Plinth (cleanly spaced!)
+	const rightPlinth = new THREE.Mesh( new THREE.BoxGeometry( 0.92, 0.96, 0.92 ), walnutMat );
+	rightPlinth.name = 'SculpturePlinth';
+	rightPlinth.position.set( 2.35, 0.48, - 0.55 );
+	rightPlinth.castShadow = true;
+	rightPlinth.receiveShadow = true;
+	scene.add( rightPlinth );
+
+	const sculpture = buildKineticStudioSculpture( {
+		scale: 1.05,
+		textureSize: 256,
+		seed: 83
+	} );
+	sculpture.name = 'HeroKineticSculpture';
+	sculpture.position.set( 2.35, 0.965, - 0.55 );
+	scene.add( sculpture );
+
+	// 4. Flanking Left Hero Prop: Blown Optical Crystal Still Life on Walnut Plinth (cleanly spaced!)
+	const leftPlinth = new THREE.Mesh( new THREE.BoxGeometry( 1.05, 0.88, 0.84 ), walnutMat );
+	leftPlinth.name = 'CrystalPlinth';
+	leftPlinth.position.set( - 2.40, 0.44, - 0.45 );
+	leftPlinth.castShadow = true;
+	leftPlinth.receiveShadow = true;
+	scene.add( leftPlinth );
+
+	const crystalSet = buildOpticalCrystalStillLife( {
+		scale: 1.05,
+		textureSize: 256,
+		seed: 91
+	} );
+	crystalSet.name = 'HeroCrystalStillLife';
+	crystalSet.position.set( - 2.40, 0.885, - 0.45 );
+	scene.add( crystalSet );
+
+	// 5. True 3D Raymarched Volumetric Fire + Niagara WebGPU Compute Sparks (excluded from solid mesh phasing!)
+	const volFire = new RaymarchedFireVolume( {
+		preset: 'REALISTIC_FORGE_FIRE',
+		width: 1.60,
+		height: 3.10,
+		depth: 1.60,
+		steps: 44,
+		shadowSteps: 4,
+		fireIntensity: 2.85,
+		smokeDensity: 3.15,
+		turbulence: 1.6,
+		swirlStrength: 1.35,
+		lightDirection: [ - 0.55, 0.72, - 0.42 ],
+		lightColor: 0x9cc0f0,
+		enableLight: true,
+		lightIntensity: 24.5,
+		lightDistance: 17.0,
+		seed: 77
+	} );
+	volFire.name = 'VolumetricForgeFire';
+	volFire.userData.ignorePhasing = true;
+	volFire.userData.ignoreCameraBlockage = true;
+	volFire.position.set( 0, fireAnchorY - 0.24, 0 );
+	volFire.evaluate( 2.5 );
+	scene.add( volFire );
+
+	const hearthRimLight = new THREE.PointLight( 0xff7b28, 7.8, 13.0, 1.65 );
+	hearthRimLight.position.set( - 0.55, fireAnchorY + 0.55, 1.25 );
+	scene.add( hearthRimLight );
+
+	const forgeSparks = createGPUParticleSystem( 'MOLTEN_FORGE_SPARKS', {
+		count: 2600,
+		emitterRadius: 0.55,
+		emitterHeight: 0.14,
+		speedMin: 2.8,
+		speedMax: 6.4,
+		sizeMin: 0.0032,
+		sizeMax: 0.0076,
+		velocityStretch: 0.062,
+		curlStrength: 2.45,
+		curlFrequency: 0.90,
+		gravity: [ 0, - 5.4, 0 ],
+		drag: 0.36,
+		floorY: 0.015 - fireAnchorY,
+		bounceRestitution: 0.48,
+		floorFriction: 0.76,
+		colorStart: 0xffe49c,
+		colorMid: 0xff6210,
+		colorEnd: 0x8a1804,
+		opacity: 0.84,
+		seed: 109
+	} );
+	forgeSparks.name = 'ForgeSparksGPU';
+	forgeSparks.userData.ignorePhasing = true;
+	forgeSparks.userData.ignoreCameraBlockage = true;
+	forgeSparks.position.set( 0, fireAnchorY + 0.04, 0 );
+	scene.add( forgeSparks );
+
+	const forgeEmbers = createGPUParticleSystem( 'CINEMA_EMBER_STORM', {
+		count: 1400,
+		emitterRadius: 0.95,
+		emitterHeight: 0.35,
+		speedMin: 0.7,
+		speedMax: 2.3,
+		sizeMin: 0.005,
+		sizeMax: 0.014,
+		velocityStretch: 0.028,
+		curlStrength: 2.0,
+		curlFrequency: 0.65,
+		opacity: 0.78,
+		seed: 211
+	} );
+	forgeEmbers.name = 'ForgeEmbersGPU';
+	forgeEmbers.userData.ignorePhasing = true;
+	forgeEmbers.userData.ignoreCameraBlockage = true;
+	forgeEmbers.position.set( 0, fireAnchorY + 0.16, 0 );
+	scene.add( forgeEmbers );
+
+	// Pure-time hero camera & sculpture evaluator
+	function evaluateShotRig( timeSeconds ) {
+
+		const duration = Math.max( 0.001, ( totalFrames - 1 ) / fps );
+		const u = Math.max( 0, Math.min( 1, timeSeconds / duration ) );
+		const ease = u * u * ( 3 - 2 * u );
+
+		// Dramatic low-to-mid sweeping reveal arcing past crystal set, blazing forge, and spinning sculpture
+		const angle = - 0.38 + ease * 0.76;
+		const radius = 6.10 - ease * 0.85;
+		const camY = 1.55 + ease * 0.48;
+		camera.position.set( Math.sin( angle ) * radius, camY, Math.cos( angle ) * radius );
+		camera.lookAt( 0.0, 1.48, - 0.15 );
+		camera.updateMatrixWorld( true );
+
+		// Spin kinetic sculpture smoothly using its built-in deterministic animator
+		if ( typeof sculpture.userData.animate === 'function' ) {
+
+			sculpture.userData.animate( timeSeconds );
+
+		} else {
+
+			sculpture.rotation.y = timeSeconds * 0.75;
+
+		}
+
+		volFire.evaluate( 2.5 + timeSeconds );
+		hearthRimLight.intensity = 7.5 + Math.sin( timeSeconds * 9.1 ) * 0.8 + Math.cos( timeSeconds * 15.3 ) * 0.45;
+
+	}
+
+	// =========================================================================
+	// AUTOMATED PRE-FLIGHT DIAGNOSTICS QA (Camera Blockage + Mesh Phasing!)
+	// =========================================================================
+	evaluateShotRig( 0 );
+	scene.updateMatrixWorld( true );
+
+	const durationSec = ( totalFrames - 1 ) / fps;
+	const cameraAudit = auditCameraTrackBlockage(
+		scene,
+		camera,
+		[ hearth, sculpture, crystalSet ],
+		( t ) => evaluateShotRig( t ),
+		{
+			duration: durationSec,
+			samples: 12,
+			gridResolution: 3,
+			clearanceRadius: 0.15
+		}
+	);
+	const phasingReport = detectMeshPhasing( scene, {
+		floorY: 0,
+		floorTolerance: 0.02,
+		penetrationEpsilon: 0.008
+	} );
+
+	const preflightSummary = {
+		cameraAuditPassed: cameraAudit.passed,
+		blockedFrames: cameraAudit.blockedFrameCount,
+		phasingPassed: ! phasingReport.hasPhasing,
+		phasingPairs: phasingReport.pairCount,
+		floorSinks: phasingReport.floorSinkCount,
+		wasmVersion: wasmInfo.version,
+		wasmKernels: wasmInfo.kernels.length
+	};
+	window.__RUSTY_PREFLIGHT = preflightSummary;
+	console.log( '[PREFLIGHT QA]', JSON.stringify( preflightSummary ) );
+
+	// Warm up GPU compute particles
+	await forgeSparks.warmUpGPU( renderer, 90, 1 / 60 );
+	await forgeEmbers.warmUpGPU( renderer, 75, 1 / 60 );
+	await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	// Glare-free cleanPhysical CinemaPipeline (Blender AgX, zero bloom haze!)
+	const pipeline = createCinemaPipeline( renderer, scene, camera, {
+		cleanPhysical: true,
+		gi: {
+			preset: 'studio',
+			giIntensity: 0.30,
+			ssrIntensity: 0.0,
+			aoRadius: 0.50,
+			aoIntensity: 0.90
+		},
+		contactShadows: {
+			steps: 14,
+			maxDistance: 0.45,
+			opacity: 0.65
+		},
+		agx: {
+			look: 'PUNCHY',
+			exposure: 1.04
+		}
+	} );
+
+	evaluateShotRig( 0 );
+
+	for ( let w = 0; w < 8; w ++ ) {
+
+		pipeline.renderFrame( w );
+		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	}
+
+	let lastPreparedFrame = - 1;
+
+	async function prepareFrame( frameIndex ) {
+
+		evaluateShotRig( frameIndex / fps );
+
+		if ( frameIndex > lastPreparedFrame ) {
+
+			const steps = Math.max( 1, frameIndex - lastPreparedFrame );
+			const dt = 1 / fps;
+
+			for ( let s = 0; s < steps; s ++ ) {
+
+				forgeSparks.stepGPU( renderer, dt );
+				forgeEmbers.stepGPU( renderer, dt );
+
+			}
+
+			lastPreparedFrame = frameIndex;
+
+		}
+
+		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	}
+
+	function renderFrameSync( frameIndex ) {
+
+		document.getElementById( 'meta' ).textContent =
+			`Frame ${ frameIndex + 1 }/${ totalFrames } | Pre-Flight QA: blocked=${ cameraAudit.blockedFrameCount } phasing=${ phasingReport.pairCount } sinks=${ phasingReport.floorSinkCount } | WASM v${ wasmInfo.version }`;
+		pipeline.renderFrame( 8 + frameIndex );
+
+	}
+
+	async function renderFrame( frameIndex ) {
+
+		await prepareFrame( frameIndex );
+		renderFrameSync( frameIndex );
+		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	}
+
+	await renderFrame( 0 );
+
+	window.renderFrame = renderFrame;
+	window.__rusty3js = {
+		width,
+		height,
+		fps,
+		durationInFrames: totalFrames,
+		canvas: renderer.domElement,
+		renderer,
+		prepareFrame,
+		renderFrameSync
+	};
+	window.RUSTY3JS_READY = true;
+
+}
+
+boot().catch( ( err ) => {
+
+	console.error( err );
+	document.getElementById( 'meta' ).textContent = 'Error: ' + err.message;
+	if ( hideHud ) throw err;
+
+} );
+</script>
+</body>
+</html>

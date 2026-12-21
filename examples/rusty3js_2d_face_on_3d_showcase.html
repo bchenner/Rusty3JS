@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<title>Rusty3JS — 2D Animated Faces &amp; Live 2D Surfaces on 3D Objects</title>
+	<style>
+		* { box-sizing: border-box; margin: 0; padding: 0; }
+		html, body { width: 100%; height: 100%; overflow: hidden; background: #10141c; font-family: system-ui, -apple-system, sans-serif; }
+		canvas { display: block; width: 100%; height: 100%; }
+		#hud {
+			position: fixed;
+			top: 14px;
+			left: 16px;
+			padding: 10px 14px;
+			border-radius: 10px;
+			background: rgba( 10, 14, 22, 0.85 );
+			border: 1px solid rgba( 255, 255, 255, 0.14 );
+			color: #f3f5f8;
+			font-size: 12px;
+			z-index: 10;
+		}
+		#hud b { color: #ffcf6d; }
+	</style>
+	<script type="importmap">
+		{
+			"imports": {
+				"three": "../src/Three.js",
+				"three/addons/": "./jsm/"
+			}
+		}
+	</script>
+</head>
+<body>
+	<div id="hud">
+		<div><b>Rusty3JS 2D-on-3D Studio</b> — 5 Conformal 2D Face Styles + Live 2D Display on 3D Objects</div>
+		<div id="meta">Initializing WebGL2 + Animated2DFaceRig + Surface2DAnimation&hellip;</div>
+	</div>
+	<script type="module">
+		import * as THREE from 'three';
+		import {
+			Surface2DAnimation,
+			SURFACE_2D_PROJECTIONS,
+			attach2DFaceToCharacter
+		} from 'three/addons/2d/TwoD.js';
+
+		const params = new URLSearchParams( window.location.search );
+		const hideHud = params.get( 'headless' ) === '1' || params.get( 'hud' ) === '0' || navigator.webdriver === true;
+		const WIDTH = Number( params.get( 'w' ) || 1280 );
+		const HEIGHT = Number( params.get( 'h' ) || 720 );
+		const FPS = Number( params.get( 'fps' ) || 30 );
+		const TOTAL_FRAMES = Number( params.get( 'frames' ) || 90 );
+
+		if ( hideHud ) document.getElementById( 'hud' ).style.display = 'none';
+
+		const renderer = new THREE.WebGLRenderer( { antialias: true, preserveDrawingBuffer: true } );
+		renderer.setSize( WIDTH, HEIGHT, false );
+		renderer.setPixelRatio( 1 );
+		renderer.shadowMap.enabled = true;
+		renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+		renderer.toneMapping = THREE.AgXToneMapping;
+		renderer.toneMappingExposure = 1.05;
+		renderer.outputColorSpace = THREE.SRGBColorSpace;
+		document.body.appendChild( renderer.domElement );
+
+		const scene = new THREE.Scene();
+		scene.background = new THREE.Color( 0x151924 );
+
+		// Soft neutral studio cyclorama lighting
+		const hemi = new THREE.HemisphereLight( 0xe8f1ff, 0x2c2836, 0.92 );
+		scene.add( hemi );
+
+		const key = new THREE.DirectionalLight( 0xfff4e4, 2.25 );
+		key.position.set( 4.5, 7.5, 6.5 );
+		key.castShadow = true;
+		key.shadow.mapSize.set( 2048, 2048 );
+		key.shadow.camera.left = - 7;
+		key.shadow.camera.right = 7;
+		key.shadow.camera.top = 5;
+		key.shadow.camera.bottom = - 3;
+		key.shadow.bias = - 0.0004;
+		scene.add( key );
+
+		const rim = new THREE.DirectionalLight( 0x7cb6ff, 1.05 );
+		rim.position.set( - 5.5, 4.0, - 4.5 );
+		scene.add( rim );
+
+		// Studio stage floor
+		const floor = new THREE.Mesh(
+			new THREE.PlaneGeometry( 24, 24 ),
+			new THREE.MeshStandardMaterial( { color: 0x222736, roughness: 0.65, metalness: 0.08 } )
+		);
+		floor.rotation.x = - Math.PI / 2;
+		floor.receiveShadow = true;
+		scene.add( floor );
+
+		// Build 5 stylized 3D character busts — each showcasing a distinct 2D Face Style wrapped conformally on a curved 3D head!
+		const bustConfigs = [
+			{
+				style: 'PIXAR_VECTOR',
+				x: - 3.3,
+				skin: 0xf4c29f,
+				torso: 0x2b5ea8,
+				headShape: 'ellipsoid',
+				speech: 'hello everyone welcome to rusty three',
+				keyframes: [
+					[ 0.0, 'HAPPY', 0.15 ],
+					[ 1.0, 'SURPRISED', 0.2 ],
+					[ 1.9, 'WINK_LEFT', 0.16 ],
+					[ 2.5, 'EXCITED', 0.18 ]
+				]
+			},
+			{
+				style: 'ANIME_CEL',
+				x: - 1.65,
+				skin: 0xfbe0cc,
+				torso: 0xd14b72,
+				headShape: 'ellipsoid',
+				speech: 'amazing anime style faces wrap cleanly',
+				keyframes: [
+					[ 0.0, 'EXCITED', 0.15 ],
+					[ 0.9, 'SMUG', 0.2 ],
+					[ 1.7, 'HAPPY', 0.18 ],
+					[ 2.4, 'SURPRISED', 0.16 ]
+				]
+			},
+			{
+				style: 'LEGO_MINIFIG',
+				x: 0.0,
+				skin: 0xf7c92a,
+				torso: 0xd6362e,
+				headShape: 'cylinder',
+				stepFps: 12,
+				speech: 'everything is awesome in twelve frames',
+				keyframes: [
+					[ 0.0, 'HAPPY', 0.08 ],
+					[ 0.85, 'SURPRISED', 0.08 ],
+					[ 1.6, 'ANGRY', 0.08 ],
+					[ 2.3, 'EXCITED', 0.08 ]
+				]
+			},
+			{
+				style: 'ROBOT_LED',
+				x: 1.65,
+				skin: 0x242a36,
+				torso: 0x4b5568,
+				headShape: 'ellipsoid',
+				speech: 'systems online audio equalizer active',
+				keyframes: [
+					[ 0.0, 'HAPPY', 0.12 ],
+					[ 1.0, 'DETERMINED', 0.15 ],
+					[ 1.85, 'SURPRISED', 0.12 ],
+					[ 2.4, 'WINK_RIGHT', 0.14 ]
+				]
+			},
+			{
+				style: 'MINIMAL_MOTION',
+				x: 3.3,
+				skin: 0x67d3b4,
+				torso: 0x273647,
+				headShape: 'sphere',
+				speech: 'clean geometric vector animation on three d',
+				keyframes: [
+					[ 0.0, 'NEUTRAL', 0.15 ],
+					[ 0.8, 'HAPPY', 0.18 ],
+					[ 1.65, 'WORRIED', 0.2 ],
+					[ 2.3, 'HAPPY', 0.16 ]
+				]
+			}
+		];
+
+		const faceRigs = [];
+		const heads = [];
+
+		for ( let i = 0; i < bustConfigs.length; i ++ ) {
+
+			const cfg = bustConfigs[ i ];
+			const group = new THREE.Group();
+			group.position.set( cfg.x, 0, 0 );
+
+			// Clean rounded studio plinth
+			const plinth = new THREE.Mesh(
+				new THREE.CylinderGeometry( 0.56, 0.62, 0.52, 32 ),
+				new THREE.MeshStandardMaterial( { color: 0x2b3242, roughness: 0.52, metalness: 0.15 } )
+			);
+			plinth.position.y = 0.26;
+			plinth.castShadow = true;
+			plinth.receiveShadow = true;
+			group.add( plinth );
+
+			// Stylized character shoulders/torso
+			const torso = new THREE.Mesh(
+				new THREE.CapsuleGeometry( 0.34, 0.38, 12, 24 ),
+				new THREE.MeshStandardMaterial( { color: cfg.torso, roughness: 0.45, metalness: 0.1 } )
+			);
+			torso.position.y = 0.88;
+			torso.castShadow = true;
+			torso.receiveShadow = true;
+			group.add( torso );
+
+			// Curved 3D head mesh (sphere / ellipsoid / LEGO-style cylinder)
+			let headGeo;
+			let projection = SURFACE_2D_PROJECTIONS.SPHERICAL_PATCH;
+
+			if ( cfg.headShape === 'cylinder' ) {
+
+				headGeo = new THREE.CylinderGeometry( 0.44, 0.44, 0.78, 36 );
+				projection = SURFACE_2D_PROJECTIONS.CYLINDRICAL_PATCH;
+
+			} else if ( cfg.headShape === 'ellipsoid' ) {
+
+				headGeo = new THREE.SphereGeometry( 0.48, 36, 28 );
+				headGeo.scale( 0.94, 1.06, 0.96 );
+				projection = SURFACE_2D_PROJECTIONS.ELLIPSOIDAL_PATCH;
+
+			} else {
+
+				headGeo = new THREE.SphereGeometry( 0.48, 36, 28 );
+				projection = SURFACE_2D_PROJECTIONS.SPHERICAL_PATCH;
+
+			}
+
+			const headMat = new THREE.MeshStandardMaterial( {
+				color: cfg.skin,
+				roughness: cfg.style === 'ROBOT_LED' ? 0.28 : 0.46,
+				metalness: cfg.style === 'ROBOT_LED' ? 0.65 : 0.04
+			} );
+			const head = new THREE.Mesh( headGeo, headMat );
+			head.name = `Head_${ cfg.style }`;
+			head.position.y = 1.66;
+			head.castShadow = true;
+			head.receiveShadow = true;
+			group.add( head );
+
+			// Classic LEGO top stud for LEGO_MINIFIG
+			if ( cfg.style === 'LEGO_MINIFIG' ) {
+
+				const stud = new THREE.Mesh( new THREE.CylinderGeometry( 0.18, 0.18, 0.14, 24 ), headMat );
+				stud.position.y = 0.45;
+				head.add( stud );
+
+			}
+
+			// Attach Animated2DFaceRig conformally onto the curved 3D head!
+			const attached = attach2DFaceToCharacter( head, {
+				style: cfg.style,
+				width: 512,
+				height: 512,
+				projection,
+				stepFps: cfg.stepFps || 0,
+				autoBlink: true,
+				autoSaccades: true,
+				seed: 101 + i * 37,
+				arcHorizontal: cfg.headShape === 'cylinder' ? 1.25 : 1.18,
+				arcVertical: cfg.headShape === 'cylinder' ? 0.86 : 0.96,
+				surfaceOffset: 0.008
+			} );
+
+			for ( const [ tKf, expr, dur ] of cfg.keyframes ) {
+
+				attached.rig.addExpressionKeyframe( tKf, expr, dur );
+
+			}
+
+			if ( cfg.style === 'ANIME_CEL' ) attached.rig.setEmotionBadge( 'blush' );
+			attached.rig.setVisemeSequence( cfg.speech, { startTime: 0.1, duration: 2.8 } );
+
+			scene.add( group );
+			faceRigs.push( attached.rig );
+			heads.push( head );
+
+		}
+
+		// Glowing 3D target orb that drifts smoothly across the foreground — ALL 5 2D faces track it live via lookAtWorld!
+		const gazeOrb = new THREE.Mesh(
+			new THREE.SphereGeometry( 0.11, 20, 16 ),
+			new THREE.MeshStandardMaterial( { color: 0xffe07d, emissive: 0xffaa22, emissiveIntensity: 1.4, roughness: 0.2 } )
+		);
+		gazeOrb.position.set( 0, 1.85, 2.2 );
+		scene.add( gazeOrb );
+
+		// Live 2D Animated Telemetry Monitor mounted on a 3D holographic studio console behind the characters (general 2D-on-3D demo!)
+		const monitorBody = new THREE.Mesh(
+			new THREE.BoxGeometry( 5.4, 1.45, 0.14 ),
+			new THREE.MeshStandardMaterial( { color: 0x1b202b, roughness: 0.38, metalness: 0.72 } )
+		);
+		monitorBody.position.set( 0, 3.15, - 1.35 );
+		scene.add( monitorBody );
+
+		const monitorSurface = new Surface2DAnimation( {
+			width: 1024,
+			height: 256,
+			emissive: true,
+			emissiveIntensity: 1.15,
+			background: '#0a101d',
+			draw: ( ctx, t ) => {
+
+				const W = 1024;
+				const H = 256;
+				ctx.fillStyle = '#09101c';
+				ctx.fillRect( 0, 0, W, H );
+
+				// Grid lines
+				ctx.strokeStyle = 'rgba(72, 160, 255, 0.18)';
+				ctx.lineWidth = 1;
+				for ( let gx = 0; gx <= W; gx += 64 ) {
+
+					ctx.beginPath();
+					ctx.moveTo( gx, 0 );
+					ctx.lineTo( gx, H );
+					ctx.stroke();
+
+				}
+
+				for ( let gy = 0; gy <= H; gy += 64 ) {
+
+					ctx.beginPath();
+					ctx.moveTo( 0, gy );
+					ctx.lineTo( W, gy );
+					ctx.stroke();
+
+				}
+
+				// Animated live audio waveform
+				ctx.strokeStyle = '#38e8ff';
+				ctx.lineWidth = 4;
+				ctx.beginPath();
+
+				for ( let x = 24; x < W - 24; x += 6 ) {
+
+					const u = x / W;
+					const y = H * 0.54 + Math.sin( u * 22 + t * 8.5 ) * 36 * Math.sin( u * Math.PI )
+						+ Math.cos( u * 47 - t * 13.0 ) * 16;
+					if ( x === 24 ) ctx.moveTo( x, y );
+					else ctx.lineTo( x, y );
+
+				}
+
+				ctx.stroke();
+
+				// Header & live clock
+				ctx.fillStyle = '#ffcf6d';
+				ctx.font = 'bold 28px system-ui, sans-serif';
+				ctx.fillText( 'RUSTY3JS  //  LIVE 2D ANIMATION ON 3D SURFACES', 30, 46 );
+
+				ctx.fillStyle = '#8ce7ff';
+				ctx.font = '20px ui-monospace, monospace';
+				ctx.fillText( `t = ${ t.toFixed( 2 ) }s   |   5 CONFORMAL 2D FACE STYLES   |   15-VISEME LIP SYNC + 3D GAZE`, 30, 224 );
+
+			}
+		} );
+		monitorSurface.attachToMesh( monitorBody, {
+			projection: SURFACE_2D_PROJECTIONS.FLAT_PLANE,
+			width: 5.15,
+			height: 1.24,
+			surfaceOffset: 0.08
+		} );
+
+		const camera = new THREE.PerspectiveCamera( 36, WIDTH / HEIGHT, 0.1, 60 );
+
+		function renderFrameSync( frameIndex ) {
+
+			const t = frameIndex / FPS;
+			const u = TOTAL_FRAMES > 1 ? frameIndex / ( TOTAL_FRAMES - 1 ) : 0;
+
+			// Gently sweep camera so viewers see the 2D faces hugging the curved 3D heads from multiple angles!
+			const camAngle = Math.sin( u * Math.PI * 2 ) * 0.24;
+			camera.position.set( Math.sin( camAngle ) * 6.8, 1.98, Math.cos( camAngle ) * 6.8 );
+			camera.lookAt( 0, 1.78, - 0.15 );
+
+			// Move gaze target orb left-to-right across the foreground
+			gazeOrb.position.set( Math.sin( t * 2.1 ) * 2.6, 1.75 + Math.cos( t * 3.0 ) * 0.35, 2.25 );
+			scene.updateMatrixWorld( true );
+
+			for ( let i = 0; i < faceRigs.length; i ++ ) {
+
+				const head = heads[ i ];
+				head.rotation.y = Math.sin( t * 1.4 + i * 0.8 ) * 0.22;
+				head.rotation.x = Math.sin( t * 1.8 + i ) * 0.06;
+				head.updateMatrixWorld( true );
+				faceRigs[ i ].lookAtWorld( gazeOrb.position, head );
+				faceRigs[ i ].evaluate( t );
+
+			}
+
+			monitorSurface.evaluate( t );
+			document.getElementById( 'meta' ).textContent =
+				`Frame ${ frameIndex + 1 }/${ TOTAL_FRAMES } (t=${ t.toFixed( 2 ) }s) — 5 Conformal 2D Face Rigs + Live 2D Monitor Surface`;
+			renderer.render( scene, camera );
+
+		}
+
+		renderFrameSync( 0 );
+
+		window.renderFrame = async ( f ) => renderFrameSync( f );
+		window.__rusty3js = {
+			width: WIDTH,
+			height: HEIGHT,
+			fps: FPS,
+			durationInFrames: TOTAL_FRAMES,
+			canvas: renderer.domElement,
+			renderer,
+			renderFrameSync
+		};
+		window.RUSTY3JS_READY = true;
+	</script>
+</body>
+</html>

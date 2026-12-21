@@ -514,3 +514,23 @@ export declare function wasmSynthesizeMicroPBR(
 	detailScale?: number,
 	normalStrength?: number
 ): WasmMicroPBRResult | null;
+
+export interface WasmImageToPBRResult {
+	albedoRGBA: Uint8Array;
+	normalRGBA: Uint8Array;
+	roughnessRGBA: Uint8Array;
+	aoRGBA: Uint8Array;
+	heightRGBA: Uint8Array;
+}
+
+export declare function wasmDecomposeImageToPBR(
+	srcRGBA: Uint8Array | Uint8ClampedArray,
+	width: number,
+	height: number,
+	materialClassId?: number,
+	makeSeamless?: number | boolean,
+	delightStrength?: number,
+	normalStrength?: number,
+	roughnessBase?: number,
+	roughnessVariance?: number
+): WasmImageToPBRResult | null;

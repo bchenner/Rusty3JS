@@ -3551,3 +3551,185 @@ export declare class SceneDiagnosticsOverlay implements GroupLike {
 	clear(): this;
 	dispose(): void;
 }
+
+// ---------------------------------------------------------------------------
+// StudioAssetLibrary (CC0 Scanned PBR Materials & 360° HDRIs)
+// ---------------------------------------------------------------------------
+
+export type StudioScannedMaterialName =
+	| 'WEATHERED_CONCRETE'
+	| 'RAW_PLANK_CONCRETE'
+	| 'TRAVERTINE_STONE'
+	| 'DARK_WALNUT_PLANKS'
+	| 'OAK_PARQUET'
+	| 'AGED_BRICK_WALL'
+	| 'WET_COBBLESTONE'
+	| 'HAMMERED_IRON'
+	| 'RUSTY_STEEL'
+	| 'BRUSHED_METAL'
+	| 'WOVEN_FABRIC'
+	| 'MOSSY_ROCK';
+
+export type StudioScannedHDRIName =
+	| 'STUDIO_SOFTBOX'
+	| 'PHOTO_LOFT'
+	| 'WARM_STUDIO'
+	| 'OVERCAST_DAYLIGHT'
+	| 'GOLDEN_DAWN'
+	| 'VENICE_SUNSET'
+	| 'FOUNDRY_WORKSHOP'
+	| 'NIGHT_SKY';
+
+export declare const STUDIO_SCANNED_MATERIALS: Readonly<Record<StudioScannedMaterialName, Readonly<Record<string, unknown>>>>;
+export declare const STUDIO_SCANNED_HDRIS: Readonly<Record<StudioScannedHDRIName, Readonly<Record<string, unknown>>>>;
+
+export declare function resolvePolyHavenTextureUrls(
+	polyHavenId: string,
+	options?: Record<string, unknown>
+): Promise<Record<string, unknown>>;
+
+export declare function resolvePolyHavenHDRIUrl(
+	polyHavenId: string,
+	options?: Record<string, unknown>
+): Promise<{ polyHavenId: string; resolution: string; format: string; url: string }>;
+
+export declare function resolveAmbientCGUrls(
+	assetId: string,
+	options?: Record<string, unknown>
+): Promise<{ assetId: string; resolution: string; downloadUrl: string | null }>;
+
+export declare function searchPolyHavenAssets(
+	query?: string,
+	options?: Record<string, unknown>
+): Promise<Array<Record<string, unknown>>>;
+
+export declare function calibrateMaterialAlbedo(
+	material: MaterialLike,
+	options?: { minSrgb?: number; maxSrgb?: number; mutate?: boolean }
+): { clamped: boolean; isMetallic: boolean; originalLuminance: number; calibratedLuminance: number };
+
+export declare function createProceduralStudioHDRI( options?: Record<string, unknown> ): TextureLike;
+
+export declare function loadScannedMaterial(
+	nameOrConfig: StudioScannedMaterialName | string | Record<string, unknown>,
+	options?: Record<string, unknown>
+): Promise<{
+	material: MaterialLike;
+	textures: Record<string, TextureLike | null>;
+	source: string;
+	assetId: string;
+	resolution: string;
+	cached: boolean;
+	urls: Record<string, unknown> | null;
+	localFiles: Record<string, string>;
+	dispose: () => void;
+}>;
+
+export declare function loadScannedHDRI(
+	nameOrId: StudioScannedHDRIName | string,
+	options?: Record<string, unknown>
+): Promise<{
+	texture: TextureLike;
+	source: string;
+	assetId: string;
+	resolution: string;
+	cached: boolean;
+	url: string | null;
+	localPath: string | null;
+	dispose: () => void;
+}>;
+
+export declare function downloadStudioPack(
+	assetIds?: ReadonlyArray<string>,
+	options?: Record<string, unknown>
+): Promise<{ outDir: string; manifestPath: string; materials: Record<string, unknown>; hdris: Record<string, unknown> }>;
+
+// ---------------------------------------------------------------------------
+// StudioLookdevPass (Auto Micro-Bevel & Mesh-Aware Lookdev)
+// ---------------------------------------------------------------------------
+
+export type LookdevWeatheringPresetName =
+	| 'CLEAN_STUDIO'
+	| 'ARCHITECTURAL_WEATHERED'
+	| 'FORGED_INDUSTRIAL'
+	| 'WARM_GALLERY_WOOD'
+	| 'AGED_EXTERIOR';
+
+export declare const LOOKDEV_WEATHERING_PRESETS: Readonly<Record<LookdevWeatheringPresetName, Readonly<Record<string, unknown>>>>;
+
+export declare function computeWeightedNormals( geometry: BufferGeometryLike, areaPower?: number ): BufferGeometryLike;
+
+export declare function createMicroBeveledBoxGeometry(
+	width?: number,
+	height?: number,
+	depth?: number,
+	options?: { bevelRadius?: number; bevelSegments?: number; uvScale?: number }
+): BufferGeometryLike;
+
+export declare function createMicroBeveledCylinderGeometry(
+	radiusTop?: number,
+	radiusBottom?: number,
+	height?: number,
+	options?: { bevelRadius?: number; radialSegments?: number; bevelSegments?: number }
+): BufferGeometryLike;
+
+export declare function synthesizeRoughnessImperfectionTexture( options?: Record<string, unknown> ): TextureLike;
+
+export declare function bakeMeshLookdevMasks(
+	geometry: BufferGeometryLike,
+	options?: Record<string, unknown>
+): { lookdevMask: Float32Array; vertexCount: number };
+
+export declare function applyStudioLookdev(
+	objectOrScene: Object3DLike,
+	options?: Record<string, unknown>
+): {
+	processedMeshes: number;
+	calibratedMaterials: number;
+	imperfectionTexture: TextureLike | null;
+	dispose: () => void;
+};
+
+// ---------------------------------------------------------------------------
+// ImageToPBR (Chord-Inspired Photo-to-PBR Material Decomposer)
+// ---------------------------------------------------------------------------
+
+export type ImagePBRClassName = 'STONE' | 'WOOD' | 'METAL' | 'FABRIC' | 'PLASTIC' | 'ORGANIC';
+
+export declare const IMAGE_PBR_CLASSES: Readonly<Record<ImagePBRClassName, Readonly<Record<string, unknown>>>>;
+
+export declare function setImageToPBRWasmBridge( fn: unknown ): void;
+export declare function getImageToPBRWasmBridge(): unknown;
+
+export declare function decomposeImageToPBR(
+	rgbaOrImage: Uint8Array | Uint8ClampedArray | Record<string, unknown>,
+	width?: number,
+	height?: number,
+	options?: Record<string, unknown>
+): {
+	width: number;
+	height: number;
+	materialClass: string;
+	backend: 'wasm' | 'js' | string;
+	elapsedMs: number;
+	map: TextureLike;
+	normalMap: TextureLike;
+	roughnessMap: TextureLike;
+	aoMap: TextureLike;
+	heightMap: TextureLike;
+	buffers: {
+		albedoRGBA: Uint8Array;
+		normalRGBA: Uint8Array;
+		roughnessRGBA: Uint8Array;
+		aoRGBA: Uint8Array;
+		heightRGBA: Uint8Array;
+	};
+	dispose: () => void;
+};
+
+export declare function createMaterialFromImage(
+	rgbaOrImage: Uint8Array | Uint8ClampedArray | Record<string, unknown>,
+	width?: number,
+	height?: number,
+	options?: Record<string, unknown>
+): MaterialLike;

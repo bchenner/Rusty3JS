@@ -2922,3 +2922,61 @@ export declare function createGPUParticleSystem(
 	presetOrOptions?: GPUParticlePresetName | string | GPUParticleSystemOptions,
 	overrides?: GPUParticleSystemOptions
 ): GPUParticleSystem;
+
+// ---------------------------------------------------------------------------
+// HexTilingNode (Heitz-Neyret / Mikkelsen Stochastic Hex-Tiling + POM)
+// ---------------------------------------------------------------------------
+
+export type HexTilingPresetName =
+	| 'ARCHITECTURAL_STONE'
+	| 'ORGANIC_TERRAIN'
+	| 'WOOD_PLANKS_SUBTLE'
+	| 'INDUSTRIAL_METAL'
+	| 'FINE_PLASTER';
+
+export declare const HEX_TILING_PRESETS: Readonly<Record<HexTilingPresetName, Readonly<Record<string, unknown>>>>;
+
+export declare function evaluateHexLatticeCPU(
+	u: number,
+	v: number,
+	options?: Record<string, unknown>
+): {
+	v1: [ number, number ];
+	v2: [ number, number ];
+	v3: [ number, number ];
+	w1: number;
+	w2: number;
+	w3: number;
+	uv1: [ number, number ];
+	uv2: [ number, number ];
+	uv3: [ number, number ];
+	rot1: number;
+	rot2: number;
+	rot3: number;
+	invNorm: number;
+};
+
+export declare function hexTileTextureNode(
+	tex: TextureLike,
+	uvNode?: TSLNodeLike | null,
+	options?: Record<string, unknown>
+): TSLNodeLike;
+
+export declare function hexTileNormalNode(
+	normalTex: TextureLike,
+	uvNode?: TSLNodeLike | null,
+	options?: Record<string, unknown>
+): TSLNodeLike;
+
+export declare function parallaxOcclusionUVNode(
+	heightTex: TextureLike,
+	uvNode?: TSLNodeLike | null,
+	options?: Record<string, unknown>
+): TSLNodeLike;
+
+export declare function applyHexTilingToNodeMaterial(
+	material: MaterialLike,
+	maps?: Record<string, unknown>,
+	options?: Record<string, unknown> | string,
+	presetOverrides?: Record<string, unknown>
+): MaterialLike;

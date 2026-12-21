@@ -89,6 +89,9 @@ const hideHud = (
 const width = Math.max( 160, Math.floor( Number( params.get( 'w' ) || 1280 ) ) );
 const height = Math.max( 90, Math.floor( Number( params.get( 'h' ) || 720 ) ) );
 const spp = Math.max( 8, Math.floor( Number( params.get( 'spp' ) || 64 ) ) );
+const mode = params.get( 'mode' ) || 'stills';
+const videoFps = Math.max( 12, Math.floor( Number( params.get( 'fps' ) || ( mode === 'pathtrace-video' ? 24 : 30 ) ) ) );
+const videoFrames = Math.max( 2, Math.floor( Number( params.get( 'frames' ) || ( mode === 'pathtrace-video' ? 24 : 90 ) ) ) );
 
 if ( hideHud ) {
 
@@ -112,325 +115,436 @@ async function boot() {
 	document.getElementById( 'stage' ).appendChild( renderer.domElement );
 	const aspect = width / height;
 
-	// =========================================================================
-	// SHOT 1 (Frame 0): TRUE OFFLINE WEBGPU MONTE CARLO PATH TRACING
-	// Brutalist Concrete & Travertine Gallery Atrium + Blown Optical Crystal
-	// Decanter/Prism + Brushed Titanium & Hammered Bronze Kinetic Sculpture
-	// (64+ SPP + Rust/WASM SAH-BVH + Albedo/Normal A-Trous Denoiser + Pure AgX)
-	// =========================================================================
-	const scenePT = new THREE.Scene();
+	const needPT = mode === 'stills' || mode === 'pathtrace-video';
+	const needVFX = mode === 'stills' || mode === 'fire-video';
 
-	const pavilion = buildBrutalistGalleryPavilion( {
-		width: 7.6,
-		depth: 6.0,
-		height: 4.1,
-		louverCount: 7,
-		includeDisplayTable: true,
-		accentLight: true,
-		textureSize: 256,
-		seed: 42
-	} );
-	scenePT.add( pavilion );
+	let pathTracer = null;
+	let ptStats = { bvhBackend: 'skipped', triangleCount: 0 };
+	let camPT = null;
+	let tableZPT = - 0.15;
 
-	const tableSocket = pavilion.getObjectByName( 'socket_plinth_top' );
-	const plinthTopY = pavilion.userData.plinthTopY || 0.91;
-	const tableZ = tableSocket ? tableSocket.position.z : - 0.45;
-	const floorTopY = pavilion.userData.floorTopY || 0.06;
+	if ( needPT ) {
 
-	// Hero 1: Blown double-walled optical crystal decanter, fluted spirits tumbler & high-dispersion flint prism
-	const crystalSet = buildOpticalCrystalStillLife( {
-		scale: 1.12,
-		textureSize: 256,
-		seed: 19
-	} );
-	crystalSet.position.set( - 0.34, plinthTopY, tableZ + 0.05 );
-	crystalSet.rotation.y = 0.24;
-	scenePT.add( crystalSet );
+		// =========================================================================
+		// SHOT 1 (Frame 0): TRUE OFFLINE WEBGPU MONTE CARLO PATH TRACING
+		// Brutalist Concrete & Travertine Gallery Atrium + Blown Optical Crystal
+		// Decanter/Prism + Brushed Titanium & Hammered Bronze Kinetic Sculpture
+		// (64+ SPP + Rust/WASM SAH-BVH + Albedo/Normal A-Trous Denoiser + Pure AgX)
+		// =========================================================================
+		const scenePT = new THREE.Scene();
 
-	// Hero 2: Precision brushed titanium, hammered bronze & carbon-fiber kinetic timepiece sculpture
-	const kineticSculpt = buildKineticStudioSculpture( {
-		scale: 0.66,
-		textureSize: 256,
-		seed: 31
-	} );
-	kineticSculpt.position.set( 0.56, plinthTopY, tableZ - 0.04 );
-	kineticSculpt.rotation.y = - 0.32;
-	if ( kineticSculpt.setKineticTime ) kineticSculpt.setKineticTime( 1.25 );
-	scenePT.add( kineticSculpt );
+		const pavilion = buildBrutalistGalleryPavilion( {
+			width: 7.6,
+			depth: 6.0,
+			height: 4.1,
+			louverCount: 7,
+			includeDisplayTable: true,
+			accentLight: true,
+			textureSize: 256,
+			seed: 42
+		} );
+		scenePT.add( pavilion );
 
-	// Background sculptural stone column & optical crystal accent sphere for depth & thin-lens bokeh
-	const bgPillarMat = createMicroPBRMaterial( 'TRAVERTINE_ASHLAR', { width: 256, height: 256, seed: 71 } );
-	const bgPillar = new THREE.Mesh( new THREE.CylinderGeometry( 0.26, 0.28, 1.35, 36 ), bgPillarMat );
-	bgPillar.position.set( - 2.35, floorTopY + 0.675, - 1.65 );
-	scenePT.add( bgPillar );
+		const tableSocket = pavilion.getObjectByName( 'socket_plinth_top' );
+		const plinthTopY = pavilion.userData.plinthTopY || 0.91;
+		const tableZ = tableSocket ? tableSocket.position.z : - 0.45;
+		const floorTopY = pavilion.userData.floorTopY || 0.06;
 
-	const bgOrbMat = new THREE.MeshPhysicalMaterial( {
-		name: 'Background_AmberGlassOrb',
-		color: 0xffffff,
-		roughness: 0.02,
-		metalness: 0.0,
-		transmission: 0.96,
-		ior: 1.62,
-		attenuationColor: new THREE.Color( 0xffa84c ),
-		attenuationDistance: 0.48
-	} );
-	bgOrbMat.userData.dispersion = 0.14;
-	const bgOrb = new THREE.Mesh( new THREE.SphereGeometry( 0.22, 48, 36 ), bgOrbMat );
-	bgOrb.position.set( - 2.35, floorTopY + 1.57, - 1.65 );
-	scenePT.add( bgOrb );
+		// Hero 1: Blown double-walled optical crystal decanter, fluted spirits tumbler & high-dispersion flint prism
+		const crystalSet = buildOpticalCrystalStillLife( {
+			scale: 1.12,
+			textureSize: 256,
+			seed: 19
+		} );
+		crystalSet.position.set( - 0.34, plinthTopY, tableZ + 0.05 );
+		crystalSet.rotation.y = 0.24;
+		scenePT.add( crystalSet );
 
-	// Real physical studio softbox RectAreaLight (overhead front-left key for crisp crystal reflections!)
-	const softboxKey = new THREE.RectAreaLight( 0xfff5ea, 3.8, 3.4, 1.6 );
-	softboxKey.position.set( - 1.55, 3.45, 1.75 );
-	softboxKey.lookAt( 0.1, 1.05, tableZ );
-	scenePT.add( softboxKey );
+		// Hero 2: Precision brushed titanium, hammered bronze & carbon-fiber kinetic timepiece sculpture
+		const kineticSculpt = buildKineticStudioSculpture( {
+			scale: 0.66,
+			textureSize: 256,
+			seed: 31
+		} );
+		kineticSculpt.position.set( 0.56, plinthTopY, tableZ - 0.04 );
+		kineticSculpt.rotation.y = - 0.32;
+		if ( kineticSculpt.setKineticTime ) kineticSculpt.setKineticTime( 1.25 );
+		scenePT.add( kineticSculpt );
 
-	// Subtle cool architectural skylight rim softbox on right
-	const softboxRim = new THREE.RectAreaLight( 0xbcd4ff, 1.25, 2.0, 2.4 );
-	softboxRim.position.set( 3.2, 2.35, 0.45 );
-	softboxRim.lookAt( 0.0, 1.15, tableZ );
-	scenePT.add( softboxRim );
+		// Background sculptural stone column & optical crystal accent sphere for depth & thin-lens bokeh
+		const bgPillarMat = createMicroPBRMaterial( 'TRAVERTINE_ASHLAR', { width: 256, height: 256, seed: 71 } );
+		const bgPillar = new THREE.Mesh( new THREE.CylinderGeometry( 0.26, 0.28, 1.35, 36 ), bgPillarMat );
+		bgPillar.position.set( - 2.35, floorTopY + 0.675, - 1.65 );
+		scenePT.add( bgPillar );
 
-	// Strong diagonal golden afternoon sun slicing crisp light-and-shadow bars through the 7 concrete skylight louvers!
-	const sunDirPT = new THREE.Vector3( 0.46, 0.68, 0.56 ).normalize();
-	const sunPT = new THREE.DirectionalLight( 0xffca86, 6.2 );
-	sunPT.position.copy( sunDirPT ).multiplyScalar( 12 );
-	scenePT.add( sunPT );
+		const bgOrbMat = new THREE.MeshPhysicalMaterial( {
+			name: 'Background_AmberGlassOrb',
+			color: 0xffffff,
+			roughness: 0.02,
+			metalness: 0.0,
+			transmission: 0.96,
+			ior: 1.62,
+			attenuationColor: new THREE.Color( 0xffa84c ),
+			attenuationDistance: 0.48
+		} );
+		bgOrbMat.userData.dispersion = 0.14;
+		const bgOrb = new THREE.Mesh( new THREE.SphereGeometry( 0.22, 48, 36 ), bgOrbMat );
+		bgOrb.position.set( - 2.35, floorTopY + 1.57, - 1.65 );
+		scenePT.add( bgOrb );
 
-	// 48mm commercial hero framing with physical thin-lens aperture bokeh (focus locked on decanter/sculpture!)
-	const camPT = new THREE.PerspectiveCamera( 34, aspect, 0.1, 80 );
-	camPT.position.set( - 0.78, 1.52, 2.75 );
-	camPT.lookAt( 0.06, 1.16, tableZ );
-	camPT.updateMatrixWorld( true );
+		// Real physical studio softbox RectAreaLight (overhead front-left key for crisp crystal reflections!)
+		const softboxKey = new THREE.RectAreaLight( 0xfff5ea, 3.8, 3.4, 1.6 );
+		softboxKey.position.set( - 1.55, 3.45, 1.75 );
+		softboxKey.lookAt( 0.1, 1.05, tableZ );
+		scenePT.add( softboxKey );
 
-	const focusDistPT = camPT.position.distanceTo( new THREE.Vector3( 0.05, 1.18, tableZ ) );
+		// Subtle cool architectural skylight rim softbox on right
+		const softboxRim = new THREE.RectAreaLight( 0xbcd4ff, 1.25, 2.0, 2.4 );
+		softboxRim.position.set( 3.2, 2.35, 0.45 );
+		softboxRim.lookAt( 0.0, 1.15, tableZ );
+		scenePT.add( softboxRim );
 
-	const pathTracer = new WebGPUPathTracer( renderer, scenePT, camPT, {
-		width,
-		height,
-		maxBounces: 10,
-		samplesPerDispatch: 2,
-		indirectClamp: 12.0,
-		denoise: true,
-		denoisePasses: 4,
-		agxLook: 'PUNCHY',
-		exposure: 1.02,
-		aperture: 0.012,
-		focusDistance: focusDistPT,
-		environment: 'DARK_DRAMATIC',
-		sunDirection: [ sunDirPT.x, sunDirPT.y, sunDirPT.z ],
-		sunIntensity: 6.2,
-		sunAngularRadius: 0.016,
-		sunColor: [ 1.0, 0.82, 0.58 ]
-	} );
-	const ptStats = pathTracer.syncScene( scenePT );
-	await pathTracer.renderSamples( spp, { present: true } );
-	await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+		// Strong diagonal golden afternoon sun slicing crisp light-and-shadow bars through the 7 concrete skylight louvers!
+		const sunDirPT = new THREE.Vector3( 0.46, 0.68, 0.56 ).normalize();
+		const sunPT = new THREE.DirectionalLight( 0xffca86, 6.2 );
+		sunPT.position.copy( sunDirPT ).multiplyScalar( 12 );
+		scenePT.add( sunPT );
 
-	// =========================================================================
-	// SHOT 2 (Frame 1): TRUE 2026 3D RAYMARCHED VOLUMETRIC FIRE + 24,000 GPU SPARKS
-	// Riveted Cast-Iron & Hammered Bronze Industrial Forge Hearth in a Brutalist
-	// Micro-Textured Concrete & Travertine Chamber (Glare-Free cleanPhysical AgX!)
-	// =========================================================================
-	const sceneVFX = new THREE.Scene();
-	sceneVFX.background = new THREE.Color( 0x06080d );
-	const envDark = createStudioEnvironmentTexture( renderer, 'COOL_PRODUCT', { exposure: 0.28 } ).texture;
-	sceneVFX.environment = envDark;
-	sceneVFX.environmentIntensity = 0.35;
+		// 48mm commercial hero framing with physical thin-lens aperture bokeh (focus locked on decanter/sculpture!)
+		camPT = new THREE.PerspectiveCamera( 34, aspect, 0.1, 80 );
+		tableZPT = tableZ;
+		camPT.position.set( - 0.78, 1.52, 2.75 );
+		camPT.lookAt( 0.06, 1.16, tableZ );
+		camPT.updateMatrixWorld( true );
 
-	const camVFX = new CineCamera( {
-		focalLength: 38,
-		fStop: 2.8,
-		focusDistance: 5.7,
-		aspect,
-		near: 0.1,
-		far: 90
-	} );
-	camVFX.position.set( - 1.75, 1.78, 5.45 );
-	camVFX.lookAt( 0.0, 1.52, 0.0 );
-	camVFX.updateMatrixWorld( true );
+		const focusDistPT = camPT.position.distanceTo( new THREE.Vector3( 0.05, 1.18, tableZ ) );
 
-	// Crisp cool steel-blue architectural rim key light (PCSS soft shadows, ZERO milky front fill!)
-	const rimKeyVFX = new THREE.DirectionalLight( 0x86b4f0, 2.2 );
-	rimKeyVFX.position.set( - 5.5, 7.2, - 4.8 );
-	rimKeyVFX.castShadow = true;
-	rimKeyVFX.shadow.mapSize.set( 2048, 2048 );
-	rimKeyVFX.shadow.camera.near = 1;
-	rimKeyVFX.shadow.camera.far = 26;
-	rimKeyVFX.shadow.camera.left = - 7;
-	rimKeyVFX.shadow.camera.right = 7;
-	rimKeyVFX.shadow.camera.top = 7;
-	rimKeyVFX.shadow.camera.bottom = - 3;
-	rimKeyVFX.shadow.bias = - 0.0004;
-	rimKeyVFX.shadow.filterNode = createPCSSFilter( { lightSize: 0.14, blockerSamples: 8, pcfSamples: 12 } );
-	sceneVFX.add( rimKeyVFX );
-
-	// Very subtle cool sky fill so darkest shadows retain micro-texture instead of pure black void
-	sceneVFX.add( new THREE.HemisphereLight( 0x3b4f72, 0x100c0a, 0.26 ) );
-
-	// 1. High-Frequency Rust/WASM 512x512 Micro-Detail PBR Chamber (Travertine Floor + Board Concrete Walls + Bronze Pillars)
-	const floorMatVFX = createMicroPBRMaterial( 'TRAVERTINE_ASHLAR', {
-		width: 512,
-		height: 512,
-		repeat: [ 5, 5 ],
-		normalScale: 1.2,
-		roughness: 0.72,
-		clearcoat: 0.18,
-		clearcoatRoughness: 0.28,
-		seed: 17
-	} );
-	const floorVFX = new THREE.Mesh( new THREE.PlaneGeometry( 26, 26 ), floorMatVFX );
-	floorVFX.rotation.x = - Math.PI / 2;
-	floorVFX.receiveShadow = true;
-	sceneVFX.add( floorVFX );
-
-	const wallMatVFX = createMicroPBRMaterial( 'BOARD_FORMED_CONCRETE', {
-		width: 512,
-		height: 512,
-		repeat: [ 3, 2 ],
-		normalScale: 1.35,
-		seed: 29
-	} );
-	const backWall = new THREE.Mesh( new THREE.BoxGeometry( 18, 8.5, 0.4 ), wallMatVFX );
-	backWall.position.set( 0, 4.25, - 4.4 );
-	backWall.receiveShadow = true;
-	sceneVFX.add( backWall );
-
-	// Sculpted dark architectural concrete pilasters + brushed bronze reveal strips framing the hearth cleanly
-	const bronzeTrimVFX = createMicroPBRMaterial( 'HAMMERED_ANTIQUE_BRONZE', { width: 256, height: 256, repeat: [ 1, 3 ], seed: 53 } );
-	for ( const px of [ - 4.2, 4.2 ] ) {
-
-		const pilaster = new THREE.Mesh( new THREE.BoxGeometry( 1.15, 8.5, 0.85 ), wallMatVFX );
-		pilaster.position.set( px, 4.25, - 3.9 );
-		pilaster.castShadow = true;
-		pilaster.receiveShadow = true;
-		sceneVFX.add( pilaster );
-
-		const trim = new THREE.Mesh( new THREE.BoxGeometry( 0.08, 8.5, 0.90 ), bronzeTrimVFX );
-		trim.position.set( px + ( px < 0 ? 0.60 : - 0.60 ), 4.25, - 3.88 );
-		sceneVFX.add( trim );
-
-	}
-
-	// 2. Precision Multi-Part Riveted Cast-Iron & Hammered Bronze Industrial Forge Hearth!
-	const hearthScale = 1.28;
-	const hearth = buildIndustrialForgeHearth( {
-		scale: hearthScale,
-		textureSize: 512,
-		seed: 61
-	} );
-	hearth.position.set( 0, 0, 0 );
-	sceneVFX.add( hearth );
-
-	const fireAnchorY = ( hearth.userData.fireAnchor ? hearth.userData.fireAnchor.y : 0.76 ) * hearthScale;
-
-	// 3. TRUE 3D RAYMARCHED VOLUMETRIC FIRE & SELF-SHADOWED BILLOWING SMOKE (ZERO flat crossed planes!)
-	const volFire = new RaymarchedFireVolume( {
-		preset: 'REALISTIC_FORGE_FIRE',
-		width: 1.65,
-		height: 3.15,
-		depth: 1.65,
-		steps: 44,
-		shadowSteps: 4,
-		fireIntensity: 2.85,
-		smokeDensity: 3.2,
-		turbulence: 1.6,
-		swirlStrength: 1.35,
-		lightDirection: [ - 0.55, 0.72, - 0.42 ],
-		lightColor: 0x9cc0f0,
-		enableLight: true,
-		lightIntensity: 24.0,
-		lightDistance: 16.0,
-		seed: 77
-	} );
-	volFire.position.set( 0, fireAnchorY - 0.24, 0 );
-	volFire.evaluate( 2.45 );
-	sceneVFX.add( volFire );
-
-	// Subtle secondary warm hearth floor-grazing point light to sculpt the riveted iron ribs & ashlar joints
-	const hearthRimLight = new THREE.PointLight( 0xff7b28, 7.5, 11.0, 1.7 );
-	hearthRimLight.position.set( - 0.55, fireAnchorY + 0.55, 1.15 );
-	sceneVFX.add( hearthRimLight );
-
-	// 4. TRUE 2026 UE5 NIAGARA-STYLE WEBGPU COMPUTE SPARKS (razor-sharp fine streaks arcing outward & bouncing on stone!)
-	const forgeSparks = createGPUParticleSystem( 'MOLTEN_FORGE_SPARKS', {
-		count: 2600,
-		emitterRadius: 0.56,
-		emitterHeight: 0.14,
-		speedMin: 2.8,
-		speedMax: 6.4,
-		sizeMin: 0.0032,
-		sizeMax: 0.0078,
-		velocityStretch: 0.062,
-		curlStrength: 2.45,
-		curlFrequency: 0.90,
-		gravity: [ 0, - 5.4, 0 ],
-		drag: 0.36,
-		floorY: 0.015 - fireAnchorY, // World y = 0.015m travertine stone floor bounce!
-		bounceRestitution: 0.48,
-		floorFriction: 0.76,
-		colorStart: 0xffe49c,
-		colorMid: 0xff6210,
-		colorEnd: 0x8a1804,
-		opacity: 0.84,
-		seed: 109
-	} );
-	forgeSparks.position.set( 0, fireAnchorY + 0.04, 0 );
-	sceneVFX.add( forgeSparks );
-
-	// Secondary 1,400 swirling glowing rising embers drifting cleanly around the billowing dark smoke column
-	const forgeEmbers = createGPUParticleSystem( 'CINEMA_EMBER_STORM', {
-		count: 1400,
-		emitterRadius: 0.95,
-		emitterHeight: 0.35,
-		speedMin: 0.7,
-		speedMax: 2.3,
-		sizeMin: 0.005,
-		sizeMax: 0.014,
-		velocityStretch: 0.028,
-		curlStrength: 2.0,
-		curlFrequency: 0.65,
-		opacity: 0.78,
-		seed: 211
-	} );
-	forgeEmbers.position.set( 0, fireAnchorY + 0.16, 0 );
-	sceneVFX.add( forgeEmbers );
-
-	// Warm up both GPU compute particle systems directly on the WebGPU compute queue!
-	await forgeSparks.warmUpGPU( renderer, 95, 1 / 60 );
-	await forgeEmbers.warmUpGPU( renderer, 80, 1 / 60 );
-	await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
-
-	// 5. Glare-Free High-Contrast CinemaPipeline (cleanPhysical: true — ZERO bloom, ZERO lens flare, ZERO halation!)
-	const pipelineVFX = createCinemaPipeline( renderer, sceneVFX, camVFX, {
-		cleanPhysical: true,
-		gi: {
-			preset: 'studio',
-			giIntensity: 0.30,
-			ssrIntensity: 0.0,
-			aoIntensity: 0.75
-		},
-		contactShadows: {
-			light: rimKeyVFX,
-			steps: 14,
-			maxDistance: 0.45,
-			opacity: 0.65
-		},
-		agx: {
-			look: 'PUNCHY',
-			exposure: 1.04
-		}
-	} );
-
-	// Warm up 8 GI temporal convergence frames on Shot 2
-	for ( let w = 0; w < 8; w ++ ) {
-
-		pipelineVFX.renderFrame( w );
+		pathTracer = new WebGPUPathTracer( renderer, scenePT, camPT, {
+			width,
+			height,
+			maxBounces: 10,
+			samplesPerDispatch: 2,
+			indirectClamp: 12.0,
+			denoise: true,
+			denoisePasses: 4,
+			agxLook: 'PUNCHY',
+			exposure: 1.02,
+			aperture: 0.012,
+			focusDistance: focusDistPT,
+			environment: 'DARK_DRAMATIC',
+			sunDirection: [ sunDirPT.x, sunDirPT.y, sunDirPT.z ],
+			sunIntensity: 6.2,
+			sunAngularRadius: 0.016,
+			sunColor: [ 1.0, 0.82, 0.58 ]
+		} );
+		ptStats = pathTracer.syncScene( scenePT );
+		await pathTracer.renderSamples( spp, { present: true } );
 		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
 
 	}
 
+	let pipelineVFX = null;
+	let camVFX = null;
+	let volFire = null;
+	let forgeSparks = null;
+	let forgeEmbers = null;
+	let hearthRimLight = null;
+	let fireAnchorYVFX = 0.97;
+
+	if ( needVFX ) {
+
+		// =========================================================================
+		// SHOT 2 (Frame 1): TRUE 2026 3D RAYMARCHED VOLUMETRIC FIRE + GPU SPARKS
+		// Riveted Cast-Iron & Hammered Bronze Industrial Forge Hearth in a Brutalist
+		// Micro-Textured Concrete & Travertine Chamber (Glare-Free cleanPhysical AgX!)
+		// =========================================================================
+		const sceneVFX = new THREE.Scene();
+		sceneVFX.background = new THREE.Color( 0x06080d );
+		const envDark = createStudioEnvironmentTexture( renderer, 'COOL_PRODUCT', { exposure: 0.28 } ).texture;
+		sceneVFX.environment = envDark;
+		sceneVFX.environmentIntensity = 0.35;
+
+		camVFX = new CineCamera( {
+			focalLength: 38,
+			fStop: 2.8,
+			focusDistance: 5.7,
+			aspect,
+			near: 0.1,
+			far: 90
+		} );
+		camVFX.position.set( - 1.75, 1.78, 5.45 );
+		camVFX.lookAt( 0.0, 1.52, 0.0 );
+		camVFX.updateMatrixWorld( true );
+
+		// Crisp cool steel-blue architectural rim key light (PCSS soft shadows, ZERO milky front fill!)
+		const rimKeyVFX = new THREE.DirectionalLight( 0x86b4f0, 2.2 );
+		rimKeyVFX.position.set( - 5.5, 7.2, - 4.8 );
+		rimKeyVFX.castShadow = true;
+		rimKeyVFX.shadow.mapSize.set( 2048, 2048 );
+		rimKeyVFX.shadow.camera.near = 1;
+		rimKeyVFX.shadow.camera.far = 26;
+		rimKeyVFX.shadow.camera.left = - 7;
+		rimKeyVFX.shadow.camera.right = 7;
+		rimKeyVFX.shadow.camera.top = 7;
+		rimKeyVFX.shadow.camera.bottom = - 3;
+		rimKeyVFX.shadow.bias = - 0.0004;
+		rimKeyVFX.shadow.filterNode = createPCSSFilter( { lightSize: 0.14, blockerSamples: 8, pcfSamples: 12 } );
+		sceneVFX.add( rimKeyVFX );
+
+		// Very subtle cool sky fill so darkest shadows retain micro-texture instead of pure black void
+		sceneVFX.add( new THREE.HemisphereLight( 0x3b4f72, 0x100c0a, 0.26 ) );
+
+		// 1. High-Frequency Rust/WASM 512x512 Micro-Detail PBR Chamber (Travertine Floor + Board Concrete Walls + Bronze Pillars)
+		const floorMatVFX = createMicroPBRMaterial( 'TRAVERTINE_ASHLAR', {
+			width: 512,
+			height: 512,
+			repeat: [ 5, 5 ],
+			normalScale: 1.2,
+			roughness: 0.72,
+			clearcoat: 0.18,
+			clearcoatRoughness: 0.28,
+			seed: 17
+		} );
+		const floorVFX = new THREE.Mesh( new THREE.PlaneGeometry( 26, 26 ), floorMatVFX );
+		floorVFX.rotation.x = - Math.PI / 2;
+		floorVFX.receiveShadow = true;
+		sceneVFX.add( floorVFX );
+
+		const wallMatVFX = createMicroPBRMaterial( 'BOARD_FORMED_CONCRETE', {
+			width: 512,
+			height: 512,
+			repeat: [ 3, 2 ],
+			normalScale: 1.35,
+			seed: 29
+		} );
+		const backWall = new THREE.Mesh( new THREE.BoxGeometry( 18, 8.5, 0.4 ), wallMatVFX );
+		backWall.position.set( 0, 4.25, - 4.4 );
+		backWall.receiveShadow = true;
+		sceneVFX.add( backWall );
+
+		// Sculpted dark architectural concrete pilasters + brushed bronze reveal strips framing the hearth cleanly
+		const bronzeTrimVFX = createMicroPBRMaterial( 'HAMMERED_ANTIQUE_BRONZE', { width: 256, height: 256, repeat: [ 1, 3 ], seed: 53 } );
+		for ( const px of [ - 4.2, 4.2 ] ) {
+
+			const pilaster = new THREE.Mesh( new THREE.BoxGeometry( 1.15, 8.5, 0.85 ), wallMatVFX );
+			pilaster.position.set( px, 4.25, - 3.9 );
+			pilaster.castShadow = true;
+			pilaster.receiveShadow = true;
+			sceneVFX.add( pilaster );
+
+			const trim = new THREE.Mesh( new THREE.BoxGeometry( 0.08, 8.5, 0.90 ), bronzeTrimVFX );
+			trim.position.set( px + ( px < 0 ? 0.60 : - 0.60 ), 4.25, - 3.88 );
+			sceneVFX.add( trim );
+
+		}
+
+		// 2. Precision Multi-Part Riveted Cast-Iron & Hammered Bronze Industrial Forge Hearth!
+		const hearthScale = 1.28;
+		const hearth = buildIndustrialForgeHearth( {
+			scale: hearthScale,
+			textureSize: 512,
+			seed: 61
+		} );
+		hearth.position.set( 0, 0, 0 );
+		sceneVFX.add( hearth );
+
+		const fireAnchorY = ( hearth.userData.fireAnchor ? hearth.userData.fireAnchor.y : 0.76 ) * hearthScale;
+		fireAnchorYVFX = fireAnchorY;
+
+		// 3. TRUE 3D RAYMARCHED VOLUMETRIC FIRE & SELF-SHADOWED BILLOWING SMOKE (ZERO flat crossed planes!)
+		volFire = new RaymarchedFireVolume( {
+			preset: 'REALISTIC_FORGE_FIRE',
+			width: 1.65,
+			height: 3.15,
+			depth: 1.65,
+			steps: 44,
+			shadowSteps: 4,
+			fireIntensity: 2.85,
+			smokeDensity: 3.2,
+			turbulence: 1.6,
+			swirlStrength: 1.35,
+			lightDirection: [ - 0.55, 0.72, - 0.42 ],
+			lightColor: 0x9cc0f0,
+			enableLight: true,
+			lightIntensity: 24.0,
+			lightDistance: 16.0,
+			seed: 77
+		} );
+		volFire.position.set( 0, fireAnchorY - 0.24, 0 );
+		volFire.evaluate( 2.45 );
+		sceneVFX.add( volFire );
+
+		// Subtle secondary warm hearth floor-grazing point light to sculpt the riveted iron ribs & ashlar joints
+		hearthRimLight = new THREE.PointLight( 0xff7b28, 7.5, 11.0, 1.7 );
+		hearthRimLight.position.set( - 0.55, fireAnchorY + 0.55, 1.15 );
+		sceneVFX.add( hearthRimLight );
+
+		// 4. TRUE 2026 UE5 NIAGARA-STYLE WEBGPU COMPUTE SPARKS (razor-sharp fine streaks arcing outward & bouncing on stone!)
+		forgeSparks = createGPUParticleSystem( 'MOLTEN_FORGE_SPARKS', {
+			count: 2600,
+			emitterRadius: 0.56,
+			emitterHeight: 0.14,
+			speedMin: 2.8,
+			speedMax: 6.4,
+			sizeMin: 0.0032,
+			sizeMax: 0.0078,
+			velocityStretch: 0.062,
+			curlStrength: 2.45,
+			curlFrequency: 0.90,
+			gravity: [ 0, - 5.4, 0 ],
+			drag: 0.36,
+			floorY: 0.015 - fireAnchorY, // World y = 0.015m travertine stone floor bounce!
+			bounceRestitution: 0.48,
+			floorFriction: 0.76,
+			colorStart: 0xffe49c,
+			colorMid: 0xff6210,
+			colorEnd: 0x8a1804,
+			opacity: 0.84,
+			seed: 109
+		} );
+		forgeSparks.position.set( 0, fireAnchorY + 0.04, 0 );
+		sceneVFX.add( forgeSparks );
+
+		// Secondary 1,400 swirling glowing rising embers drifting cleanly around the billowing dark smoke column
+		forgeEmbers = createGPUParticleSystem( 'CINEMA_EMBER_STORM', {
+			count: 1400,
+			emitterRadius: 0.95,
+			emitterHeight: 0.35,
+			speedMin: 0.7,
+			speedMax: 2.3,
+			sizeMin: 0.005,
+			sizeMax: 0.014,
+			velocityStretch: 0.028,
+			curlStrength: 2.0,
+			curlFrequency: 0.65,
+			opacity: 0.78,
+			seed: 211
+		} );
+		forgeEmbers.position.set( 0, fireAnchorY + 0.16, 0 );
+		sceneVFX.add( forgeEmbers );
+
+		// Warm up both GPU compute particle systems directly on the WebGPU compute queue!
+		await forgeSparks.warmUpGPU( renderer, 95, 1 / 60 );
+		await forgeEmbers.warmUpGPU( renderer, 80, 1 / 60 );
+		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+		// 5. Glare-Free High-Contrast CinemaPipeline (cleanPhysical: true — ZERO bloom, ZERO lens flare, ZERO halation!)
+		pipelineVFX = createCinemaPipeline( renderer, sceneVFX, camVFX, {
+			cleanPhysical: true,
+			gi: {
+				preset: 'studio',
+				giIntensity: 0.30,
+				ssrIntensity: 0.0,
+				aoIntensity: 0.75
+			},
+			contactShadows: {
+				light: rimKeyVFX,
+				steps: 14,
+				maxDistance: 0.45,
+				opacity: 0.65
+			},
+			agx: {
+				look: 'PUNCHY',
+				exposure: 1.04
+			}
+		} );
+
+		// Warm up 8 GI temporal convergence frames on Shot 2
+		for ( let w = 0; w < 8; w ++ ) {
+
+			pipelineVFX.renderFrame( w );
+			await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+		}
+
+	}
+
+	let lastPreparedFireFrame = - 1;
+
+	function updateFireCameraAndLights( frameIndex ) {
+
+		const u = videoFrames > 1 ? Math.max( 0, Math.min( 1, frameIndex / ( videoFrames - 1 ) ) ) : 0;
+		const ease = u * u * ( 3 - 2 * u );
+		const angle = - 0.31 + ease * 0.62; // Smooth 35.5° 3D parallax orbit around the volumetric fire!
+		const radius = 5.72 - ease * 0.55;
+		const camY = 1.76 + ease * 0.28;
+		camVFX.position.set( Math.sin( angle ) * radius, camY, Math.cos( angle ) * radius );
+		camVFX.lookAt( 0.0, 1.52, 0.0 );
+		camVFX.updateMatrixWorld( true );
+
+		const t = 2.45 + frameIndex / videoFps;
+		volFire.evaluate( t );
+		hearthRimLight.intensity = 7.2 + Math.sin( t * 9.3 ) * 0.8 + Math.cos( t * 14.7 ) * 0.5;
+		hearthRimLight.position.set( - 0.55 + Math.sin( t * 3.1 ) * 0.08, fireAnchorYVFX + 0.55, 1.15 );
+
+	}
+
+	function updatePathTraceCamera( frameIndex ) {
+
+		const u = videoFrames > 1 ? Math.max( 0, Math.min( 1, frameIndex / ( videoFrames - 1 ) ) ) : 0;
+		const ease = u * u * ( 3 - 2 * u );
+		const angle = - 0.28 + ease * 0.50; // Smooth dolly-orbit revealing glass refraction & bronze sculpture parallax
+		const radius = 2.86 - ease * 0.34;
+		camPT.position.set( Math.sin( angle ) * radius, 1.50 + Math.sin( ease * Math.PI ) * 0.08, Math.cos( angle ) * radius );
+		camPT.lookAt( 0.05, 1.16, tableZPT );
+		camPT.updateMatrixWorld( true );
+		pathTracer.focusDistance = camPT.position.distanceTo( new THREE.Vector3( 0.05, 1.18, tableZPT ) );
+
+	}
+
+	async function prepareFrame( frameIndex ) {
+
+		if ( mode === 'fire-video' ) {
+
+			updateFireCameraAndLights( frameIndex );
+
+			if ( frameIndex > lastPreparedFireFrame ) {
+
+				const steps = Math.max( 1, frameIndex - lastPreparedFireFrame );
+				const dt = 1 / videoFps;
+
+				for ( let s = 0; s < steps; s ++ ) {
+
+					forgeSparks.stepGPU( renderer, dt );
+					forgeEmbers.stepGPU( renderer, dt );
+
+				}
+
+				lastPreparedFireFrame = frameIndex;
+
+			}
+
+			await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+		} else if ( mode === 'pathtrace-video' ) {
+
+			updatePathTraceCamera( frameIndex );
+			await pathTracer.renderSamples( spp, { present: false } );
+			await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+		}
+
+	}
+
 	function renderShotSync( frameIndex ) {
+
+		if ( mode === 'fire-video' ) {
+
+			document.getElementById( 'meta' ).textContent =
+				`FIRE VIDEO FRAME ${ frameIndex + 1 }/${ videoFrames } (${ videoFps } fps) — 3D Volumetric Fire + 4,000 WebGPU Compute Floor-Bounce Sparks`;
+			pipelineVFX.renderFrame( 8 + frameIndex );
+			return;
+
+		}
+
+		if ( mode === 'pathtrace-video' ) {
+
+			document.getElementById( 'meta' ).textContent =
+				`PATH TRACER VIDEO FRAME ${ frameIndex + 1 }/${ videoFrames } (${ spp } SPP + 4-Pass A-Trous + Pure AgX)`;
+			pathTracer.present();
+			return;
+
+		}
 
 		const idx = Math.floor( frameIndex ) % 2;
 
@@ -452,12 +566,15 @@ async function boot() {
 
 	async function renderFrame( frameIndex ) {
 
+		await prepareFrame( frameIndex );
 		renderShotSync( frameIndex );
 		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
 
 	}
 
-	const startShot = params.has( 'shot' ) ? ( Number( params.get( 'shot' ) ) === 2 ? 1 : 0 ) : 0;
+	const startShot = mode === 'stills'
+		? ( params.has( 'shot' ) ? ( Number( params.get( 'shot' ) ) === 2 ? 1 : 0 ) : 0 )
+		: 0;
 	await renderFrame( startShot );
 
 	window.addEventListener( 'keydown', ( e ) => {
@@ -471,10 +588,11 @@ async function boot() {
 	window.__rusty3js = {
 		width,
 		height,
-		fps: 30,
-		durationInFrames: 2,
+		fps: videoFps,
+		durationInFrames: mode === 'stills' ? 2 : videoFrames,
 		canvas: renderer.domElement,
 		renderer,
+		prepareFrame,
 		renderFrameSync: ( f ) => renderShotSync( f )
 	};
 	window.RUSTY3JS_READY = true;

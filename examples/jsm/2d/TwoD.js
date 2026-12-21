@@ -42,3 +42,17 @@ export {
 	createPresetMaskKnots,
 	BezierMask2D
 } from './BezierMask2D.js';
+
+export {
+	SURFACE_2D_PROJECTIONS,
+	createConformalSurfaceGeometry,
+	Surface2DAnimation
+} from './Surface2DAnimation.js';
+
+export {
+	FACE_2D_STYLES,
+	FACE_2D_EXPRESSIONS,
+	VISEME_2D_SHAPES,
+	Animated2DFaceRig,
+	attach2DFaceToCharacter
+} from './Animated2DFaceRig.js';
