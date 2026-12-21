@@ -2615,7 +2615,7 @@ class Animated2DFaceRig {
 		const craniumMesh = options.measureTarget ?? _findCraniumMesh( headObject );
 		const projection = options.projection ?? options.mode ?? this.projection;
 
-		const patchMesh = this.surface.attachToMesh( headObject, {
+		const patchOptions = {
 			...options,
 			projection,
 			measureTarget: craniumMesh,
@@ -2623,7 +2623,15 @@ class Animated2DFaceRig {
 			arcVertical: options.arcVertical ?? 1.02,
 			surfaceOffset: options.surfaceOffset ?? 0.004,
 			name: options.name || `Animated2DFace_${ this.styleName }`
-		} );
+		};
+
+		// Never leak 2D canvas pixel dimensions (`width`/`height`, e.g. 512x512) into 3D patch meter dimensions!
+		if ( options.patchWidth !== undefined ) patchOptions.width = options.patchWidth;
+		else delete patchOptions.width;
+		if ( options.patchHeight !== undefined ) patchOptions.height = options.patchHeight;
+		else delete patchOptions.height;
+
+		const patchMesh = this.surface.attachToMesh( headObject, patchOptions );
 
 		this.headObject = headObject;
 		this.mesh = patchMesh;

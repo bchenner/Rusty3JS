@@ -242,7 +242,7 @@
 			}
 
 			// Attach Animated2DFaceRig conformally onto the curved 3D head!
-			const attached = attach2DFaceToCharacter( head, {
+			const rig = attach2DFaceToCharacter( head, {
 				style: cfg.style,
 				width: 512,
 				height: 512,
@@ -258,15 +258,15 @@
 
 			for ( const [ tKf, expr, dur ] of cfg.keyframes ) {
 
-				attached.rig.addExpressionKeyframe( tKf, expr, dur );
+				rig.addExpressionKeyframe( tKf, expr, dur );
 
 			}
 
-			if ( cfg.style === 'ANIME_CEL' ) attached.rig.setEmotionBadge( 'blush' );
-			attached.rig.setVisemeSequence( cfg.speech, { startTime: 0.1, duration: 2.8 } );
+			if ( cfg.style === 'ANIME_CEL' ) rig.setEmotionBadge( 'blush' );
+			rig.setVisemeSequence( cfg.speech, { startTime: 0.1, duration: 2.8 } );
 
 			scene.add( group );
-			faceRigs.push( attached.rig );
+			faceRigs.push( rig );
 			heads.push( head );
 
 		}

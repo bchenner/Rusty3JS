@@ -1281,10 +1281,4 @@ export declare function attach2DFaceToCharacter(
 		surfaceOffset?: number;
 		axis?: string | Vector3Like | readonly [ number, number, number ];
 	}
-): {
-	rig: Animated2DFaceRig;
-	head: Object3DLike;
-	patch: Object3DLike;
-	hiddenFeatures: Object3DLike[];
-	dispose: ( options?: { restore3DFeatures?: boolean } ) => void;
-};
+): Animated2DFaceRig;

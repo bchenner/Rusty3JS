@@ -504,9 +504,8 @@ function createMicroBeveledCylinderGeometry( radiusTop = 0.5, radiusBottom = 0.5
 	const br = _clamp( options.bevelRadius !== undefined ? Number( options.bevelRadius ) : 0.012, 1e-4, maxBevel );
 	const halfH = h * 0.5;
 
-	// Build 2D lathe profile from bottom center -> bottom bevel -> side wall -> top bevel -> top center
+	// Build 2D lathe profile for beveled barrel (bottom bevel -> side wall -> top bevel)
 	const profile = [];
-	profile.push( { r: 0, y: - halfH, nr: 0, ny: - 1, v: 0 } );
 
 	for ( let i = 0; i <= bevelSegs; i ++ ) {
 
@@ -533,8 +532,6 @@ function createMicroBeveledCylinderGeometry( radiusTop = 0.5, radiusBottom = 0.5
 		} );
 
 	}
-
-	profile.push( { r: 0, y: halfH, nr: 0, ny: 1, v: 1 } );
 
 	const positions = [];
 	const normals = [];
@@ -574,6 +571,58 @@ function createMicroBeveledCylinderGeometry( radiusTop = 0.5, radiusBottom = 0.5
 			indices.push( a, c, b, b, c, d );
 
 		}
+
+	}
+
+	// Planar disc top cap (clean distortion-free UVs — zero polar texture pinching!)
+	const topCapR = Math.max( 1e-4, rTop - br );
+	const topCenterIdx = positions.length / 3;
+	positions.push( 0, halfH, 0 );
+	normals.push( 0, 1, 0 );
+	uvs.push( 0.5, 0.5 );
+
+	const topRingStart = positions.length / 3;
+
+	for ( let s = 0; s <= radialSegs; s ++ ) {
+
+		const phi = ( s / radialSegs ) * Math.PI * 2;
+		const cosP = Math.cos( phi );
+		const sinP = Math.sin( phi );
+		positions.push( topCapR * cosP, halfH, topCapR * sinP );
+		normals.push( 0, 1, 0 );
+		uvs.push( 0.5 + cosP * 0.5, 0.5 - sinP * 0.5 );
+
+	}
+
+	for ( let s = 0; s < radialSegs; s ++ ) {
+
+		indices.push( topCenterIdx, topRingStart + s + 1, topRingStart + s );
+
+	}
+
+	// Planar disc bottom cap (clean distortion-free UVs, outward -Y normal)
+	const botCapR = Math.max( 1e-4, rBot - br );
+	const botCenterIdx = positions.length / 3;
+	positions.push( 0, - halfH, 0 );
+	normals.push( 0, - 1, 0 );
+	uvs.push( 0.5, 0.5 );
+
+	const botRingStart = positions.length / 3;
+
+	for ( let s = 0; s <= radialSegs; s ++ ) {
+
+		const phi = ( s / radialSegs ) * Math.PI * 2;
+		const cosP = Math.cos( phi );
+		const sinP = Math.sin( phi );
+		positions.push( botCapR * cosP, - halfH, botCapR * sinP );
+		normals.push( 0, - 1, 0 );
+		uvs.push( 0.5 + cosP * 0.5, 0.5 + sinP * 0.5 );
+
+	}
+
+	for ( let s = 0; s < radialSegs; s ++ ) {
+
+		indices.push( botCenterIdx, botRingStart + s, botRingStart + s + 1 );
 
 	}
 
