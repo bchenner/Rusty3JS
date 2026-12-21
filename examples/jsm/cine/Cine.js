@@ -109,12 +109,19 @@ export {
 	autoTuneSceneLighting
 } from './AutoLightingTuner.js';
 export {
+	MODERN_LIGHTING_PRESETS,
+	ModernLightingRig,
+	createModernLightingRig,
+	kelvinToColor
+} from '../lights/ModernLightingRig.js';
+export {
 	PATH_TRACER_ENVS,
 	PATH_TRACER_MATERIALS,
 	AGX_PATH_TRACER_LOOKS,
 	setPathTracerWasmBridge,
 	getPathTracerWasmBridge,
 	buildBVH_SAH,
+	buildEnvMapImportanceData,
 	intersectBVHRay,
 	extractSceneForPathTracing,
 	traceReferenceCPU,

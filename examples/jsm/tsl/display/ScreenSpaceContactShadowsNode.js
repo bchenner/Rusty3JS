@@ -11,6 +11,10 @@ import {
 	If,
 	Loop,
 	clamp,
+	cross,
+	dFdx,
+	dFdy,
+	dot,
 	float,
 	floor,
 	getViewPosition,
@@ -722,23 +726,38 @@ class ScreenSpaceContactShadowsNode extends Node {
 			const occlusion = float( 0.0 ).toVar();
 			const distFade = float( 0.0 ).toVar();
 
-			If( isSky.not().and( this.intensity.greaterThan( float( 0.001 ) ) ), () => {
+			// Reconstruct camera-facing view-space geometric normal via screen-space derivatives
+			// (computed unconditionally outside control flow so GPU 2x2 quad derivatives stay valid!)
+			const safeCenterDepth = clamp( centerDepth, float( 1e-5 ), float( 0.99999 ) );
+			const viewPos = getViewPosition( uvNode, safeCenterDepth, this.inverseProjectionMatrix ).toConst();
+			const dPdx = dFdx( viewPos ).toConst();
+			const dPdy = dFdy( viewPos ).toConst();
+			const rawCross = cross( dPdx, dPdy ).toConst();
+			const crossLenSq = dot( rawCross, rawCross ).toConst();
+			const hasValidNormal = crossLenSq.greaterThan( float( 1e-10 ) );
+			const unitCross = select( hasValidNormal, normalize( rawCross ), vec3( 0.0, 0.0, 1.0 ) );
+			// Orient geometric normal toward the camera (dot(N, -viewPos) > 0 => dot(N, viewPos) < 0)
+			const surfViewNormal = select( dot( unitCross, viewPos ).lessThan( float( 0.0 ) ), unitCross, unitCross.negate() ).toConst();
 
-				// Reconstruct exact view-space position from hardware depth
-				const safeCenterDepth = clamp( centerDepth, float( 1e-5 ), float( 0.99999 ) );
-				const viewPos = getViewPosition( uvNode, safeCenterDepth, this.inverseProjectionMatrix ).toConst();
+			If( isSky.not().and( this.intensity.greaterThan( float( 0.001 ) ) ), () => {
 
 				// Smooth distance fade-out from camera
 				const safeFadeDist = max( this.fadeDistance, float( 0.01 ) ).toConst();
 				const viewDist = max( viewPos.z.negate(), float( 0.0 ) );
 				distFade.assign( float( 1.0 ).sub( smoothstep( safeFadeDist.mul( 0.7 ), safeFadeDist, viewDist ) ) );
 
-				If( distFade.greaterThan( float( 0.001 ) ), () => {
+				// Transform world-space direction TOWARD key light into view space (rotation only, w = 0)
+				const viewLightDir = normalize(
+					this.viewMatrix.mul( vec4( normalize( this.lightDirection ), 0.0 ) ).xyz
+				).toConst();
 
-					// Transform world-space direction TOWARD key light into view space (rotation only, w = 0)
-					const viewLightDir = normalize(
-						this.viewMatrix.mul( vec4( normalize( this.lightDirection ), 0.0 ) ).xyz
-					).toConst();
+				// Guard surfaces facing away from the light (prevents entire back-lit walls from self-darkening
+				// and creating bright inverse halos around foreground silhouettes!)
+				const ndotl = dot( surfViewNormal, viewLightDir ).toConst();
+				const facingMask = select( hasValidNormal, smoothstep( float( 0.02 ), float( 0.20 ), ndotl ), float( 1.0 ) ).toConst();
+				distFade.assign( distFade.mul( facingMask ) );
+
+				If( distFade.greaterThan( float( 0.001 ) ), () => {
 
 					// Spatiotemporal jitter: 3D STBN or analytical IGN fallback
 					const jitter = useSTBN
@@ -753,8 +772,9 @@ class ScreenSpaceContactShadowsNode extends Node {
 					const safeNear = max( this.cameraNear, float( 1e-4 ) ).toConst();
 					const safeFar = max( this.cameraFar, safeNear.add( 0.01 ) ).toConst();
 
-					// Strictly ordered slab thresholds guarantee smoothstep(edge0, edge1, x) always has edge0 < edge1
-					const safeBias = max( this.bias, float( 0.0 ) ).toConst();
+					// Slope-scaled bias prevents grazing surface self-shadow acne while preserving crisp seam contact
+					const slopeBias = float( 1.0 ).sub( clamp( ndotl, float( 0.0 ), float( 1.0 ) ) ).mul( 0.022 );
+					const safeBias = max( this.bias, float( 0.0 ) ).add( slopeBias ).toConst();
 					const safeThickness = max( this.thickness, safeBias.add( 1e-3 ) ).toConst();
 					const slabWidth = max( safeThickness.sub( safeBias ), float( 1e-3 ) ).toConst();
 					const softHalf = clamp(

@@ -377,6 +377,26 @@ class CinemaPipeline {
 
 				contactShadowsNode.syncLight( this.lightRig );
 
+			} else if ( scene && typeof scene.traverse === 'function' ) {
+
+				// Auto-discover primary shadow-casting key light so contact shadows never march along a wrong default vector
+				let primaryLight = null;
+				scene.traverse( ( obj ) => {
+
+					if ( primaryLight !== null || obj.visible === false ) return;
+					if ( obj.isAreaLightShadowRig === true || obj.isModernLightingRig === true ) {
+
+						primaryLight = obj.keyRig || obj;
+
+					} else if ( ( obj.isDirectionalLight === true || obj.isSpotLight === true ) && obj.castShadow === true ) {
+
+						primaryLight = obj;
+
+					}
+
+				} );
+				if ( primaryLight !== null ) contactShadowsNode.syncLight( primaryLight );
+
 			}
 
 			chain = contactShadowsNode;
@@ -669,6 +689,32 @@ class CinemaPipeline {
 					if ( this.nodes.bokehDoF !== null ) {
 
 						this.nodes.bokehDoF.syncCamera( this.camera );
+
+					}
+
+					// Auto-jitter physical AreaLightShadowRig / ModernLightingRig softboxes per sub-sample for butter-soft area penumbras
+					const totalSamples = Math.max( 1, ( sample && sample.totalSamples ) || ( this.accumulator ? this.accumulator.totalSamples : 1 ) );
+
+					if ( this.scene && typeof this.scene.traverse === 'function' ) {
+
+						this.scene.traverse( ( obj ) => {
+
+							if ( obj.visible === false ) return;
+
+							if ( obj.isModernLightingRig === true && typeof obj.applySubSampleJitter === 'function' ) {
+
+								obj.applySubSampleJitter( sampleIdx, totalSamples );
+
+							} else if ( obj.isAreaLightShadowRig === true && typeof obj.applySubSample === 'function' ) {
+
+								// Low-discrepancy R2 jitter across emitter rectangle [0, 1]^2
+								const uJ = ( ( sampleIdx + 1 ) * 0.7548776662 ) % 1;
+								const vJ = ( ( sampleIdx + 1 ) * 0.5698402910 ) % 1;
+								obj.applySubSample( uJ, vJ );
+
+							}
+
+						} );
 
 					}
 

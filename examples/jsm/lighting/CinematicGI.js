@@ -2,6 +2,7 @@ import { HalfFloatType, RedFormat, RGFormat, UnsignedByteType } from 'three/webg
 import {
 	diffuseColor,
 	dot,
+	exp,
 	float,
 	getViewPosition,
 	isBackgroundDepth,
@@ -310,10 +311,17 @@ class CinematicGI {
 		this._giIntensity = options.giIntensity !== undefined ? options.giIntensity : 1.0;
 		this._ssrIntensity = options.ssrIntensity !== undefined ? options.ssrIntensity : 1.0;
 		this._aoIntensity = options.aoIntensity !== undefined ? options.aoIntensity : 1.0;
+		this._aoDirectProtection = options.aoDirectProtection !== undefined ? options.aoDirectProtection : 0.78;
+		this._specularOcclusion = options.specularOcclusion !== undefined ? options.specularOcclusion : 0.85;
+		this._giBounceClamp = options.giBounceClamp !== undefined ? options.giBounceClamp : 2.6;
+		this.multiBounceAO = options.multiBounceAO !== false;
 
 		this._giIntensityUniform = uniform( this._giIntensity );
 		this._ssrIntensityUniform = uniform( this._ssrIntensity );
 		this._aoIntensityUniform = uniform( this._aoIntensity );
+		this._aoDirectProtectionUniform = uniform( this._aoDirectProtection );
+		this._specularOcclusionUniform = uniform( this._specularOcclusion );
+		this._giBounceClampUniform = uniform( this._giBounceClamp );
 		this._ssrMaxRoughnessUniform = uniform( this._ssrMaxRoughness );
 		this._ssrMaxLuminanceUniform = uniform( this._ssrMaxLuminance );
 		this._subSampleSeedUniform = uniform( 0 );
@@ -670,7 +678,7 @@ class CinematicGI {
 
 			const giPos = max( rawDiffuseGI, vec3( 0.0 ) );
 			const giLuma = max( luminance( giPos ), 0.0001 );
-			const giFireflyScale = min( float( 1.0 ), float( 1.05 ).div( giLuma ) );
+			const giFireflyScale = min( float( 1.0 ), this._giBounceClampUniform.div( giLuma ) );
 			clampedRawGI = giPos.mul( giFireflyScale );
 
 		}
@@ -767,18 +775,72 @@ class CinematicGI {
 
 		}
 
-		// 8. Final linear-HDR composition:
-		//    beauty * AO + diffuse GI * albedo * (1 - metalness) + BRDF-weighted Fresnel SSR
+		// 8. Modern UE5 / Frostbite linear-HDR composition:
+		//    - Jimenez et al. (2016) Multi-Bounce Colored AO (no muddy grey-black 2010s SSAO halos)
+		//    - Direct-light & emissive AO protection (AO occludes indirect/ambient, never direct sunlight/fire)
+		//    - Lagarde (2014) Frostbite Specular Occlusion (blocks unoccluded HDRI glow inside crevices)
+		//    - Vivid indirect diffuse GI bounce + Fresnel & SpecAO-gated glossy SSR
 		//    Background pixels (depth == 1) bypass GI/AO/SSR so skies/backdrops stay un-occluded.
 
 		let composedRGB = beautyNode.rgb;
+
+		const needViewGeom = finalAO !== null || finalSSR !== null;
+		let ndotv = null;
+		let metal = null;
+		let rough = null;
+
+		if ( needViewGeom ) {
+
+			const projInv = uniform( this.camera.projectionMatrixInverse );
+			const viewPos = getViewPosition( screenUV, depthNode.r, projInv );
+			const viewDir = normalize( viewPos.negate() );
+			const viewNormal = normalize( unpackRGBToNormal( packedNormalNode.rgb ) );
+			ndotv = max( dot( viewNormal, viewDir ), 0.001 );
+			metal = metalnessNode.r.clamp();
+			rough = roughnessNode.r.clamp();
+
+		}
+
+		let specAO = float( 1.0 );
 
 		if ( finalAO !== null ) {
 
 			// Guard lower bound before pow() so deep crevices (AO == 0) never trigger WGSL pow(0, y) NaN on Intel/D3D12.
 			const safeAO = max( finalAO.clamp(), float( 0.001 ) );
 			const shapedAO = pow( safeAO, max( this._aoIntensityUniform, float( 0.001 ) ) ).clamp();
-			composedRGB = composedRGB.mul( shapedAO );
+
+			// Jimenez (2016) Multi-Bounce Colored AO preserves natural warm bounce saturation in crevices
+			let diffuseAO = vec3( shapedAO );
+
+			if ( this.multiBounceAO === true ) {
+
+				const alb = albedoNode.rgb.clamp();
+				const a = alb.mul( 2.0404 ).sub( 0.3324 );
+				const b = alb.mul( - 4.7951 ).add( 0.6417 );
+				const c = alb.mul( 2.7552 ).add( 0.6903 );
+				diffuseAO = shapedAO.mul( shapedAO.mul( shapedAO.mul( a ).add( b ) ).add( c ) ).clamp();
+
+			}
+
+			// Lagarde (2014) Frostbite Specular Occlusion: clamp((N.V + ao)^exp(-16*rough - 1) - 1 + ao, 0, 1)
+			const specExp = exp( rough.mul( - 16.0 ).sub( 1.0 ) );
+			const specAOBase = max( ndotv.add( shapedAO ), float( 0.001 ) );
+			specAO = pow( specAOBase, specExp ).sub( 1.0 ).add( shapedAO ).clamp();
+
+			// Protect directly lit & self-emissive surfaces from artificial SSAO darkening halos
+			const beautyLuma = max( luminance( max( beautyNode.rgb, vec3( 0.0 ) ) ), float( 0.0 ) );
+			const albedoLuma = max( luminance( albedoNode.rgb.clamp() ), float( 0.14 ) );
+			const directRatio = beautyLuma.div( albedoLuma );
+			const directMask = smoothstep( float( 0.32 ), float( 1.35 ), directRatio ).mul( this._aoDirectProtectionUniform );
+			const emissiveMask = smoothstep( float( 1.25 ), float( 2.8 ), beautyLuma );
+			const unoccludeWeight = max( directMask, emissiveMask ).clamp();
+
+			// Blend specular occlusion on shadowed glossy/metallic surfaces to stop fake HDRI crevice glow
+			const glossyWeight = max( metal, rough.oneMinus().mul( 0.45 ) ).mul( this._specularOcclusionUniform ).clamp();
+			const combinedIndirectAO = mix( diffuseAO, vec3( min( shapedAO, specAO ) ), glossyWeight );
+			const effectiveAO = mix( combinedIndirectAO, vec3( 1.0 ), unoccludeWeight );
+
+			composedRGB = composedRGB.mul( effectiveAO );
 
 		}
 
@@ -793,17 +855,9 @@ class CinematicGI {
 		if ( finalSSR !== null ) {
 
 			// SSRNode emits raw reflected radiance premultiplied by coverage (no material BRDF).
-			// Apply Lagarde roughness-aware Schlick Fresnel + smooth roughness cutoff so glossy
-			// floors and metals reflect cleanly while rough matte walls remain firefly-free.
+			// Apply Lagarde roughness-aware Schlick Fresnel + Specular Occlusion + smooth roughness cutoff
+			// so glossy floors and metals reflect cleanly while rough matte walls remain firefly-free.
 
-			const projInv = uniform( this.camera.projectionMatrixInverse );
-			const viewPos = getViewPosition( screenUV, depthNode.r, projInv );
-			const viewDir = normalize( viewPos.negate() );
-			const viewNormal = normalize( unpackRGBToNormal( packedNormalNode.rgb ) );
-			const ndotv = max( dot( viewNormal, viewDir ), 0.001 );
-
-			const metal = metalnessNode.r.clamp();
-			const rough = roughnessNode.r.clamp();
 			const f0 = mix( vec3( 0.04 ), albedoNode.rgb, metal );
 			const om = ndotv.oneMinus().clamp();
 			const om2 = om.mul( om );
@@ -817,7 +871,7 @@ class CinematicGI {
 			const ssrRad = max( vec3( finalSSR.rgb ), vec3( 0.0 ) );
 			const ssrLuma = max( luminance( ssrRad ), 0.0001 );
 			const ssrScale = min( float( 1.0 ), this._ssrMaxLuminanceUniform.div( ssrLuma ) );
-			const ssrSpecular = ssrRad.mul( ssrScale ).mul( fresnel ).mul( roughFade );
+			const ssrSpecular = ssrRad.mul( ssrScale ).mul( fresnel ).mul( roughFade ).mul( specAO );
 
 			composedRGB = composedRGB.add( ssrSpecular );
 

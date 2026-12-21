@@ -1,0 +1,944 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rusty3JS v0.11.0 — Old 2010s vs. Modern 2026 Cinema Lighting Proof</title>
+<style>
+	* { box-sizing: border-box; }
+	html, body {
+		margin: 0;
+		width: 100%;
+		height: 100%;
+		background: #06080c;
+		color: #f4f1ea;
+		font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+		overflow: hidden;
+	}
+	#stage {
+		position: fixed;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+	}
+	canvas {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
+	}
+	#hud {
+		position: fixed;
+		top: 14px;
+		left: 16px;
+		padding: 10px 14px;
+		border-radius: 10px;
+		background: rgba( 8, 12, 18, 0.86 );
+		border: 1px solid rgba( 255, 255, 255, 0.14 );
+		font-size: 12px;
+		z-index: 20;
+	}
+	#hud b { color: #fbbf24; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../src/Three.WebGPU.js",
+    "three/webgpu": "../src/Three.WebGPU.js",
+    "three/tsl": "../src/Three.TSL.js",
+    "three/addons/": "./jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="stage"></div>
+<div id="hud">
+	<div><b>Rusty3JS v0.11.0 — Modern 2026 Lighting Comparison</b> (Keys 1: Old 2010s | 2: Modern Raster + Soft Area Shadows | 3: Modern Textured HDRI-MIS Path Tracer)</div>
+	<div id="meta">Initializing WebGPU + Rust/WASM + 2K CC0 Poly Haven Scans &amp; 360&deg; Studio HDRI&hellip;</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three/webgpu';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
+import { initRustyWasm } from 'three/addons/wasm/RustyWasmCore.js';
+import {
+	CineCamera,
+	createCinemaPipeline,
+	createModernLightingRig,
+	kelvinToColor,
+	WebGPUPathTracer,
+	applyHexTilingToNodeMaterial
+} from 'three/addons/cine/CineWebGPU.js';
+import {
+	createMicroPBRMaterial,
+	createProceduralStudioHDRI,
+	createMicroBeveledBoxGeometry,
+	createMicroBeveledCylinderGeometry,
+	createMaterialFromImage,
+	buildOpticalCrystalStillLife,
+	buildKineticStudioSculpture
+} from 'three/addons/scene/Scene.js';
+import {
+	Surface2DAnimation,
+	SURFACE_2D_PROJECTIONS,
+	attach2DFaceToCharacter
+} from 'three/addons/2d/TwoD.js';
+
+const params = new URLSearchParams( location.search );
+const hideHud = (
+	params.get( 'headless' ) === '1' ||
+	params.get( 'hud' ) === '0' ||
+	navigator.webdriver === true
+);
+const width = Math.max( 160, Math.floor( Number( params.get( 'w' ) || 1280 ) ) );
+const height = Math.max( 90, Math.floor( Number( params.get( 'h' ) || 720 ) ) );
+const mode = params.get( 'mode' ) || 'stills';
+const spp = Math.max( 16, Math.floor( Number( params.get( 'spp' ) || 48 ) ) );
+const rasterSamples = Math.max( 1, Math.floor( Number( params.get( 'samples' ) || 8 ) ) );
+const videoFps = Math.max( 12, Math.floor( Number( params.get( 'fps' ) || 24 ) ) );
+const videoFrames = Math.max( 2, Math.floor( Number( params.get( 'frames' ) || 96 ) ) );
+
+if ( hideHud ) document.getElementById( 'hud' ).style.display = 'none';
+
+const texLoader = new THREE.TextureLoader();
+const hdrLoader = new HDRLoader();
+
+async function tryLoadTex( url, isSrgb = false, repeat = [ 1, 1 ] ) {
+
+	try {
+
+		const tex = await texLoader.loadAsync( url );
+		tex.wrapS = THREE.RepeatWrapping;
+		tex.wrapT = THREE.RepeatWrapping;
+		tex.repeat.set( repeat[ 0 ], repeat[ 1 ] );
+		tex.anisotropy = 8;
+		tex.generateMipmaps = true;
+		tex.colorSpace = isSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+		tex.needsUpdate = true;
+		return tex;
+
+	} catch {
+
+		return null;
+
+	}
+
+}
+
+async function loadScannedMaterial( polyHavenId, opts = {} ) {
+
+	const base = `../.rusty3js-cache/studio-pack/${ polyHavenId }/2k`;
+	const rep = opts.repeat || [ 1, 1 ];
+	const [ map, normalMap, roughnessMap, aoMap, displacementMap, metalnessMap ] = await Promise.all( [
+		tryLoadTex( `${ base }/albedo.jpg`, true, rep ),
+		tryLoadTex( `${ base }/normal.jpg`, false, rep ),
+		tryLoadTex( `${ base }/roughness.jpg`, false, rep ),
+		tryLoadTex( `${ base }/ao.jpg`, false, rep ),
+		tryLoadTex( `${ base }/displacement.png`, false, rep ),
+		opts.metalnessMap ? tryLoadTex( `${ base }/metalness.jpg`, false, rep ) : Promise.resolve( null )
+	] );
+
+	if ( map && normalMap ) {
+
+		const mat = new THREE.MeshPhysicalNodeMaterial( {
+			name: `Scanned2K_${ polyHavenId }`,
+			color: opts.tint !== undefined ? opts.tint : 0xffffff,
+			roughness: opts.roughness !== undefined ? opts.roughness : 1.0,
+			metalness: opts.metalness !== undefined ? opts.metalness : 0.0,
+			clearcoat: opts.clearcoat || 0,
+			clearcoatRoughness: opts.clearcoatRoughness || 0.22,
+			map,
+			normalMap,
+			normalScale: new THREE.Vector2( opts.normalScale || 1.0, opts.normalScale || 1.0 ),
+			roughnessMap: roughnessMap || null,
+			aoMap: aoMap || null,
+			aoMapIntensity: opts.aoIntensity !== undefined ? opts.aoIntensity : 0.80,
+			metalnessMap: metalnessMap || null
+		} );
+
+		if ( opts.hexTiling ) {
+
+			applyHexTilingToNodeMaterial( mat, {
+				map,
+				normalMap,
+				roughnessMap,
+				aoMap,
+				heightMap: opts.usePOM !== false ? displacementMap : null
+			}, opts.hexPreset || 'ARCHITECTURAL_STONE', {
+				scale: opts.hexScale || 1.0,
+				rotStrength: opts.hexRot !== undefined ? opts.hexRot : 0.0,
+				contrastBoost: 0.70,
+				macroBreakup: opts.macroBreakup !== undefined ? opts.macroBreakup : 0.24,
+				macroScale: opts.macroScale || 0.18,
+				pomScale: opts.usePOM !== false ? ( opts.pomScale || 0.018 ) : 0.0,
+				pomSteps: 10
+			} );
+
+		}
+
+		return { mat, scanned: true };
+
+	}
+
+	return {
+		mat: createMicroPBRMaterial( opts.fallback || 'BOARD_FORMED_CONCRETE', { size: 512, repeat: rep } ),
+		scanned: false
+	};
+
+}
+
+async function loadLocalHDRI( filename, fallbackMood ) {
+
+	try {
+
+		const tex = await hdrLoader.loadAsync( `../.rusty3js-cache/studio-pack/hdri/${ filename }` );
+		tex.mapping = THREE.EquirectangularReflectionMapping;
+		tex.needsUpdate = true;
+		return { texture: tex, scanned: true };
+
+	} catch {
+
+		return { texture: createProceduralStudioHDRI( { mood: fallbackMood, width: 256, height: 128 } ), scanned: false };
+
+	}
+
+}
+
+// Rust/WASM Kernel #37 ImageToPBR embossed bronze astrolabe medallion
+function buildImageToPBRMedallionMaterial() {
+
+	const sz = 256;
+	const rgba = new Uint8Array( sz * sz * 4 );
+
+	for ( let y = 0; y < sz; y ++ ) {
+
+		for ( let x = 0; x < sz; x ++ ) {
+
+			const nx = ( x / sz ) * 2 - 1;
+			const ny = ( y / sz ) * 2 - 1;
+			const r = Math.hypot( nx, ny );
+			const ang = Math.atan2( ny, nx );
+
+			const ring1 = Math.exp( - Math.pow( ( r - 0.78 ) * 16, 2 ) );
+			const ring2 = Math.exp( - Math.pow( ( r - 0.50 ) * 18, 2 ) );
+			const ring3 = Math.exp( - Math.pow( ( r - 0.22 ) * 20, 2 ) );
+			const spokes = Math.pow( Math.max( 0, Math.cos( ang * 12 ) ), 8 ) * ( r > 0.24 && r < 0.76 ? 1 : 0 );
+			const relief = Math.min( 1, ring1 + ring2 * 0.9 + ring3 + spokes * 0.75 );
+
+			const fakeLight = 0.65 + 0.55 * ( x / sz );
+			const o = ( y * sz + x ) * 4;
+			rgba[ o ] = Math.max( 0, Math.min( 255, Math.round( ( 98 + relief * 112 ) * fakeLight ) ) );
+			rgba[ o + 1 ] = Math.max( 0, Math.min( 255, Math.round( ( 74 + relief * 86 ) * fakeLight ) ) );
+			rgba[ o + 2 ] = Math.max( 0, Math.min( 255, Math.round( ( 46 + relief * 52 ) * fakeLight ) ) );
+			rgba[ o + 3 ] = 255;
+
+		}
+
+	}
+
+	return createMaterialFromImage( rgba, sz, sz, {
+		materialClass: 'METAL',
+		makeSeamless: false,
+		delightStrength: 0.85,
+		normalStrength: 2.3,
+		metalness: 0.90
+	} );
+
+}
+
+// Build the EXACT SAME architectural gallery tabletop & hero props for all 3 lighting comparisons!
+function populateSharedGalleryStudio( scene, mats ) {
+
+	const root = new THREE.Group();
+	root.name = 'SharedGalleryStudio';
+	scene.add( root );
+
+	// 1. Real 2K Scanned Cobblestone Floor
+	const floor = new THREE.Mesh( new THREE.PlaneGeometry( 18, 18 ), mats.stone );
+	floor.rotation.x = - Math.PI / 2;
+	floor.receiveShadow = true;
+	root.add( floor );
+
+	// 2. Sculpted Brutalist Gallery Corner (Recessed Concrete Wall + Piers + Overhead Skylight Slats)
+	const backWall = new THREE.Mesh(
+		createMicroBeveledBoxGeometry( 14, 6.4, 0.45, { bevelRadius: 0.02, uvScale: 2.2 } ),
+		mats.concrete
+	);
+	backWall.position.set( 0, 3.2, - 2.25 );
+	backWall.receiveShadow = true;
+	root.add( backWall );
+
+	const leftWall = new THREE.Mesh(
+		createMicroBeveledBoxGeometry( 0.45, 6.4, 9.0, { bevelRadius: 0.02, uvScale: 2.2 } ),
+		mats.concrete
+	);
+	leftWall.position.set( - 4.4, 3.2, 1.4 );
+	leftWall.receiveShadow = true;
+	root.add( leftWall );
+
+	// Architectural pilasters framing the back gallery bay (catches soft shadow gradients!)
+	for ( const px of [ - 2.45, 2.45 ] ) {
+
+		const pier = new THREE.Mesh(
+			createMicroBeveledBoxGeometry( 0.56, 6.4, 0.52, { bevelRadius: 0.024, uvScale: 2.0 } ),
+			mats.concrete
+		);
+		pier.position.set( px, 3.2, - 1.92 );
+		pier.castShadow = true;
+		pier.receiveShadow = true;
+		root.add( pier );
+
+	}
+
+	// Overhead architectural skylight louvers (casts modern subtle architectural shadow rhythm across the back wall!)
+	for ( let i = 0; i < 4; i ++ ) {
+
+		const louver = new THREE.Mesh(
+			createMicroBeveledBoxGeometry( 6.8, 0.16, 0.14, { bevelRadius: 0.012, uvScale: 1.5 } ),
+			mats.concrete
+		);
+		louver.position.set( 0.6, 3.45, - 1.5 + i * 0.72 );
+		louver.castShadow = true;
+		root.add( louver );
+
+	}
+
+	// 3. Micro-Beveled Real 2K Scanned Dark Walnut Workbench Tabletop + Travertine Drum Legs
+	const tableTopY = 0.72;
+	const tableTop = new THREE.Mesh(
+		createMicroBeveledBoxGeometry( 3.55, 0.11, 1.32, { bevelRadius: 0.018, uvScale: 1.3 } ),
+		mats.walnut
+	);
+	tableTop.position.set( 0, tableTopY - 0.055, 0 );
+	tableTop.castShadow = true;
+	tableTop.receiveShadow = true;
+	root.add( tableTop );
+
+	for ( const lx of [ - 1.28, 1.28 ] ) {
+
+		const leg = new THREE.Mesh(
+			createMicroBeveledCylinderGeometry( 0.18, 0.20, tableTopY - 0.11, { bevelRadius: 0.016, radialSegments: 36 } ),
+			mats.travertine
+		);
+		leg.position.set( lx, ( tableTopY - 0.11 ) * 0.5, 0 );
+		leg.castShadow = true;
+		leg.receiveShadow = true;
+		root.add( leg );
+
+	}
+
+	// 4. Hero Specimen 1 (Far Left): Real 2K Scanned Red Brick Architectural Corner + Hammered Bronze Sphere on Top
+	const brickBlock = new THREE.Mesh(
+		createMicroBeveledBoxGeometry( 0.54, 0.58, 0.48, { bevelRadius: 0.018, uvScale: 0.85 } ),
+		mats.brick
+	);
+	brickBlock.position.set( - 1.24, tableTopY + 0.29, - 0.08 );
+	brickBlock.rotation.y = 0.30;
+	brickBlock.castShadow = true;
+	brickBlock.receiveShadow = true;
+	root.add( brickBlock );
+
+	const bronzeOrb = new THREE.Mesh( new THREE.SphereGeometry( 0.16, 48, 36 ), mats.bronze );
+	bronzeOrb.position.set( - 1.24, tableTopY + 0.58 + 0.16, - 0.08 );
+	bronzeOrb.castShadow = true;
+	bronzeOrb.receiveShadow = true;
+	root.add( bronzeOrb );
+
+	// 5. Hero Specimen 2 (Center-Left): Optical Crystal Decanter + Prisms on Hammered Gold Tray + Emerald Orb on Bronze Ring
+	const crystalSet = buildOpticalCrystalStillLife( { scale: 1.12, textureSize: 256, seed: 73 } );
+	crystalSet.position.set( - 0.46, tableTopY, 0.10 );
+	crystalSet.rotation.y = 0.22;
+	root.add( crystalSet );
+
+	const orbRing = new THREE.Mesh(
+		createMicroBeveledCylinderGeometry( 0.082, 0.102, 0.04, { bevelRadius: 0.008, radialSegments: 36 } ),
+		mats.bronze
+	);
+	orbRing.position.set( 0.04, tableTopY + 0.02, 0.24 );
+	orbRing.castShadow = true;
+	orbRing.receiveShadow = true;
+	root.add( orbRing );
+
+	const emeraldOrbMat = new THREE.MeshPhysicalMaterial( {
+		name: 'OpticalEmeraldCrystal',
+		color: 0xffffff,
+		roughness: 0.02,
+		metalness: 0.0,
+		transmission: 0.97,
+		ior: 1.70,
+		attenuationColor: new THREE.Color( 0x2fd8c4 ),
+		attenuationDistance: 0.26
+	} );
+	emeraldOrbMat.userData.dispersion = 0.18;
+	const emeraldOrb = new THREE.Mesh( new THREE.SphereGeometry( 0.108, 48, 36 ), emeraldOrbMat );
+	emeraldOrb.position.set( 0.04, tableTopY + 0.04 + 0.102, 0.24 );
+	emeraldOrb.castShadow = true;
+	root.add( emeraldOrb );
+
+	// 6. Hero Specimen 3 (Center-Right): Real 2K Forged Diamond-Steel Vessel + Rust/WASM ImageToPBR Bronze Medallion on Walnut Stand
+	const steelVessel = new THREE.Mesh(
+		createMicroBeveledCylinderGeometry( 0.20, 0.22, 0.44, { bevelRadius: 0.020, radialSegments: 44 } ),
+		mats.iron
+	);
+	steelVessel.position.set( 0.42, tableTopY + 0.22, - 0.16 );
+	steelVessel.castShadow = true;
+	steelVessel.receiveShadow = true;
+	root.add( steelVessel );
+
+	const bronzeCollar = new THREE.Mesh( new THREE.TorusGeometry( 0.212, 0.024, 24, 56 ), mats.bronze );
+	bronzeCollar.rotation.x = Math.PI / 2;
+	bronzeCollar.position.set( 0.42, tableTopY + 0.36, - 0.16 );
+	bronzeCollar.castShadow = true;
+	root.add( bronzeCollar );
+
+	// Upright Walnut Plaque + ImageToPBR Bronze Astrolabe Medallion mounted on the back gallery wall
+	const plaqueBack = new THREE.Mesh(
+		createMicroBeveledBoxGeometry( 1.05, 1.05, 0.08, { bevelRadius: 0.015, uvScale: 1.0 } ),
+		mats.walnut
+	);
+	plaqueBack.position.set( - 0.92, 1.88, - 1.98 );
+	plaqueBack.castShadow = true;
+	plaqueBack.receiveShadow = true;
+	root.add( plaqueBack );
+
+	const medallion = new THREE.Mesh(
+		createMicroBeveledCylinderGeometry( 0.44, 0.44, 0.06, { bevelRadius: 0.012, radialSegments: 48 } ),
+		mats.medallion
+	);
+	medallion.rotation.x = Math.PI / 2;
+	medallion.position.set( - 0.92, 1.88, - 1.91 );
+	medallion.castShadow = true;
+	root.add( medallion );
+
+	// 7. Hero Specimen 4 (Right): Brushed-Titanium & Gold Kinetic Sculpture + Conformal 2D OLED Companion Bot
+	const sculpture = buildKineticStudioSculpture( { scale: 0.78, textureSize: 256, seed: 91 } );
+	sculpture.position.set( 1.04, tableTopY, - 0.08 );
+	sculpture.rotation.y = - 0.26;
+	root.add( sculpture );
+
+	// Sleek tabletop Companion Bot (Right foreground) with conformal 2D ROBOT_LED OLED Face!
+	const bot = new THREE.Group();
+	bot.position.set( 1.44, tableTopY, 0.28 );
+	bot.rotation.y = - 0.44;
+	root.add( bot );
+
+	const botBase = new THREE.Mesh(
+		createMicroBeveledCylinderGeometry( 0.14, 0.17, 0.10, { bevelRadius: 0.012, radialSegments: 32 } ),
+		mats.bronze
+	);
+	botBase.position.y = 0.05;
+	botBase.castShadow = true;
+	bot.add( botBase );
+
+	const botBody = new THREE.Mesh(
+		createMicroBeveledCylinderGeometry( 0.13, 0.11, 0.28, { bevelRadius: 0.016, radialSegments: 32 } ),
+		mats.titanium
+	);
+	botBody.position.y = 0.24;
+	botBody.castShadow = true;
+	bot.add( botBody );
+
+	const botHeadGeo = new THREE.SphereGeometry( 0.155, 36, 28 );
+	botHeadGeo.scale( 1.04, 0.95, 1.0 );
+	const botHead = new THREE.Mesh(
+		botHeadGeo,
+		new THREE.MeshPhysicalMaterial( {
+			name: 'ObsidianVisorShell',
+			color: 0x131720,
+			roughness: 0.14,
+			metalness: 0.75,
+			clearcoat: 0.95,
+			clearcoatRoughness: 0.06
+		} )
+	);
+	botHead.position.y = 0.54;
+	botHead.castShadow = true;
+	bot.add( botHead );
+
+	const faceRig = attach2DFaceToCharacter( botHead, {
+		style: 'ROBOT_LED',
+		width: 512,
+		height: 512,
+		projection: SURFACE_2D_PROJECTIONS.ELLIPSOIDAL_PATCH,
+		autoBlink: true,
+		autoSaccades: true,
+		seed: 512,
+		arcHorizontal: 1.24,
+		arcVertical: 0.94,
+		surfaceOffset: 0.005,
+		emissiveIntensity: 1.65
+	} );
+	faceRig.addExpressionKeyframe( 0.0, 'HAPPY', 0.15 );
+	faceRig.addExpressionKeyframe( 1.4, 'EXCITED', 0.18 );
+	faceRig.addExpressionKeyframe( 2.6, 'WINK_RIGHT', 0.16 );
+	faceRig.addExpressionKeyframe( 3.4, 'HAPPY', 0.18 );
+	faceRig.evaluate( 0.4 );
+
+	const chestScreen = new Surface2DAnimation( {
+		width: 256,
+		height: 128,
+		emissive: true,
+		emissiveIntensity: 1.45,
+		background: '#07111e',
+		draw: ( ctx, t ) => {
+
+			ctx.fillStyle = '#07111e';
+			ctx.fillRect( 0, 0, 256, 128 );
+			ctx.strokeStyle = '#38e8ff';
+			ctx.lineWidth = 3;
+			ctx.beginPath();
+			for ( let x = 12; x < 244; x += 6 ) {
+
+				const u = x / 256;
+				const y = 66 + Math.sin( u * 18 + t * 8.0 ) * 22;
+				if ( x === 12 ) ctx.moveTo( x, y );
+				else ctx.lineTo( x, y );
+
+			}
+
+			ctx.stroke();
+			ctx.fillStyle = '#fbbf24';
+			ctx.font = 'bold 18px ui-monospace, monospace';
+			ctx.fillText( 'LUX 2026', 20, 28 );
+
+		}
+	} );
+	chestScreen.attachToMesh( botBody, {
+		projection: SURFACE_2D_PROJECTIONS.CYLINDRICAL_PATCH,
+		arcHorizontal: 0.92,
+		height: 0.11,
+		surfaceOffset: 0.005
+	} );
+	chestScreen.evaluate( 0.4 );
+
+	return { root, sculpture, bot, botHead, faceRig, chestScreen };
+
+}
+
+async function boot() {
+
+	await initRustyWasm();
+
+	const renderer = new THREE.WebGPURenderer( { antialias: true } );
+	renderer.setPixelRatio( 1 );
+	renderer.setSize( width, height, false );
+	renderer.shadowMap.enabled = true;
+	renderer.shadowMap.type = THREE.PCFShadowMap;
+	renderer.toneMapping = THREE.NoToneMapping;
+	await renderer.init();
+
+	document.getElementById( 'stage' ).appendChild( renderer.domElement );
+	const aspect = width / height;
+
+	// Preload real 2K Poly Haven scans & real 2K 360° Loft Studio HDRI
+	const [ hdriLoft, matStone, matConcrete, matWalnut, matBrick, matIron ] = await Promise.all( [
+		loadLocalHDRI( 'photo_studio_loft_hall_2k.hdr', 'STUDIO' ),
+		loadScannedMaterial( 'stone_tiles_02', {
+			hexTiling: true,
+			hexScale: 4.5,
+			hexRot: 0.0,
+			macroBreakup: 0.22,
+			pomScale: 0.015,
+			normalScale: 1.1,
+			fallback: 'TRAVERTINE_ASHLAR'
+		} ),
+		loadScannedMaterial( 'concrete_wall_008', {
+			tint: 0x9aa0a8,
+			hexTiling: true,
+			hexScale: 1.6,
+			hexRot: 0.55,
+			macroBreakup: 0.28,
+			pomScale: 0.018,
+			normalScale: 1.45,
+			aoIntensity: 0.85,
+			fallback: 'BOARD_FORMED_CONCRETE'
+		} ),
+		loadScannedMaterial( 'dark_wood', {
+			repeat: [ 1, 1 ],
+			normalScale: 0.92,
+			roughness: 0.72,
+			clearcoat: 0.18,
+			clearcoatRoughness: 0.24,
+			fallback: 'DARK_WALNUT_WOOD'
+		} ),
+		loadScannedMaterial( 'red_brick', {
+			hexTiling: true,
+			hexScale: 1.4,
+			hexRot: 0.0,
+			macroBreakup: 0.20,
+			pomScale: 0.022,
+			normalScale: 1.25,
+			fallback: 'TRAVERTINE_ASHLAR'
+		} ),
+		loadScannedMaterial( 'metal_plate', {
+			repeat: [ 1, 1 ],
+			metalness: 0.90,
+			metalnessMap: true,
+			normalScale: 1.0,
+			fallback: 'BRUSHED_TITANIUM'
+		} )
+	] );
+
+	const sharedMats = {
+		stone: matStone.mat,
+		concrete: matConcrete.mat,
+		walnut: matWalnut.mat,
+		brick: matBrick.mat,
+		iron: matIron.mat,
+		travertine: createMicroPBRMaterial( 'TRAVERTINE_ASHLAR', { size: 512, repeat: [ 1, 1 ] } ),
+		titanium: createMicroPBRMaterial( 'BRUSHED_TITANIUM', { size: 512, repeat: [ 1, 1 ] } ),
+		bronze: createMicroPBRMaterial( 'HAMMERED_ANTIQUE_BRONZE', { size: 512, repeat: [ 2.2, 2.2 ], normalScale: 0.36 } ),
+		medallion: buildImageToPBRMedallionMaterial()
+	};
+
+	const makeHeroCamera = () => {
+
+		const cam = new CineCamera( {
+			focalLength: 42,
+			fStop: 2.8,
+			focusDistance: 3.7,
+			aspect,
+			near: 0.1,
+			far: 60
+		} );
+		cam.position.set( 0.10, 1.58, 3.68 );
+		cam.lookAt( 0.04, 1.12, - 0.08 );
+		cam.updateMatrixWorld( true );
+		return cam;
+
+	};
+
+	const needShot0 = mode === 'stills' || mode === 'shot0';
+	const needShot1 = mode === 'stills' || mode === 'video' || mode === 'shot1';
+	const needShot2 = mode === 'stills' || mode === 'shot2';
+
+	// =========================================================================
+	// SHOT 0 (BEFORE — OLD 2010s LIGHTING):
+	// Flat unoccluded 360° HDRI flood (envIntensity=1.18) + sharp frontal DirectionalLight +
+	// legacy SSAO multiplying direct light (multiBounceAO=false, aoDirectProtection=0, specularOcclusion=0, ssr=0)
+	// =========================================================================
+	let pipelineOld = null;
+
+	if ( needShot0 ) {
+
+		const sceneOld = new THREE.Scene();
+		sceneOld.background = new THREE.Color( 0x181c22 );
+		sceneOld.environment = hdriLoft.texture;
+		sceneOld.environmentIntensity = 1.18;
+
+		const camOld = makeHeroCamera();
+		const builtOld = populateSharedGalleryStudio( sceneOld, sharedMats );
+		builtOld.faceRig.lookAtWorld( camOld.position, builtOld.botHead );
+		builtOld.faceRig.evaluate( 0.4 );
+
+		const flatSun = new THREE.DirectionalLight( 0xfff5e8, 2.6 );
+		flatSun.position.set( 2.8, 5.2, 4.6 );
+		flatSun.castShadow = true;
+		flatSun.shadow.mapSize.set( 1024, 1024 );
+		flatSun.shadow.camera.left = - 4.5;
+		flatSun.shadow.camera.right = 4.5;
+		flatSun.shadow.camera.top = 4.5;
+		flatSun.shadow.camera.bottom = - 2;
+		flatSun.shadow.bias = - 0.0005;
+		sceneOld.add( flatSun );
+
+		pipelineOld = createCinemaPipeline( renderer, sceneOld, camOld, {
+			cleanPhysical: true,
+			gi: {
+				preset: 'studio',
+				giIntensity: 0.22,
+				ssrIntensity: 0.0,
+				aoRadius: 0.45,
+				aoIntensity: 1.0,
+				multiBounceAO: false,
+				aoDirectProtection: 0.0,
+				specularOcclusion: 0.0,
+				giBounceClamp: 1.05
+			},
+			agx: { look: 'PUNCHY', exposure: 1.05 }
+		} );
+
+		for ( let w = 0; w < 6; w ++ ) {
+
+			pipelineOld.renderFrame( w );
+			await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+		}
+
+	}
+
+	// =========================================================================
+	// SHOT 1 (AFTER — MODERN 2026 WEBGPU RASTERIZER):
+	// ModernLightingRig (5200K close softbox AreaLightShadowRig + 8200K rim strip + Negative-Fill flag +
+	// calibrated low ambient envIntensity=0.28) + Jimenez Multi-Bounce Colored AO + Direct Protection +
+	// Lagarde Specular Occlusion + Glossy SSR + Fixed Contact Shadows + 12-Sample Soft Area Shadows!
+	// =========================================================================
+	let pipelineModern = null;
+	let camModern = null;
+	let builtModern = null;
+	let rigModern = null;
+
+	if ( needShot1 ) {
+
+		const sceneMod = new THREE.Scene();
+		sceneMod.background = new THREE.Color( 0x0b0e14 );
+		sceneMod.environment = hdriLoft.texture;
+
+		camModern = makeHeroCamera();
+		builtModern = populateSharedGalleryStudio( sceneMod, sharedMats );
+		builtModern.faceRig.lookAtWorld( camModern.position, builtModern.botHead );
+		builtModern.faceRig.evaluate( 0.4 );
+
+		rigModern = createModernLightingRig( 'ARCHITECTURAL_DAYLIGHT', {
+			target: [ 0.02, 1.04, - 0.04 ],
+			subjectRadius: 1.75,
+			shadowMapSize: 2048,
+			contrastRatio: 7.5
+		} );
+		rigModern.applyToScene( sceneMod, { envIntensityScale: 0.72 } ); // ~0.26 ambient ceiling -> deep velvety shadows!
+
+		// Warm sculptural grazing gallery spot specifically sculpting the ImageToPBR bronze astrolabe relief!
+		const medallionSpot = new THREE.SpotLight( kelvinToColor( 3400 ), 12.5, 6.5, Math.PI / 5.5, 0.65, 1.6 );
+		medallionSpot.position.set( 0.25, 2.85, - 0.65 );
+		medallionSpot.target.position.set( - 0.92, 1.88, - 1.91 );
+		sceneMod.add( medallionSpot, medallionSpot.target );
+
+		const useAccum = ( mode === 'stills' || mode === 'shot1' ) && rasterSamples > 1;
+
+		pipelineModern = createCinemaPipeline( renderer, sceneMod, camModern, {
+			cleanPhysical: true,
+			gi: {
+				preset: 'studio',
+				giIntensity: 0.78,
+				ssrIntensity: 0.52,
+				ssrMaxRoughness: 0.62,
+				aoRadius: 0.48,
+				aoIntensity: 0.92,
+				multiBounceAO: true,
+				aoDirectProtection: 0.82,
+				specularOcclusion: 0.90,
+				giBounceClamp: 2.8
+			},
+			contactShadows: {
+				steps: 16,
+				maxDistance: 0.40,
+				intensity: 0.58,
+				bias: 0.016,
+				thickness: 0.09
+			},
+			accumulator: useAccum ? {
+				spatialSamples: rasterSamples,
+				temporalSamples: 1,
+				fps: 30,
+				stabilizeCameraSamples: true
+			} : false,
+			cinePost: {
+				vignetteIntensity: 0.22,
+				vignetteSmoothness: 0.58
+			},
+			agx: { look: 'PUNCHY', exposure: 1.24 }
+		} );
+
+		if ( ! useAccum ) {
+
+			for ( let w = 0; w < 6; w ++ ) {
+
+				pipelineModern.renderFrame( w );
+				await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+			}
+
+		}
+
+	}
+
+	// =========================================================================
+	// SHOT 2 (AFTER — MODERN 2026 CYCLES / OCTANE WEBGPU PATH TRACER @ 64 SPP):
+	// EXACT SAME SCENE + ALL REAL 2K POLY HAVEN PBR TEXTURES (ALBEDO + NORMAL + ROUGHNESS/AO) +
+	// REAL 2K 360° LOFT STUDIO HDRI WITH 2D CDF MIS + PHYSICAL SOFTBOX RECT AREA LIGHT +
+	// CAMERA-INVISIBLE NEGATIVE FILL FLAG + 8-BOUNCE GI + ALBEDO-DEMODULATED DENOISING!
+	// =========================================================================
+	let pathTracer = null;
+	let ptStats = null;
+
+	if ( needShot2 ) {
+
+		const scenePT = new THREE.Scene();
+		scenePT.environment = hdriLoft.texture;
+		scenePT.environmentIntensity = 0.65;
+
+		const camPT = makeHeroCamera();
+		const builtPT = populateSharedGalleryStudio( scenePT, sharedMats );
+		builtPT.faceRig.lookAtWorld( camPT.position, builtPT.botHead );
+		builtPT.faceRig.evaluate( 0.4 );
+
+		const rigPT = createModernLightingRig( 'ARCHITECTURAL_DAYLIGHT', {
+			target: [ 0.02, 1.04, - 0.04 ],
+			subjectRadius: 1.75,
+			contrastRatio: 8.0,
+			enableRimSpot: false
+		} );
+		// Tune physical softbox radiance & add strong sculptural window key for luminous 2026 Cycles contrast
+		rigPT.keyRig.areaLight.intensity = 22.0;
+		rigPT.fillLight.intensity = 1.4;
+		rigPT.rimStrip.intensity = 10.5;
+		rigPT.applyToScene( scenePT, { envIntensityScale: 1.6 } );
+
+		const ptMedallionSpot = new THREE.SpotLight( kelvinToColor( 3400 ), 22.0, 6.5, Math.PI / 5.5, 0.65, 1.6 );
+		ptMedallionSpot.position.set( 0.25, 2.85, - 0.65 );
+		ptMedallionSpot.target.position.set( - 0.92, 1.88, - 1.91 );
+		scenePT.add( ptMedallionSpot, ptMedallionSpot.target );
+
+		pathTracer = new WebGPUPathTracer( renderer, scenePT, camPT, {
+			width,
+			height,
+			maxBounces: 8,
+			samplesPerDispatch: 2,
+			indirectClamp: 16.0,
+			denoise: true,
+			denoisePasses: 4,
+			demodulateAlbedo: true,
+			textureSize: 512,
+			envMap: hdriLoft.texture,
+			envIntensity: 0.78,
+			envRotation: 0.65,
+			envBgIntensity: 0.42,
+			agxLook: 'PUNCHY',
+			exposure: 1.42,
+			vignette: 0.16,
+			aperture: 0.010,
+			focusDistance: camPT.position.distanceTo( new THREE.Vector3( 0.04, 1.04, 0.04 ) )
+		} );
+		ptStats = pathTracer.syncScene( scenePT );
+		console.log(
+			'[V011 MODERN PT]',
+			`tris=${ ptStats.triCount }`,
+			`albedoTex=${ ptStats.albedoLayerCount }`,
+			`normalTex=${ ptStats.normalLayerCount }`,
+			`armTex=${ ptStats.armLayerCount }`,
+			`lights=${ ptStats.lightCount }`,
+			`hdriMIS=${ pathTracer.envMapData ? 'LIVE' : 'DOME' }`
+		);
+
+	}
+
+	let ptRendered = false;
+
+	function evaluateVideo( frameIndex ) {
+
+		const t = frameIndex / videoFps;
+		const u = Math.max( 0, Math.min( 1, frameIndex / Math.max( 1, videoFrames - 1 ) ) );
+		const ease = u * u * ( 3 - 2 * u );
+		const ang = - 0.26 + ease * 0.52;
+		const rad = 3.75 - ease * 0.32;
+		camModern.position.set( Math.sin( ang ) * rad, 1.54 + ease * 0.14, Math.cos( ang ) * rad );
+		camModern.lookAt( 0.04, 1.10, - 0.06 );
+		camModern.updateMatrixWorld( true );
+
+		if ( typeof builtModern.sculpture.userData.animate === 'function' ) builtModern.sculpture.userData.animate( t );
+		else builtModern.sculpture.rotation.y = - 0.26 + t * 0.85;
+
+		builtModern.botHead.rotation.y = Math.sin( t * 1.5 ) * 0.16;
+		builtModern.bot.updateMatrixWorld( true );
+		builtModern.faceRig.lookAtWorld( camModern.position, builtModern.botHead );
+		builtModern.faceRig.evaluate( t );
+		builtModern.chestScreen.evaluate( t );
+
+	}
+
+	async function prepareFrame( frameIndex ) {
+
+		if ( mode === 'video' && needShot1 ) {
+
+			evaluateVideo( frameIndex );
+
+		} else if ( ( mode === 'shot2' || ( mode === 'stills' && Math.floor( frameIndex ) % 3 === 2 ) ) && pathTracer && ! ptRendered ) {
+
+			await pathTracer.renderSamples( spp, { present: false } );
+			await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+			ptRendered = true;
+
+		}
+
+	}
+
+	function renderFrameSync( frameIndex ) {
+
+		if ( mode === 'video' ) {
+
+			document.getElementById( 'meta' ).textContent =
+				`MODERN 2026 STUDIO VIDEO ${ frameIndex + 1 }/${ videoFrames } | ModernLightingRig + Jimenez MB-AO + Lagarde SpecAO + Glossy SSR`;
+			pipelineModern.renderFrame( 8 + frameIndex );
+			return;
+
+		}
+
+		const idx = mode === 'shot0' ? 0 : ( mode === 'shot1' ? 1 : ( mode === 'shot2' ? 2 : Math.floor( frameIndex ) % 3 ) );
+
+		if ( idx === 0 ) {
+
+			document.getElementById( 'meta' ).textContent =
+				'SHOT 0 (BEFORE — OLD 2010s LIGHTING) | Flat 1.18 ambient flood + sharp directional shadow + legacy dirty SSAO + 0 SSR';
+			pipelineOld.renderFrame( 6 );
+
+		} else if ( idx === 1 ) {
+
+			document.getElementById( 'meta' ).textContent =
+				`SHOT 1 (AFTER — MODERN 2026 RASTERIZER) | ModernLightingRig + ${ rasterSamples }x Soft Area Shadows + Jimenez MB-AO + Lagarde SpecAO + Glossy SSR`;
+			pipelineModern.renderFrame( 0 );
+
+		} else {
+
+			document.getElementById( 'meta' ).textContent =
+				`SHOT 2 (AFTER — MODERN 2026 CYCLES PATH TRACER) | ${ spp } SPP + Real 2K PBR Textures + Real 2K 360° HDRI MIS + Negative Fill + Albedo-Demodulated Denoiser`;
+			pathTracer.present();
+
+		}
+
+	}
+
+	async function renderFrame( frameIndex ) {
+
+		await prepareFrame( frameIndex );
+		renderFrameSync( frameIndex );
+		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	}
+
+	if ( ! hideHud ) await renderFrame( 0 );
+
+	window.addEventListener( 'keydown', ( e ) => {
+
+		if ( e.key === '1' ) renderFrame( 0 );
+		if ( e.key === '2' ) renderFrame( 1 );
+		if ( e.key === '3' ) renderFrame( 2 );
+
+	} );
+
+	window.renderFrame = renderFrame;
+	window.__rusty3js = {
+		width,
+		height,
+		fps: videoFps,
+		durationInFrames: mode === 'video' ? videoFrames : ( mode === 'stills' ? 3 : 1 ),
+		canvas: renderer.domElement,
+		renderer,
+		prepareFrame,
+		renderFrameSync
+	};
+	window.RUSTY3JS_READY = true;
+
+}
+
+boot().catch( ( err ) => {
+
+	console.error( err );
+	document.getElementById( 'meta' ).textContent = 'Error: ' + err.message;
+	if ( hideHud ) throw err;
+
+} );
+</script>
+</body>
+</html>

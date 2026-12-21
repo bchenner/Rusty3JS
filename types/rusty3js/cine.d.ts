@@ -2658,8 +2658,17 @@ export type PathTracerWasmBridge =
 export declare function setPathTracerWasmBridge( bridge: PathTracerWasmBridge | null | undefined ): void;
 export declare function getPathTracerWasmBridge(): PathTracerWasmBridge | null;
 export declare function buildBVH_SAH( triVerts: Float32Array | ArrayLike<number>, triCount?: number, maxLeafTris?: number ): PathTracerBVHResult;
+export declare function buildEnvMapImportanceData( envTexture: unknown, options?: { maxWidth?: number; maxHeight?: number; cdfWidth?: number; cdfHeight?: number } ): {
+	width: number;
+	height: number;
+	halfFloatRGBA: Uint16Array;
+	cdfWidth: number;
+	cdfHeight: number;
+	cdfTable: Float32Array;
+	totalWeight: number;
+};
 export declare function intersectBVHRay( bvh: PathTracerBVHResult, triVerts: Float32Array, rayOrigin: Vector3Like | readonly [ number, number, number ], rayDir: Vector3Like | readonly [ number, number, number ], tMin?: number, tMax?: number ): PathTracerRayHit | null;
-export declare function extractSceneForPathTracing( scene: Object3DLike, options?: { maxLeafTris?: number; emissiveLightThreshold?: number } ): Record<string, unknown>;
+export declare function extractSceneForPathTracing( scene: Object3DLike, options?: { maxLeafTris?: number; emissiveLightThreshold?: number; textureSize?: number } ): Record<string, unknown>;
 export declare function traceReferenceCPU( extractedScene: Record<string, unknown>, camera: CameraLike, options?: { width?: number; height?: number; samples?: number; maxBounces?: number; environment?: PathTracerEnvName | string } ): { rgba: Uint8Array; width: number; height: number; samples: number };
 export declare function generatePathTracerWGSL( options?: Record<string, unknown> ): string;
 export declare function generateDenoiserWGSL( options?: Record<string, unknown> ): string;
@@ -2673,8 +2682,16 @@ export interface WebGPUPathTracerOptions {
 	indirectClamp?: number;
 	denoise?: boolean;
 	denoisePasses?: number;
+	demodulateAlbedo?: boolean;
+	textureSize?: number;
+	useSceneEnvironment?: boolean;
+	envMap?: unknown;
+	envRotation?: number;
+	envIntensity?: number;
+	envBgIntensity?: number;
 	agxLook?: AgXPathTracerLookName | string;
 	exposure?: number;
+	vignette?: number;
 	aperture?: number;
 	focusDistance?: number;
 	environment?: PathTracerEnvName | string | number;
@@ -2692,18 +2709,95 @@ export declare class WebGPUPathTracer {
 	maxBounces: number;
 	denoise: boolean;
 	denoisePasses: number;
+	demodulateAlbedo: boolean;
+	textureSize: number;
+	envRotation: number;
+	envBgIntensity: number;
 
 	constructor( renderer: unknown, scene: Object3DLike, camera: CameraLike, options?: WebGPUPathTracerOptions );
 
 	syncScene( scene?: Object3DLike ): Record<string, unknown>;
 	resetAccumulation(): this;
 	setSize( width: number, height: number ): this;
-	setEnvironment( env: PathTracerEnvName | string | number, options?: Record<string, unknown> ): this;
+	setEnvironment( env: PathTracerEnvName | string | number, applyDefaults?: boolean ): this;
+	setEnvironmentMap( envTexture: unknown, options?: { rotation?: number; intensity?: number; bgIntensity?: number; maxWidth?: number; maxHeight?: number } ): Record<string, unknown> | null;
 	dispatchBatch( samples?: number ): Promise<number>;
 	runDenoiser( passes?: number ): Promise<void>;
 	present(): void;
-	renderSamples( totalSamples?: number, options?: { denoise?: boolean; present?: boolean } ): Promise<number>;
+	renderSamples( totalSamples?: number, options?: { denoise?: boolean; present?: boolean; reset?: boolean } ): Promise<Record<string, unknown>>;
 	renderToCanvas( totalSamples?: number, options?: { denoise?: boolean } ): Promise<number>;
-	renderToRGBA( totalSamples?: number, options?: { denoise?: boolean } ): Promise<{ rgba: Uint8Array; width: number; height: number; samples: number }>;
+	renderToRGBA( totalSamples?: number, options?: { denoise?: boolean } ): Promise<Uint8ClampedArray>;
 	dispose(): void;
 }
+
+// ---------------------------------------------------------------------------
+// ModernLightingRig (`examples/jsm/lights/ModernLightingRig.js`)
+// ---------------------------------------------------------------------------
+
+export type ModernLightingPresetName =
+	| 'ARCHITECTURAL_DAYLIGHT'
+	| 'GALLERY_EDITORIAL'
+	| 'DRAMATIC_FORGE'
+	| 'PRODUCT_MACRO_OCTANE'
+	| 'CINEMA_NOIR_GOBO';
+
+export declare const MODERN_LIGHTING_PRESETS: Readonly<Record<ModernLightingPresetName, Readonly<Record<string, unknown>>>>;
+export declare function kelvinToColor( kelvin?: number, target?: ColorLike ): ColorLike;
+
+export interface ModernLightingRigOptions {
+	preset?: ModernLightingPresetName | string;
+	target?: Vector3Like | readonly [ number, number, number ];
+	subjectRadius?: number;
+	shadowMapSize?: number;
+	contrastRatio?: number;
+	enableNegativeFill?: boolean;
+	enableRimSpot?: boolean;
+	goboPreset?: string | null;
+	name?: string;
+}
+
+export declare class ModernLightingRig implements GroupLike {
+	readonly isModernLightingRig: true;
+	readonly isObject3D: true;
+	readonly isGroup: true;
+	type: string;
+	name: string;
+	visible: boolean;
+	position: Vector3ObjectLike;
+	rotation?: EulerObjectLike;
+	quaternion?: QuaternionLike;
+	scale: Vector3ObjectLike;
+	children: Object3DLike[];
+	userData: Record<string, unknown>;
+	parent: Object3DLike | null;
+	matrixWorld: Matrix4Like;
+	preset: ModernLightingPresetName;
+	target: Vector3Like;
+	subjectRadius: number;
+	recommendedEnvIntensity: number;
+	contrastRatio: number;
+	keyRig: AreaLightShadowRig;
+	keyLight: LightLike;
+	fillLight: LightLike;
+	rimStrip: LightLike;
+	rimSpot: LightLike;
+	negativeFillFlag: LightBlocker;
+	goboProjector: GoboLightProjector | null;
+
+	constructor( options?: ModernLightingRigOptions );
+
+	add( ...objects: Object3DLike[] ): this;
+	remove( ...objects: Object3DLike[] ): this;
+	traverse( callback: ( object: Object3DLike ) => void ): void;
+	updateMatrixWorld( force?: boolean ): void;
+	setPreset( presetName: ModernLightingPresetName | string ): this;
+	applyToScene( scene: SceneLike, options?: { envIntensityScale?: number; overrideEnvIntensity?: boolean } ): this;
+	applySubSampleJitter( sampleIndex: number, totalSamples?: number ): Vector3Like;
+	resetSubSample(): Vector3Like;
+	dispose(): void;
+}
+
+export declare function createModernLightingRig(
+	presetOrOptions?: ModernLightingPresetName | string | ModernLightingRigOptions,
+	options?: ModernLightingRigOptions
+): ModernLightingRig;

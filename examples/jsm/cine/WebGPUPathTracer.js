@@ -35,10 +35,22 @@ const BVH_MAX_DEPTH = 48;
 const AABB_PAD = 1e-5;
 const INTERNAL_NODE_FLAG = 0x80000000;
 const MAX_LIGHTS = 32;
-const MATERIAL_STRIDE_FLOATS = 20; // 5 * vec4<f32> = 80 bytes
+const MATERIAL_STRIDE_FLOATS = 28; // 7 * vec4<f32> = 112 bytes (includes PBR texture array layers + flags + UV transform)
 const LIGHT_STRIDE_FLOATS = 16; // 4 * vec4<f32> = 64 bytes
 const TRI_POS_STRIDE_FLOATS = 12; // 3 * vec4<f32> = 48 bytes
 const TRI_SHADE_STRIDE_FLOATS = 16; // 4 * vec4<f32> = 64 bytes
+const DEFAULT_PT_TEXTURE_SIZE = 512;
+const MAX_PT_TEXTURE_LAYERS = 64;
+const ENV_CDF_WIDTH = 256;
+const ENV_CDF_HEIGHT = 128;
+
+const PT_MAT_FLAG_HAS_ROUGHNESS = 1;
+const PT_MAT_FLAG_HAS_AO = 2;
+const PT_MAT_FLAG_HAS_METALNESS = 4;
+const PT_MAT_FLAG_SRGB_ALBEDO = 8;
+const PT_MAT_FLAG_CAMERA_INVISIBLE = 16;
+const PT_MAT_FLAG_EMISSIVE_MAP = 32;
+const PT_MAT_FLAG_ALPHA_CUTOUT = 64;
 
 // Blender 4.x / Troy Sobotka AgX Rec.709 / Linear-sRGB matrices (column-major)
 const _AGX_INSET_C0 = [ 0.842479062253094, 0.0423282422610123, 0.0423756549057051 ];
@@ -323,7 +335,7 @@ function _halfSurfaceArea( minX, minY, minZ, maxX, maxY, maxZ ) {
  * @param {Object} material - Three.js Material instance.
  * @return {number} Procedural material type ID (`0..7`).
  */
-function _resolveProceduralType( material ) {
+function _resolveProceduralType( material, hasImageMaps = false ) {
 
 	if ( ! material ) return PATH_TRACER_MATERIALS.STANDARD;
 
@@ -342,6 +354,9 @@ function _resolveProceduralType( material ) {
 		if ( PATH_TRACER_MATERIALS[ key ] !== undefined ) return PATH_TRACER_MATERIALS[ key ];
 
 	}
+
+	// Do not override real image PBR textures (e.g. Poly Haven 2K scans or ImageToPBR) with math heuristics
+	if ( hasImageMaps ) return PATH_TRACER_MATERIALS.STANDARD;
 
 	const name = typeof material.name === 'string' ? material.name.toLowerCase() : '';
 	if ( ! name ) return PATH_TRACER_MATERIALS.STANDARD;
@@ -1170,21 +1185,424 @@ function intersectBVHRay( bvh, triVerts, rayOrigin, rayDir, tMin = 1e-4, tMax = 
 
 }
 
+const _f32View = new Float32Array( 1 );
+const _u32View = new Uint32Array( _f32View.buffer );
+
 /**
- * Extracts world-space triangle geometry, smooth vertex normals, UVs, PBR materials,
- * physical lights (`RectAreaLight`, `DirectionalLight`, `PointLight`, bright emissive meshes),
- * and builds a cache-contiguous 12-bin SAH-BVH ready for WebGPU path tracing.
+ * Converts a finite JS float32 number to IEEE-754 binary16 (float16) `u16` bits for
+ * hardware-filterable `rgba16float` WebGPU HDRI textures.
+ *
+ * @private
+ * @param {number} value - Input float.
+ * @return {number} Unsigned 16-bit IEEE-754 half-float encoding.
+ */
+function _float32ToFloat16( value ) {
+
+	const clamped = Number.isFinite( value ) ? _clamp( value, - 65504.0, 65504.0 ) : 0.0;
+	_f32View[ 0 ] = clamped;
+	const bits = _u32View[ 0 ];
+	const sign = ( bits >>> 16 ) & 0x8000;
+	const exp = ( ( bits >>> 23 ) & 0xff ) - 127 + 15;
+	const frac = bits & 0x7fffff;
+
+	if ( exp <= 0 ) {
+
+		if ( exp < - 10 ) return sign;
+		const mant = ( frac | 0x800000 ) >>> ( 1 - exp );
+		return sign | ( ( mant + 0x1000 ) >>> 13 );
+
+	}
+
+	if ( exp >= 31 ) return sign | 0x7bff;
+	return sign | ( exp << 10 ) | ( ( frac + 0x1000 ) >>> 13 );
+
+}
+
+/**
+ * Decodes an IEEE-754 binary16 (float16) `u16` value into a JS number.
+ *
+ * @private
+ * @param {number} h - Unsigned 16-bit half-float bits.
+ * @return {number} Decoded float32 value.
+ */
+function _float16ToFloat32( h ) {
+
+	const sign = ( h & 0x8000 ) ? - 1.0 : 1.0;
+	const exp = ( h >>> 10 ) & 0x1f;
+	const frac = h & 0x3ff;
+
+	if ( exp === 0 ) {
+
+		return sign * Math.pow( 2, - 14 ) * ( frac / 1024.0 );
+
+	}
+
+	if ( exp === 31 ) return 0.0;
+	return sign * Math.pow( 2, exp - 15 ) * ( 1.0 + frac / 1024.0 );
+
+}
+
+/**
+ * Extracts and resamples a Three.js `Texture` (browser `HTMLImageElement`/`Canvas`/`ImageBitmap`
+ * or headless `DataTexture`) into a tightly packed `size x size` RGBA8 `Uint8Array` aligned to
+ * standard bottom-up Three.js UV space (so WebGPU `textureSampleLevel` matches `MeshPhysicalMaterial`).
+ *
+ * @private
+ * @param {?Object} tex - Three.js `Texture` or `null`.
+ * @param {number} size - Square target resolution (e.g. `512`).
+ * @return {?Uint8Array} Packed `size * size * 4` RGBA8 buffer, or `null` if texture has no readable pixels.
+ */
+function _extractTexturePixelsRGBA8( tex, size ) {
+
+	if ( ! tex || ! tex.image ) return null;
+	const img = tex.image;
+	const sz = Math.max( 2, Math.floor( size ) );
+
+	// 1. Typed-array backed DataTexture / ImageData (works identically in Node.js and Browser!)
+	if ( img.data && typeof img.width === 'number' && typeof img.height === 'number' && img.width > 0 && img.height > 0 ) {
+
+		const srcW = Math.floor( img.width );
+		const srcH = Math.floor( img.height );
+		const src = img.data;
+		const isFloat = src instanceof Float32Array;
+		const isU16 = src instanceof Uint16Array;
+		const stride = Math.max( 1, Math.round( src.length / ( srcW * srcH ) ) );
+		const flipY = tex.flipY === true;
+		const out = new Uint8Array( sz * sz * 4 );
+
+		for ( let y = 0; y < sz; y ++ ) {
+
+			const v = ( y + 0.5 ) / sz;
+			const srcYf = ( flipY ? ( 1.0 - v ) : v ) * srcH - 0.5;
+			const y0 = _clamp( Math.floor( srcYf ), 0, srcH - 1 );
+			const y1 = _clamp( y0 + 1, 0, srcH - 1 );
+			const ty = _clamp( srcYf - y0, 0.0, 1.0 );
+
+			for ( let x = 0; x < sz; x ++ ) {
+
+				const u = ( x + 0.5 ) / sz;
+				const srcXf = u * srcW - 0.5;
+				const x0 = _clamp( Math.floor( srcXf ), 0, srcW - 1 );
+				const x1 = _clamp( x0 + 1, 0, srcW - 1 );
+				const tx = _clamp( srcXf - x0, 0.0, 1.0 );
+
+				const i00 = ( y0 * srcW + x0 ) * stride;
+				const i10 = ( y0 * srcW + x1 ) * stride;
+				const i01 = ( y1 * srcW + x0 ) * stride;
+				const i11 = ( y1 * srcW + x1 ) * stride;
+
+				const o = ( y * sz + x ) * 4;
+
+				for ( let c = 0; c < 4; c ++ ) {
+
+					const ci = c < stride ? c : ( c === 3 ? - 1 : 0 );
+					let val;
+
+					if ( ci < 0 ) {
+
+						val = 255;
+
+					} else {
+
+						let s00 = src[ i00 + ci ];
+						let s10 = src[ i10 + ci ];
+						let s01 = src[ i01 + ci ];
+						let s11 = src[ i11 + ci ];
+
+						if ( isFloat ) {
+
+							s00 = _clamp( s00, 0.0, 1.0 ) * 255.0;
+							s10 = _clamp( s10, 0.0, 1.0 ) * 255.0;
+							s01 = _clamp( s01, 0.0, 1.0 ) * 255.0;
+							s11 = _clamp( s11, 0.0, 1.0 ) * 255.0;
+
+						} else if ( isU16 ) {
+
+							s00 = _clamp( _float16ToFloat32( s00 ), 0.0, 1.0 ) * 255.0;
+							s10 = _clamp( _float16ToFloat32( s10 ), 0.0, 1.0 ) * 255.0;
+							s01 = _clamp( _float16ToFloat32( s01 ), 0.0, 1.0 ) * 255.0;
+							s11 = _clamp( _float16ToFloat32( s11 ), 0.0, 1.0 ) * 255.0;
+
+						}
+
+						const top = s00 + ( s10 - s00 ) * tx;
+						const bot = s01 + ( s11 - s01 ) * tx;
+						val = Math.round( top + ( bot - top ) * ty );
+
+					}
+
+					out[ o + c ] = _clamp( val, 0, 255 );
+
+				}
+
+			}
+
+		}
+
+		return out;
+
+	}
+
+	// 2. Browser image / canvas / ImageBitmap source
+	if ( typeof document !== 'undefined' || typeof OffscreenCanvas !== 'undefined' ) {
+
+		try {
+
+			const canvas = typeof OffscreenCanvas !== 'undefined'
+				? new OffscreenCanvas( sz, sz )
+				: document.createElement( 'canvas' );
+			canvas.width = sz;
+			canvas.height = sz;
+			const ctx = canvas.getContext( '2d', { willReadFrequently: true } );
+			if ( ! ctx ) return null;
+
+			ctx.save();
+			// Three.js UV origin is bottom-left; standard TextureLoader sets flipY=true.
+			// Flip vertically on draw so texel y=0 corresponds to UV v=0 in WebGPU!
+			if ( tex.flipY !== false ) {
+
+				ctx.translate( 0, sz );
+				ctx.scale( 1, - 1 );
+
+			}
+
+			ctx.drawImage( img, 0, 0, sz, sz );
+			ctx.restore();
+			const id = ctx.getImageData( 0, 0, sz, sz );
+			return new Uint8Array( id.data.buffer, id.data.byteOffset, id.data.byteLength ).slice();
+
+		} catch {
+
+			return null;
+
+		}
+
+	}
+
+	return null;
+
+}
+
+/**
+ * Packs optional `aoMap` (R), `roughnessMap` (G), and `metalnessMap` (B) textures into a single
+ * RGBA8 layer for compact WebGPU `texture_2d_array` binding.
+ *
+ * @private
+ * @param {?Object} aoTex - Ambient occlusion texture (red channel).
+ * @param {?Object} roughTex - Roughness texture (green channel).
+ * @param {?Object} metalTex - Metalness texture (blue channel).
+ * @param {number} size - Square layer resolution.
+ * @return {?{ pixels: Uint8Array, hasAO: boolean, hasRough: boolean, hasMetal: boolean }} Packed ARM buffer or `null`.
+ */
+function _packARMTextureRGBA8( aoTex, roughTex, metalTex, size ) {
+
+	const aoPx = aoTex ? _extractTexturePixelsRGBA8( aoTex, size ) : null;
+	const roughPx = roughTex ? ( roughTex === aoTex ? aoPx : _extractTexturePixelsRGBA8( roughTex, size ) ) : null;
+	const metalPx = metalTex
+		? ( metalTex === roughTex ? roughPx : ( metalTex === aoTex ? aoPx : _extractTexturePixelsRGBA8( metalTex, size ) ) )
+		: null;
+
+	if ( ! aoPx && ! roughPx && ! metalPx ) return null;
+
+	const count = size * size;
+	const out = new Uint8Array( count * 4 );
+
+	for ( let i = 0; i < count; i ++ ) {
+
+		const o = i * 4;
+		out[ o ] = aoPx ? aoPx[ o ] : 255;
+		out[ o + 1 ] = roughPx ? roughPx[ o + 1 ] : 255;
+		out[ o + 2 ] = metalPx ? metalPx[ o + 2 ] : 255;
+		out[ o + 3 ] = 255;
+
+	}
+
+	return {
+		pixels: out,
+		hasAO: Boolean( aoPx ),
+		hasRough: Boolean( roughPx ),
+		hasMetal: Boolean( metalPx )
+	};
+
+}
+
+/**
+ * Builds a WebGPU-ready equirectangular `rgba16float` HDRI texture plus a 2D `r32float`
+ * conditional + marginal Cumulative Distribution Function (CDF) importance-sampling table
+ * for unbiased Multiple Importance Sampling (MIS) of real 360° HDRIs (Poly Haven / EXR / Studio HDR).
+ *
+ * Works identically in Browser and headless Node.js (`DataTexture` `FloatType`/`HalfFloatType`/`UnsignedByteType`).
+ *
+ * @param {Object} envTexture - Three.js `DataTexture` (e.g. from `HDRLoader`) or `{ data, width, height, flipY }`.
+ * @param {Object} [options={}] - Resampling and CDF options.
+ * @param {number} [options.maxWidth=1024] - Maximum HDRI GPU width.
+ * @param {number} [options.maxHeight=512] - Maximum HDRI GPU height.
+ * @param {number} [options.cdfWidth=256] - Importance-sampling CDF grid width (`>= cdfHeight`).
+ * @param {number} [options.cdfHeight=128] - Importance-sampling CDF grid height.
+ * @return {Object} Packed `{ width, height, halfFloatRGBA, cdfWidth, cdfHeight, cdfTable, totalWeight }`.
+ */
+function buildEnvMapImportanceData( envTexture, options = {} ) {
+
+	const img = envTexture && envTexture.image ? envTexture.image : envTexture;
+	if ( ! img || ! img.data || ! img.width || ! img.height ) {
+
+		throw new Error( 'WebGPUPathTracer.buildEnvMapImportanceData: Expected a DataTexture or image with { data, width, height }.' );
+
+	}
+
+	const srcW = Math.floor( img.width );
+	const srcH = Math.floor( img.height );
+	const src = img.data;
+	const isFloat = src instanceof Float32Array;
+	const isU16 = src instanceof Uint16Array;
+	const stride = Math.max( 3, Math.round( src.length / ( srcW * srcH ) ) );
+	const flipY = envTexture && envTexture.flipY !== undefined ? Boolean( envTexture.flipY ) : true;
+
+	const maxW = Math.max( 16, Math.floor( options.maxWidth || 1024 ) );
+	const maxH = Math.max( 8, Math.floor( options.maxHeight || 512 ) );
+	const dstW = Math.min( srcW, maxW );
+	const dstH = Math.min( srcH, maxH );
+
+	const halfFloatRGBA = new Uint16Array( dstW * dstH * 4 );
+	const linRGB = new Float32Array( dstW * dstH * 3 );
+
+	function readChannel( idx ) {
+
+		if ( isFloat ) return Math.max( 0.0, _finiteOr( src[ idx ], 0.0 ) );
+		if ( isU16 ) return Math.max( 0.0, _float16ToFloat32( src[ idx ] ) );
+		const s = _clamp( src[ idx ] / 255.0, 0.0, 1.0 );
+		return s <= 0.04045 ? s / 12.92 : Math.pow( ( s + 0.055 ) / 1.055, 2.4 );
+
+	}
+
+	// Resample HDRI so row y=0 is zenith (+Y sky) and row y=dstH-1 is nadir (-Y ground)
+	for ( let y = 0; y < dstH; y ++ ) {
+
+		const v = ( y + 0.5 ) / dstH;
+		const sy = _clamp( Math.floor( ( flipY ? ( 1.0 - v ) : v ) * srcH ), 0, srcH - 1 );
+
+		for ( let x = 0; x < dstW; x ++ ) {
+
+			const u = ( x + 0.5 ) / dstW;
+			const sx = _clamp( Math.floor( u * srcW ), 0, srcW - 1 );
+			const si = ( sy * srcW + sx ) * stride;
+
+			// Clamp extreme single-texel solar spikes safely inside float16 finite headroom
+			const r = _clamp( readChannel( si ), 0.0, 5000.0 );
+			const g = _clamp( readChannel( si + 1 ), 0.0, 5000.0 );
+			const b = _clamp( readChannel( si + 2 ), 0.0, 5000.0 );
+
+			const di3 = ( y * dstW + x ) * 3;
+			linRGB[ di3 ] = r;
+			linRGB[ di3 + 1 ] = g;
+			linRGB[ di3 + 2 ] = b;
+
+			const di4 = ( y * dstW + x ) * 4;
+			halfFloatRGBA[ di4 ] = _float32ToFloat16( r );
+			halfFloatRGBA[ di4 + 1 ] = _float32ToFloat16( g );
+			halfFloatRGBA[ di4 + 2 ] = _float32ToFloat16( b );
+			halfFloatRGBA[ di4 + 3 ] = _float32ToFloat16( 1.0 );
+
+		}
+
+	}
+
+	// Build 2D Importance Sampling CDF (row y=0..cdfH-1: conditional CDF per row; row y=cdfH: marginal CDF over rows)
+	const cdfH = Math.max( 8, Math.min( dstH, Math.floor( options.cdfHeight || ENV_CDF_HEIGHT ) ) );
+	const cdfW = Math.max( cdfH, Math.min( dstW, Math.floor( options.cdfWidth || ENV_CDF_WIDTH ) ) );
+	const cdfTable = new Float32Array( cdfW * ( cdfH + 1 ) );
+	const rowSums = new Float32Array( cdfH );
+	let totalWeight = 0.0;
+
+	for ( let y = 0; y < cdfH; y ++ ) {
+
+		const v = ( y + 0.5 ) / cdfH;
+		const sinTheta = Math.max( Math.sin( v * Math.PI ), 1e-4 );
+		const srcY0 = Math.floor( ( y / cdfH ) * dstH );
+		const srcY1 = Math.max( srcY0 + 1, Math.floor( ( ( y + 1 ) / cdfH ) * dstH ) );
+		let rowAccum = 0.0;
+		const rowOffset = y * cdfW;
+
+		for ( let x = 0; x < cdfW; x ++ ) {
+
+			const srcX0 = Math.floor( ( x / cdfW ) * dstW );
+			const srcX1 = Math.max( srcX0 + 1, Math.floor( ( ( x + 1 ) / cdfW ) * dstW ) );
+			let lumSum = 0.0;
+			let samples = 0;
+
+			for ( let yy = srcY0; yy < srcY1; yy ++ ) {
+
+				for ( let xx = srcX0; xx < srcX1; xx ++ ) {
+
+					const p3 = ( yy * dstW + xx ) * 3;
+					lumSum += 0.2126 * linRGB[ p3 ] + 0.7152 * linRGB[ p3 + 1 ] + 0.0722 * linRGB[ p3 + 2 ];
+					samples ++;
+
+				}
+
+			}
+
+			const avgLuma = samples > 0 ? ( lumSum / samples ) : 0.0;
+			const w = Math.max( avgLuma, 1e-4 ) * sinTheta;
+			rowAccum += w;
+			cdfTable[ rowOffset + x ] = rowAccum;
+
+		}
+
+		const invRow = rowAccum > 1e-12 ? ( 1.0 / rowAccum ) : 0.0;
+		for ( let x = 0; x < cdfW; x ++ ) {
+
+			cdfTable[ rowOffset + x ] = x === cdfW - 1 ? 1.0 : ( cdfTable[ rowOffset + x ] * invRow );
+
+		}
+
+		rowSums[ y ] = rowAccum;
+		totalWeight += rowAccum;
+
+	}
+
+	// Extra row y = cdfH holds marginal CDF across columns x = 0..cdfH-1
+	const margOffset = cdfH * cdfW;
+	let margAccum = 0.0;
+	const invTotal = totalWeight > 1e-12 ? ( 1.0 / totalWeight ) : 0.0;
+
+	for ( let y = 0; y < cdfH; y ++ ) {
+
+		margAccum += rowSums[ y ];
+		cdfTable[ margOffset + y ] = y === cdfH - 1 ? 1.0 : ( margAccum * invTotal );
+
+	}
+
+	return {
+		width: dstW,
+		height: dstH,
+		halfFloatRGBA,
+		cdfWidth: cdfW,
+		cdfHeight: cdfH,
+		cdfTable,
+		totalWeight: Math.max( totalWeight, 1e-6 )
+	};
+
+}
+
+/**
+ * Extracts world-space triangle geometry, smooth vertex normals, UVs, PBR materials + real 2D
+ * image texture arrays (`map`, `normalMap`, `roughnessMap`, `aoMap`, `metalnessMap`), negative-fill
+ * `LightBlocker` flags, physical lights (`RectAreaLight`, `DirectionalLight`, `PointLight`, bright
+ * emissive meshes), and builds a cache-contiguous 12-bin SAH-BVH ready for WebGPU path tracing.
  *
  * @param {Object} scene - Three.js `Scene` or `Object3D` root.
  * @param {Object} [options={}] - Extraction options.
  * @param {number} [options.maxLeafTris=4] - Maximum triangles per SAH-BVH leaf (`1..8`).
  * @param {number} [options.emissiveLightThreshold=0.5] - Minimum `emissiveIntensity` to register an emissive mesh for direct NEE sampling.
- * @return {Object} Packed GPU buffers (`bvh`, `triPos`, `triShade`, `materials`, `lights`) and scene statistics.
+ * @param {number} [options.textureSize=512] - Square resolution for extracted PBR texture array layers (`64..1024`).
+ * @return {Object} Packed GPU buffers (`bvh`, `triPos`, `triShade`, `materials`, `lights`, `textures`) and scene statistics.
  */
 function extractSceneForPathTracing( scene, options = {} ) {
 
 	const maxLeafTris = _clamp( Math.floor( options.maxLeafTris || 4 ), 1, 8 );
 	const emissiveThreshold = options.emissiveLightThreshold ?? 0.5;
+	const textureSize = _clamp( Math.floor( options.textureSize || DEFAULT_PT_TEXTURE_SIZE ), 64, 1024 );
 
 	if ( scene && typeof scene.updateMatrixWorld === 'function' ) {
 
@@ -1195,17 +1613,109 @@ function extractSceneForPathTracing( scene, options = {} ) {
 	const materialMap = new Map();
 	const materialList = [];
 
-	function registerMaterial( mat, instanceTint = null ) {
+	// Deduplicated PBR texture array registries (capped cleanly at MAX_PT_TEXTURE_LAYERS)
+	const albedoLayerMap = new Map();
+	const normalLayerMap = new Map();
+	const armLayerMap = new Map();
+	const albedoLayers = [];
+	const normalLayers = [];
+	const armLayers = [];
+
+	function registerAlbedoTexture( tex ) {
+
+		if ( ! tex || ! tex.image ) return - 1;
+		const key = tex.uuid || tex;
+		if ( albedoLayerMap.has( key ) ) return albedoLayerMap.get( key );
+		if ( albedoLayers.length >= MAX_PT_TEXTURE_LAYERS ) return - 1;
+		const pixels = _extractTexturePixelsRGBA8( tex, textureSize );
+		if ( ! pixels ) return - 1;
+		const layerIdx = albedoLayers.length;
+		albedoLayers.push( pixels );
+		albedoLayerMap.set( key, layerIdx );
+		return layerIdx;
+
+	}
+
+	function registerNormalTexture( tex ) {
+
+		if ( ! tex || ! tex.image ) return - 1;
+		const key = tex.uuid || tex;
+		if ( normalLayerMap.has( key ) ) return normalLayerMap.get( key );
+		if ( normalLayers.length >= MAX_PT_TEXTURE_LAYERS ) return - 1;
+		const pixels = _extractTexturePixelsRGBA8( tex, textureSize );
+		if ( ! pixels ) return - 1;
+		const layerIdx = normalLayers.length;
+		normalLayers.push( pixels );
+		normalLayerMap.set( key, layerIdx );
+		return layerIdx;
+
+	}
+
+	function registerARMTexture( aoTex, roughTex, metalTex ) {
+
+		if ( ! aoTex && ! roughTex && ! metalTex ) return { layer: - 1, hasAO: false, hasRough: false, hasMetal: false };
+		const key = `${ aoTex ? ( aoTex.uuid || 'ao' ) : '-' }|${ roughTex ? ( roughTex.uuid || 'r' ) : '-' }|${ metalTex ? ( metalTex.uuid || 'm' ) : '-' }`;
+		if ( armLayerMap.has( key ) ) return armLayerMap.get( key );
+		if ( armLayers.length >= MAX_PT_TEXTURE_LAYERS ) return { layer: - 1, hasAO: false, hasRough: false, hasMetal: false };
+		const packed = _packARMTextureRGBA8( aoTex, roughTex, metalTex, textureSize );
+		if ( ! packed ) return { layer: - 1, hasAO: false, hasRough: false, hasMetal: false };
+		const rec = {
+			layer: armLayers.length,
+			hasAO: packed.hasAO,
+			hasRough: packed.hasRough,
+			hasMetal: packed.hasMetal
+		};
+		armLayers.push( packed.pixels );
+		armLayerMap.set( key, rec );
+		return rec;
+
+	}
+
+	function registerMaterial( mat, instanceTint = null, isCameraInvisibleFlag = false ) {
 
 		const baseKey = mat ? ( mat.uuid || mat ) : '__default__';
+		const flagSuffix = isCameraInvisibleFlag ? '#flag' : '';
 		const key = instanceTint
-			? `${ baseKey }#${ instanceTint.r.toFixed( 3 ) },${ instanceTint.g.toFixed( 3 ) },${ instanceTint.b.toFixed( 3 ) }`
-			: baseKey;
+			? `${ baseKey }${ flagSuffix }#${ instanceTint.r.toFixed( 3 ) },${ instanceTint.g.toFixed( 3 ) },${ instanceTint.b.toFixed( 3 ) }`
+			: `${ baseKey }${ flagSuffix }`;
 
 		if ( materialMap.has( key ) ) return materialMap.get( key );
 
 		const idx = materialList.length;
 		materialMap.set( key, idx );
+
+		if ( isCameraInvisibleFlag ) {
+
+			materialList.push( {
+				index: idx,
+				name: ( mat && mat.name ) || 'LightBlockerFlag',
+				albedo: [ 0.0, 0.0, 0.0 ],
+				roughness: 1.0,
+				emissive: [ 0.0, 0.0, 0.0 ],
+				emissiveIntensity: 0.0,
+				metalness: 0.0,
+				attenuationColor: [ 1.0, 1.0, 1.0 ],
+				attenuationDistance: 1000.0,
+				transmission: 0.0,
+				ior: 1.5,
+				clearcoat: 0.0,
+				clearcoatRoughness: 0.5,
+				proceduralType: PATH_TRACER_MATERIALS.STANDARD,
+				dispersion: 0.0,
+				proceduralScale: 1.0,
+				specularIntensity: 0.0,
+				albedoLayer: - 1,
+				normalLayer: - 1,
+				armLayer: - 1,
+				matFlags: PT_MAT_FLAG_CAMERA_INVISIBLE,
+				repeatX: 1.0,
+				repeatY: 1.0,
+				normalScale: 1.0,
+				aoMapIntensity: 1.0
+			} );
+			return idx;
+
+		}
 
 		let ar = 0.8;
 		let ag = 0.8;
@@ -1293,7 +1803,41 @@ function extractSceneForPathTracing( scene, options = {} ) {
 			? _clamp( mat.clearcoatRoughness, 0.015, 1.0 )
 			: 0.08;
 
-		const proceduralType = _resolveProceduralType( mat );
+		// Extract real 2D PBR texture maps (Poly Haven 2K scans, ImageToPBR, MicroDetailPBR, 2D Faces)
+		const albedoSource = ( mat && ( mat.map || mat.emissiveMap ) ) || null;
+		const albedoLayer = albedoSource ? registerAlbedoTexture( albedoSource ) : - 1;
+		const normalLayer = mat && mat.normalMap ? registerNormalTexture( mat.normalMap ) : - 1;
+		const armRec = mat ? registerARMTexture( mat.aoMap || null, mat.roughnessMap || null, mat.metalnessMap || null ) : { layer: - 1, hasAO: false, hasRough: false, hasMetal: false };
+		const hasImageMaps = albedoLayer >= 0 || normalLayer >= 0 || armRec.layer >= 0;
+
+		let matFlags = 0;
+		if ( armRec.hasRough ) matFlags |= PT_MAT_FLAG_HAS_ROUGHNESS;
+		if ( armRec.hasAO ) matFlags |= PT_MAT_FLAG_HAS_AO;
+		if ( armRec.hasMetal ) matFlags |= PT_MAT_FLAG_HAS_METALNESS;
+		const isSrgbMap = albedoSource && ( albedoSource.colorSpace === 'srgb' || albedoSource.colorSpace === 'srgb-linear' ? albedoSource.colorSpace === 'srgb' : true );
+		if ( albedoLayer >= 0 && isSrgbMap ) matFlags |= PT_MAT_FLAG_SRGB_ALBEDO;
+		if ( albedoLayer >= 0 && mat && mat.emissiveMap ) matFlags |= PT_MAT_FLAG_EMISSIVE_MAP;
+		if ( albedoLayer >= 0 && mat && ( mat.transparent === true || ( typeof mat.alphaTest === 'number' && mat.alphaTest > 0 ) ) ) {
+
+			matFlags |= PT_MAT_FLAG_ALPHA_CUTOUT;
+
+		}
+
+		const primaryTex = ( mat && ( mat.map || mat.normalMap || mat.roughnessMap ) ) || null;
+		const hexUniforms = mat && mat.userData && mat.userData.hexTilingUniforms;
+		const hexScale = hexUniforms && hexUniforms.scale && typeof hexUniforms.scale.value === 'number'
+			? hexUniforms.scale.value
+			: 1.0;
+		const repeatX = primaryTex && primaryTex.repeat ? _finiteOr( primaryTex.repeat.x, 1.0 ) * hexScale : hexScale;
+		const repeatY = primaryTex && primaryTex.repeat ? _finiteOr( primaryTex.repeat.y, 1.0 ) * hexScale : hexScale;
+		const normalScale = mat && mat.normalScale
+			? _clamp( _finiteOr( typeof mat.normalScale === 'number' ? mat.normalScale : mat.normalScale.x, 1.0 ), 0.0, 4.0 )
+			: 1.0;
+		const aoMapIntensity = mat && typeof mat.aoMapIntensity === 'number' && Number.isFinite( mat.aoMapIntensity )
+			? _clamp( mat.aoMapIntensity, 0.0, 2.0 )
+			: 1.0;
+
+		const proceduralType = _resolveProceduralType( mat, hasImageMaps );
 		const rawDispersion = ( mat && mat.userData && typeof mat.userData.dispersion === 'number' && Number.isFinite( mat.userData.dispersion ) )
 			? mat.userData.dispersion
 			: ( mat && typeof mat.dispersion === 'number' && Number.isFinite( mat.dispersion ) ? mat.dispersion : 0.0 );
@@ -1324,7 +1868,15 @@ function extractSceneForPathTracing( scene, options = {} ) {
 			proceduralType,
 			dispersion,
 			proceduralScale,
-			specularIntensity
+			specularIntensity,
+			albedoLayer,
+			normalLayer,
+			armLayer: armRec.layer,
+			matFlags,
+			repeatX,
+			repeatY,
+			normalScale,
+			aoMapIntensity
 		} );
 
 		return idx;
@@ -1340,7 +1892,7 @@ function extractSceneForPathTracing( scene, options = {} ) {
 	const lightList = [];
 	const emissiveCandidates = [];
 
-	function pushMeshTriangles( geometry, worldMatrix, materials, instanceTint ) {
+	function pushMeshTriangles( geometry, worldMatrix, materials, instanceTint, isCameraInvisibleFlag = false ) {
 
 		const posAttr = geometry && geometry.attributes ? geometry.attributes.position : null;
 		if ( ! posAttr || posAttr.count < 3 ) return;
@@ -1364,10 +1916,12 @@ function extractSceneForPathTracing( scene, options = {} ) {
 			const matObj = Array.isArray( materials )
 				? ( materials[ grp.materialIndex ] || materials[ 0 ] )
 				: materials;
-			const matIdx = registerMaterial( matObj, instanceTint );
+			const matIdx = registerMaterial( matObj, instanceTint, isCameraInvisibleFlag );
 			const matRec = materialList[ matIdx ];
 			const emPower = matRec.emissive[ 0 ] + matRec.emissive[ 1 ] + matRec.emissive[ 2 ];
-			const isEmissiveEmitter = emPower > 1e-4 && matRec.emissiveIntensity >= emissiveThreshold;
+			const isEmissiveEmitter = emPower > 1e-4 &&
+				matRec.emissiveIntensity >= emissiveThreshold &&
+				( matRec.matFlags & ( PT_MAT_FLAG_EMISSIVE_MAP | PT_MAT_FLAG_ALPHA_CUTOUT ) ) === 0;
 
 			const start = Math.max( 0, grp.start || 0 );
 			const end = Math.min( totalIndices, start + ( grp.count !== undefined && grp.count !== Infinity ? grp.count : totalIndices ) );
@@ -1470,7 +2024,19 @@ function extractSceneForPathTracing( scene, options = {} ) {
 
 		} else if ( obj.isMesh && obj.geometry ) {
 
-			pushMeshTriangles( obj.geometry, obj.matrixWorld, obj.material, null );
+			if ( obj.userData && obj.userData.ptSkip ) {
+
+				// Explicitly excluded helper / volume / overlay mesh
+
+			} else {
+
+				const isNegFillFlag = Boolean(
+					( obj.isLightBlocker === true && obj.mode === 'flag' ) ||
+					( obj.material && ! Array.isArray( obj.material ) && obj.material.colorWrite === false && obj.castShadow === true )
+				);
+				pushMeshTriangles( obj.geometry, obj.matrixWorld, obj.material, null, isNegFillFlag );
+
+			}
 
 		} else if ( obj.isRectAreaLight ) {
 
@@ -1559,6 +2125,53 @@ function extractSceneForPathTracing( scene, options = {} ) {
 					normal: [ _dTmp.x, _dTmp.y, _dTmp.z ],
 					area: 0.0,
 					radius: angularRadius,
+					emission: [ c.r * intensity, c.g * intensity, c.b * intensity ],
+					twoSided: 0.0
+				} );
+
+			}
+
+		} else if ( obj.isSpotLight ) {
+
+			// Skip AreaLightShadowRig's internal rasterizer shadow-proxy spotlight because the path tracer
+			// already traces the sibling RectAreaLight natively with exact soft area shadows & MIS!
+			const isAreaShadowProxy = Boolean( obj.parent && obj.parent.isAreaLightShadowRig === true && obj.parent.shadowLight === obj );
+			const intensity = isAreaShadowProxy ? 0.0 : Math.max( 0.0, _finiteOr( obj.intensity, 1.0 ) );
+
+			if ( intensity > 1e-5 ) {
+
+				_pTmp.setFromMatrixPosition( obj.matrixWorld );
+				if ( obj.target && obj.target.matrixWorld ) {
+
+					_vTmp.setFromMatrixPosition( obj.target.matrixWorld );
+					_dTmp.subVectors( _vTmp, _pTmp );
+
+				} else {
+
+					_dTmp.set( 0, - 1, 0 ).transformDirection( obj.matrixWorld );
+
+				}
+
+				if ( _dTmp.lengthSq() < 1e-8 ) _dTmp.set( 0, - 1, 0 );
+				_dTmp.normalize();
+
+				const radius = Math.max( 0.01, obj.userData && typeof obj.userData.radius === 'number' ? obj.userData.radius : 0.14 );
+				const angle = _clamp( _finiteOr( obj.angle, Math.PI / 4 ), 0.02, Math.PI * 0.49 );
+				const penumbra = _clamp( _finiteOr( obj.penumbra, 0.35 ), 0.0, 1.0 );
+				const cosOuter = Math.cos( angle );
+				const cosInner = Math.cos( angle * ( 1.0 - penumbra ) );
+				const c = obj.color && obj.color.isColor ? obj.color : _cTmp.setRGB( 1, 1, 1 );
+
+				lightList.push( {
+					type: 4,
+					typeName: 'SPOT',
+					name: obj.name || '',
+					position: [ _pTmp.x, _pTmp.y, _pTmp.z ],
+					uHalf: [ _dTmp.x, _dTmp.y, _dTmp.z ],
+					vHalf: [ cosOuter, cosInner, 0.0 ],
+					normal: [ _dTmp.x, _dTmp.y, _dTmp.z ],
+					area: Math.PI * radius * radius,
+					radius,
 					emission: [ c.r * intensity, c.g * intensity, c.b * intensity ],
 					twoSided: 0.0
 				} );
@@ -1710,7 +2323,7 @@ function extractSceneForPathTracing( scene, options = {} ) {
 
 	}
 
-	// Pack MaterialData buffer (5 * vec4<f32> = 20 floats / 80 bytes per material)
+	// Pack MaterialData buffer (7 * vec4<f32> = 28 floats / 112 bytes per material)
 	const materialBuffer = new Float32Array( materialList.length * MATERIAL_STRIDE_FLOATS );
 
 	for ( let i = 0; i < materialList.length; i ++ ) {
@@ -1741,6 +2354,16 @@ function extractSceneForPathTracing( scene, options = {} ) {
 		materialBuffer[ b + 17 ] = m.dispersion;
 		materialBuffer[ b + 18 ] = m.proceduralScale;
 		materialBuffer[ b + 19 ] = m.specularIntensity;
+
+		materialBuffer[ b + 20 ] = m.albedoLayer;
+		materialBuffer[ b + 21 ] = m.normalLayer;
+		materialBuffer[ b + 22 ] = m.armLayer;
+		materialBuffer[ b + 23 ] = m.matFlags;
+
+		materialBuffer[ b + 24 ] = m.repeatX;
+		materialBuffer[ b + 25 ] = m.repeatY;
+		materialBuffer[ b + 26 ] = m.normalScale;
+		materialBuffer[ b + 27 ] = m.aoMapIntensity;
 
 	}
 
@@ -1786,13 +2409,22 @@ function extractSceneForPathTracing( scene, options = {} ) {
 		triShade,
 		materials: materialBuffer,
 		lights: lightBuffer,
+		textures: {
+			size: textureSize,
+			albedoLayers,
+			normalLayers,
+			armLayers
+		},
 		materialList,
 		lightList: cappedLights,
 		primaryDirectionalLight,
 		triCount,
 		nodeCount: bvh.nodeCount,
 		materialCount: materialList.length,
-		lightCount: cappedLights.length
+		lightCount: cappedLights.length,
+		albedoLayerCount: albedoLayers.length,
+		normalLayerCount: normalLayers.length,
+		armLayerCount: armLayers.length
 	};
 
 }
@@ -1859,6 +2491,16 @@ struct PathTracerUniforms {
 	isOrtho: u32,
 	frameSeed: u32,
 	hasSceneSun: u32,
+
+	hasEnvMap: u32,
+	envCdfWidth: u32,
+	envCdfHeight: u32,
+	envRotation: f32,
+
+	envTotalWeight: f32,
+	envBgIntensity: f32,
+	_pad0: f32,
+	_pad1: f32,
 };
 
 struct BVHNode {
@@ -1887,6 +2529,8 @@ struct MaterialData {
 	attenuationTrans: vec4<f32>,
 	opticalParams: vec4<f32>,
 	extraParams: vec4<f32>,
+	texIndices: vec4<f32>,
+	texTransform: vec4<f32>,
 };
 
 struct LightData {
@@ -1905,6 +2549,15 @@ struct LightData {
 @group(0) @binding(6) var<storage, read_write> accumBuffer: array<vec4<f32>>;
 @group(0) @binding(7) var<storage, read_write> gbufAlbedo: array<vec4<f32>>;
 @group(0) @binding(8) var<storage, read_write> gbufNormalDepth: array<vec4<f32>>;
+
+// Group 1: Hardware-filtered 2D PBR Texture Arrays + Real 360° HDRI + 2D Importance CDF (0 extra storage buffers!)
+@group(1) @binding(0) var texSampler: sampler;
+@group(1) @binding(1) var albedoArray: texture_2d_array<f32>;
+@group(1) @binding(2) var normalArray: texture_2d_array<f32>;
+@group(1) @binding(3) var armArray: texture_2d_array<f32>;
+@group(1) @binding(4) var envSampler: sampler;
+@group(1) @binding(5) var envMapTex: texture_2d<f32>;
+@group(1) @binding(6) var envCdfTex: texture_2d<f32>;
 
 // ============================================================================
 // PCG32 RNG & Stratified R2 Quasirandom Utilities
@@ -2312,6 +2965,162 @@ fn evalEnvironment( dir: vec3<f32>, includeSunDisk: bool ) -> vec3<f32> {
 }
 
 // ============================================================================
+// Real 360° Equirectangular HDRI + Exact 2D CDF Multiple Importance Sampling
+// ============================================================================
+
+fn srgbToLinearChannel( s: f32 ) -> f32 {
+	let c = clamp( s, 0.0, 1.0 );
+	if ( c <= 0.04045 ) {
+		return c * ( 1.0 / 12.92 );
+	}
+	return pow( max( ( c + 0.055 ) * ( 1.0 / 1.055 ), 1e-6 ), 2.4 );
+}
+
+fn srgbToLinear( c: vec3<f32> ) -> vec3<f32> {
+	return vec3<f32>( srgbToLinearChannel( c.x ), srgbToLinearChannel( c.y ), srgbToLinearChannel( c.z ) );
+}
+
+fn dirToEnvUV( dir: vec3<f32> ) -> vec2<f32> {
+	let d = safeNormalize( dir );
+	let phi = atan2( d.z, d.x );
+	let uCoord = fract( phi * ( 1.0 / TWO_PI ) + 0.5 + u.envRotation * ( 1.0 / TWO_PI ) );
+	let vCoord = clamp( acos( clamp( d.y, - 1.0, 1.0 ) ) * INV_PI, 0.0, 1.0 );
+	return vec2<f32>( uCoord, vCoord );
+}
+
+fn envUVToDir( uv: vec2<f32> ) -> vec3<f32> {
+	let phi = ( uv.x - 0.5 ) * TWO_PI - u.envRotation;
+	let theta = clamp( uv.y, 0.0, 1.0 ) * PI;
+	let sinT = sin( theta );
+	return safeNormalize( vec3<f32>( sinT * cos( phi ), cos( theta ), sinT * sin( phi ) ) );
+}
+
+fn evalEnvMapDir( dir: vec3<f32> ) -> vec3<f32> {
+	let uv = dirToEnvUV( dir );
+	let raw = textureSampleLevel( envMapTex, envSampler, uv, 0.0 ).rgb;
+	return sanitizeVec3( raw * u.envIntensity, 5000.0 );
+}
+
+fn evalEnvMapPdf( dir: vec3<f32> ) -> f32 {
+	let uv = dirToEnvUV( dir );
+	let cdfW = max( u.envCdfWidth, 1u );
+	let cdfH = max( u.envCdfHeight, 1u );
+	let ix = min( u32( uv.x * f32( cdfW ) ), cdfW - 1u );
+	let iy = min( u32( uv.y * f32( cdfH ) ), cdfH - 1u );
+
+	let margHi = textureLoad( envCdfTex, vec2<i32>( i32( iy ), i32( cdfH ) ), 0 ).r;
+	let margLo = select( 0.0, textureLoad( envCdfTex, vec2<i32>( i32( iy ) - 1i, i32( cdfH ) ), 0 ).r, iy > 0u );
+	let pRow = max( margHi - margLo, 1e-8 );
+
+	let condHi = textureLoad( envCdfTex, vec2<i32>( i32( ix ), i32( iy ) ), 0 ).r;
+	let condLo = select( 0.0, textureLoad( envCdfTex, vec2<i32>( i32( ix ) - 1i, i32( iy ) ), 0 ).r, ix > 0u );
+	let pCol = max( condHi - condLo, 1e-8 );
+
+	let sinTheta = max( sin( uv.y * PI ), 1e-4 );
+	let pUV = pRow * pCol * f32( cdfW * cdfH );
+	return pUV / max( TWO_PI * PI * sinTheta, 1e-5 );
+}
+
+struct EnvSample {
+	dir: vec3<f32>,
+	radiance: vec3<f32>,
+	pdf: f32,
+};
+
+fn sampleEnvMapMIS( u1: f32, u2: f32 ) -> EnvSample {
+	let cdfW = max( u.envCdfWidth, 1u );
+	let cdfH = max( u.envCdfHeight, 1u );
+
+	// Binary search marginal CDF stored in row y = cdfH across columns 0..cdfH-1
+	var loY: u32 = 0u;
+	var hiY: u32 = cdfH - 1u;
+	for ( var it: u32 = 0u; it < 10u; it = it + 1u ) {
+		if ( loY >= hiY ) {
+			break;
+		}
+		let mid = ( loY + hiY ) >> 1u;
+		let cVal = textureLoad( envCdfTex, vec2<i32>( i32( mid ), i32( cdfH ) ), 0 ).r;
+		if ( cVal < u1 ) {
+			loY = mid + 1u;
+		} else {
+			hiY = mid;
+		}
+	}
+	let iy = loY;
+	let margHi = textureLoad( envCdfTex, vec2<i32>( i32( iy ), i32( cdfH ) ), 0 ).r;
+	let margLo = select( 0.0, textureLoad( envCdfTex, vec2<i32>( i32( iy ) - 1i, i32( cdfH ) ), 0 ).r, iy > 0u );
+	let pRow = max( margHi - margLo, 1e-8 );
+	let fy = clamp( ( u1 - margLo ) / pRow, 0.0, 1.0 );
+
+	// Binary search conditional CDF in row iy across columns 0..cdfW-1
+	var loX: u32 = 0u;
+	var hiX: u32 = cdfW - 1u;
+	for ( var it: u32 = 0u; it < 10u; it = it + 1u ) {
+		if ( loX >= hiX ) {
+			break;
+		}
+		let mid = ( loX + hiX ) >> 1u;
+		let cVal = textureLoad( envCdfTex, vec2<i32>( i32( mid ), i32( iy ) ), 0 ).r;
+		if ( cVal < u2 ) {
+			loX = mid + 1u;
+		} else {
+			hiX = mid;
+		}
+	}
+	let ix = loX;
+	let condHi = textureLoad( envCdfTex, vec2<i32>( i32( ix ), i32( iy ) ), 0 ).r;
+	let condLo = select( 0.0, textureLoad( envCdfTex, vec2<i32>( i32( ix ) - 1i, i32( iy ) ), 0 ).r, ix > 0u );
+	let pCol = max( condHi - condLo, 1e-8 );
+	let fx = clamp( ( u2 - condLo ) / pCol, 0.0, 1.0 );
+
+	let uv = vec2<f32>( ( f32( ix ) + fx ) / f32( cdfW ), ( f32( iy ) + fy ) / f32( cdfH ) );
+	let dir = envUVToDir( uv );
+	let rad = sanitizeVec3( textureSampleLevel( envMapTex, envSampler, uv, 0.0 ).rgb * u.envIntensity, 5000.0 );
+	let sinTheta = max( sin( uv.y * PI ), 1e-4 );
+	let pUV = pRow * pCol * f32( cdfW * cdfH );
+	let pdf = pUV / max( TWO_PI * PI * sinTheta, 1e-5 );
+
+	return EnvSample( dir, rad, pdf );
+}
+
+// Analytic triangle tangent frame (Lengyel 2001) for exact tangent-space PBR normal mapping
+fn applyTangentNormalMap(
+	ns: vec3<f32>,
+	e1: vec3<f32>,
+	e2: vec3<f32>,
+	duv1: vec2<f32>,
+	duv2: vec2<f32>,
+	sampledRGB: vec3<f32>,
+	normalScale: f32
+) -> vec3<f32> {
+	let det = duv1.x * duv2.y - duv1.y * duv2.x;
+	var T: vec3<f32>;
+	var B: vec3<f32>;
+	if ( abs( det ) > 1e-8 ) {
+		let invDet = 1.0 / det;
+		let tRaw = ( e1 * duv2.y - e2 * duv1.y ) * invDet;
+		let bRaw = ( e2 * duv1.x - e1 * duv2.x ) * invDet;
+		let tOrtho = tRaw - ns * dot( ns, tRaw );
+		if ( dot( tOrtho, tOrtho ) > 1e-8 ) {
+			T = safeNormalize( tOrtho );
+			let handed = select( - 1.0, 1.0, dot( cross( ns, T ), bRaw ) >= 0.0 );
+			B = safeNormalize( cross( ns, T ) * handed );
+		} else {
+			let basis = buildONB( ns );
+			T = basis.t;
+			B = basis.b;
+		}
+	} else {
+		let basis = buildONB( ns );
+		T = basis.t;
+		B = basis.b;
+	}
+	let nXY = ( sampledRGB.xy * 2.0 - vec2<f32>( 1.0 ) ) * normalScale;
+	let nZ = max( sampledRGB.z * 2.0 - 1.0, 0.05 );
+	return safeNormalize( T * nXY.x + B * nXY.y + ns * nZ );
+}
+
+// ============================================================================
 // SAH-BVH Traversal & Watertight Möller-Trumbore Intersection
 // ============================================================================
 
@@ -2342,7 +3151,7 @@ struct HitInfo {
 	matIdx: u32,
 };
 
-fn traceBVHClosest( orig: vec3<f32>, dir: vec3<f32>, tMin: f32, tMax: f32 ) -> HitInfo {
+fn traceBVHClosest( orig: vec3<f32>, dir: vec3<f32>, tMin: f32, tMax: f32, isPrimary: bool ) -> HitInfo {
 	var best = HitInfo( false, tMax, 0.0, 0.0, 0u, 0u );
 	if ( u.triCount == 0u ) {
 		return best;
@@ -2386,12 +3195,33 @@ fn traceBVHClosest( orig: vec3<f32>, dir: vec3<f32>, tMin: f32, tMax: f32 ) -> H
 				}
 				let t = dot( e2, q ) * invDet;
 				if ( t > tMin && t < best.t ) {
+					let mIdx = u32( max( tp.v0Mat.w, 0.0 ) );
+					let m = materials[ mIdx ];
+					let mFlags = u32( max( m.texIndices.w, 0.0 ) + 0.5 );
+					if ( isPrimary && ( ( mFlags & 16u ) != 0u ) ) {
+						continue;
+					}
+					// Alpha-cutout pass-through for transparent 2D decals / conformal 2D face patches!
+					if ( ( mFlags & 64u ) != 0u ) {
+						let aLayer = i32( floor( m.texIndices.x + 0.5 ) );
+						if ( aLayer >= 0 ) {
+							let tsA = triShade[ k ];
+							let buC = clamp( bu, 0.0, 1.0 );
+							let bvC = clamp( bv, 0.0, 1.0 - buC );
+							let bwC = 1.0 - buC - bvC;
+							let uvA = ( vec2<f32>( tsA.n0U0.w, tsA.n1V0.w ) * bwC + vec2<f32>( tsA.n2U1.w, tsA.uvExtra.x ) * buC + vec2<f32>( tsA.uvExtra.y, tsA.uvExtra.z ) * bvC ) * m.texTransform.xy;
+							let texAlpha = textureSampleLevel( albedoArray, texSampler, uvA, aLayer, 0.0 ).a;
+							if ( texAlpha < 0.15 ) {
+								continue;
+							}
+						}
+					}
 					best.hit = true;
 					best.t = t;
 					best.u = clamp( bu, 0.0, 1.0 );
 					best.v = clamp( bv, 0.0, 1.0 - best.u );
 					best.triIdx = k;
-					best.matIdx = u32( max( tp.v0Mat.w, 0.0 ) );
+					best.matIdx = mIdx;
 				}
 			}
 
@@ -2484,6 +3314,21 @@ fn traceShadowTransmittance( orig: vec3<f32>, dir: vec3<f32>, tMin: f32, tMax: f
 				let t = dot( e2, q ) * invDet;
 				if ( t > tMin && t < tMax ) {
 					let mat = materials[ u32( max( tp.v0Mat.w, 0.0 ) ) ];
+					let mFlags = u32( max( mat.texIndices.w, 0.0 ) + 0.5 );
+					if ( ( mFlags & 64u ) != 0u ) {
+						let aLayer = i32( floor( mat.texIndices.x + 0.5 ) );
+						if ( aLayer >= 0 ) {
+							let tsA = triShade[ k ];
+							let buC = clamp( bu, 0.0, 1.0 );
+							let bvC = clamp( bv, 0.0, 1.0 - buC );
+							let bwC = 1.0 - buC - bvC;
+							let uvA = ( vec2<f32>( tsA.n0U0.w, tsA.n1V0.w ) * bwC + vec2<f32>( tsA.n2U1.w, tsA.uvExtra.x ) * buC + vec2<f32>( tsA.uvExtra.y, tsA.uvExtra.z ) * bvC ) * mat.texTransform.xy;
+							let texAlpha = textureSampleLevel( albedoArray, texSampler, uvA, aLayer, 0.0 ).a;
+							if ( texAlpha < 0.15 ) {
+								continue;
+							}
+						}
+					}
 					let trans = mat.attenuationTrans.w;
 					if ( trans < 0.05 ) {
 						return vec3<f32>( 0.0 );
@@ -2767,7 +3612,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 		var heroChannel: i32 = - 1;
 
 		for ( var bounce: u32 = 0u; bounce <= u.maxBounces; bounce = bounce + 1u ) {
-			let hit = traceBVHClosest( rayOrig, rayDir, 1e-4, 1e30 );
+			let hit = traceBVHClosest( rayOrig, rayDir, 1e-4, 1e30, bounce == 0u );
 			let lightHit = intersectAreaLights( rayOrig, rayDir, select( 1e30, hit.t, hit.hit ) );
 
 			// Direct hit on analytic RectAreaLight softbox
@@ -2782,17 +3627,28 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 				break;
 			}
 
-			// Miss -> analytic HDR environment dome (with unbiased MIS sun disk when procedural sun is active)
+			// Miss -> Real 360° HDRI (with 2D CDF MIS) or analytic HDR environment dome
 			if ( ! hit.hit ) {
-				var envCol = evalEnvironment( rayDir, prevSpecular );
-				if ( ! prevSpecular && u.hasSceneSun == 0u && dot( u.sunRadiance, u.sunRadiance ) > 1e-6 ) {
-					let sunD = safeNormalize( u.sunDir );
-					let cosDisk = cos( max( u.sunAngularRadius, 0.002 ) );
-					if ( dot( rayDir, sunD ) >= cosDisk ) {
-						let solidAngle = TWO_PI * max( 1.0 - cosDisk, 1e-6 );
-						let pdfSun = 1.0 / solidAngle;
-						let wMIS = misPowerHeuristic( prevPdfBSDF, pdfSun );
-						envCol = envCol + ( u.sunRadiance / max( solidAngle, 1e-4 ) ) * wMIS;
+				var envCol: vec3<f32>;
+				if ( u.hasEnvMap != 0u ) {
+					envCol = evalEnvMapDir( rayDir );
+					if ( bounce == 0u ) {
+						envCol = envCol * u.envBgIntensity;
+					} else if ( ! prevSpecular ) {
+						let pdfEnv = evalEnvMapPdf( rayDir );
+						envCol = envCol * misPowerHeuristic( prevPdfBSDF, pdfEnv );
+					}
+				} else {
+					envCol = evalEnvironment( rayDir, prevSpecular );
+					if ( ! prevSpecular && u.hasSceneSun == 0u && dot( u.sunRadiance, u.sunRadiance ) > 1e-6 ) {
+						let sunD = safeNormalize( u.sunDir );
+						let cosDisk = cos( max( u.sunAngularRadius, 0.002 ) );
+						if ( dot( rayDir, sunD ) >= cosDisk ) {
+							let solidAngle = TWO_PI * max( 1.0 - cosDisk, 1e-6 );
+							let pdfSun = 1.0 / solidAngle;
+							let wMIS = misPowerHeuristic( prevPdfBSDF, pdfSun );
+							envCol = envCol + ( u.sunRadiance / max( solidAngle, 1e-4 ) ) * wMIS;
+						}
 					}
 				}
 				let contrib = throughput * envCol;
@@ -2823,13 +3679,60 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 			}
 
 			let rayEps = max( 1e-4, 1.5e-4 * length( hitPos ) );
+
+			// Interpolate triangle UV coordinates & sample real 2D PBR texture arrays when bound
+			let uv0 = vec2<f32>( ts.n0U0.w, ts.n1V0.w );
+			let uv1 = vec2<f32>( ts.n2U1.w, ts.uvExtra.x );
+			let uv2 = vec2<f32>( ts.uvExtra.y, ts.uvExtra.z );
+			let rawUV = uv0 * bw + uv1 * hit.u + uv2 * hit.v;
+			let texUV = rawUV * mat.texTransform.xy;
+
+			var baseAlbedo = mat.albedoRoughness.xyz;
+			var baseRough = mat.albedoRoughness.w;
+			var metalness = mat.emissiveMetal.w;
+			var emissive = mat.emissiveMetal.xyz;
+			let matFlags = u32( max( mat.texIndices.w, 0.0 ) + 0.5 );
+			let albLayer = i32( floor( mat.texIndices.x + 0.5 ) );
+			let normLayer = i32( floor( mat.texIndices.y + 0.5 ) );
+			let armLayer = i32( floor( mat.texIndices.z + 0.5 ) );
+
+			if ( albLayer >= 0 ) {
+				let sampledA = textureSampleLevel( albedoArray, texSampler, texUV, albLayer, 0.0 );
+				let linA = select( sampledA.rgb, srgbToLinear( sampledA.rgb ), ( matFlags & 8u ) != 0u );
+				baseAlbedo = baseAlbedo * linA;
+				if ( ( matFlags & 32u ) != 0u ) {
+					emissive = emissive * linA;
+				}
+			}
+
+			if ( armLayer >= 0 ) {
+				let arm = textureSampleLevel( armArray, texSampler, texUV, armLayer, 0.0 );
+				if ( ( matFlags & 1u ) != 0u ) {
+					baseRough = clamp( baseRough * arm.g, 0.02, 0.99 );
+				}
+				if ( ( matFlags & 2u ) != 0u ) {
+					let aoFactor = mix( 1.0, arm.r, clamp( mat.texTransform.w, 0.0, 1.0 ) );
+					baseAlbedo = baseAlbedo * aoFactor;
+				}
+				if ( ( matFlags & 4u ) != 0u ) {
+					metalness = clamp( metalness * arm.b, 0.0, 1.0 );
+				}
+			}
+
+			if ( normLayer >= 0 ) {
+				let sampledN = textureSampleLevel( normalArray, texSampler, texUV, normLayer, 0.0 ).rgb;
+				let duv1 = ( uv1 - uv0 ) * mat.texTransform.xy;
+				let duv2 = ( uv2 - uv0 ) * mat.texTransform.xy;
+				ns = applyTangentNormalMap( ns, tp.e1Pad.xyz, tp.e2Pad.xyz, duv1, duv2, sampledN, mat.texTransform.z );
+			}
+
 			let procKind = u32( mat.opticalParams.w + 0.5 );
 			let procSurf = evalProceduralMaterial(
 				procKind,
 				hitPos,
 				ns,
-				mat.albedoRoughness.xyz,
-				mat.albedoRoughness.w,
+				baseAlbedo,
+				baseRough,
 				mat.extraParams.z
 			);
 
@@ -2840,8 +3743,6 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 				ns = safeNormalize( mix( ns, ng, 0.5 ) );
 			}
 
-			let metalness = mat.emissiveMetal.w;
-			let emissive = mat.emissiveMetal.xyz;
 			let transmission = mat.attenuationTrans.w;
 			var ior = mat.opticalParams.x;
 			let clearcoat = mat.opticalParams.y;
@@ -2851,13 +3752,19 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 			let dispersion = mat.extraParams.y;
 			let specIntensity = mat.extraParams.w;
 
-			// Record primary G-Buffer for edge-preserving À-Trous denoiser
+			// Record primary G-Buffer for albedo-demodulated edge-preserving À-Trous denoiser
 			if ( bounce == 0u ) {
-				let gAlbedo = select( albedo, mix( albedo, attenColor, 0.5 ), transmission > 0.05 );
+				let isEmissiveSurf = dot( emissive, emissive ) > 0.05;
+				let gAlbedo = select(
+					select( albedo, mix( albedo, attenColor, 0.5 ), transmission > 0.05 ),
+					vec3<f32>( 1.0 ),
+					isEmissiveSurf
+				);
+				let gRough = select( roughness, 0.01, isEmissiveSurf || transmission > 0.05 );
 				primaryAlbedo = primaryAlbedo + gAlbedo;
 				primaryNormal = primaryNormal + ns;
 				primaryDepth = primaryDepth + hit.t;
-				primaryRough = primaryRough + roughness;
+				primaryRough = primaryRough + gRough;
 				primaryHits = primaryHits + 1.0;
 			}
 
@@ -3018,6 +3925,34 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 							radiance = radiance + select( sanitizeVec3( direct, u.indirectClamp ), sanitizeVec3( direct, 1e5 ), bounce == 0u );
 						}
 					}
+				} else if ( kind == 4u ) {
+					// Physical SpotLight with smooth outer/inner cone penumbra + soft emitter disk radius
+					let radius = max( l.uAxisRadius.w, 0.01 );
+					let spotAxis = safeNormalize( l.uAxisRadius.xyz );
+					let cosOuter = l.vAxisArea.x;
+					let cosInner = max( l.vAxisArea.y, cosOuter + 1e-4 );
+					let toCenter = l.posKind.xyz - hitPos;
+					let distC = length( toCenter );
+					let dirC = toCenter / max( distC, 1e-5 );
+					let disk = sampleConcentricDisk( randFloat( &rng ), randFloat( &rng ) ) * radius;
+					let basisL = buildONB( dirC );
+					let lp = l.posKind.xyz + basisL.t * disk.x + basisL.b * disk.y;
+					let toL = lp - hitPos;
+					let dist2 = max( dot( toL, toL ), radius * radius );
+					let dist = sqrt( dist2 );
+					let L = toL / dist;
+					let NoL = dot( ns, L );
+					let cosAng = dot( - L, spotAxis );
+					let spotCone = smoothstep( cosOuter, cosInner, cosAng );
+					if ( NoL > 1e-4 && dot( ng, L ) > 0.0 && spotCone > 1e-4 ) {
+						let bsdf = evalOpaqueBSDF( ns, V, L, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity );
+						let vis = traceShadowTransmittance( shadowOrigin, L, rayEps, max( dist - radius - rayEps, rayEps ) );
+						if ( dot( vis, vis ) > 1e-6 ) {
+							let atten = spotCone / dist2;
+							let direct = throughput * l.colorAux.xyz * bsdf.f * NoL * atten * vis * lightScale;
+							radiance = radiance + select( sanitizeVec3( direct, u.indirectClamp ), sanitizeVec3( direct, 1e5 ), bounce == 0u );
+						}
+					}
 				} else {
 					// Emissive triangle mesh light
 					let r1 = sqrt( max( randFloat( &rng ), 0.0 ) );
@@ -3046,8 +3981,22 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 				}
 			}
 
-			// 2. Procedural physical sun disk NEE (when scene has no explicit DirectionalLight)
-			if ( u.hasSceneSun == 0u && dot( u.sunRadiance, u.sunRadiance ) > 1e-6 ) {
+			// 2. Real 360° HDRI 2D-CDF Importance-Sampled NEE (exact Cycles MIS!) OR procedural physical sun disk NEE
+			if ( u.hasEnvMap != 0u ) {
+				let envS = sampleEnvMapMIS( randFloat( &rng ), randFloat( &rng ) );
+				let NoL = dot( ns, envS.dir );
+				if ( NoL > 1e-4 && dot( ng, envS.dir ) > 0.0 && envS.pdf > 1e-6 ) {
+					let bsdf = evalOpaqueBSDF( ns, V, envS.dir, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity );
+					if ( bsdf.pdf > 1e-6 ) {
+						let vis = traceShadowTransmittance( shadowOrigin, envS.dir, rayEps, 1e20 );
+						if ( dot( vis, vis ) > 1e-6 ) {
+							let wMIS = misPowerHeuristic( envS.pdf, bsdf.pdf );
+							let direct = throughput * envS.radiance * bsdf.f * NoL * vis * ( wMIS / max( envS.pdf, 1e-6 ) );
+							radiance = radiance + select( sanitizeVec3( direct, u.indirectClamp ), sanitizeVec3( direct, 1e5 ), bounce == 0u );
+						}
+					}
+				}
+			} else if ( u.hasSceneSun == 0u && dot( u.sunRadiance, u.sunRadiance ) > 1e-6 ) {
 				let sunD = safeNormalize( u.sunDir );
 				let cosMax = cos( max( u.sunAngularRadius, 0.002 ) );
 				let L = sampleConeUniform( sunD, cosMax, randFloat( &rng ), randFloat( &rng ) );
@@ -3200,17 +4149,21 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 function generateDenoiserWGSL() {
 
 	return /* wgsl */ `
-// Rusty3JS v0.9.0 Edge-Preserving Albedo/Normal/Depth À-Trous Wavelet Denoiser
+// Rusty3JS v0.11.0 Albedo-Demodulated Edge-Preserving À-Trous Wavelet Denoiser (Cycles / SVGF style)
 
 struct DenoiseUniforms {
 	width: u32,
 	height: u32,
 	stepSize: u32,
 	passIndex: u32,
-	invSampleCount: f32,
+	totalPasses: u32,
+	demodulateAlbedo: u32,
 	sigmaDepth: f32,
 	sigmaAlbedo: f32,
 	sigmaLuma: f32,
+	_pad0: f32,
+	_pad1: f32,
+	_pad2: f32,
 };
 
 @group(0) @binding(0) var<uniform> du: DenoiseUniforms;
@@ -3230,11 +4183,20 @@ fn luma( c: vec3<f32> ) -> f32 {
 	return dot( c, vec3<f32>( 0.2126, 0.7152, 0.0722 ) );
 }
 
-fn readHDR( idx: u32 ) -> vec3<f32> {
+fn demodFactor( albRough: vec4<f32> ) -> vec3<f32> {
+	if ( du.demodulateAlbedo != 0u && albRough.w >= 0.055 ) {
+		return max( albRough.xyz, vec3<f32>( 0.05 ) );
+	}
+	return vec3<f32>( 1.0 );
+}
+
+fn readSignal( idx: u32 ) -> vec3<f32> {
 	let raw = srcRadiance[ idx ];
 	if ( du.passIndex == 0u ) {
 		let denom = max( raw.w, 1.0 );
-		return sanitizeHDR( raw.xyz / denom );
+		let hdr = sanitizeHDR( raw.xyz / denom );
+		let df = demodFactor( gbufAlbedo[ idx ] );
+		return sanitizeHDR( hdr / df );
 	}
 	return sanitizeHDR( raw.xyz );
 }
@@ -3246,9 +4208,10 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 	}
 
 	let pixIdx = gid.y * du.width + gid.x;
-	let c0 = readHDR( pixIdx );
+	let c0 = readSignal( pixIdx );
 	let nd0 = gbufNormalDepth[ pixIdx ];
 	let d0 = nd0.w;
+	let isFinal = ( du.passIndex + 1u ) >= max( du.totalPasses, 1u );
 
 	// Preserve crisp background sky / non-geometry pixels untouched
 	if ( d0 <= 0.0 ) {
@@ -3260,20 +4223,23 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 	let albRough0 = gbufAlbedo[ pixIdx ];
 	let a0 = albRough0.xyz;
 	let rough0 = albRough0.w;
+	let df0 = demodFactor( albRough0 );
 	let l0 = luma( c0 );
 
-	// Keep razor-sharp optical crystal glass & mirror surfaces crisp across wide À-Trous passes
-	if ( rough0 < 0.045 && du.stepSize > 1u ) {
-		dstRadiance[ pixIdx ] = vec4<f32>( c0, 1.0 );
+	// Keep razor-sharp optical crystal glass, emissives, & mirror surfaces crisp across wide À-Trous passes
+	if ( rough0 < 0.055 && du.stepSize > 1u ) {
+		let passthrough = select( c0, c0 * df0, isFinal );
+		dstRadiance[ pixIdx ] = vec4<f32>( sanitizeHDR( passthrough ), 1.0 );
 		return;
 	}
 
-	// Slightly tighter filter on smooth glossy surfaces so crisp reflections never blur
-	let roughScale = mix( 0.12, 1.0, smoothstep( 0.03, 0.22, rough0 ) );
-	let passScale = 1.0 / ( 1.0 + f32( du.passIndex ) * 0.45 );
-	let sigmaL = max( du.sigmaLuma * passScale * roughScale * ( 0.35 + l0 * 0.65 ), 0.02 );
+	let isDemod0 = ( du.demodulateAlbedo != 0u && rough0 >= 0.055 );
+	let roughScale = mix( 0.14, 1.0, smoothstep( 0.04, 0.24, rough0 ) );
+	let passScale = 1.0 / ( 1.0 + f32( du.passIndex ) * 0.42 );
+	let sigmaL = max( du.sigmaLuma * passScale * roughScale * ( 0.40 + l0 * 0.65 ), 0.025 );
 	let sigmaD = max( du.sigmaDepth * max( d0, 0.1 ) * f32( du.stepSize ), 1e-4 );
-	let sigmaA = max( du.sigmaAlbedo, 0.02 );
+	// When demodulating albedo, fine texture grain is already separated — allow smooth lighting filter across micro-grain!
+	let sigmaA = select( max( du.sigmaAlbedo, 0.02 ), max( du.sigmaAlbedo * 3.5, 0.35 ), isDemod0 );
 
 	var kernel = array<f32, 3>( 0.375, 0.25, 0.0625 );
 	let stepI = i32( du.stepSize );
@@ -3301,18 +4267,25 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 				continue;
 			}
 
+			let albRough1 = gbufAlbedo[ nIdx ];
+			let isDemod1 = ( du.demodulateAlbedo != 0u && albRough1.w >= 0.055 );
+			// Never mix demodulated diffuse illumination with non-demodulated glass/mirror radiance
+			if ( isDemod0 != isDemod1 ) {
+				continue;
+			}
+
 			let n1 = nd1.xyz;
 			let ndot = max( dot( n0, n1 ), 0.0 );
-			let wN = select( 0.0, pow( max( ndot, 1e-4 ), 64.0 ), ndot > 1e-4 );
+			let wN = select( 0.0, pow( max( ndot, 1e-4 ), 96.0 ), ndot > 1e-4 );
 			if ( wN < 1e-5 ) {
 				continue;
 			}
 
 			let wD = exp( - abs( d0 - d1 ) / sigmaD );
-			let a1 = gbufAlbedo[ nIdx ].xyz;
+			let a1 = albRough1.xyz;
 			let wA = exp( - length( a0 - a1 ) / sigmaA );
 
-			let c1 = readHDR( nIdx );
+			let c1 = readSignal( nIdx );
 			let l1 = luma( c1 );
 			let wL = exp( - abs( l0 - l1 ) / sigmaL );
 
@@ -3322,7 +4295,11 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 		}
 	}
 
-	let outCol = sumCol / max( sumW, 1e-6 );
+	var outCol = sumCol / max( sumW, 1e-6 );
+	if ( isFinal ) {
+		// Re-modulate denoised illumination by the crisp unblurred primary albedo!
+		outCol = outCol * df0;
+	}
 	dstRadiance[ pixIdx ] = vec4<f32>( sanitizeHDR( outCol ), 1.0 );
 }
 `;
@@ -4019,6 +4996,12 @@ class WebGPUPathTracer {
 		this.indirectClamp = Math.max( 0.5, _finiteOr( options.indirectClamp, 10.0 ) );
 		this.denoise = options.denoise !== false;
 		this.denoisePasses = _clamp( Math.floor( options.denoisePasses ?? 4 ), 0, 6 );
+		this.demodulateAlbedo = options.demodulateAlbedo !== false;
+		this.textureSize = _clamp( Math.floor( options.textureSize || DEFAULT_PT_TEXTURE_SIZE ), 64, 1024 );
+		this.useSceneEnvironment = options.useSceneEnvironment !== false;
+		this.envRotation = _finiteOr( options.envRotation, 0.0 );
+		this.envBgIntensity = Math.max( 0.0, _finiteOr( options.envBgIntensity, 1.0 ) );
+		this.envMapData = null;
 		this.agxLook = options.agxLook || 'MEDIUM_HIGH_CONTRAST';
 		this.exposure = Math.max( 0.0, _finiteOr( options.exposure, 1.0 ) );
 		this.vignette = _clamp( _finiteOr( options.vignette, 0.0 ), 0.0, 1.0 );
@@ -4061,12 +5044,22 @@ class WebGPUPathTracer {
 		this._displayPipeline = null;
 		this._readbackPipeline = null;
 
-		// Scene GPU buffers
+		// Scene GPU buffers & PBR texture arrays
 		this._bvhBuf = null;
 		this._triPosBuf = null;
 		this._triShadeBuf = null;
 		this._matBuf = null;
 		this._lightBuf = null;
+		this._albedoTex = null;
+		this._normalTex = null;
+		this._armTex = null;
+
+		// Real 360° HDRI environment + 2D CDF GPU textures & samplers
+		this._texSampler = null;
+		this._envSampler = null;
+		this._envMapTex = null;
+		this._envCdfTex = null;
+		this._envSynced = false;
 
 		// Resolution-dependent GPU buffers
 		this._accumBuf = null;
@@ -4085,17 +5078,27 @@ class WebGPUPathTracer {
 		this._displayUniformBuf = null;
 
 		// Cached uniform staging views
-		this._ptUniformData = new ArrayBuffer( 144 );
+		this._ptUniformData = new ArrayBuffer( 176 );
 		this._ptUniformU32 = new Uint32Array( this._ptUniformData );
 		this._ptUniformF32 = new Float32Array( this._ptUniformData );
 
-		this._denoiseUniformData = new ArrayBuffer( 32 );
+		this._denoiseUniformData = new ArrayBuffer( 48 );
 		this._denoiseUniformU32 = new Uint32Array( this._denoiseUniformData );
 		this._denoiseUniformF32 = new Float32Array( this._denoiseUniformData );
 
 		this._displayUniformData = new ArrayBuffer( 64 );
 		this._displayUniformU32 = new Uint32Array( this._displayUniformData );
 		this._displayUniformF32 = new Float32Array( this._displayUniformData );
+
+		if ( options.envMap ) {
+
+			this.setEnvironmentMap( options.envMap, {
+				rotation: this.envRotation,
+				intensity: options.envIntensity,
+				bgIntensity: this.envBgIntensity
+			} );
+
+		}
 
 	}
 
@@ -4241,7 +5244,7 @@ class WebGPUPathTracer {
 
 		this._ptUniformBuf = device.createBuffer( {
 			label: 'Rusty3JS.PT.Uniforms',
-			size: 144,
+			size: 176,
 			usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
 		} );
 
@@ -4250,11 +5253,31 @@ class WebGPUPathTracer {
 
 			this._denoiseUniformBufs.push( device.createBuffer( {
 				label: `Rusty3JS.PT.DenoiseUniforms.${ i }`,
-				size: 32,
+				size: 48,
 				usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
 			} ) );
 
 		}
+
+		this._texSampler = typeof device.createSampler === 'function'
+			? device.createSampler( {
+				label: 'Rusty3JS.PT.PBRSampler',
+				addressModeU: 'repeat',
+				addressModeV: 'repeat',
+				magFilter: 'linear',
+				minFilter: 'linear'
+			} )
+			: {};
+
+		this._envSampler = typeof device.createSampler === 'function'
+			? device.createSampler( {
+				label: 'Rusty3JS.PT.EnvSampler',
+				addressModeU: 'repeat',
+				addressModeV: 'clamp-to-edge',
+				magFilter: 'linear',
+				minFilter: 'linear'
+			} )
+			: {};
 
 		this._displayUniformBuf = device.createBuffer( {
 			label: 'Rusty3JS.PT.DisplayUniforms',
@@ -4360,14 +5383,209 @@ class WebGPUPathTracer {
 		this._triShadeBuf = createUploadedStorage( 'Rusty3JS.PT.TriShade', sd.triShade );
 		this._matBuf = createUploadedStorage( 'Rusty3JS.PT.Materials', sd.materials );
 		this._lightBuf = createUploadedStorage( 'Rusty3JS.PT.Lights', sd.lights );
+
+		// Upload PBR 2D texture arrays (always allocate >= 2 array layers for strict WebGPU 2d-array views!)
+		const texUsage = typeof GPUTextureUsage !== 'undefined'
+			? ( GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST )
+			: 0x06;
+		const canCreateTex = typeof device.createTexture === 'function';
+
+		const uploadTexArray = ( label, layers, sz, defaultRGBA ) => {
+
+			if ( ! canCreateTex ) {
+
+				return { createView: () => ( {} ), destroy: () => {} };
+
+			}
+
+			const count = layers.length;
+			const texSz = count > 0 ? sz : 2;
+			const depth = Math.max( 2, count );
+			const tex = device.createTexture( {
+				label,
+				size: { width: texSz, height: texSz, depthOrArrayLayers: depth },
+				format: 'rgba8unorm',
+				usage: texUsage
+			} );
+
+			if ( count > 0 ) {
+
+				for ( let i = 0; i < count; i ++ ) {
+
+					const px = layers[ i ];
+					device.queue.writeTexture(
+						{ texture: tex, origin: { x: 0, y: 0, z: i } },
+						px,
+						{ bytesPerRow: texSz * 4, rowsPerImage: texSz },
+						{ width: texSz, height: texSz, depthOrArrayLayers: 1 }
+					);
+
+				}
+
+			} else {
+
+				const dummy = new Uint8Array( texSz * texSz * 4 );
+				for ( let i = 0; i < dummy.length; i += 4 ) {
+
+					dummy[ i ] = defaultRGBA[ 0 ];
+					dummy[ i + 1 ] = defaultRGBA[ 1 ];
+					dummy[ i + 2 ] = defaultRGBA[ 2 ];
+					dummy[ i + 3 ] = defaultRGBA[ 3 ];
+
+				}
+
+				for ( let z = 0; z < depth; z ++ ) {
+
+					device.queue.writeTexture(
+						{ texture: tex, origin: { x: 0, y: 0, z } },
+						dummy,
+						{ bytesPerRow: texSz * 4, rowsPerImage: texSz },
+						{ width: texSz, height: texSz, depthOrArrayLayers: 1 }
+					);
+
+				}
+
+			}
+
+			return tex;
+
+		};
+
+		const texPack = sd.textures || { size: 2, albedoLayers: [], normalLayers: [], armLayers: [] };
+		this._albedoTex = uploadTexArray( 'Rusty3JS.PT.AlbedoArray', texPack.albedoLayers, texPack.size, [ 255, 255, 255, 255 ] );
+		this._normalTex = uploadTexArray( 'Rusty3JS.PT.NormalArray', texPack.normalLayers, texPack.size, [ 128, 128, 255, 255 ] );
+		this._armTex = uploadTexArray( 'Rusty3JS.PT.ARMArray', texPack.armLayers, texPack.size, [ 255, 255, 0, 255 ] );
 		this._sceneSynced = true;
 
 	}
 
 	/**
-	 * Extracts meshes, PBR materials, and physical lights from `scene`, constructs the
-	 * 12-bin SAH-BVH, uploads GPU storage buffers (when a WebGPU device is available),
-	 * and resets progressive sample accumulation.
+	 * Uploads the active 360° HDRI (`rgba16float`) and its 2D CDF (`r32float`), or tiny dummy
+	 * fallback textures when using procedural environment domes.
+	 *
+	 * @private
+	 */
+	_ensureEnvResources() {
+
+		if ( this._envSynced && this._envMapTex && this._envCdfTex ) return;
+		if ( ! this._resolveGPU() ) return;
+
+		this._destroyEnvResources();
+		const device = this.device;
+
+		if ( typeof device.createTexture !== 'function' ) {
+
+			this._envMapTex = { createView: () => ( {} ), destroy: () => {} };
+			this._envCdfTex = { createView: () => ( {} ), destroy: () => {} };
+			this._envSynced = true;
+			return;
+
+		}
+
+		const texUsage = typeof GPUTextureUsage !== 'undefined'
+			? ( GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST )
+			: 0x06;
+		const ed = this.envMapData;
+
+		if ( ed ) {
+
+			this._envMapTex = device.createTexture( {
+				label: 'Rusty3JS.PT.EnvMapHDRI',
+				size: { width: ed.width, height: ed.height, depthOrArrayLayers: 1 },
+				format: 'rgba16float',
+				usage: texUsage
+			} );
+			device.queue.writeTexture(
+				{ texture: this._envMapTex },
+				ed.halfFloatRGBA,
+				{ bytesPerRow: ed.width * 8, rowsPerImage: ed.height },
+				{ width: ed.width, height: ed.height, depthOrArrayLayers: 1 }
+			);
+
+			const cdfHPlus1 = ed.cdfHeight + 1;
+			this._envCdfTex = device.createTexture( {
+				label: 'Rusty3JS.PT.EnvMapCDF',
+				size: { width: ed.cdfWidth, height: cdfHPlus1, depthOrArrayLayers: 1 },
+				format: 'r32float',
+				usage: texUsage
+			} );
+			device.queue.writeTexture(
+				{ texture: this._envCdfTex },
+				ed.cdfTable,
+				{ bytesPerRow: ed.cdfWidth * 4, rowsPerImage: cdfHPlus1 },
+				{ width: ed.cdfWidth, height: cdfHPlus1, depthOrArrayLayers: 1 }
+			);
+
+		} else {
+
+			// Tiny 2x2 dummy textures so @group(1) always binds cleanly when using procedural domes
+			this._envMapTex = device.createTexture( {
+				label: 'Rusty3JS.PT.DummyEnvMap',
+				size: { width: 2, height: 2, depthOrArrayLayers: 1 },
+				format: 'rgba16float',
+				usage: texUsage
+			} );
+			device.queue.writeTexture(
+				{ texture: this._envMapTex },
+				new Uint16Array( 16 ),
+				{ bytesPerRow: 16, rowsPerImage: 2 },
+				{ width: 2, height: 2, depthOrArrayLayers: 1 }
+			);
+
+			this._envCdfTex = device.createTexture( {
+				label: 'Rusty3JS.PT.DummyEnvCDF',
+				size: { width: 2, height: 3, depthOrArrayLayers: 1 },
+				format: 'r32float',
+				usage: texUsage
+			} );
+			device.queue.writeTexture(
+				{ texture: this._envCdfTex },
+				new Float32Array( [ 0.5, 1.0, 0.5, 1.0, 0.5, 1.0 ] ),
+				{ bytesPerRow: 8, rowsPerImage: 3 },
+				{ width: 2, height: 3, depthOrArrayLayers: 1 }
+			);
+
+		}
+
+		this._envSynced = true;
+
+	}
+
+	/**
+	 * Binds a real 360° equirectangular HDRI `DataTexture` (e.g. Poly Haven `.hdr` loaded via
+	 * `HDRLoader`, or `createProceduralStudioHDRI`) with automatic 2D CDF Multiple Importance
+	 * Sampling (MIS) for noise-free studio/architectural lighting and complex reflections.
+	 * Pass `null` to revert to the built-in procedural environment dome presets.
+	 *
+	 * @param {?Object} envTexture - Equirectangular HDRI `DataTexture` or `null`.
+	 * @param {Object} [options={}] - Environment options (`rotation`, `intensity`, `bgIntensity`, `maxWidth`, `maxHeight`).
+	 * @return {?Object} Built environment importance data, or `null` when cleared.
+	 */
+	setEnvironmentMap( envTexture, options = {} ) {
+
+		if ( ! envTexture ) {
+
+			this.envMapData = null;
+			this._envSynced = false;
+			this.resetAccumulation();
+			return null;
+
+		}
+
+		this.envMapData = buildEnvMapImportanceData( envTexture, options );
+		if ( options.rotation !== undefined && Number.isFinite( options.rotation ) ) this.envRotation = options.rotation;
+		if ( options.intensity !== undefined && Number.isFinite( options.intensity ) ) this.envIntensity = Math.max( 0.0, options.intensity );
+		if ( options.bgIntensity !== undefined && Number.isFinite( options.bgIntensity ) ) this.envBgIntensity = Math.max( 0.0, options.bgIntensity );
+		this._envSynced = false;
+		this.resetAccumulation();
+		return this.envMapData;
+
+	}
+
+	/**
+	 * Extracts meshes, PBR materials, real 2D PBR textures, and physical lights from `scene`,
+	 * constructs the 12-bin SAH-BVH, auto-binds `scene.environment` HDRI when enabled, uploads
+	 * GPU resources (when a WebGPU device is available), and resets progressive accumulation.
 	 *
 	 * @param {Object} [scene] - Three.js `Scene` (defaults to constructor `scene`).
 	 * @return {Object} Extracted scene metadata (`triCount`, `nodeCount`, `materialCount`, `lightCount`, `bvh`).
@@ -4381,12 +5599,34 @@ class WebGPUPathTracer {
 
 		}
 
-		this.sceneData = extractSceneForPathTracing( this.scene, { maxLeafTris: this.maxLeafTris } );
+		this.sceneData = extractSceneForPathTracing( this.scene, {
+			maxLeafTris: this.maxLeafTris,
+			textureSize: this.textureSize
+		} );
+
+		// Auto-bind scene.environment equirectangular HDRI when user didn't pass an explicit envMap
+		if ( this.useSceneEnvironment && ! this.envMapData && this.scene.environment && this.scene.environment.image && this.scene.environment.image.data ) {
+
+			try {
+
+				this.setEnvironmentMap( this.scene.environment, {
+					intensity: this.scene.environmentIntensity !== undefined ? this.scene.environmentIntensity : this.envIntensity
+				} );
+
+			} catch {
+
+				// Keep analytic dome fallback cleanly if scene.environment is non-equirectangular
+
+			}
+
+		}
+
 		this.resetAccumulation();
 
 		if ( this._resolveGPU() ) {
 
 			this._uploadSceneBuffers();
+			this._ensureEnvResources();
 
 		}
 
@@ -4554,6 +5794,17 @@ class WebGPUPathTracer {
 		u32[ 34 ] = this.frameSeed >>> 0;
 		u32[ 35 ] = hasSceneSun ? 1 : 0;
 
+		const hasEnv = this.envMapData !== null;
+		u32[ 36 ] = hasEnv ? 1 : 0;
+		u32[ 37 ] = hasEnv ? this.envMapData.cdfWidth : 2;
+		u32[ 38 ] = hasEnv ? this.envMapData.cdfHeight : 2;
+		f32[ 39 ] = this.envRotation;
+
+		f32[ 40 ] = hasEnv ? this.envMapData.totalWeight : 1.0;
+		f32[ 41 ] = this.envBgIntensity;
+		f32[ 42 ] = 0.0;
+		f32[ 43 ] = 0.0;
+
 		this.device.queue.writeBuffer( this._ptUniformBuf, 0, this._ptUniformData );
 
 	}
@@ -4611,11 +5862,13 @@ class WebGPUPathTracer {
 
 		}
 
+		this._ensureEnvResources();
+
 		const count = Math.max( 1, Math.floor( batchSamples ) );
 		this._writePathTracerUniforms( this.sampleCount, count );
 
 		const device = this.device;
-		const bindGroup = device.createBindGroup( {
+		const bindGroup0 = device.createBindGroup( {
 			layout: this._ptPipeline.getBindGroupLayout( 0 ),
 			entries: [
 				{ binding: 0, resource: { buffer: this._ptUniformBuf } },
@@ -4630,10 +5883,24 @@ class WebGPUPathTracer {
 			]
 		} );
 
+		const bindGroup1 = device.createBindGroup( {
+			layout: this._ptPipeline.getBindGroupLayout( 1 ),
+			entries: [
+				{ binding: 0, resource: this._texSampler },
+				{ binding: 1, resource: this._albedoTex.createView( { dimension: '2d-array' } ) },
+				{ binding: 2, resource: this._normalTex.createView( { dimension: '2d-array' } ) },
+				{ binding: 3, resource: this._armTex.createView( { dimension: '2d-array' } ) },
+				{ binding: 4, resource: this._envSampler },
+				{ binding: 5, resource: this._envMapTex.createView() },
+				{ binding: 6, resource: this._envCdfTex.createView() }
+			]
+		} );
+
 		const encoder = device.createCommandEncoder( { label: 'Rusty3JS.PT.TraceBatch' } );
 		const pass = encoder.beginComputePass();
 		pass.setPipeline( this._ptPipeline );
-		pass.setBindGroup( 0, bindGroup );
+		pass.setBindGroup( 0, bindGroup0 );
+		pass.setBindGroup( 1, bindGroup1 );
 		pass.dispatchWorkgroups( Math.ceil( this.width / 8 ), Math.ceil( this.height / 8 ), 1 );
 		pass.end();
 		device.queue.submit( [ encoder.finish() ] );
@@ -4667,7 +5934,6 @@ class WebGPUPathTracer {
 		const encoder = device.createCommandEncoder( { label: 'Rusty3JS.PT.ATrousDenoise' } );
 		const wgX = Math.ceil( this.width / 8 );
 		const wgY = Math.ceil( this.height / 8 );
-		const invS = 1.0 / Math.max( this.sampleCount, 1 );
 
 		let srcBuf = this._accumBuf;
 		let dstBuf = this._denoisePingBuf;
@@ -4682,10 +5948,14 @@ class WebGPUPathTracer {
 			u32[ 1 ] = this.height;
 			u32[ 2 ] = stepSize;
 			u32[ 3 ] = p;
-			f32[ 4 ] = invS;
-			f32[ 5 ] = 0.12;
-			f32[ 6 ] = 0.15;
-			f32[ 7 ] = 0.65;
+			u32[ 4 ] = numPasses;
+			u32[ 5 ] = this.demodulateAlbedo ? 1 : 0;
+			f32[ 6 ] = 0.12;
+			f32[ 7 ] = 0.16;
+			f32[ 8 ] = 0.72;
+			f32[ 9 ] = 0.0;
+			f32[ 10 ] = 0.0;
+			f32[ 11 ] = 0.0;
 
 			const uniBuf = this._denoiseUniformBufs[ p ];
 			device.queue.writeBuffer( uniBuf, 0, this._denoiseUniformData );
@@ -4946,13 +6216,35 @@ class WebGPUPathTracer {
 		if ( this._triShadeBuf ) this._triShadeBuf.destroy();
 		if ( this._matBuf ) this._matBuf.destroy();
 		if ( this._lightBuf ) this._lightBuf.destroy();
+		if ( this._albedoTex ) this._albedoTex.destroy();
+		if ( this._normalTex ) this._normalTex.destroy();
+		if ( this._armTex ) this._armTex.destroy();
 
 		this._bvhBuf = null;
 		this._triPosBuf = null;
 		this._triShadeBuf = null;
 		this._matBuf = null;
 		this._lightBuf = null;
+		this._albedoTex = null;
+		this._normalTex = null;
+		this._armTex = null;
 		this._sceneSynced = false;
+
+	}
+
+	/**
+	 * Destroys GPU textures allocated for 360° HDRI importance sampling.
+	 *
+	 * @private
+	 */
+	_destroyEnvResources() {
+
+		if ( this._envMapTex ) this._envMapTex.destroy();
+		if ( this._envCdfTex ) this._envCdfTex.destroy();
+
+		this._envMapTex = null;
+		this._envCdfTex = null;
+		this._envSynced = false;
 
 	}
 
@@ -4963,6 +6255,7 @@ class WebGPUPathTracer {
 
 		this._destroyPixelBuffers();
 		this._destroySceneBuffers();
+		this._destroyEnvResources();
 
 		if ( this._ptUniformBuf ) this._ptUniformBuf.destroy();
 		if ( this._displayUniformBuf ) this._displayUniformBuf.destroy();
@@ -4976,6 +6269,8 @@ class WebGPUPathTracer {
 		this._ptUniformBuf = null;
 		this._displayUniformBuf = null;
 		this._denoiseUniformBufs = [];
+		this._texSampler = null;
+		this._envSampler = null;
 		this._pipelinesReady = false;
 
 	}
@@ -4988,6 +6283,7 @@ export {
 	PATH_TRACER_MATERIALS,
 	AGX_PATH_TRACER_LOOKS,
 	buildBVH_SAH,
+	buildEnvMapImportanceData,
 	intersectBVHRay,
 	extractSceneForPathTracing,
 	generatePathTracerWGSL,
