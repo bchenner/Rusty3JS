@@ -47,6 +47,7 @@ import {
 	min,
 	mix,
 	modelWorldMatrixInverse,
+	mrt,
 	positionLocal,
 	screenCoordinate,
 	select,
@@ -1130,6 +1131,11 @@ export function createRaymarchedFireVolumeMaterial( presetOrOptions = {}, overri
 	const volSample = volumeNode.toVar();
 	material.colorNode = volSample.rgb;
 	material.opacityNode = volSample.a;
+
+	// Transparent volume: alpha-0 G-buffer outputs keep the surface behind the box where the pass blends them
+	// (CinematicGI); otherwise GTAO/SSGI read the box faces as solid geometry and print a hard-edged dark slab.
+	// The normal value is packed view +Z, so a pass that does not blend gets a neutral normal, not zero.
+	material.mrtNode = mrt( { normal: vec4( 0.5, 0.5, 1.0, 0.0 ), diffuseColor: vec4( 0.0 ) } );
 
 	material.userData.volumeNode = volumeNode;
 	material.userData.volumePreset = volumeNode.presetName;

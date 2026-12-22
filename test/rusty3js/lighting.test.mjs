@@ -12,6 +12,7 @@ import {
 	LessEqualCompare,
 	Mesh,
 	MeshStandardMaterial,
+	NormalBlending,
 	PerspectiveCamera,
 	PointLight,
 	RGBAFormat,
@@ -123,6 +124,10 @@ describe( 'CinematicGI & GI_PRESETS', () => {
 		assert.ok( mrtNode.has( 'metalness' ) );
 		assert.ok( mrtNode.has( 'roughness' ) );
 		assert.ok( mrtNode.has( 'velocity' ) );
+
+		// G-buffer targets blend, so a transparent volume writing alpha 0 keeps the surface behind it
+		assert.strictEqual( mrtNode.getBlendMode( 'normal' ).blending, NormalBlending );
+		assert.strictEqual( mrtNode.getBlendMode( 'diffuseColor' ).blending, NormalBlending );
 
 		// Verify preset pass parameters wired to r188 nodes
 		assert.strictEqual( graph.aoNode.resolutionScale, 1 );

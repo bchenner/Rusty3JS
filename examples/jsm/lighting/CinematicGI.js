@@ -1,4 +1,4 @@
-import { HalfFloatType, RedFormat, RGFormat, UnsignedByteType } from 'three/webgpu';
+import { BlendMode, HalfFloatType, NormalBlending, RedFormat, RGFormat, UnsignedByteType } from 'three/webgpu';
 import {
 	diffuseColor,
 	dot,
@@ -518,14 +518,19 @@ class CinematicGI {
 			? pass( this.scene, this.camera, this._passOptions )
 			: pass( this.scene, this.camera );
 
-		scenePass.setMRT( mrt( {
+		const sceneMRT = mrt( {
 			output: output,
 			diffuseColor: diffuseColor,
 			normal: packNormalToRGB( normalView ),
 			metalness: metalness,
 			roughness: roughness,
 			velocity: velocity
-		} ) );
+		} );
+
+		// vec3 outputs carry alpha 1 and still overwrite; a transparent volume writes alpha 0 here to keep the surface behind it
+		const gBufferBlend = new BlendMode( NormalBlending );
+		sceneMRT.setBlendMode( 'diffuseColor', gBufferBlend ).setBlendMode( 'normal', gBufferBlend );
+		scenePass.setMRT( sceneMRT );
 
 		// Compact MRT texture formats:
 		// output (rgba16f: 8B) + diffuseColor (rgba16f: 8B) + normal (rgba8: 4B)

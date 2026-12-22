@@ -209,6 +209,16 @@ describe( 'RaymarchedFireVolumeNode (True 3D Volumetric Raymarched Fire & Self-S
 
 	} );
 
+	it( 'createRaymarchedFireVolumeMaterial keeps its box out of the G-buffer (GTAO/SSGI must see the surfaces behind the volume)', () => {
+
+		const mat = createRaymarchedFireVolumeMaterial( 'REALISTIC_FORGE_FIRE' );
+		assert.ok( mat.mrtNode && mat.mrtNode.isMRTNode );
+		for ( const name of [ 'normal', 'diffuseColor' ] ) assert.ok( mat.mrtNode.has( name ), name );
+		assert.strictEqual( mat.mrtNode.has( 'output' ), false );
+		mat.dispose();
+
+	} );
+
 	it( 'RaymarchedFireVolume wraps a single 3D unit BoxGeometry (zero crossed planes), evaluates pure-time deterministically, and disposes cleanly', () => {
 
 		const vol = new RaymarchedFireVolume( 'REALISTIC_FORGE_FIRE', {

@@ -1457,9 +1457,8 @@ export function createMaterialFromImage( rgbaOrImage, width, height, options = u
 		width: maps.width,
 		height: maps.height,
 		makeSeamless: maps.makeSeamless,
-		backend: maps.backend,
-		maps
-	};
+		backend: maps.backend
+	}; // metadata only: Material.copy() JSON-clones userData, so pixel buffers must not live here
 
 	const baseDispose = material.dispose.bind( material );
 	let disposed = false;

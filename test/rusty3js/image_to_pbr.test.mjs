@@ -718,6 +718,21 @@ describe( 'Rusty3JS ImageToPBR — Chord-Inspired Photo-to-PBR Material Decompos
 
 	} );
 
+	it( 'createMaterialFromImage materials survive clone() (userData stays JSON-sized, as StudioLookdevPass clones materials)', () => {
+
+		const w = 256;
+		const h = 256;
+		const src = new Uint8Array( w * h * 4 ).fill( 150 );
+		const mat = createMaterialFromImage( src, w, h, { materialClass: 'METAL' } );
+
+		assert.ok( JSON.stringify( mat.userData ).length < 4096 );
+		const copy = mat.clone();
+		assert.equal( copy.userData.imageToPBR.backend, mat.userData.imageToPBR.backend );
+		assert.equal( copy.normalMap, mat.normalMap );
+		mat.dispose();
+
+	} );
+
 	it( 'supports custom WASM bridge registration, invocation, and useWasm: false fallback toggle', () => {
 
 		const prev = getImageToPBRWasmBridge();
