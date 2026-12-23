@@ -359,6 +359,18 @@ export declare function wasmFloodFillAir(
 	seeds: ReadonlyArray<number>
 ): Uint8Array | null;
 
+export declare function wasmParseOBJ( text: string ): {
+	vertices: Float64Array;
+	colors: Float64Array | null;
+	positions: Float32Array;
+	normals: Float32Array;
+	uvs: Float32Array;
+	corners: Uint32Array;
+	lines: string[];
+	triangles: number[];
+	mapped: boolean[];
+} | null;
+
 export declare function wasmXpbdStepCloth( state: Record<string, unknown> ): boolean;
 
 export declare function wasmXpbdStepRigidBodies( state: Record<string, unknown> ): boolean;

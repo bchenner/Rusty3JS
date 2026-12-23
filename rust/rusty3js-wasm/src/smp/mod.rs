@@ -3,5 +3,6 @@ mod edge_split;
 mod exr;
 mod geometry_utils;
 mod inflate;
+mod obj;
 mod unwrap;
 mod voxels;

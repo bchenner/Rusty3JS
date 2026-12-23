@@ -15,6 +15,7 @@ import {
 	Color,
 	SRGBColorSpace
 } from 'three';
+import { wasmParseOBJ } from '../wasm/RustyWasmCore.js';
 
 // o object_name | g group_name
 const _object_pattern = /^[og]\s*(.+)?/;
@@ -386,6 +387,36 @@ function ParserState() {
 
 		},
 
+		addVertexColor: function ( r, g, b ) {
+
+			_color.setRGB( r, g, b, SRGBColorSpace );
+
+			this.colors.push( _color.r, _color.g, _color.b );
+
+		},
+
+		// Adds triangles of `wasmParseOBJ()`. The triangles of an object follow each other.
+		addTriangles: function ( parsed, from, to, mapped ) {
+
+			if ( from === to ) return;
+
+			const geometry = this.object.geometry;
+			const start = from - geometry.vertices.length / 9;
+
+			geometry.vertices = parsed.positions.subarray( start * 9, to * 9 );
+			geometry.normals = parsed.normals.subarray( start * 9, to * 9 );
+			geometry.uvs = parsed.uvs.subarray( start * 6, to * 6 );
+			geometry.hasUVIndices = geometry.hasUVIndices || mapped;
+
+			if ( parsed.colors !== null ) {
+
+				const corners = parsed.corners;
+				for ( let i = from * 3; i < to * 3; i += 3 ) this.addColor( corners[ i ] * 3, corners[ i + 1 ] * 3, corners[ i + 2 ] * 3 );
+
+			}
+
+		},
+
 		addPointGeometry: function ( vertices ) {
 
 			this.object.geometry.type = 'Points';
@@ -543,6 +574,28 @@ class OBJLoader extends Loader {
 	parse( text ) {
 
 		const state = new ParserState();
+		const parsed = wasmParseOBJ( text );
+
+		if ( parsed !== null ) {
+
+			state.vertices = parsed.vertices;
+
+			if ( parsed.colors !== null ) {
+
+				const colors = parsed.colors;
+
+				for ( let i = 0; i < colors.length; i += 3 ) {
+
+					if ( colors[ i ] === colors[ i ] ) state.addVertexColor( colors[ i ], colors[ i + 1 ], colors[ i + 2 ] );
+					else state.colors.push( undefined, undefined, undefined );
+
+				}
+
+			}
+
+			text = '';
+
+		}
 
 		if ( text.indexOf( '\r\n' ) !== - 1 ) {
 
@@ -558,10 +611,18 @@ class OBJLoader extends Loader {
 
 		}
 
-		const lines = text.split( '\n' );
+		const lines = parsed !== null ? parsed.lines : text.split( '\n' );
 		let result = [];
+		let triangles = 0;
 
 		for ( let i = 0, l = lines.length; i < l; i ++ ) {
+
+			if ( parsed !== null ) {
+
+				state.addTriangles( parsed, triangles, parsed.triangles[ i ], parsed.mapped[ i ] );
+				triangles = parsed.triangles[ i ];
+
+			}
 
 			const line = lines[ i ].trimStart();
 
@@ -586,14 +647,11 @@ class OBJLoader extends Loader {
 						);
 						if ( data.length >= 7 ) {
 
-							_color.setRGB(
+							state.addVertexColor(
 								parseFloat( data[ 4 ] ),
 								parseFloat( data[ 5 ] ),
-								parseFloat( data[ 6 ] ),
-								SRGBColorSpace
+								parseFloat( data[ 6 ] )
 							);
-
-							state.colors.push( _color.r, _color.g, _color.b );
 
 						} else {
 
@@ -768,6 +826,8 @@ class OBJLoader extends Loader {
 			}
 
 		}
+
+		if ( parsed !== null ) state.addTriangles( parsed, triangles, parsed.triangles[ lines.length ], parsed.mapped[ lines.length ] );
 
 		state.finalize();
 

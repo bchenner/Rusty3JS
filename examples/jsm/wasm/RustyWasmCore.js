@@ -69,7 +69,9 @@ const KERNEL_NAMES = Object.freeze( [
 	'group_half_edges',
 	'edge_split',
 	'voxelize_triangles',
-	'flood_fill_air'
+	'flood_fill_air',
+	'obj_count',
+	'obj_parse'
 ] );
 
 /**
@@ -3073,6 +3075,98 @@ function wasmFloodFillAir( voxels, vx, vy, vz, seeds ) {
 }
 
 /**
+ * OBJ parser (Schrimp, `smp/obj.smp`) behind `OBJLoader`. Reads the `v`, `vt`, `vn` and `f` lines and leaves the
+ * others to the caller.
+ *
+ * @param {string} text - The OBJ file.
+ * @return {?{
+ *   vertices: Float64Array, colors: ?Float64Array, positions: Float32Array, normals: Float32Array, uvs: Float32Array,
+ *   corners: Uint32Array, lines: Array<string>, triangles: Array<number>, mapped: Array<boolean>
+ * }} The vertices and their colors (`NaN` for a vertex without color, `null` when no vertex has one), the corners of all
+ * triangles (`corners` holds their vertices, only when there are colors), and the other lines with the number of
+ * triangles before each line and whether triangles since the line before it use texture coordinates. The last two lists
+ * have one more entry for the end of the file. `null` when the JavaScript version must run.
+ */
+function wasmParseOBJ( text ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.obj_parse !== 'function' || text.length === 0 || text.length > 1 << 28 ) return null;
+
+	// ASCII needs one byte per character, other characters at most three
+	let size = text.length;
+	let ptrText = _alloc( exp, size );
+	const encoder = new TextEncoder();
+	let { read, written } = encoder.encodeInto( text, new Uint8Array( exp.memory.buffer, ptrText, size ) );
+
+	if ( read < text.length ) {
+
+		_dealloc( exp, ptrText, size );
+		size = text.length * 3;
+		ptrText = _alloc( exp, size );
+		( { read, written } = encoder.encodeInto( text, new Uint8Array( exp.memory.buffer, ptrText, size ) ) );
+
+	}
+
+	const ptrCounts = _alloc( exp, 24 );
+	let ptr = 0, bytes = 0;
+
+	try {
+
+		if ( exp.obj_count( ptrText, written, ptrCounts, 6 ) === 0 ) return null;
+
+		const [ vertices, , , triangles, others, colored ] = new Uint32Array( exp.memory.buffer, ptrCounts, 6 );
+		const colorFloats = colored * vertices * 3, corners = triangles * 3, cornerCount = colored * corners, entries = ( others + 1 ) * 4;
+
+		bytes = ( vertices * 3 + colorFloats ) * 8 + ( corners * 8 + cornerCount + entries ) * 4;
+		if ( bytes > 1 << 30 ) return null;
+
+		ptr = _alloc( exp, bytes );
+		const ptrColors = ptr + vertices * 24, ptrPositions = ptrColors + colorFloats * 8, ptrNormals = ptrPositions + corners * 12;
+		const ptrUVs = ptrNormals + corners * 12, ptrCorners = ptrUVs + corners * 8, ptrLines = ptrCorners + cornerCount * 4;
+
+		const done = exp.obj_parse(
+			ptrText, written, ptr, vertices * 3, ptrColors, colorFloats, ptrPositions, corners * 3, ptrNormals, corners * 3,
+			ptrUVs, corners * 2, ptrCorners, cornerCount, ptrLines, entries
+		);
+
+		if ( done === 0 ) return null;
+
+		const buffer = exp.memory.buffer;
+		const table = new Uint32Array( buffer, ptrLines, entries );
+		const decoder = new TextDecoder( 'utf-8', { ignoreBOM: true } );
+		const lines = [], before = [], mapped = [];
+
+		for ( let i = 0; i <= others; i ++ ) {
+
+			if ( i < others ) lines.push( decoder.decode( new Uint8Array( buffer, ptrText + table[ i * 4 ], table[ i * 4 + 1 ] - table[ i * 4 ] ) ) );
+			before.push( table[ i * 4 + 2 ] );
+			mapped.push( table[ i * 4 + 3 ] === 1 );
+
+		}
+
+		return {
+			vertices: new Float64Array( buffer, ptr, vertices * 3 ).slice(),
+			colors: colored === 1 ? new Float64Array( buffer, ptrColors, colorFloats ).slice() : null,
+			positions: new Float32Array( buffer, ptrPositions, corners * 3 ).slice(),
+			normals: new Float32Array( buffer, ptrNormals, corners * 3 ).slice(),
+			uvs: new Float32Array( buffer, ptrUVs, corners * 2 ).slice(),
+			corners: new Uint32Array( buffer, ptrCorners, cornerCount ).slice(),
+			lines,
+			triangles: before,
+			mapped
+		};
+
+	} finally {
+
+		_dealloc( exp, ptr, bytes );
+		_dealloc( exp, ptrCounts, 24 );
+		_dealloc( exp, ptrText, size );
+
+	}
+
+}
+
+/**
  * EXR block encoder (Schrimp, `smp/exr.smp`) behind `EXRExporter`. Turns RGBA rows into channel-planar
  * half or float lines and prepares them for a compression method. Same bytes as the JavaScript version.
  *
@@ -3346,5 +3440,6 @@ export {
 	wasmGroupHalfEdges,
 	wasmEdgeSplit,
 	wasmVoxelizeTriangles,
-	wasmFloodFillAir
+	wasmFloodFillAir,
+	wasmParseOBJ
 };
