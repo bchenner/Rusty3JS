@@ -359,6 +359,12 @@ export declare function wasmFloodFillAir(
 	seeds: ReadonlyArray<number>
 ): Uint8Array | null;
 
+export declare function wasmBuildVoxelMesh(
+	data: Uint8Array,
+	size: { x: number; y: number; z: number },
+	palette: Float32Array
+): { positions: Float32Array; normals: Float32Array; colors: Float32Array; index: Uint32Array; used: Uint8Array } | null;
+
 export declare function wasmParseOBJ( text: string ): {
 	vertices: Float64Array;
 	colors: Float64Array | null;

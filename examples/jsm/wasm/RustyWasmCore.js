@@ -70,6 +70,8 @@ const KERNEL_NAMES = Object.freeze( [
 	'edge_split',
 	'voxelize_triangles',
 	'flood_fill_air',
+	'vox_quads',
+	'vox_mesh',
 	'obj_count',
 	'obj_parse'
 ] );
@@ -3075,6 +3077,75 @@ function wasmFloodFillAir( voxels, vx, vy, vz, seeds ) {
 }
 
 /**
+ * Greedy voxel mesher (Schrimp, `smp/voxels.smp`) behind `buildMesh()` in `VOXLoader.js`. Same mesh as the
+ * JavaScript version.
+ *
+ * @param {Uint8Array} data - Position and color index of each voxel.
+ * @param {{ x: number, y: number, z: number }} size - The size of the model.
+ * @param {Float32Array} palette - 256 colors.
+ * @return {?{ positions: Float32Array, normals: Float32Array, colors: Float32Array, index: Uint32Array, used: Uint8Array }}
+ * The mesh and a mark for each color it uses, or `null` when the JavaScript version must run.
+ */
+function wasmBuildVoxelMesh( data, size, palette ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.vox_quads !== 'function' || ! ( data instanceof Uint8Array ) || data.length === 0 ) return null;
+
+	const { x, y, z } = size;
+	if ( ! ( x > 0 && y > 0 && z > 0 && x <= 256 && y <= 256 && z <= 256 ) ) return null;
+
+	const ptrData = _alloc( exp, data.length );
+	const ptrPalette = _alloc( exp, 256 * 13 ), ptrUsed = ptrPalette + 256 * 12;
+	let ptrQuads = 0, capacity = Math.min( Math.floor( data.length / 4 ) * 6, 1 << 16 ), quads = 0;
+	let ptr = 0, bytes = 0;
+
+	try {
+
+		new Uint8Array( exp.memory.buffer, ptrData, data.length ).set( data );
+		new Float32Array( exp.memory.buffer, ptrPalette, 768 ).set( palette );
+		new Uint8Array( exp.memory.buffer, ptrUsed, 256 ).fill( 0 );
+
+		ptrQuads = _alloc( exp, capacity * 8 );
+		quads = exp.vox_quads( ptrData, data.length, x, y, z, ptrQuads, capacity * 2, ptrUsed, 256 ) >>> 0;
+
+		if ( quads > capacity ) {
+
+			_dealloc( exp, ptrQuads, capacity * 8 );
+			ptrQuads = 0;
+			capacity = quads;
+			ptrQuads = _alloc( exp, capacity * 8 );
+			exp.vox_quads( ptrData, data.length, x, y, z, ptrQuads, capacity * 2, ptrUsed, 256 );
+
+		}
+
+		const floats = quads * 12;
+		bytes = floats * 12 + quads * 24;
+		ptr = _alloc( exp, bytes );
+		const ptrNormals = ptr + floats * 4, ptrColors = ptrNormals + floats * 4, ptrIndex = ptrColors + floats * 4;
+		exp.vox_mesh( ptrQuads, quads * 2, x, y, z, ptrPalette, 768, ptr, floats, ptrNormals, floats, ptrColors, floats, ptrIndex, quads * 6 );
+
+		const buffer = exp.memory.buffer;
+
+		return {
+			positions: new Float32Array( buffer, ptr, floats ).slice(),
+			normals: new Float32Array( buffer, ptrNormals, floats ).slice(),
+			colors: new Float32Array( buffer, ptrColors, floats ).slice(),
+			index: new Uint32Array( buffer, ptrIndex, quads * 6 ).slice(),
+			used: new Uint8Array( buffer, ptrUsed, 256 ).slice()
+		};
+
+	} finally {
+
+		_dealloc( exp, ptr, bytes );
+		_dealloc( exp, ptrQuads, capacity * 8 );
+		_dealloc( exp, ptrPalette, 256 * 13 );
+		_dealloc( exp, ptrData, data.length );
+
+	}
+
+}
+
+/**
  * OBJ parser (Schrimp, `smp/obj.smp`) behind `OBJLoader`. Reads the `v`, `vt`, `vn` and `f` lines and leaves the
  * others to the caller.
  *
@@ -3441,5 +3512,6 @@ export {
 	wasmEdgeSplit,
 	wasmVoxelizeTriangles,
 	wasmFloodFillAir,
-	wasmParseOBJ
+	wasmParseOBJ,
+	wasmBuildVoxelMesh
 };
