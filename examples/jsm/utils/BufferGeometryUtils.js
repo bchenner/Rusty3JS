@@ -152,6 +152,48 @@ function computeMikkTSpaceTangents( geometry, MikkTSpace, negateSign = true ) {
 
 }
 
+function _toPlain3( attr ) {
+
+	if ( attr.isBufferAttribute && ! attr.isInterleavedBufferAttribute && ! attr.normalized && attr.itemSize === 3 &&
+		( attr.constructor === BufferAttribute || attr.constructor === Float32BufferAttribute ) ) {
+
+		return attr.array;
+
+	}
+
+	const count = attr.count;
+	const out = new Float64Array( count * 3 );
+
+	for ( let i = 0, o = 0; i < count; i ++, o += 3 ) {
+
+		out[ o ] = attr.getX( i );
+		out[ o + 1 ] = attr.getY( i );
+		out[ o + 2 ] = attr.getZ( i );
+
+	}
+
+	return out;
+
+}
+
+function _toPlainIndex( attr ) {
+
+	if ( attr.isBufferAttribute && ! attr.isInterleavedBufferAttribute && ! attr.normalized && attr.itemSize === 1 &&
+		( attr.constructor === BufferAttribute || attr.constructor === Uint16BufferAttribute || attr.constructor === Uint32BufferAttribute ) ) {
+
+		return attr.array;
+
+	}
+
+	const count = attr.count;
+	const out = new Uint32Array( count );
+
+	for ( let i = 0; i < count; i ++ ) out[ i ] = attr.getX( i );
+
+	return out;
+
+}
+
 /**
  * Merges a set of geometries into a single instance. All geometries must have compatible attributes.
  *
@@ -292,16 +334,29 @@ function mergeGeometries( geometries, useGroups = false ) {
 
 	if ( isIndexed ) {
 
+		let totalIndexCount = 0;
 		let indexOffset = 0;
-		const mergedIndex = [];
+		let needsUint32 = false;
+		const indexArrays = new Array( geometries.length );
 
 		for ( let i = 0; i < geometries.length; ++ i ) {
 
-			const index = geometries[ i ].index;
+			const src = _toPlainIndex( geometries[ i ].index );
+			indexArrays[ i ] = src;
+			totalIndexCount += src.length;
 
-			for ( let j = 0; j < index.count; ++ j ) {
+			if ( ! needsUint32 ) {
 
-				mergedIndex.push( index.getX( j ) + indexOffset );
+				for ( let j = 0; j < src.length; ++ j ) {
+
+					if ( src[ j ] + indexOffset >= 65535 ) {
+
+						needsUint32 = true;
+						break;
+
+					}
+
+				}
 
 			}
 
@@ -309,7 +364,28 @@ function mergeGeometries( geometries, useGroups = false ) {
 
 		}
 
-		mergedGeometry.setIndex( mergedIndex );
+		const mergedIndex = needsUint32 ? new Uint32Array( totalIndexCount ) : new Uint16Array( totalIndexCount );
+		indexOffset = 0;
+
+		for ( let i = 0, write = 0; i < geometries.length; ++ i ) {
+
+			const src = indexArrays[ i ];
+
+			for ( let j = 0; j < src.length; ++ j ) {
+
+				mergedIndex[ write ++ ] = src[ j ] + indexOffset;
+
+			}
+
+			indexOffset += geometries[ i ].attributes.position.count;
+
+		}
+
+		mergedGeometry.setIndex(
+			needsUint32
+				? new Uint32BufferAttribute( mergedIndex.buffer, 1 )
+				: new Uint16BufferAttribute( mergedIndex.buffer, 1 )
+		);
 
 	}
 
@@ -525,7 +601,8 @@ function interleaveAttributes( attributes ) {
 	}
 
 	// Create the set of buffer attributes
-	const interleavedBuffer = new InterleavedBuffer( new TypedArray( arrayLength ), stride );
+	const interleavedArray = new TypedArray( arrayLength );
+	const interleavedBuffer = new InterleavedBuffer( interleavedArray, stride );
 	let offset = 0;
 	const res = [];
 	const getters = [ 'getX', 'getY', 'getZ', 'getW' ];
@@ -536,18 +613,38 @@ function interleaveAttributes( attributes ) {
 		const attribute = attributes[ j ];
 		const itemSize = attribute.itemSize;
 		const count = attribute.count;
-		const iba = new InterleavedBufferAttribute( interleavedBuffer, itemSize, offset, attribute.normalized );
+		const attrOffset = offset;
+		const iba = new InterleavedBufferAttribute( interleavedBuffer, itemSize, attrOffset, attribute.normalized );
 		res.push( iba );
 
 		offset += itemSize;
 
 		// Move the data for each attribute into the new interleavedBuffer
 		// at the appropriate offset
-		for ( let c = 0; c < count; c ++ ) {
+		if ( attribute.isBufferAttribute && ! attribute.isInterleavedBufferAttribute && ! attribute.normalized &&
+			itemSize <= 4 && ( attribute.constructor === BufferAttribute || attribute.constructor === Float32BufferAttribute ) ) {
 
-			for ( let k = 0; k < itemSize; k ++ ) {
+			const src = attribute.array;
 
-				iba[ setters[ k ] ]( c, attribute[ getters[ k ] ]( c ) );
+			for ( let c = 0, s = 0, d = attrOffset; c < count; c ++, s += itemSize, d += stride ) {
+
+				for ( let k = 0; k < itemSize; k ++ ) {
+
+					interleavedArray[ d + k ] = src[ s + k ];
+
+				}
+
+			}
+
+		} else {
+
+			for ( let c = 0; c < count; c ++ ) {
+
+				for ( let k = 0; k < itemSize; k ++ ) {
+
+					iba[ setters[ k ] ]( c, attribute[ getters[ k ] ]( c ) );
+
+				}
 
 			}
 
@@ -875,86 +972,117 @@ function toTrianglesDrawMode( geometry, drawMode ) {
 
 	if ( drawMode === TriangleFanDrawMode || drawMode === TriangleStripDrawMode ) {
 
-		let index = geometry.getIndex();
-
-		// generate index if not present
+		const index = geometry.getIndex();
+		let src = null;
+		let count;
 
 		if ( index === null ) {
 
-			const indices = [];
-
 			const position = geometry.getAttribute( 'position' );
 
-			if ( position !== undefined ) {
-
-				for ( let i = 0; i < position.count; i ++ ) {
-
-					indices.push( i );
-
-				}
-
-				geometry.setIndex( indices );
-				index = geometry.getIndex();
-
-			} else {
+			if ( position === undefined ) {
 
 				console.error( 'THREE.BufferGeometryUtils.toTrianglesDrawMode(): Undefined position attribute. Processing not possible.' );
 				return geometry;
 
 			}
 
-		}
-
-		//
-
-		const numberOfTriangles = index.count - 2;
-		const newIndices = [];
-
-		if ( drawMode === TriangleFanDrawMode ) {
-
-			// gl.TRIANGLE_FAN
-
-			for ( let i = 1; i <= numberOfTriangles; i ++ ) {
-
-				newIndices.push( index.getX( 0 ) );
-				newIndices.push( index.getX( i ) );
-				newIndices.push( index.getX( i + 1 ) );
-
-			}
+			count = position.count;
 
 		} else {
 
-			// gl.TRIANGLE_STRIP
+			src = _toPlainIndex( index );
+			count = index.count;
 
-			for ( let i = 0; i < numberOfTriangles; i ++ ) {
+		}
 
-				if ( i % 2 === 0 ) {
+		const numberOfTriangles = count - 2;
 
-					newIndices.push( index.getX( i ) );
-					newIndices.push( index.getX( i + 1 ) );
-					newIndices.push( index.getX( i + 2 ) );
+		if ( numberOfTriangles > 0 ) {
 
-				} else {
+			let needsUint32 = false;
 
-					newIndices.push( index.getX( i + 2 ) );
-					newIndices.push( index.getX( i + 1 ) );
-					newIndices.push( index.getX( i ) );
+			if ( src === null ) {
+
+				needsUint32 = ( count - 1 ) >= 65535;
+
+			} else {
+
+				for ( let i = 0; i < count; i ++ ) {
+
+					if ( src[ i ] >= 65535 ) {
+
+						needsUint32 = true;
+						break;
+
+					}
 
 				}
 
 			}
 
+			const newIndices = needsUint32 ? new Uint32Array( numberOfTriangles * 3 ) : new Uint16Array( numberOfTriangles * 3 );
+
+			if ( drawMode === TriangleFanDrawMode ) {
+
+				// gl.TRIANGLE_FAN
+
+				const i0 = src !== null ? src[ 0 ] : 0;
+
+				for ( let i = 1, o = 0; i <= numberOfTriangles; i ++, o += 3 ) {
+
+					newIndices[ o ] = i0;
+					newIndices[ o + 1 ] = src !== null ? src[ i ] : i;
+					newIndices[ o + 2 ] = src !== null ? src[ i + 1 ] : i + 1;
+
+				}
+
+			} else {
+
+				// gl.TRIANGLE_STRIP
+
+				for ( let i = 0, o = 0; i < numberOfTriangles; i ++, o += 3 ) {
+
+					const a = src !== null ? src[ i ] : i;
+					const b = src !== null ? src[ i + 1 ] : i + 1;
+					const c = src !== null ? src[ i + 2 ] : i + 2;
+
+					if ( ( i & 1 ) === 0 ) {
+
+						newIndices[ o ] = a;
+						newIndices[ o + 1 ] = b;
+						newIndices[ o + 2 ] = c;
+
+					} else {
+
+						newIndices[ o ] = c;
+						newIndices[ o + 1 ] = b;
+						newIndices[ o + 2 ] = a;
+
+					}
+
+				}
+
+			}
+
+			geometry.setIndex(
+				needsUint32
+					? new Uint32BufferAttribute( newIndices.buffer, 1 )
+					: new Uint16BufferAttribute( newIndices.buffer, 1 )
+			);
+
+		} else {
+
+			if ( numberOfTriangles !== 0 ) {
+
+				console.error( 'THREE.BufferGeometryUtils.toTrianglesDrawMode(): Unable to generate correct amount of triangles.' );
+
+			}
+
+			geometry.setIndex( new Uint16BufferAttribute( [], 1 ) );
+
 		}
 
-		if ( ( newIndices.length / 3 ) !== numberOfTriangles ) {
-
-			console.error( 'THREE.BufferGeometryUtils.toTrianglesDrawMode(): Unable to generate correct amount of triangles.' );
-
-		}
-
-		// updated indices
-
-		geometry.setIndex( newIndices );
 		geometry.clearGroups();
 
 		return geometry;
@@ -982,286 +1110,46 @@ function toTrianglesDrawMode( geometry, drawMode ) {
 function computeMorphedAttributes( object ) {
 
 	const _vA = new Vector3();
-	const _vB = new Vector3();
-	const _vC = new Vector3();
-
-	const _tempA = new Vector3();
-	const _tempB = new Vector3();
-	const _tempC = new Vector3();
-
-	const _morphA = new Vector3();
-	const _morphB = new Vector3();
-	const _morphC = new Vector3();
-
 	const _direction = new Vector4();
-
-	function _calculateMorphedAttributeData(
-		object,
-		attribute,
-		morphAttribute,
-		morphTargetsRelative,
-		a,
-		b,
-		c,
-		modifiedAttributeArray
-	) {
-
-		_vA.fromBufferAttribute( attribute, a );
-		_vB.fromBufferAttribute( attribute, b );
-		_vC.fromBufferAttribute( attribute, c );
-
-		const morphInfluences = object.morphTargetInfluences;
-
-		if ( morphAttribute && morphInfluences ) {
-
-			_morphA.set( 0, 0, 0 );
-			_morphB.set( 0, 0, 0 );
-			_morphC.set( 0, 0, 0 );
-
-			for ( let i = 0, il = morphAttribute.length; i < il; i ++ ) {
-
-				const influence = morphInfluences[ i ];
-				const morph = morphAttribute[ i ];
-
-				if ( influence === 0 ) continue;
-
-				_tempA.fromBufferAttribute( morph, a );
-				_tempB.fromBufferAttribute( morph, b );
-				_tempC.fromBufferAttribute( morph, c );
-
-				if ( morphTargetsRelative ) {
-
-					_morphA.addScaledVector( _tempA, influence );
-					_morphB.addScaledVector( _tempB, influence );
-					_morphC.addScaledVector( _tempC, influence );
-
-				} else {
-
-					_morphA.addScaledVector( _tempA.sub( _vA ), influence );
-					_morphB.addScaledVector( _tempB.sub( _vB ), influence );
-					_morphC.addScaledVector( _tempC.sub( _vC ), influence );
-
-				}
-
-			}
-
-			_vA.add( _morphA );
-			_vB.add( _morphB );
-			_vC.add( _morphC );
-
-		}
-
-		if ( object.isSkinnedMesh ) {
-
-			if ( attribute === object.geometry.getAttribute( 'normal' ) ) {
-
-				// normals are directions so they must be transformed with w = 0
-
-				_vA.copy( object.applyBoneTransform( a, _direction.set( _vA.x, _vA.y, _vA.z, 0 ) ) );
-				_vB.copy( object.applyBoneTransform( b, _direction.set( _vB.x, _vB.y, _vB.z, 0 ) ) );
-				_vC.copy( object.applyBoneTransform( c, _direction.set( _vC.x, _vC.y, _vC.z, 0 ) ) );
-
-			} else {
-
-				object.applyBoneTransform( a, _vA );
-				object.applyBoneTransform( b, _vB );
-				object.applyBoneTransform( c, _vC );
-
-			}
-
-		}
-
-		modifiedAttributeArray[ a * 3 + 0 ] = _vA.x;
-		modifiedAttributeArray[ a * 3 + 1 ] = _vA.y;
-		modifiedAttributeArray[ a * 3 + 2 ] = _vA.z;
-		modifiedAttributeArray[ b * 3 + 0 ] = _vB.x;
-		modifiedAttributeArray[ b * 3 + 1 ] = _vB.y;
-		modifiedAttributeArray[ b * 3 + 2 ] = _vB.z;
-		modifiedAttributeArray[ c * 3 + 0 ] = _vC.x;
-		modifiedAttributeArray[ c * 3 + 1 ] = _vC.y;
-		modifiedAttributeArray[ c * 3 + 2 ] = _vC.z;
-
-	}
 
 	const geometry = object.geometry;
 	const material = object.material;
-
-	let a, b, c;
 	const index = geometry.index;
 	const positionAttribute = geometry.attributes.position;
 	const morphPosition = geometry.morphAttributes.position;
 	const morphTargetsRelative = geometry.morphTargetsRelative;
 	const normalAttribute = geometry.attributes.normal;
 	const morphNormal = geometry.morphAttributes.normal;
+	const morphInfluences = object.morphTargetInfluences;
 
 	const groups = geometry.groups;
 	const drawRange = geometry.drawRange;
-	let i, j, il, jl;
-	let group;
-	let start, end;
+	const vertexCount = positionAttribute.count;
+	const maxVertexCount = normalAttribute !== undefined ? Math.max( vertexCount, normalAttribute.count ) : vertexCount;
+	const visited = new Uint8Array( maxVertexCount );
 
-	const modifiedPosition = new Float32Array( positionAttribute.count * positionAttribute.itemSize );
-	const modifiedNormal = ( normalAttribute !== undefined ) ? new Float32Array( normalAttribute.count * normalAttribute.itemSize ) : undefined;
+	const idxArr = index !== null ? _toPlainIndex( index ) : null;
+	const rangeLimit = index !== null ? index.count : vertexCount;
 
-	if ( index !== null ) {
+	function markRange( start, end ) {
 
-		// indexed buffer geometry
+		if ( idxArr !== null ) {
 
-		if ( Array.isArray( material ) ) {
+			for ( let i = start; i < end; i += 3 ) {
 
-			for ( i = 0, il = groups.length; i < il; i ++ ) {
-
-				group = groups[ i ];
-
-				start = Math.max( group.start, drawRange.start );
-				end = Math.min( index.count, Math.min( ( group.start + group.count ), ( drawRange.start + drawRange.count ) ) );
-
-				for ( j = start, jl = end; j < jl; j += 3 ) {
-
-					a = index.getX( j );
-					b = index.getX( j + 1 );
-					c = index.getX( j + 2 );
-
-					_calculateMorphedAttributeData(
-						object,
-						positionAttribute,
-						morphPosition,
-						morphTargetsRelative,
-						a, b, c,
-						modifiedPosition
-					);
-
-					if ( normalAttribute !== undefined ) {
-
-						_calculateMorphedAttributeData(
-							object,
-							normalAttribute,
-							morphNormal,
-							morphTargetsRelative,
-							a, b, c,
-							modifiedNormal
-						);
-
-					}
-
-				}
+				visited[ idxArr[ i ] ] = 1;
+				visited[ idxArr[ i + 1 ] ] = 1;
+				visited[ idxArr[ i + 2 ] ] = 1;
 
 			}
 
 		} else {
 
-			start = Math.max( 0, drawRange.start );
-			end = Math.min( index.count, ( drawRange.start + drawRange.count ) );
+			for ( let i = start; i < end; i += 3 ) {
 
-			for ( i = start, il = end; i < il; i += 3 ) {
-
-				a = index.getX( i );
-				b = index.getX( i + 1 );
-				c = index.getX( i + 2 );
-
-				_calculateMorphedAttributeData(
-					object,
-					positionAttribute,
-					morphPosition,
-					morphTargetsRelative,
-					a, b, c,
-					modifiedPosition
-				);
-
-				if ( normalAttribute !== undefined ) {
-
-					_calculateMorphedAttributeData(
-						object,
-						normalAttribute,
-						morphNormal,
-						morphTargetsRelative,
-						a, b, c,
-						modifiedNormal
-					);
-
-				}
-
-			}
-
-		}
-
-	} else {
-
-		// non-indexed buffer geometry
-
-		if ( Array.isArray( material ) ) {
-
-			for ( i = 0, il = groups.length; i < il; i ++ ) {
-
-				group = groups[ i ];
-
-				start = Math.max( group.start, drawRange.start );
-				end = Math.min( positionAttribute.count, Math.min( ( group.start + group.count ), ( drawRange.start + drawRange.count ) ) );
-
-				for ( j = start, jl = end; j < jl; j += 3 ) {
-
-					a = j;
-					b = j + 1;
-					c = j + 2;
-
-					_calculateMorphedAttributeData(
-						object,
-						positionAttribute,
-						morphPosition,
-						morphTargetsRelative,
-						a, b, c,
-						modifiedPosition
-					);
-
-					if ( normalAttribute !== undefined ) {
-
-						_calculateMorphedAttributeData(
-							object,
-							normalAttribute,
-							morphNormal,
-							morphTargetsRelative,
-							a, b, c,
-							modifiedNormal
-						);
-
-					}
-
-				}
-
-			}
-
-		} else {
-
-			start = Math.max( 0, drawRange.start );
-			end = Math.min( positionAttribute.count, ( drawRange.start + drawRange.count ) );
-
-			for ( i = start, il = end; i < il; i += 3 ) {
-
-				a = i;
-				b = i + 1;
-				c = i + 2;
-
-				_calculateMorphedAttributeData(
-					object,
-					positionAttribute,
-					morphPosition,
-					morphTargetsRelative,
-					a, b, c,
-					modifiedPosition
-				);
-
-				if ( normalAttribute !== undefined ) {
-
-					_calculateMorphedAttributeData(
-						object,
-						normalAttribute,
-						morphNormal,
-						morphTargetsRelative,
-						a, b, c,
-						modifiedNormal
-					);
-
-				}
+				visited[ i ] = 1;
+				visited[ i + 1 ] = 1;
+				visited[ i + 2 ] = 1;
 
 			}
 
@@ -1269,8 +1157,121 @@ function computeMorphedAttributes( object ) {
 
 	}
 
-	const morphedPositionAttribute = new Float32BufferAttribute( modifiedPosition, 3 );
-	const morphedNormalAttribute = ( normalAttribute !== undefined ) ? new Float32BufferAttribute( modifiedNormal, 3 ) : undefined;
+	if ( Array.isArray( material ) ) {
+
+		for ( let i = 0, il = groups.length; i < il; i ++ ) {
+
+			const group = groups[ i ];
+			const start = Math.max( group.start, drawRange.start );
+			const end = Math.min( rangeLimit, Math.min( ( group.start + group.count ), ( drawRange.start + drawRange.count ) ) );
+			markRange( start, end );
+
+		}
+
+	} else {
+
+		const start = Math.max( 0, drawRange.start );
+		const end = Math.min( rangeLimit, ( drawRange.start + drawRange.count ) );
+		markRange( start, end );
+
+	}
+
+	function computeAttribute( attribute, morphAttribute, isNormal ) {
+
+		const count = attribute.count;
+		const srcArr = _toPlain3( attribute );
+		const out = new Float32Array( count * attribute.itemSize );
+
+		const activeMorphs = [];
+		const activeInfluences = [];
+
+		if ( morphAttribute && morphInfluences ) {
+
+			for ( let i = 0, il = morphAttribute.length; i < il; i ++ ) {
+
+				const influence = morphInfluences[ i ];
+				if ( influence === 0 ) continue;
+				activeMorphs.push( _toPlain3( morphAttribute[ i ] ) );
+				activeInfluences.push( influence );
+
+			}
+
+		}
+
+		const mCount = activeMorphs.length;
+		const isSkinned = object.isSkinnedMesh === true;
+
+		for ( let v = 0; v < count; v ++ ) {
+
+			if ( ! visited[ v ] ) continue;
+
+			const v3 = v * 3;
+			let vx = srcArr[ v3 ];
+			let vy = srcArr[ v3 + 1 ];
+			let vz = srcArr[ v3 + 2 ];
+
+			if ( mCount > 0 ) {
+
+				let mx = 0, my = 0, mz = 0;
+
+				for ( let m = 0; m < mCount; m ++ ) {
+
+					const w = activeInfluences[ m ];
+					const ma = activeMorphs[ m ];
+
+					if ( morphTargetsRelative ) {
+
+						mx += ma[ v3 ] * w;
+						my += ma[ v3 + 1 ] * w;
+						mz += ma[ v3 + 2 ] * w;
+
+					} else {
+
+						mx += ( ma[ v3 ] - vx ) * w;
+						my += ( ma[ v3 + 1 ] - vy ) * w;
+						mz += ( ma[ v3 + 2 ] - vz ) * w;
+
+					}
+
+				}
+
+				vx += mx;
+				vy += my;
+				vz += mz;
+
+			}
+
+			if ( isSkinned ) {
+
+				if ( isNormal ) {
+
+					_vA.copy( object.applyBoneTransform( v, _direction.set( vx, vy, vz, 0 ) ) );
+
+				} else {
+
+					_vA.set( vx, vy, vz );
+					object.applyBoneTransform( v, _vA );
+
+				}
+
+				vx = _vA.x;
+				vy = _vA.y;
+				vz = _vA.z;
+
+			}
+
+			out[ v3 ] = vx;
+			out[ v3 + 1 ] = vy;
+			out[ v3 + 2 ] = vz;
+
+		}
+
+		return new Float32BufferAttribute( out.buffer, 3 );
+
+	}
+
+	const morphedPositionAttribute = computeAttribute( positionAttribute, morphPosition, false );
+	const morphedNormalAttribute = ( normalAttribute !== undefined ) ? computeAttribute( normalAttribute, morphNormal, true ) : undefined;
 
 	return {
 
