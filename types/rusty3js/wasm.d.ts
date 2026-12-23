@@ -377,6 +377,10 @@ export declare function wasmFillSolid(
 	target: Uint8Array
 ): boolean;
 
+export declare function wasmParseNumbers( text: string, commas?: boolean, integers?: boolean ): Float64Array | null;
+
+export declare function wasmParseTriples( text: string ): Float64Array | null;
+
 export declare function wasmParseOBJ( text: string ): {
 	vertices: Float64Array;
 	colors: Float64Array | null;

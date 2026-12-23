@@ -74,6 +74,8 @@ const KERNEL_NAMES = Object.freeze( [
 	'vox_mesh',
 	'obj_count',
 	'obj_parse',
+	'parse_numbers',
+	'parse_triples',
 	'convex_hull',
 	'is_solid',
 	'fill_solid'
@@ -3287,6 +3289,137 @@ function wasmFillSolid( meshes, boundsMin, voxelSize, gridSize, target ) {
 }
 
 /**
+ * Writes a string into linear memory as UTF-8.
+ *
+ * @private
+ * @param {Object} exp - WASM exports.
+ * @param {string} text - The text.
+ * @return {{ ptr: number, size: number, written: number }} The buffer, its size and the length of the text in it.
+ */
+function _writeText( exp, text ) {
+
+	// ASCII needs one byte per character, other characters at most three
+	const encoder = new TextEncoder();
+	let size = text.length;
+	let ptr = _alloc( exp, size );
+	let { read, written } = encoder.encodeInto( text, new Uint8Array( exp.memory.buffer, ptr, size ) );
+
+	if ( read < text.length ) {
+
+		_dealloc( exp, ptr, size );
+		size = text.length * 3;
+		ptr = _alloc( exp, size );
+		( { read, written } = encoder.encodeInto( text, new Uint8Array( exp.memory.buffer, ptr, size ) ) );
+
+	}
+
+	return { ptr, size, written };
+
+}
+
+/**
+ * Parses a list of numbers (Schrimp, `smp/obj.smp`). Same result as splitting the text and calling `parseFloat()` or
+ * `parseInt()` for each item.
+ *
+ * @param {string} text - The numbers.
+ * @param {boolean} [commas=false] - Whether commas separate the items, instead of white space.
+ * @param {boolean} [integers=false] - Whether to read integers.
+ * @return {?Float64Array} The numbers, or `null` when the JavaScript version must run.
+ */
+function wasmParseNumbers( text, commas = false, integers = false ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.parse_numbers !== 'function' || text.length === 0 || text.length > 1 << 28 ) return null;
+
+	const { ptr: ptrText, size, written } = _writeText( exp, text );
+	const capacity = ( written >> 1 ) + 1, bytes = 8 + capacity * 8;
+	let ptr = 0, unusual = 0;
+
+	try {
+
+		ptr = _alloc( exp, bytes );
+		new Uint32Array( exp.memory.buffer, ptr, 2 ).fill( 0 );
+
+		let result;
+
+		while ( ( result = exp.parse_numbers( ptrText, written, commas ? 1 : 0, integers ? 1 : 0, ptr, 2, ptr + 8, capacity ) ) !== 1 ) {
+
+			if ( result === 2 ) continue;
+
+			// an unusual item, such as NaN or a number with more than 19 digits
+
+			const state = new Uint32Array( exp.memory.buffer, ptr, 2 );
+			const bytesOfText = new Uint8Array( exp.memory.buffer, ptrText, written );
+			let start = state[ 0 ];
+			const isBlank = ( byte ) => byte === 32 || ( byte >= 9 && byte <= 13 );
+
+			if ( ! commas ) while ( isBlank( bytesOfText[ start ] ) ) start ++;
+
+			let end = start;
+			while ( end < written && ( commas ? bytesOfText[ end ] !== 44 : ! isBlank( bytesOfText[ end ] ) ) ) end ++;
+
+			// one of these costs as much as the kernel saves on about 30 others
+
+			if ( ++ unusual > 100 + state[ 1 ] / 32 || end - start > 1000 || state[ 1 ] === capacity ) return null;
+
+			const item = bytesOfText.subarray( start, end );
+			if ( item.some( ( byte ) => byte > 127 ) ) return null;
+
+			const word = String.fromCharCode( ...item );
+			new Float64Array( exp.memory.buffer, ptr + 8, capacity )[ state[ 1 ] ++ ] = integers ? parseInt( word ) : parseFloat( word );
+			state[ 0 ] = commas ? end + 1 : end;
+
+		}
+
+		const count = new Uint32Array( exp.memory.buffer, ptr, 2 )[ 1 ];
+
+		return count > 0 ? new Float64Array( exp.memory.buffer, ptr + 8, count ).slice() : null;
+
+	} finally {
+
+		_dealloc( exp, ptr, bytes );
+		_dealloc( exp, ptrText, size );
+
+	}
+
+}
+
+/**
+ * Reads the lines of a text that consist of three numbers (Schrimp, `smp/obj.smp`), for `LUTCubeLoader`.
+ *
+ * @param {string} text - The text.
+ * @return {?Float64Array} The numbers, or `null` when the JavaScript version must run.
+ */
+function wasmParseTriples( text ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.parse_triples !== 'function' || text.length === 0 || text.length > 1 << 28 ) return null;
+
+	const { ptr: ptrText, size, written } = _writeText( exp, text );
+	const capacity = ( Math.floor( written / 6 ) + 1 ) * 3, bytes = 8 + capacity * 8;
+	let ptr = 0;
+
+	try {
+
+		ptr = _alloc( exp, bytes );
+		new Uint32Array( exp.memory.buffer, ptr, 2 ).fill( 0 );
+
+		let result;
+		do result = exp.parse_triples( ptrText, written, ptr, 2, ptr + 8, capacity ); while ( result === 2 );
+		if ( result === 0 ) return null;
+
+		return new Float64Array( exp.memory.buffer, ptr + 8, new Uint32Array( exp.memory.buffer, ptr, 2 )[ 1 ] ).slice();
+
+	} finally {
+
+		_dealloc( exp, ptr, bytes );
+		_dealloc( exp, ptrText, size );
+
+	}
+
+}
+
+/**
  * OBJ parser (Schrimp, `smp/obj.smp`) behind `OBJLoader`. Reads the `v`, `vt`, `vn` and `f` lines and leaves the
  * others to the caller.
  *
@@ -3304,21 +3437,7 @@ function wasmParseOBJ( text ) {
 	const exp = _getExports();
 	if ( ! exp || typeof exp.obj_parse !== 'function' || text.length === 0 || text.length > 1 << 28 ) return null;
 
-	// ASCII needs one byte per character, other characters at most three
-	let size = text.length;
-	let ptrText = _alloc( exp, size );
-	const encoder = new TextEncoder();
-	let { read, written } = encoder.encodeInto( text, new Uint8Array( exp.memory.buffer, ptrText, size ) );
-
-	if ( read < text.length ) {
-
-		_dealloc( exp, ptrText, size );
-		size = text.length * 3;
-		ptrText = _alloc( exp, size );
-		( { read, written } = encoder.encodeInto( text, new Uint8Array( exp.memory.buffer, ptrText, size ) ) );
-
-	}
-
+	const { ptr: ptrText, size, written } = _writeText( exp, text );
 	const ptrCounts = _alloc( exp, 24 );
 	let ptr = 0, bytes = 0;
 
@@ -3654,6 +3773,8 @@ export {
 	wasmVoxelizeTriangles,
 	wasmFloodFillAir,
 	wasmParseOBJ,
+	wasmParseNumbers,
+	wasmParseTriples,
 	wasmBuildVoxelMesh,
 	wasmConvexHull,
 	wasmIsSolid,

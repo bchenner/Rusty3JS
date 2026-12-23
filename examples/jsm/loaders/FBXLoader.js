@@ -45,6 +45,7 @@ import {
 } from 'three';
 
 import { unzlibSync } from '../wasm/RustyInflate.js';
+import { parseNumbers } from '../wasm/RustyNumbers.js';
 import { NURBSCurve } from '../curves/NURBSCurve.js';
 
 let fbxTree;
@@ -4489,13 +4490,7 @@ function getEulerOrder( order ) {
 // Used internally by the TextParser
 function parseNumberArray( value ) {
 
-	const array = value.split( ',' ).map( function ( val ) {
-
-		return parseFloat( val );
-
-	} );
-
-	return array;
+	return parseNumbers( value, { commas: true } );
 
 }
 

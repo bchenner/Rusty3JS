@@ -6,6 +6,7 @@ import {
 	Vector3,
 	SRGBColorSpace
 } from 'three';
+import { parseNumbers } from '../../wasm/RustyNumbers.js';
 
 /**
  * Utility functions for parsing
@@ -46,7 +47,7 @@ function parseFloats( text ) {
 
 	if ( text.length === 0 ) return [];
 
-	return text.trim().split( /\s+/ ).map( parseFloat );
+	return parseNumbers( text );
 
 }
 
@@ -54,7 +55,7 @@ function parseInts( text ) {
 
 	if ( text.length === 0 ) return [];
 
-	return text.trim().split( /\s+/ ).map( s => parseInt( s ) );
+	return parseNumbers( text, { integers: true } );
 
 }
 

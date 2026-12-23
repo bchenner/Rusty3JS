@@ -1,7 +1,7 @@
 mod obj;
 
-// Parser behind examples/jsm/loaders/OBJLoader.js, for files made of plain `v`, `vt`, `vn` and `f`
-// lines. Lines that start with another word are handed back to JavaScript. Anything unusual in the
+// Text parsers. The first one is behind examples/jsm/loaders/OBJLoader.js, for files made of plain `v`,
+// `vt`, `vn` and `f` lines. Lines that start with another word are handed back to JavaScript. Anything unusual in the
 // file makes both functions return 0, and the JavaScript parser reads the whole file instead.
 
 struct Num { value: f64, next: usize, ok: bool }
@@ -119,6 +119,13 @@ fn number(text: []u8, at: usize, end: usize, tens: []f64, fives: []u64) Num {
   ret Num { value: if minus { -x } else { x }, next: i, ok: ok };
 }
 
+// Powers of 10 and 5 for number()
+fn powers(mut tens: []f64, mut fives: []u64) {
+  for i in 1..28 { tens[i] = tens[i - 1] * 10.0; fives[i] = fives[i - 1] * 5; }
+  // Products of 10 are exact up to 10^22 only.
+  tens[23] = 1.0e23; tens[24] = 1.0e24; tens[25] = 1.0e25; tens[26] = 1.0e26; tens[27] = 1.0e27;
+}
+
 struct Ref { index: usize, next: usize, kind: u32 }
 
 // Reads an index of a face corner and makes it start at 0. `kind` is 0 for none, 1 for an index and
@@ -188,12 +195,9 @@ pub fn obj_count(text: []u8, mut counts: []u32) u32 {
 // the triangles so far, and whether triangles since the line before it have texture coordinates.
 // One more entry closes the list.
 pub fn obj_parse(text: []u8, mut vertices: []f64, mut colors: []f64, mut position: []f32, mut normal: []f32, mut uv: []f32, mut corner: []u32, mut others: []u32) u32 {
-  let mut tens: Vec[f64] = vec_new();
-  let mut fives: Vec[u64] = vec_new();
-  let mut ten: f64 = 1.0; let mut five: u64 = 1;
-  for i in 0..28 { tens.push(ten); fives.push(five); ten = ten * 10.0; if i < 27 { five = five * 5; } }
-  // Products of 10 are exact up to 10^22 only.
-  tens[23] = 1.0e23; tens[24] = 1.0e24; tens[25] = 1.0e25; tens[26] = 1.0e26; tens[27] = 1.0e27;
+  let mut tens: Vec[f64] = vec_filled(1.0, 28);
+  let mut fives: Vec[u64] = vec_filled(1, 28);
+  powers(mut tens, mut fives);
 
   let mut normals: Vec[f64] = vec_new();
   let mut uvs: Vec[f64] = vec_new();
@@ -354,5 +358,87 @@ pub fn obj_parse(text: []u8, mut vertices: []f64, mut colors: []f64, mut positio
 
   others[4 * entry + 2] = (corners / 3) as u32;
   others[4 * entry + 3] = mapped;
+  ret 1;
+}
+
+// Reads a list of numbers, separated by blanks or by commas. `state` holds the next character and the
+// next place in `out`. Returns 1 at the end of the text, 0 at an item that JavaScript must read, and 2
+// after 4096 numbers: engines start with slow code and can only change to fast code between two calls.
+pub fn parse_numbers(text: []u8, commas: u32, integers: u32, mut state: []u32, mut out: []f64) u32 {
+  let mut tens: Vec[f64] = vec_filled(1.0, 28);
+  let mut fives: Vec[u64] = vec_filled(1, 28);
+  powers(mut tens, mut fives);
+  let mut at: usize = state[0] as usize;
+  let mut count: usize = state[1] as usize;
+  let pause: usize = count + 4096;
+  while at <= text.len {
+    if count == pause { state[0] = at as u32; state[1] = count as u32; ret 2; }
+    let from: usize = at;
+    let mut end: usize = text.len;
+    if commas == 0 {
+      at = skip(text, at, text.len);
+      if at >= text.len { break; }
+    } else {
+      end = at;
+      while end < text.len && text[end] != 44 { end += 1; }
+      at = skip(text, at, end);
+    }
+    let v: Num = number(text, at, end, tens, fives);
+    let mut ok: bool = v.ok && count < out.len;
+    if ok && commas != 0 { ok = skip(text, v.next, end) == end; }
+    if ok && integers != 0 {
+      for i in at..v.next { if text[i] == 46 || text[i] == 101 || text[i] == 69 { ok = false; } }
+    }
+    if !ok { state[0] = from as u32; state[1] = count as u32; ret 0; }
+    out[count] = v.value;
+    count += 1;
+    at = if commas == 0 { v.next } else { end + 1 };
+  }
+  state[1] = count as u32;
+  ret 1;
+}
+
+fn data_char(c: u8) bool { ret (c >= 48 && c <= 57) || c == 46 || c == 101 || c == 43 || c == 45; }
+
+// Reads the lines made of three numbers and nothing else, as the regular expression in
+// examples/jsm/loaders/LUTCubeLoader.js does. `state` and the result are those of parse_numbers(), but
+// at 0 the JavaScript version must read the whole text.
+pub fn parse_triples(text: []u8, mut state: []u32, mut out: []f64) u32 {
+  let mut tens: Vec[f64] = vec_filled(1.0, 28);
+  let mut fives: Vec[u64] = vec_filled(1, 28);
+  powers(mut tens, mut fives);
+  let mut at: usize = state[0] as usize;
+  let mut count: usize = state[1] as usize;
+  let pause: usize = count + 4095;
+  while at < text.len {
+    if count == pause { state[0] = at as u32; state[1] = count as u32; ret 2; }
+    let mut end: usize = at;
+    while end < text.len && text[end] != 10 && text[end] != 13 { if text[end] > 127 { ret 0; } end += 1; }
+    let mut i: usize = at;
+    let mut words: usize = 0;
+    let mut starts: usize = 0;
+    let mut second: usize = 0;
+    let mut third: usize = 0;
+    let mut plain: bool = i < end && data_char(text[i]);
+    while plain && i < end {
+      if words == 1 { second = i; }
+      if words == 2 { third = i; }
+      while i < end && data_char(text[i]) { i += 1; }
+      words += 1;
+      starts = i;
+      while i < end && text[i] == 32 { i += 1; }
+      if i < end && (i == starts || !data_char(text[i]) || words == 3) { plain = false; }
+    }
+    if plain && words == 3 {
+      let a: Num = number(text, at, end, tens, fives);
+      let b: Num = number(text, second, end, tens, fives);
+      let c: Num = number(text, third, end, tens, fives);
+      if !a.ok || !b.ok || !c.ok || count + 3 > out.len { ret 0; }
+      out[count] = a.value; out[count + 1] = b.value; out[count + 2] = c.value;
+      count += 3;
+    }
+    at = end + 1;
+  }
+  state[1] = count as u32;
   ret 1;
 }
