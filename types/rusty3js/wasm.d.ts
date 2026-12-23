@@ -365,6 +365,8 @@ export declare function wasmBuildVoxelMesh(
 	palette: Float32Array
 ): { positions: Float32Array; normals: Float32Array; colors: Float32Array; index: Uint32Array; used: Uint8Array } | null;
 
+export declare function wasmConvexHull( coordinates: Float64Array ): { tolerance: number; faces: Int32Array } | null;
+
 export declare function wasmParseOBJ( text: string ): {
 	vertices: Float64Array;
 	colors: Float64Array | null;

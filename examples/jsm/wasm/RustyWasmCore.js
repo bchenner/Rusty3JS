@@ -73,7 +73,8 @@ const KERNEL_NAMES = Object.freeze( [
 	'vox_quads',
 	'vox_mesh',
 	'obj_count',
-	'obj_parse'
+	'obj_parse',
+	'convex_hull'
 ] );
 
 /**
@@ -3146,6 +3147,44 @@ function wasmBuildVoxelMesh( data, size, palette ) {
 }
 
 /**
+ * Quickhull (Schrimp, `smp/hull.smp`) behind `ConvexHull`. Same faces in the same order as the JavaScript version.
+ *
+ * @param {Float64Array} coordinates - Coordinates of the points.
+ * @return {?{ tolerance: number, faces: Int32Array }} Six numbers for each face: the points at the head of its
+ * edges and the twins of its edges (`3 * face + edge`), or `null` when the JavaScript version must run.
+ */
+function wasmConvexHull( coordinates ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.convex_hull !== 'function' ) return null;
+
+	// A hull of n points has at most 2 n - 4 triangles.
+	const length = coordinates.length;
+	const capacity = length * 4;
+	const bytes = 8 + length * 8 + capacity * 4;
+	const ptr = _alloc( exp, bytes );
+	const ptrCoordinates = ptr + 8, ptrFaces = ptrCoordinates + length * 8;
+
+	try {
+
+		new Float64Array( exp.memory.buffer, ptrCoordinates, length ).set( coordinates );
+		const count = exp.convex_hull( ptrCoordinates, length, ptr, 1, ptrFaces, capacity ) >>> 0;
+		if ( count === 0 ) return null;
+
+		return {
+			tolerance: new Float64Array( exp.memory.buffer, ptr, 1 )[ 0 ],
+			faces: new Int32Array( exp.memory.buffer, ptrFaces, count * 6 ).slice()
+		};
+
+	} finally {
+
+		_dealloc( exp, ptr, bytes );
+
+	}
+
+}
+
+/**
  * OBJ parser (Schrimp, `smp/obj.smp`) behind `OBJLoader`. Reads the `v`, `vt`, `vn` and `f` lines and leaves the
  * others to the caller.
  *
@@ -3513,5 +3552,6 @@ export {
 	wasmVoxelizeTriangles,
 	wasmFloodFillAir,
 	wasmParseOBJ,
-	wasmBuildVoxelMesh
+	wasmBuildVoxelMesh,
+	wasmConvexHull
 };
