@@ -1,23 +1,12 @@
 import {
 	BufferAttribute,
-	BufferGeometry,
-	Matrix3,
-	Matrix4,
-	Quaternion,
-	Vector3
+	BufferGeometry
 } from 'three';
 
 const SH_C0 = 0.2820947917738781;
 const SH_BAND_COMPONENTS = [ 0, 9, 15, 21 ];
 // GPU upload packs four clamped-byte coefficients per uint32 word.
 const SH_BAND_WORDS = [ 0, 3, 4, 6 ];
-
-const _covarianceMatrix = new Matrix3();
-const _covarianceMatrixTranspose = new Matrix3();
-const _rotationScaleMatrix = new Matrix4();
-const _quaternion = new Quaternion();
-const _scale = new Vector3();
-const _zero = new Vector3();
 
 function sigmoid( value ) {
 
@@ -63,22 +52,31 @@ function writeColorBytesFromSH0( target, offset, r, g, b, a ) {
 
 function writeCovariance( target, offset, sx, sy, sz, qx, qy, qz, qw ) {
 
-	_quaternion.set( qx, qy, qz, qw ).normalize();
-	_scale.set( sx, sy, sz );
-	_rotationScaleMatrix.compose( _zero, _quaternion, _scale );
+	// M * transpose( M ) for M = rotation * scale, with the arithmetic of Quaternion.normalize(),
+	// Matrix4.compose() and Matrix3.multiply()
 
-	_covarianceMatrix.setFromMatrix4( _rotationScaleMatrix );
-	_covarianceMatrixTranspose.copy( _covarianceMatrix ).transpose();
-	_covarianceMatrix.multiply( _covarianceMatrixTranspose );
+	const length = Math.sqrt( qx * qx + qy * qy + qz * qz + qw * qw );
+	const l = 1 / length;
+	const x = length === 0 ? 0 : qx * l;
+	const y = length === 0 ? 0 : qy * l;
+	const z = length === 0 ? 0 : qz * l;
+	const w = length === 0 ? 1 : qw * l;
 
-	const elements = _covarianceMatrix.elements;
+	const x2 = x + x, y2 = y + y, z2 = z + z;
+	const xx = x * x2, xy = x * y2, xz = x * z2;
+	const yy = y * y2, yz = y * z2, zz = z * z2;
+	const wx = w * x2, wy = w * y2, wz = w * z2;
 
-	target[ offset ] = elements[ 0 ];
-	target[ offset + 1 ] = elements[ 3 ];
-	target[ offset + 2 ] = elements[ 6 ];
-	target[ offset + 3 ] = elements[ 4 ];
-	target[ offset + 4 ] = elements[ 7 ];
-	target[ offset + 5 ] = elements[ 8 ];
+	const m11 = ( 1 - ( yy + zz ) ) * sx, m12 = ( xy - wz ) * sy, m13 = ( xz + wy ) * sz;
+	const m21 = ( xy + wz ) * sx, m22 = ( 1 - ( xx + zz ) ) * sy, m23 = ( yz - wx ) * sz;
+	const m31 = ( xz - wy ) * sx, m32 = ( yz + wx ) * sy, m33 = ( 1 - ( xx + yy ) ) * sz;
+
+	target[ offset ] = m11 * m11 + m12 * m12 + m13 * m13;
+	target[ offset + 1 ] = m11 * m21 + m12 * m22 + m13 * m23;
+	target[ offset + 2 ] = m11 * m31 + m12 * m32 + m13 * m33;
+	target[ offset + 3 ] = m21 * m21 + m22 * m22 + m23 * m23;
+	target[ offset + 4 ] = m21 * m31 + m22 * m32 + m23 * m33;
+	target[ offset + 5 ] = m31 * m31 + m32 * m32 + m33 * m33;
 
 }
 

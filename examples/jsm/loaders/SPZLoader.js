@@ -508,39 +508,31 @@ function readSphericalHarmonics( bytes, offset, count, degree, sphericalHarmonic
 
 	if ( degree === 0 ) return;
 
-	const bands = [];
+	const sourceStride = SH_DEGREE_TO_VECTORS[ storedDegree ] * 3;
+	let bandOffset = offset;
 
 	for ( let band = 1; band <= degree; band ++ ) {
 
-		const packed = createPackedSphericalHarmonicsBand( count, band );
-		sphericalHarmonics[ `sh${ band }` ] = packed.packed;
-		bands.push( {
-			bytes: packed.bytes,
-			components: SH_BAND_COMPONENTS[ band ],
-			stride: SH_BAND_WORDS[ band ] * 4
-		} );
+		const { packed, bytes: target } = createPackedSphericalHarmonicsBand( count, band );
+		const components = SH_BAND_COMPONENTS[ band ];
+		const targetStride = SH_BAND_WORDS[ band ] * 4;
 
-	}
+		sphericalHarmonics[ `sh${ band }` ] = packed;
 
-	const sourceStride = SH_DEGREE_TO_VECTORS[ storedDegree ] * 3;
+		for ( let i = 0; i < count; i ++ ) {
 
-	for ( let i = 0; i < count; i ++ ) {
+			const sourceOffset = bandOffset + i * sourceStride;
+			const targetOffset = i * targetStride;
 
-		const sourceOffset = offset + i * sourceStride;
-		let bandOffset = sourceOffset;
+			for ( let j = 0; j < components; j ++ ) {
 
-		for ( let bandIndex = 0; bandIndex < bands.length; bandIndex ++ ) {
-
-			const band = bands[ bandIndex ];
-			const targetOffset = i * band.stride;
-
-			for ( let j = 0; j < band.components; j ++ ) {
-
-				band.bytes[ targetOffset + j ] = bytes[ bandOffset ++ ];
+				target[ targetOffset + j ] = bytes[ sourceOffset + j ];
 
 			}
 
 		}
+
+		bandOffset += components;
 
 	}
 

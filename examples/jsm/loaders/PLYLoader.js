@@ -855,13 +855,20 @@ class PLYLoader extends Loader {
 				const itemSize = names.length;
 				const { array } = new ( getBufferAttributeClass( type ) )( count * itemSize, itemSize );
 
-				for ( let k = 0; k < itemSize; k ++ ) {
+				// blocks of rows keep the bytes in the cache while all columns read them
+				for ( let from = 0; from < count; from += 1024 ) {
 
-					const column = offsets[ names[ k ] ];
+					const to = Math.min( from + 1024, count );
 
-					for ( let i = 0, at = start + ( column ? column.offset : 0 ), o = k; i < count; i ++, at += stride, o += itemSize ) {
+					for ( let k = 0; k < itemSize; k ++ ) {
 
-						array[ o ] = column ? column.reader.read( at ) : undefined;
+						const column = offsets[ names[ k ] ];
+
+						for ( let i = from, at = start + from * stride + ( column ? column.offset : 0 ), o = from * itemSize + k; i < to; i ++, at += stride, o += itemSize ) {
+
+							array[ o ] = column ? column.reader.read( at ) : undefined;
+
+						}
 
 					}
 
