@@ -12,6 +12,101 @@ import {
 
 // Octahedron and Quantization encodings based on work by: https://github.com/tsherif/mesh-quantization-example
 
+function _octDecodeDot( x0, y0, z0, ox, oy, negDiv, posDiv ) {
+
+	let x = ox / ( ox < 0 ? negDiv : posDiv );
+	let y = oy / ( oy < 0 ? negDiv : posDiv );
+	const z = 1 - Math.abs( x ) - Math.abs( y );
+
+	if ( z < 0 ) {
+
+		const tmpx = x;
+		x = ( 1 - Math.abs( y ) ) * ( x >= 0 ? 1 : - 1 );
+		y = ( 1 - Math.abs( tmpx ) ) * ( y >= 0 ? 1 : - 1 );
+
+	}
+
+	const length = Math.sqrt( x * x + y * y + z * z );
+
+	return x0 * ( x / length ) + y0 * ( y / length ) + z0 * ( z / length );
+
+}
+
+function _octEncodeArray( array, result, scale, shift, negDiv, posDiv ) {
+
+	for ( let idx = 0, out = 0, len = array.length; idx < len; idx += 3, out += 2 ) {
+
+		const x0 = array[ idx ];
+		const y0 = array[ idx + 1 ];
+		const z0 = array[ idx + 2 ];
+		const l1 = Math.abs( x0 ) + Math.abs( y0 ) + Math.abs( z0 );
+
+		let x = x0 / l1;
+		let y = y0 / l1;
+
+		if ( z0 < 0 ) {
+
+			const tempx = ( 1 - Math.abs( y ) ) * ( x >= 0 ? 1 : - 1 );
+			const tempy = ( 1 - Math.abs( x ) ) * ( y >= 0 ? 1 : - 1 );
+
+			x = tempx;
+			y = tempy;
+
+			let diff = 1 - Math.abs( x ) - Math.abs( y );
+			if ( diff > 0 ) {
+
+				diff += 0.001;
+				x += x > 0 ? diff / 2 : - diff / 2;
+				y += y > 0 ? diff / 2 : - diff / 2;
+
+			}
+
+		}
+
+		const sx = x * scale + ( x < 0 ? 1 : 0 );
+		const sy = y * scale + ( y < 0 ? 1 : 0 );
+		const fx0 = ( Math.floor( sx ) << shift ) >> shift;
+		const fx1 = ( Math.ceil( sx ) << shift ) >> shift;
+		const fy0 = ( Math.floor( sy ) << shift ) >> shift;
+		const fy1 = ( Math.ceil( sy ) << shift ) >> shift;
+
+		let bestX = fx0;
+		let bestY = fy0;
+		let bestCos = _octDecodeDot( x0, y0, z0, fx0, fy0, negDiv, posDiv );
+
+		let currentCos = _octDecodeDot( x0, y0, z0, fx1, fy0, negDiv, posDiv );
+		if ( currentCos > bestCos ) {
+
+			bestX = fx1;
+			bestY = fy0;
+			bestCos = currentCos;
+
+		}
+
+		currentCos = _octDecodeDot( x0, y0, z0, fx0, fy1, negDiv, posDiv );
+		if ( currentCos > bestCos ) {
+
+			bestX = fx0;
+			bestY = fy1;
+			bestCos = currentCos;
+
+		}
+
+		currentCos = _octDecodeDot( x0, y0, z0, fx1, fy1, negDiv, posDiv );
+		if ( currentCos > bestCos ) {
+
+			bestX = fx1;
+			bestY = fy1;
+
+		}
+
+		result[ out ] = bestX;
+		result[ out + 1 ] = bestY;
+
+	}
+
+}
+
 /**
  * Compressed the given geometry's `normal` attribute by the selected encode method.
  *
@@ -47,11 +142,9 @@ function compressNormals( geometry, encodeMethod ) {
 
 		for ( let idx = 0; idx < array.length; idx += 3 ) {
 
-			const encoded = defaultEncode( array[ idx ], array[ idx + 1 ], array[ idx + 2 ], 1 );
-
-			result[ idx + 0 ] = encoded[ 0 ];
-			result[ idx + 1 ] = encoded[ 1 ];
-			result[ idx + 2 ] = encoded[ 2 ];
+			result[ idx + 0 ] = Math.round( ( array[ idx ] + 1 ) * 0.5 * 255 );
+			result[ idx + 1 ] = Math.round( ( array[ idx + 1 ] + 1 ) * 0.5 * 255 );
+			result[ idx + 2 ] = Math.round( ( array[ idx + 2 ] + 1 ) * 0.5 * 255 );
 
 		}
 
@@ -66,15 +159,7 @@ function compressNormals( geometry, encodeMethod ) {
 		// Please refer to @zeux 's comments in https://github.com/mrdoob/three.js/pull/18208
 
 		result = new Int8Array( count * 2 );
-
-		for ( let idx = 0; idx < array.length; idx += 3 ) {
-
-			const encoded = octEncodeBest( array[ idx ], array[ idx + 1 ], array[ idx + 2 ], 1 );
-
-			result[ idx / 3 * 2 + 0 ] = encoded[ 0 ];
-			result[ idx / 3 * 2 + 1 ] = encoded[ 1 ];
-
-		}
+		_octEncodeArray( array, result, 127.5, 24, 127, 128 );
 
 		geometry.setAttribute( 'normal', new BufferAttribute( result, 2, true ) );
 		geometry.attributes.normal.bytes = result.length * 1;
@@ -82,15 +167,7 @@ function compressNormals( geometry, encodeMethod ) {
 	} else if ( encodeMethod == 'OCT2Byte' ) {
 
 		result = new Int16Array( count * 2 );
-
-		for ( let idx = 0; idx < array.length; idx += 3 ) {
-
-			const encoded = octEncodeBest( array[ idx ], array[ idx + 1 ], array[ idx + 2 ], 2 );
-
-			result[ idx / 3 * 2 + 0 ] = encoded[ 0 ];
-			result[ idx / 3 * 2 + 1 ] = encoded[ 1 ];
-
-		}
+		_octEncodeArray( array, result, 32767.5, 16, 32767, 32768 );
 
 		geometry.setAttribute( 'normal', new BufferAttribute( result, 2, true ) );
 		geometry.attributes.normal.bytes = result.length * 2;
@@ -99,12 +176,13 @@ function compressNormals( geometry, encodeMethod ) {
 
 		result = new Uint16Array( count * 2 );
 
-		for ( let idx = 0; idx < array.length; idx += 3 ) {
+		for ( let idx = 0, out = 0; idx < array.length; idx += 3, out += 2 ) {
 
-			const encoded = anglesEncode( array[ idx ], array[ idx + 1 ], array[ idx + 2 ] );
+			const n0 = 0.5 * ( 1.0 + Math.atan2( array[ idx + 1 ], array[ idx ] ) / Math.PI ) * 65535;
+			const n1 = 0.5 * ( 1.0 + array[ idx + 2 ] ) * 65535;
 
-			result[ idx / 3 * 2 + 0 ] = encoded[ 0 ];
-			result[ idx / 3 * 2 + 1 ] = encoded[ 1 ];
+			result[ out ] = ( n0 >= 1e-6 && n0 < 65536 ) || n0 === 0 ? ( n0 | 0 ) : parseInt( n0 );
+			result[ out + 1 ] = ( n1 >= 1e-6 && n1 < 65536 ) || n1 === 0 ? ( n1 | 0 ) : parseInt( n1 );
 
 		}
 
@@ -201,10 +279,8 @@ function compressUvs( geometry ) {
 
 		for ( let i = 0; i < array.length; i += 2 ) {
 
-			const encoded = defaultEncode( array[ i ], array[ i + 1 ], 0, 2 );
-
-			result[ i ] = encoded[ 0 ];
-			result[ i + 1 ] = encoded[ 1 ];
+			result[ i ] = Math.round( ( array[ i ] + 1 ) * 0.5 * 65535 );
+			result[ i + 1 ] = Math.round( ( array[ i + 1 ] + 1 ) * 0.5 * 65535 );
 
 		}
 
@@ -222,178 +298,6 @@ function compressUvs( geometry ) {
 		geometry.attributes.uv.isPacked = true;
 		geometry.attributes.uv.needsUpdate = true;
 		geometry.attributes.uv.bytes = result.quantized.length * 2;
-
-	}
-
-}
-
-
-// Encoding functions
-
-function defaultEncode( x, y, z, bytes ) {
-
-	if ( bytes == 1 ) {
-
-		const tmpx = Math.round( ( x + 1 ) * 0.5 * 255 );
-		const tmpy = Math.round( ( y + 1 ) * 0.5 * 255 );
-		const tmpz = Math.round( ( z + 1 ) * 0.5 * 255 );
-		return new Uint8Array( [ tmpx, tmpy, tmpz ] );
-
-	} else if ( bytes == 2 ) {
-
-		const tmpx = Math.round( ( x + 1 ) * 0.5 * 65535 );
-		const tmpy = Math.round( ( y + 1 ) * 0.5 * 65535 );
-		const tmpz = Math.round( ( z + 1 ) * 0.5 * 65535 );
-		return new Uint16Array( [ tmpx, tmpy, tmpz ] );
-
-	} else {
-
-		console.error( 'number of bytes must be 1 or 2' );
-
-	}
-
-}
-
-// for `Angles` encoding
-function anglesEncode( x, y, z ) {
-
-	const normal0 = parseInt( 0.5 * ( 1.0 + Math.atan2( y, x ) / Math.PI ) * 65535 );
-	const normal1 = parseInt( 0.5 * ( 1.0 + z ) * 65535 );
-	return new Uint16Array( [ normal0, normal1 ] );
-
-}
-
-// for `Octahedron` encoding
-function octEncodeBest( x, y, z, bytes ) {
-
-	let oct, dec, best, currentCos, bestCos;
-
-	// Test various combinations of ceil and floor
-	// to minimize rounding errors
-	best = oct = octEncodeVec3( x, y, z, 'floor', 'floor' );
-	dec = octDecodeVec2( oct );
-	bestCos = dot( x, y, z, dec );
-
-	oct = octEncodeVec3( x, y, z, 'ceil', 'floor' );
-	dec = octDecodeVec2( oct );
-	currentCos = dot( x, y, z, dec );
-
-	if ( currentCos > bestCos ) {
-
-		best = oct;
-		bestCos = currentCos;
-
-	}
-
-	oct = octEncodeVec3( x, y, z, 'floor', 'ceil' );
-	dec = octDecodeVec2( oct );
-	currentCos = dot( x, y, z, dec );
-
-	if ( currentCos > bestCos ) {
-
-		best = oct;
-		bestCos = currentCos;
-
-	}
-
-	oct = octEncodeVec3( x, y, z, 'ceil', 'ceil' );
-	dec = octDecodeVec2( oct );
-	currentCos = dot( x, y, z, dec );
-
-	if ( currentCos > bestCos ) {
-
-		best = oct;
-
-	}
-
-	return best;
-
-	function octEncodeVec3( x0, y0, z0, xfunc, yfunc ) {
-
-		let x = x0 / ( Math.abs( x0 ) + Math.abs( y0 ) + Math.abs( z0 ) );
-		let y = y0 / ( Math.abs( x0 ) + Math.abs( y0 ) + Math.abs( z0 ) );
-
-		if ( z < 0 ) {
-
-			const tempx = ( 1 - Math.abs( y ) ) * ( x >= 0 ? 1 : - 1 );
-			const tempy = ( 1 - Math.abs( x ) ) * ( y >= 0 ? 1 : - 1 );
-
-			x = tempx;
-			y = tempy;
-
-			let diff = 1 - Math.abs( x ) - Math.abs( y );
-			if ( diff > 0 ) {
-
-				diff += 0.001;
-				x += x > 0 ? diff / 2 : - diff / 2;
-				y += y > 0 ? diff / 2 : - diff / 2;
-
-			}
-
-		}
-
-		if ( bytes == 1 ) {
-
-			return new Int8Array( [
-				Math[ xfunc ]( x * 127.5 + ( x < 0 ? 1 : 0 ) ),
-				Math[ yfunc ]( y * 127.5 + ( y < 0 ? 1 : 0 ) )
-			] );
-
-		}
-
-		if ( bytes == 2 ) {
-
-			return new Int16Array( [
-				Math[ xfunc ]( x * 32767.5 + ( x < 0 ? 1 : 0 ) ),
-				Math[ yfunc ]( y * 32767.5 + ( y < 0 ? 1 : 0 ) )
-			] );
-
-		}
-
-
-	}
-
-	function octDecodeVec2( oct ) {
-
-		let x = oct[ 0 ];
-		let y = oct[ 1 ];
-
-		if ( bytes == 1 ) {
-
-			x /= x < 0 ? 127 : 128;
-			y /= y < 0 ? 127 : 128;
-
-		} else if ( bytes == 2 ) {
-
-			x /= x < 0 ? 32767 : 32768;
-			y /= y < 0 ? 32767 : 32768;
-
-		}
-
-
-		const z = 1 - Math.abs( x ) - Math.abs( y );
-
-		if ( z < 0 ) {
-
-			const tmpx = x;
-			x = ( 1 - Math.abs( y ) ) * ( x >= 0 ? 1 : - 1 );
-			y = ( 1 - Math.abs( tmpx ) ) * ( y >= 0 ? 1 : - 1 );
-
-		}
-
-		const length = Math.sqrt( x * x + y * y + z * z );
-
-		return [
-			x / length,
-			y / length,
-			z / length
-		];
-
-	}
-
-	function dot( x, y, z, vec3 ) {
-
-		return x * vec3[ 0 ] + y * vec3[ 1 ] + z * vec3[ 2 ];
 
 	}
 
