@@ -1078,7 +1078,7 @@ describe( 'UltraHDRLoader golden parity', () => {
 		] ) {
 
 			const ab = readSampleBuffer( rel );
-			for ( const [ typeName, dt ] of [ [ 'half', HalfFloatType ], [ 'float', FloatType ] ] ) {
+			for ( const [ typeName, dt ] of [[ 'half', HalfFloatType ], [ 'float', FloatType ]] ) {
 
 				const res = await runUltraHDRParse( ab, dt, grid.sdr, grid.w, grid.h, grid.gm, grid.w, grid.h );
 				checkGolden( `ultrahdr.sample.${ name }.${ typeName }`, sha256Json( res ) );
@@ -1153,7 +1153,7 @@ describe( 'UltraHDRLoader golden parity', () => {
 		for ( const c of cases ) {
 
 			const ab = buildSyntheticUltraHDR( { mode: 'xmp', xmpAttrs: c.attrs } );
-			for ( const [ typeName, dt ] of [ [ 'half', HalfFloatType ], [ 'float', FloatType ] ] ) {
+			for ( const [ typeName, dt ] of [[ 'half', HalfFloatType ], [ 'float', FloatType ]] ) {
 
 				const res = await runUltraHDRParse( ab, dt, c.sdr, c.w, c.h, c.gm, c.w, c.h );
 				checkGolden( `ultrahdr.synth.${ c.id }.${ typeName }`, sha256Json( res ) );
@@ -1269,7 +1269,7 @@ describe( 'HDRLoader golden parity', () => {
 		for ( const [ name, rel ] of files ) {
 
 			const ab = readSampleBuffer( rel );
-			for ( const [ typeName, dt ] of [ [ 'half', HalfFloatType ], [ 'float', FloatType ] ] ) {
+			for ( const [ typeName, dt ] of [[ 'half', HalfFloatType ], [ 'float', FloatType ]] ) {
 
 				const loader = new HDRLoader().setDataType( dt );
 				const res = loader.parse( ab );
@@ -1305,7 +1305,7 @@ describe( 'HDRLoader golden parity', () => {
 
 		for ( const [ id, ab ] of cases ) {
 
-			for ( const [ typeName, dt ] of [ [ 'half', HalfFloatType ], [ 'float', FloatType ] ] ) {
+			for ( const [ typeName, dt ] of [[ 'half', HalfFloatType ], [ 'float', FloatType ]] ) {
 
 				const loader = new HDRLoader().setDataType( dt );
 				const res = loader.parse( ab );
@@ -1382,7 +1382,7 @@ describe( 'PLYLoader golden parity', () => {
 	it( 'matches golden hashes for synthetic binary PLY edge cases (BE/LE, quads, colors, texcoord, custom props, >65535 verts, CRLF)', () => {
 
 		// 1. LE & BE with normals, UVs, uchar vertex colors, extra unused property, mixed tris/quads/pentagons
-		for ( const [ tag, le, crlf ] of [ [ 'le', true, false ], [ 'be', false, true ] ] ) {
+		for ( const [ tag, le, crlf ] of [[ 'le', true, false ], [ 'be', false, true ]] ) {
 
 			const ab = buildBinaryPLY( {
 				littleEndian: le,
@@ -1416,10 +1416,10 @@ describe( 'PLYLoader golden parity', () => {
 							{ name: 'vertex_indices', list: true, countType: 'uchar', itemType: 'int32' }
 						],
 						rows: [
-							[ [ 0, 1, 2 ] ],
-							[ [ 0, 2, 3, 4 ] ],
-							[ [ 1, 2, 3, 4, 5 ] ], // pentagon ignored
-							[ [ 3, 4, 5, 6 ] ]
+							[[ 0, 1, 2 ]],
+							[[ 0, 2, 3, 4 ]],
+							[[ 1, 2, 3, 4, 5 ]], // pentagon ignored
+							[[ 3, 4, 5, 6 ]]
 						]
 					}
 				]
@@ -1457,8 +1457,8 @@ describe( 'PLYLoader golden parity', () => {
 							{ name: 'blue', type: 'ushort' }
 						],
 						rows: [
-							[ [ 0, 1, 2, 3 ], [ 0, 0, 1, 0, 1, 1, 0, 1 ], 65535, 32768, 1000 ],
-							[ [ 0, 1, 4 ], [ 0, 0, 1, 0, 0.5, 1 ], 12345, 54321, 9999 ]
+							[[ 0, 1, 2, 3 ], [ 0, 0, 1, 0, 1, 1, 0, 1 ], 65535, 32768, 1000 ],
+							[[ 0, 1, 4 ], [ 0, 0, 1, 0, 0.5, 1 ], 12345, 54321, 9999 ]
 						]
 					}
 				]
@@ -1500,7 +1500,7 @@ describe( 'PLYLoader golden parity', () => {
 						properties: [
 							{ name: 'vertex_indices', list: true, countType: 'uint32', itemType: 'uint32' }
 						],
-						rows: [ [ [ 0, 1, 2 ] ] ]
+						rows: [[[ 0, 1, 2 ]]]
 					}
 				]
 			} );
@@ -1553,7 +1553,7 @@ describe( 'PLYLoader golden parity', () => {
 				{
 					name: 'vertex',
 					properties: [ { name: 'x', type: 'float' }, { name: 'y', type: 'float' }, { name: 'z', type: 'float' } ],
-					rows: [ [ 1, 2, 3 ], [ 4, 5, 6 ], [ 7, 8, 9 ] ]
+					rows: [[ 1, 2, 3 ], [ 4, 5, 6 ], [ 7, 8, 9 ]]
 				}
 			],
 			truncateBytes: 5
@@ -1709,7 +1709,9 @@ describe( 'FBXLoader golden parity', () => {
 			const loader = new FBXLoader();
 			loader.trimAnimationClips = trim;
 			console.warn = () => {};
+
 			console.error = () => {};
+
 			let group;
 			try {
 
