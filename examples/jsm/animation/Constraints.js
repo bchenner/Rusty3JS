@@ -3,9 +3,9 @@ import {
 	Matrix3,
 	Matrix4,
 	Quaternion,
-	Raycaster,
 	Vector3
 } from 'three';
+import { TreeRaycaster } from '../utils/TreeRaycaster.js';
 
 const _vObjPos = /*@__PURE__*/ new Vector3();
 const _vTargetPos = /*@__PURE__*/ new Vector3();
@@ -793,7 +793,7 @@ class FootLockConstraint {
 		 */
 		this.lastGroundNormal = new Vector3( 0, 1, 0 );
 
-		this._raycaster = new Raycaster();
+		this._raycaster = new TreeRaycaster();
 
 	}
 

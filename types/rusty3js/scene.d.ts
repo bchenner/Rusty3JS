@@ -375,6 +375,35 @@ export declare class SceneLayerStack {
 }
 
 // ---------------------------------------------------------------------------
+// TreeRaycaster (`examples/jsm/utils/TreeRaycaster.js`)
+// ---------------------------------------------------------------------------
+
+/** A hit, as from the `Raycaster` of three.js. */
+export interface RayHitLike {
+	distance: number;
+	point: Vector3ObjectLike;
+	object: Object3DLike;
+	faceIndex?: number | null;
+	face?: { a: number; b: number; c: number; normal: Vector3ObjectLike; materialIndex: number } | null;
+	uv?: Vector2Like;
+	normal?: Vector3ObjectLike;
+	instanceId?: number;
+}
+
+/** A `Raycaster` for many rays against the same meshes: the same hits, found with a tree per geometry. */
+export declare class TreeRaycaster {
+	near: number;
+	far: number;
+
+	constructor( origin?: Vector3Like, direction?: Vector3Like, near?: number, far?: number );
+
+	set( origin: Vector3Like, direction: Vector3Like ): void;
+	setFromCamera( coords: Vector2Like, camera: CameraLike ): void;
+	intersectObject( object: Object3DLike, recursive?: boolean, intersects?: RayHitLike[] ): RayHitLike[];
+	intersectObjects( objects: Object3DLike[], recursive?: boolean, intersects?: RayHitLike[] ): RayHitLike[];
+}
+
+// ---------------------------------------------------------------------------
 // ProceduralScatter (`examples/jsm/scene/ProceduralScatter.js`)
 // ---------------------------------------------------------------------------
 

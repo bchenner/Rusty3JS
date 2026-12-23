@@ -10,10 +10,10 @@ import {
 	Mesh,
 	MeshBasicMaterial,
 	Ray,
-	Raycaster,
 	SphereGeometry,
 	Vector3
 } from 'three';
+import { TreeRaycaster } from '../utils/TreeRaycaster.js';
 
 /**
  * Frozen diagnostic severity constants used across camera blockage and mesh phasing reports.
@@ -55,7 +55,7 @@ const _PARITY_DIRS = [
 ];
 
 // Module-scoped scratch objects (avoid hot-path allocations)
-const _raycaster = /*@__PURE__*/ new Raycaster();
+const _raycaster = /*@__PURE__*/ new TreeRaycaster();
 const _rayTmp = /*@__PURE__*/ new Ray();
 const _boxTmp = /*@__PURE__*/ new Box3();
 const _boxTmp2 = /*@__PURE__*/ new Box3();

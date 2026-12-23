@@ -18,10 +18,10 @@ import {
 	Matrix3,
 	Matrix4,
 	Quaternion,
-	Raycaster,
 	Vector2,
 	Vector3
 } from 'three';
+import { TreeRaycaster } from '../utils/TreeRaycaster.js';
 import { wasmPoissonDiskSample2D } from '../wasm/RustyWasmCore.js';
 
 const _up = /*@__PURE__*/ new Vector3( 0, 1, 0 );
@@ -41,7 +41,6 @@ const _normalMatrix = /*@__PURE__*/ new Matrix3();
 const _box3 = /*@__PURE__*/ new Box3();
 const _zoneBox = /*@__PURE__*/ new Box3();
 const _frustum = /*@__PURE__*/ new Frustum();
-const _raycaster = /*@__PURE__*/ new Raycaster();
 
 function _hashSeed( seed ) {
 
@@ -822,8 +821,8 @@ class ProceduralScatter {
 			? options.rayOriginY
 			: ( ! _box3.isEmpty() ? _box3.max.y + 10 : groundY + 10 );
 
-		_raycaster.near = 0;
-		_raycaster.far = options.rayMaxDistance !== undefined ? options.rayMaxDistance : Infinity;
+		const raycaster = new TreeRaycaster();
+		raycaster.far = options.rayMaxDistance !== undefined ? options.rayMaxDistance : Infinity;
 
 		// Prepare frustum culling if camera provided
 		const frustumCamera = options.frustumCamera || null;
@@ -873,9 +872,9 @@ class ProceduralScatter {
 			if ( targets.length > 0 ) {
 
 				_rayOrigin.set( sx, rayOriginY, sz );
-				_raycaster.set( _rayOrigin, _rayDir );
+				raycaster.set( _rayOrigin, _rayDir );
 
-				const hits = _raycaster.intersectObjects( targets, true );
+				const hits = raycaster.intersectObjects( targets, true );
 				if ( hits.length === 0 ) continue;
 
 				const hit = hits[ 0 ];

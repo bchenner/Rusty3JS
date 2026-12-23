@@ -12,6 +12,8 @@ export {
 	ProceduralScatter
 } from './ProceduralScatter.js';
 
+export { TreeRaycaster } from '../utils/TreeRaycaster.js';
+
 export {
 	registerSockets,
 	getSockets,
