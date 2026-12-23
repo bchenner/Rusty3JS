@@ -60,7 +60,10 @@ const KERNEL_NAMES = Object.freeze( [
 	'weld_vertices_f32',
 	'creased_normals_f32',
 	'exr_block_f32',
-	'exr_block_f16'
+	'exr_block_f16',
+	'exr_unpiz_block',
+	'exr_unzip_block',
+	'inflate_raw'
 ] );
 
 /**
@@ -2890,6 +2893,75 @@ function wasmEncodeEXRBlock( data, width, height, firstLine, lines, half, step )
 
 }
 
+/**
+ * EXR block decoder (Schrimp, `smp/exr.smp` and `smp/inflate.smp`) behind `EXRLoader`. Decompresses a
+ * ZIP or PIZ block into channel-planar lines.
+ *
+ * @param {Uint8Array} data - The compressed block.
+ * @param {number} width - Block width in pixels.
+ * @param {number} lines - Number of lines in the block.
+ * @param {number} pixelBytes - Bytes per pixel, all channels together.
+ * @param {number} [pizWords=0] - For a PIZ block, the 16-bit words per sample: `1` for half, `2` for float. `0` means ZIP.
+ * @return {?Uint8Array} The lines, or `null` when the JavaScript version must run (also for damaged data).
+ */
+function wasmUnpackEXRBlock( data, width, lines, pixelBytes, pizWords = 0 ) {
+
+	const size = width * lines * pixelBytes;
+
+	return _unpack( 'exr_unpiz_block', data, size, ( exp, ptrIn, ptrOut ) => pizWords > 0 ?
+		exp.exr_unpiz_block( ptrIn, data.length, width, lines, pixelBytes / ( pizWords * 2 ), pizWords, ptrOut, size / 2 ) :
+		exp.exr_unzip_block( ptrIn, data.length, ptrOut, size )
+	);
+
+}
+
+/**
+ * Deflate decompressor (Schrimp, `smp/inflate.smp`). Faster than fflate when the decompressed size is known.
+ *
+ * @param {Uint8Array} data - Bytes that contain a raw deflate stream.
+ * @param {number} start - Where the stream starts: `0`, or `2` for zlib data.
+ * @param {number} size - Exact decompressed size in bytes.
+ * @return {?Uint8Array} The decompressed bytes, or `null` when the JavaScript version must run (also for damaged data).
+ */
+function wasmInflate( data, start, size ) {
+
+	return _unpack( 'inflate_raw', data, size, ( exp, ptrIn, ptrOut ) => exp.inflate_raw( ptrIn, data.length, start, ptrOut, size ) );
+
+}
+
+/**
+ * Copies `data` into WASM memory and runs a kernel that fills `size` output bytes.
+ *
+ * @private
+ * @param {string} name - Export that must exist.
+ * @param {Uint8Array} data - Input bytes.
+ * @param {number} size - Output size in bytes.
+ * @param {function(Object, number, number): number} run - Calls the kernel. Returns `0` when it failed.
+ * @return {?Uint8Array} The output bytes or `null`.
+ */
+function _unpack( name, data, size, run ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp[ name ] !== 'function' ) return null;
+	if ( data.length === 0 || data.length > MAX_KERNEL_FLOATS || ! ( size > 0 && size <= MAX_KERNEL_FLOATS * 4 ) ) return null;
+
+	const ptrIn = _alloc( exp, data.length );
+	const ptrOut = _alloc( exp, size );
+
+	try {
+
+		new Uint8Array( exp.memory.buffer, ptrIn, data.length ).set( data );
+		return run( exp, ptrIn, ptrOut ) === 1 ? new Uint8Array( exp.memory.buffer, ptrOut, size ).slice() : null;
+
+	} finally {
+
+		_dealloc( exp, ptrOut, size );
+		_dealloc( exp, ptrIn, data.length );
+
+	}
+
+}
+
 export {
 	KERNEL_NAMES,
 	initRustyWasm,
@@ -2934,5 +3006,7 @@ export {
 	wasmDecomposeImageToPBR,
 	wasmWeldVertices,
 	wasmCreasedNormals,
-	wasmEncodeEXRBlock
+	wasmEncodeEXRBlock,
+	wasmUnpackEXRBlock,
+	wasmInflate
 };

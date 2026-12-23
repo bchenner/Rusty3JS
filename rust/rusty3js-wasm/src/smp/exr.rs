@@ -537,6 +537,300 @@ fn put_code(w: &mut Bits, out: &mut [u8], limit: usize, len: u32, code: u64) {
     }
 }
 
+fn get32(src: &[u8], at: usize) -> usize {
+    return (((((src[(at) as usize]) as usize) + (((src[((at + 1)) as usize]) as usize) * 256)) + (((src[((at + 2)) as usize]) as usize) * 65536)) + (((src[((at + 3)) as usize]) as usize) * 16777216));
+}
+
+fn __smp_impl_exr_unpiz_block(src: &[u8], width: usize, lines: usize, channels: usize, step: usize, out: &mut [u16]) -> u32 {
+    let bpl: usize= (width * step);
+    let n: usize= ((bpl * lines) * channels);
+    if (((n == 0) || (out.len() != n)) || (src.len() < 8)) {
+        return 0;
+    }
+    let lo: usize= (((src[(0) as usize]) as usize) + (((src[(1) as usize]) as usize) * 256));
+    let hi: usize= (((src[(2) as usize]) as usize) + (((src[(3) as usize]) as usize) * 256));
+    if (hi > 8191) {
+        return 0;
+    }
+    let mut at: usize= 4;
+    let mut lut: Vec<u16>= vec![0; (65536) as usize];
+    let mut k: usize= 1;
+    if (lo <= hi) {
+        at = (((4 + hi) - lo) + 1);
+        if ((at + 4) > src.len()) {
+            return 0;
+        }
+        for i in (lo)..((hi + 1)) {
+            let b: u32= ((src[(((4 + i) - lo)) as usize]) as u32);
+            for j in (0)..(8) {
+                if (((b.wrapping_shr(((j) as u32)) & 1) == 1) && (((i * 8) + j) > 0)) {
+                    lut[(k) as usize] = ((((i * 8) + j)) as u16);
+                    k += 1;
+                }
+            }
+        }
+    }
+    let small: bool= (k <= 16384);
+    let size: usize= get32(src, at);
+    if (size > ((src.len() - at) - 4)) {
+        return 0;
+    }
+    let mut buf: Vec<u16>= vec![0; (n) as usize];
+    if (!unhuffman(src, (at + 4), ((at + 4) + size), &mut buf)) {
+        return 0;
+    }
+    for c in (0)..(channels) {
+        for j in (0)..(step) {
+            unwavelet(&mut buf, (((c * bpl) * lines) + j), width, step, lines, bpl, small);
+        }
+    }
+    for y in (0)..(lines) {
+        for c in (0)..(channels) {
+            let s: usize= (((c * lines) + y) * bpl);
+            let d: usize= (((y * channels) + c) * bpl);
+            {
+                let __smp_end = (bpl);
+                if __smp_end > 0 {
+                    assert!((d) >= 0 && ((d) as usize).checked_add(__smp_end as usize).is_some_and(|hi| hi <= out.len()), "schrimp hoisted bounds check");
+                }
+                for i in (0)..__smp_end {
+                    /* @smp-witness id=exr_unpiz_block#hoist_out kind=HoistedLoopElision span=15309..15319 vc_sha256=2873bd4462ee063205839c7937cab1e96244f350d5fb33d892dc0cbd0de00649 req_guard=true */ unsafe { *out.get_unchecked_mut(((d + i)) as usize) = lut[(((buf[((s + i)) as usize]) as usize)) as usize]; }
+                }
+            }
+        }
+    }
+    return 1;
+}
+
+fn first(l: u32, h: u32, small: bool) -> u32 {
+    if small {
+        let d: i32= ((((h) as i16)) as i32);
+        return (((((((((l) as i16)) as i32) + (d & 1)) + d.wrapping_shr(1))) as u32) & 65535);
+    }
+    return (((h + (((l + 65536) - (h / 2)) & 65535)) + 32768) & 65535);
+}
+
+fn second(l: u32, h: u32, a: u32, small: bool) -> u32 {
+    if small {
+        return (((a + 65536) - h) & 65535);
+    }
+    return (((l + 65536) - (h / 2)) & 65535);
+}
+
+fn unwavelet(buf: &mut [u16], j: usize, nx: usize, ox: usize, ny: usize, oy: usize, small: bool) {
+    let n: usize= (if (nx > ny) { ny } else { nx });
+    let mut p2: usize= 1;
+    while ((p2 * 2) <= n) {
+        p2 = (p2 * 2);
+    }
+    while (p2 > 1) {
+        let p: usize= (p2 / 2);
+        let ox1: usize= (ox * p);
+        let oy1: usize= (oy * p);
+        let cols: usize= (nx / p2);
+        let rows: usize= (ny / p2);
+        for r in (0)..(rows) {
+            let py: usize= (j + ((r * oy) * p2));
+            for q in (0)..(cols) {
+                let at: usize= (py + ((q * ox) * p2));
+                let v00: u32= ((buf[(at) as usize]) as u32);
+                let v10: u32= ((buf[((at + oy1)) as usize]) as u32);
+                let v01: u32= ((buf[((at + ox1)) as usize]) as u32);
+                let v11: u32= ((buf[(((at + oy1) + ox1)) as usize]) as u32);
+                let i00: u32= first(v00, v10, small);
+                let i10: u32= second(v00, v10, i00, small);
+                let i01: u32= first(v01, v11, small);
+                let i11: u32= second(v01, v11, i01, small);
+                let a: u32= first(i00, i01, small);
+                let b: u32= first(i10, i11, small);
+                buf[(at) as usize] = ((a) as u16);
+                buf[((at + ox1)) as usize] = ((second(i00, i01, a, small)) as u16);
+                buf[((at + oy1)) as usize] = ((b) as u16);
+                buf[(((at + oy1) + ox1)) as usize] = ((second(i10, i11, b, small)) as u16);
+            }
+            if ((nx & p) > 0) {
+                let at: usize= (py + ((cols * ox) * p2));
+                let l: u32= ((buf[(at) as usize]) as u32);
+                let h: u32= ((buf[((at + oy1)) as usize]) as u32);
+                let a: u32= first(l, h, small);
+                buf[(at) as usize] = ((a) as u16);
+                buf[((at + oy1)) as usize] = ((second(l, h, a, small)) as u16);
+            }
+        }
+        if ((ny & p) > 0) {
+            let py: usize= (j + ((rows * oy) * p2));
+            for q in (0)..(cols) {
+                let at: usize= (py + ((q * ox) * p2));
+                let l: u32= ((buf[(at) as usize]) as u32);
+                let h: u32= ((buf[((at + ox1)) as usize]) as u32);
+                let a: u32= first(l, h, small);
+                buf[(at) as usize] = ((a) as u16);
+                buf[((at + ox1)) as usize] = ((second(l, h, a, small)) as u16);
+            }
+        }
+        p2 = p;
+    }
+}
+
+fn peek32(src: &[u8], base: usize, end: usize, pos: usize) -> u32 {
+    let at: usize= (base + (pos / 8));
+    let mut v: u64= 0;
+    if ((at + 8) <= end) {
+        v = (((((((((src[(at) as usize]) as u64).wrapping_shl(56) | ((src[((at + 1)) as usize]) as u64).wrapping_shl(48)) | ((src[((at + 2)) as usize]) as u64).wrapping_shl(40)) | ((src[((at + 3)) as usize]) as u64).wrapping_shl(32)) | ((src[((at + 4)) as usize]) as u64).wrapping_shl(24)) | ((src[((at + 5)) as usize]) as u64).wrapping_shl(16)) | ((src[((at + 6)) as usize]) as u64).wrapping_shl(8)) | ((src[((at + 7)) as usize]) as u64));
+    } else {
+        let mut k: usize= 0;
+        while (k < 8) {
+            v = v.wrapping_shl(8);
+            if ((at + k) < end) {
+                v = (v | ((src[((at + k)) as usize]) as u64));
+            }
+            k += 1;
+        }
+    }
+    return ((v.wrapping_shl((((pos % 8)) as u32)).wrapping_shr(32)) as u32);
+}
+
+fn unhuffman(src: &[u8], base: usize, end: usize, out: &mut [u16]) -> bool {
+    if (end < (base + 20)) {
+        return false;
+    }
+    let im: usize= get32(src, base);
+    let rlc: usize= get32(src, (base + 4));
+    let bits: usize= get32(src, (base + 12));
+    if (((im > 65536) || (rlc > 65536)) || (im > rlc)) {
+        return false;
+    }
+    let mut lens: Vec<u8>= vec![0; (65537) as usize];
+    let mut count: Vec<u32>= vec![0; (64) as usize];
+    let table: usize= (base + 20);
+    let mut pos: usize= 0;
+    let mut s: usize= im;
+    while (s <= rlc) {
+        if ((table + (pos / 8)) > end) {
+            return false;
+        }
+        let v: u32= peek32(src, table, end, pos);
+        let l: u32= v.wrapping_shr(26);
+        pos += 6;
+        if (l < 59) {
+            lens[(s) as usize] = ((l) as u8);
+            count[(((l) as usize)) as usize] += 1;
+            s += 1;
+        } else {
+            if (l == 63) {
+                s += (6 + (((v.wrapping_shr(18) & 255)) as usize));
+                pos += 8;
+            } else {
+                s += (((l - 57)) as usize);
+            }
+            if (s > (rlc + 1)) {
+                return false;
+            }
+        }
+    }
+    let data: usize= (table + ((pos + 7) / 8));
+    if ((data > end) || (bits > ((end - data) * 8))) {
+        return false;
+    }
+    for l in (33)..(59) {
+        if (count[(l) as usize] > 0) {
+            return false;
+        }
+    }
+    count[(0) as usize] = 0;
+    let mut code: Vec<u64>= vec![0; (64) as usize];
+    let mut place: Vec<u32>= vec![0; (64) as usize];
+    let mut c: u64= 0;
+    let mut l: usize= 58;
+    while (l > 0) {
+        let nc: u64= ((c + ((count[(l) as usize]) as u64)) / 2);
+        code[(l) as usize] = c;
+        c = nc;
+        l -= 1;
+    }
+    let mut used: u32= 0;
+    let mut longest: usize= 0;
+    for i in (1)..(59) {
+        if ((code[(i) as usize] + ((count[(i) as usize]) as u64)) > ((1) as u64).wrapping_shl(((i) as u32))) {
+            return false;
+        }
+        place[(i) as usize] = used;
+        used += count[(i) as usize];
+        if (count[(i) as usize] > 0) {
+            longest = i;
+        }
+    }
+    let mut fast: Vec<u32>= vec![0; (4096) as usize];
+    let mut sorted: Vec<u32>= vec![0; ((((used) as usize) + 1)) as usize];
+    let mut next: Vec<u32>= vec![0; (64) as usize];
+    for i in (im)..((rlc + 1)) {
+        let len: usize= ((lens[(i) as usize]) as usize);
+        if (len > 0) {
+            let nth: u32= next[(len) as usize];
+            next[(len) as usize] = (nth + 1);
+            sorted[((((place[(len) as usize] + nth)) as usize)) as usize] = ((i) as u32);
+            if (len <= 12) {
+                let span: usize= ((1) as usize).wrapping_shl((12 - ((len) as u32)));
+                let at: usize= ((((code[(len) as usize]) as usize) + ((nth) as usize)) * span);
+                if ((at + span) > 4096) {
+                    return false;
+                }
+                for k in (0)..(span) {
+                    fast[((at + k)) as usize] = ((((i) as u32) * 64) + ((len) as u32));
+                }
+            }
+        }
+    }
+    let n: usize= out.len();
+    let mut o: usize= 0;
+    pos = 0;
+    while (o < n) {
+        if (pos >= bits) {
+            return false;
+        }
+        let v: u32= peek32(src, data, end, pos);
+        let mut e: u32= fast[(((v.wrapping_shr(20)) as usize)) as usize];
+        if (e == 0) {
+            let mut len: usize= 13;
+            while (len <= longest) {
+                let c32: u64= ((v.wrapping_shr((32 - ((len) as u32)))) as u64);
+                if ((c32 >= code[(len) as usize]) && ((c32 - code[(len) as usize]) < ((count[(len) as usize]) as u64))) {
+                    e = ((sorted[((((place[(len) as usize]) as usize) + (((c32 - code[(len) as usize])) as usize))) as usize] * 64) + ((len) as u32));
+                    break;
+                }
+                len += 1;
+            }
+            if (e == 0) {
+                return false;
+            }
+        }
+        pos += (((e & 63)) as usize);
+        let sym: usize= (((e / 64)) as usize);
+        if (sym == rlc) {
+            let run: usize= ((peek32(src, data, end, pos).wrapping_shr(24)) as usize);
+            pos += 8;
+            if ((o == 0) || ((o + run) > n)) {
+                return false;
+            }
+            let w: u16= out[((o - 1)) as usize];
+            {
+                let __smp_end = (run);
+                if __smp_end > 0 {
+                    assert!((o) >= 0 && ((o) as usize).checked_add(__smp_end as usize).is_some_and(|hi| hi <= out.len()), "schrimp hoisted bounds check");
+                }
+                for k in (0)..__smp_end {
+                    /* @smp-witness id=unhuffman#hoist_out kind=HoistedLoopElision span=21690..21700 vc_sha256=2873bd4462ee063205839c7937cab1e96244f350d5fb33d892dc0cbd0de00649 req_guard=true */ unsafe { *out.get_unchecked_mut(((o + k)) as usize) = w; }
+                }
+            }
+            o += run;
+        } else {
+            out[(o) as usize] = ((sym) as u16);
+            o += 1;
+        }
+    }
+    return (pos == bits);
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn exr_block_f32(src_ptr: *const f32, src_len: usize, width: usize, half: u32, mode: u32, out_ptr: *mut u8, out_len: usize, clamped_ptr: *mut u32, clamped_len: usize) -> u32 {
     let src = if src_len == 0 { &[] } else { assert!(!src_ptr.is_null() && (src_ptr as usize) % std::mem::align_of::<f32>() == 0 && src_len <= (isize::MAX as usize) / std::mem::size_of::<f32>().max(1), "Schrimp FFI null/align/len violation"); /* @smp-witness id=ffi_src kind=FfiBoundarySlice span=0..0 vc_sha256=ffi req_guard=true */ unsafe { std::slice::from_raw_parts(src_ptr, src_len) } };
@@ -551,4 +845,11 @@ pub extern "C" fn exr_block_f16(src_ptr: *const u16, src_len: usize, width: usiz
     let out = if out_len == 0 { &mut [] } else { assert!(!out_ptr.is_null() && (out_ptr as usize) % std::mem::align_of::<u8>() == 0 && out_len <= (isize::MAX as usize) / std::mem::size_of::<u8>().max(1), "Schrimp FFI null/align/len violation"); /* @smp-witness id=ffi_out kind=FfiBoundarySlice span=0..0 vc_sha256=ffi req_guard=true */ unsafe { std::slice::from_raw_parts_mut(out_ptr, out_len) } };
     let clamped = if clamped_len == 0 { &mut [] } else { assert!(!clamped_ptr.is_null() && (clamped_ptr as usize) % std::mem::align_of::<u32>() == 0 && clamped_len <= (isize::MAX as usize) / std::mem::size_of::<u32>().max(1), "Schrimp FFI null/align/len violation"); /* @smp-witness id=ffi_clamped kind=FfiBoundarySlice span=0..0 vc_sha256=ffi req_guard=true */ unsafe { std::slice::from_raw_parts_mut(clamped_ptr, clamped_len) } };
     __smp_impl_exr_block_f16(src, width, half, mode, out, clamped)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn exr_unpiz_block(src_ptr: *const u8, src_len: usize, width: usize, lines: usize, channels: usize, step: usize, out_ptr: *mut u16, out_len: usize) -> u32 {
+    let src = if src_len == 0 { &[] } else { assert!(!src_ptr.is_null() && (src_ptr as usize) % std::mem::align_of::<u8>() == 0 && src_len <= (isize::MAX as usize) / std::mem::size_of::<u8>().max(1), "Schrimp FFI null/align/len violation"); /* @smp-witness id=ffi_src kind=FfiBoundarySlice span=0..0 vc_sha256=ffi req_guard=true */ unsafe { std::slice::from_raw_parts(src_ptr, src_len) } };
+    let out = if out_len == 0 { &mut [] } else { assert!(!out_ptr.is_null() && (out_ptr as usize) % std::mem::align_of::<u16>() == 0 && out_len <= (isize::MAX as usize) / std::mem::size_of::<u16>().max(1), "Schrimp FFI null/align/len violation"); /* @smp-witness id=ffi_out kind=FfiBoundarySlice span=0..0 vc_sha256=ffi req_guard=true */ unsafe { std::slice::from_raw_parts_mut(out_ptr, out_len) } };
+    __smp_impl_exr_unpiz_block(src, width, lines, channels, step, out)
 }

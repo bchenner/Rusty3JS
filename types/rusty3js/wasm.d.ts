@@ -300,6 +300,16 @@ export declare function wasmEncodeEXRBlock(
 	step: 0 | 1 | 2
 ): { data: Uint8Array | null; clamped: number } | null;
 
+export declare function wasmUnpackEXRBlock(
+	data: Uint8Array,
+	width: number,
+	lines: number,
+	pixelBytes: number,
+	pizWords?: 0 | 1 | 2
+): Uint8Array | null;
+
+export declare function wasmInflate( data: Uint8Array, start: number, size: number ): Uint8Array | null;
+
 export declare function wasmXpbdStepCloth( state: Record<string, unknown> ): boolean;
 
 export declare function wasmXpbdStepRigidBodies( state: Record<string, unknown> ): boolean;
