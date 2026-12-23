@@ -28,6 +28,7 @@ import {
 	wasmSmoothTaubinMesh,
 	wasmSubdivideLoopMesh
 } from '../wasm/RustyWasmCore.js';
+import { averageGroups, getPoints, groupPoints } from '../wasm/RustyWeld.js';
 
 const _DEFAULT_MODELING_WASM_BRIDGE = Object.freeze( {
 	subdivideLoopMesh: wasmSubdivideLoopMesh,
@@ -491,76 +492,23 @@ function _weldGeometry( geometry, tolerance = 1e-5 ) {
 
 	}
 
-	const invTol = 1.0 / tolerance;
-	const remap = new Uint32Array( srcCount );
-	const map = new Map();
-	const sumPos = [];
-	const sumUV = uvAttr ? [] : null;
-	const counts = [];
-	let uniqueCount = 0;
+	const points = getPoints( posAttr );
+	const { groups: remap, count: uniqueCount } = groupPoints( points, 1.0 / tolerance, 0.1337 );
+	const positions = averageGroups( points, 3, remap, uniqueCount );
+	let uvs = null;
 
-	for ( let i = 0; i < srcCount; i ++ ) {
+	if ( uvAttr ) {
 
-		const x = posAttr.getX( i );
-		const y = posAttr.getY( i );
-		const z = posAttr.getZ( i );
+		const srcUVs = new Float64Array( srcCount * 2 );
 
-		const qx = Math.round( x * invTol + 0.1337 );
-		const qy = Math.round( y * invTol + 0.1337 );
-		const qz = Math.round( z * invTol + 0.1337 );
-		const key = `${ qx },${ qy },${ qz }`;
+		for ( let i = 0; i < srcCount; i ++ ) {
 
-		let id = map.get( key );
-
-		if ( id === undefined ) {
-
-			id = uniqueCount ++;
-			map.set( key, id );
-			sumPos.push( x, y, z );
-			if ( sumUV ) sumUV.push( uvAttr.getX( i ), uvAttr.getY( i ) );
-			counts.push( 1 );
-
-		} else {
-
-			const o = id * 3;
-			sumPos[ o ] += x;
-			sumPos[ o + 1 ] += y;
-			sumPos[ o + 2 ] += z;
-
-			if ( sumUV ) {
-
-				const uo = id * 2;
-				sumUV[ uo ] += uvAttr.getX( i );
-				sumUV[ uo + 1 ] += uvAttr.getY( i );
-
-			}
-
-			counts[ id ] ++;
+			srcUVs[ i * 2 ] = uvAttr.getX( i );
+			srcUVs[ i * 2 + 1 ] = uvAttr.getY( i );
 
 		}
 
-		remap[ i ] = id;
-
-	}
-
-	const positions = new Float32Array( uniqueCount * 3 );
-	const uvs = sumUV ? new Float32Array( uniqueCount * 2 ) : null;
-
-	for ( let i = 0; i < uniqueCount; i ++ ) {
-
-		const inv = 1.0 / counts[ i ];
-		const o = i * 3;
-		positions[ o ] = sumPos[ o ] * inv;
-		positions[ o + 1 ] = sumPos[ o + 1 ] * inv;
-		positions[ o + 2 ] = sumPos[ o + 2 ] * inv;
-
-		if ( uvs ) {
-
-			const uo = i * 2;
-			uvs[ uo ] = sumUV[ uo ] * inv;
-			uvs[ uo + 1 ] = sumUV[ uo + 1 ] * inv;
-
-		}
+		uvs = averageGroups( srcUVs, 2, remap, uniqueCount );
 
 	}
 

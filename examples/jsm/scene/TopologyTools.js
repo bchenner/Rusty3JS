@@ -32,6 +32,7 @@ import {
 } from 'three';
 
 import { smoothMesh } from './GeometryModifiers.js';
+import { averageGroups, getPoints, weldPoints } from '../wasm/RustyWeld.js';
 
 const TWO_PI = Math.PI * 2.0;
 const DEG_TO_RAD = Math.PI / 180.0;
@@ -369,149 +370,26 @@ function _weldSpatialBuffers( geometry, tolerance = 1e-5 ) {
 
 	}
 
-	const cellSize = tolerance;
-	const invCell = 1.0 / cellSize;
-	const tolSq = tolerance * tolerance;
-	const grid = new Map();
-	const remap = new Uint32Array( srcCount );
-	const repPos = [];
-	const sumPos = [];
-	const repUV = uvAttr ? [] : null;
-	const counts = [];
-	let uniqueCount = 0;
+	const points = getPoints( posAttr );
+	const { groups: remap, count: uniqueCount } = weldPoints( points, tolerance );
+	const positions = averageGroups( points, 3, remap, uniqueCount );
+	const uvs = uvAttr ? new Float32Array( uniqueCount * 2 ) : null;
 
-	for ( let i = 0; i < srcCount; i ++ ) {
+	if ( uvs ) {
 
-		const x = posAttr.getX( i );
-		const y = posAttr.getY( i );
-		const z = posAttr.getZ( i );
+		for ( let i = 0, id = 0; id < uniqueCount; i ++ ) {
 
-		if ( ! Number.isFinite( x ) || ! Number.isFinite( y ) || ! Number.isFinite( z ) ) {
+			if ( remap[ i ] !== id ) continue;
 
-			const id = uniqueCount ++;
-			repPos.push( x, y, z );
-			sumPos.push( x, y, z );
-			if ( repUV ) repUV.push( uvAttr.getX( i ), uvAttr.getY( i ) );
-			counts.push( 1 );
-			remap[ i ] = id;
-			continue;
+			// first vertex of the group
+			uvs[ id * 2 ] = uvAttr.getX( i );
+			uvs[ id * 2 + 1 ] = uvAttr.getY( i );
+			id ++;
 
 		}
-
-		const cx = Math.floor( x * invCell );
-		const cy = Math.floor( y * invCell );
-		const cz = Math.floor( z * invCell );
-		const homeKey = `${ cx },${ cy },${ cz }`;
-
-		let foundId = - 1;
-		const homeBucket = grid.get( homeKey );
-
-		if ( homeBucket ) {
-
-			for ( let k = 0; k < homeBucket.length; k ++ ) {
-
-				const id = homeBucket[ k ];
-				const o = id * 3;
-				const dx = repPos[ o ] - x;
-				const dy = repPos[ o + 1 ] - y;
-				const dz = repPos[ o + 2 ] - z;
-
-				if ( dx * dx + dy * dy + dz * dz <= tolSq ) {
-
-					foundId = id;
-					break;
-
-				}
-
-			}
-
-		}
-
-		if ( foundId === - 1 ) {
-
-			let bestDistSq = tolSq;
-
-			for ( let ox = - 1; ox <= 1; ox ++ ) {
-
-				for ( let oy = - 1; oy <= 1; oy ++ ) {
-
-					for ( let oz = - 1; oz <= 1; oz ++ ) {
-
-						if ( ox === 0 && oy === 0 && oz === 0 ) continue;
-						const bucket = grid.get( `${ cx + ox },${ cy + oy },${ cz + oz }` );
-						if ( ! bucket ) continue;
-
-						for ( let k = 0; k < bucket.length; k ++ ) {
-
-							const id = bucket[ k ];
-							const o = id * 3;
-							const dx = repPos[ o ] - x;
-							const dy = repPos[ o + 1 ] - y;
-							const dz = repPos[ o + 2 ] - z;
-							const dSq = dx * dx + dy * dy + dz * dz;
-
-							if ( dSq <= bestDistSq ) {
-
-								bestDistSq = dSq;
-								foundId = id;
-
-							}
-
-						}
-
-					}
-
-				}
-
-			}
-
-		}
-
-		if ( foundId === - 1 ) {
-
-			foundId = uniqueCount ++;
-			repPos.push( x, y, z );
-			sumPos.push( x, y, z );
-			if ( repUV ) repUV.push( uvAttr.getX( i ), uvAttr.getY( i ) );
-			counts.push( 1 );
-
-			if ( homeBucket ) {
-
-				homeBucket.push( foundId );
-
-			} else {
-
-				grid.set( homeKey, [ foundId ] );
-
-			}
-
-		} else {
-
-			const o = foundId * 3;
-			sumPos[ o ] += x;
-			sumPos[ o + 1 ] += y;
-			sumPos[ o + 2 ] += z;
-			counts[ foundId ] ++;
-
-		}
-
-		remap[ i ] = foundId;
 
 	}
 
-	const positions = new Float32Array( uniqueCount * 3 );
-
-	for ( let i = 0; i < uniqueCount; i ++ ) {
-
-		const inv = 1.0 / counts[ i ];
-		const o = i * 3;
-		positions[ o ] = sumPos[ o ] * inv;
-		positions[ o + 1 ] = sumPos[ o + 1 ] * inv;
-		positions[ o + 2 ] = sumPos[ o + 2 ] * inv;
-
-	}
-
-	const uvs = repUV ? new Float32Array( repUV ) : null;
 	const indices = new Uint32Array( triCount * 3 );
 
 	for ( let t = 0; t < triCount; t ++ ) {

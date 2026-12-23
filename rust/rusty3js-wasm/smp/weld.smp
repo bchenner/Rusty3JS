@@ -1,0 +1,144 @@
+mod weld;
+
+// Finds vertices that belong together, for examples/jsm/wasm/RustyWeld.js. Both kernels number the groups in the
+// order of their first vertex and return how many there are. JavaScript passes a table with a power of two of slots.
+
+// Rounds like Math.round(). All NaN values become the same number, one that rounding never gives.
+fn round_js(v: f64) f64 {
+  let low: f64 = floor_f64(v);
+  if v != v { ret 0.5; }
+  if v - low >= 0.5 { ret low + 1.0; }
+  ret low;
+}
+
+fn slot_of(x: f64, y: f64, z: f64, mask: usize) usize {
+  // + 0.0 gives 0 and -0 the same bits
+  let mut h: u64 = (x + 0.0).to_bits().wrapping_mul(7046029254386353131);
+  h = (h ^ h.wrapping_shr(32) ^ (y + 0.0).to_bits()).wrapping_mul(7046029254386353131);
+  h = (h ^ h.wrapping_shr(32) ^ (z + 0.0).to_bits()).wrapping_mul(7046029254386353131);
+  ret (h.wrapping_shr(32) as usize) & mask;
+}
+
+// Groups the points whose coordinates are equal after scaling, moving by `offset` and rounding.
+pub fn group_points(points: []f64, scale: f64, offset: f64, mut table: []u32, mut groups: []u32) u32 {
+  let mask: usize = table.len - 1;
+  let mut keys: Vec[f64] = vec_new();
+  let mut count: usize = 0;
+  for i in 0..groups.len {
+    let x: f64 = round_js(points[3 * i] * scale + offset);
+    let y: f64 = round_js(points[3 * i + 1] * scale + offset);
+    let z: f64 = round_js(points[3 * i + 2] * scale + offset);
+    let mut slot: usize = slot_of(x, y, z, mask);
+    let mut open: bool = true;
+    while open {
+      let id: usize = table[slot] as usize;
+      if id == 0 {
+        keys.push(x); keys.push(y); keys.push(z);
+        count += 1;
+        table[slot] = count as u32;
+        groups[i] = (count - 1) as u32;
+        open = false;
+      } else if keys[3 * id - 3] == x && keys[3 * id - 2] == y && keys[3 * id - 1] == z {
+        groups[i] = (id - 1) as u32;
+        open = false;
+      } else {
+        slot = (slot + 1) & mask;
+      }
+    }
+  }
+  ret count as u32;
+}
+
+// The slot of a cell, or the free slot where it belongs. `table` holds the last group of each cell + 1.
+fn find_cell(table: []u32, cells: []f64, mask: usize, x: f64, y: f64, z: f64) usize {
+  let mut slot: usize = slot_of(x, y, z, mask);
+  let mut turn: usize = 0;
+  while turn <= mask {
+    let id: usize = table[slot] as usize;
+    if id == 0 || (cells[3 * id - 3] == x && cells[3 * id - 2] == y && cells[3 * id - 1] == z) { ret slot; }
+    slot = (slot + 1) & mask;
+    turn += 1;
+  }
+  ret slot;
+}
+
+fn finite(v: f64) bool { ret v - v == 0.0; }
+
+// Groups each point with the first point of a group within `tolerance`: one in the same cell of a grid if there is
+// one, else the closest in the 26 cells around it (the last of several at the same distance).
+pub fn weld_points(points: []f64, tolerance: f64, mut table: []u32, mut groups: []u32) u32 {
+  let mask: usize = table.len - 1;
+  let inverse: f64 = 1.0 / tolerance;
+  let limit: f64 = tolerance * tolerance;
+  let mut cells: Vec[f64] = vec_new();
+  let mut firsts: Vec[f64] = vec_new();
+  // The groups of a cell form a ring: the table has the last one, and next[last] is the first one.
+  let mut next: Vec[u32] = vec_new();
+  let mut count: usize = 0;
+  for i in 0..groups.len {
+    let x: f64 = points[3 * i];
+    let y: f64 = points[3 * i + 1];
+    let z: f64 = points[3 * i + 2];
+    let cx: f64 = floor_f64(x * inverse);
+    let cy: f64 = floor_f64(y * inverse);
+    let cz: f64 = floor_f64(z * inverse);
+    let mut found: usize = 0;
+    let mut home: usize = 0;
+    let usable: bool = finite(x) && finite(y) && finite(z);
+    if usable {
+      home = find_cell(table, cells, mask, cx, cy, cz);
+      let last: usize = table[home] as usize;
+      if last != 0 {
+        let mut id: usize = next[last - 1] as usize;
+        let mut open: bool = true;
+        while open {
+          let dx: f64 = firsts[3 * id - 3] - x;
+          let dy: f64 = firsts[3 * id - 2] - y;
+          let dz: f64 = firsts[3 * id - 1] - z;
+          if dx * dx + dy * dy + dz * dz <= limit { found = id; open = false; }
+          if id == last { open = false; }
+          id = next[id - 1] as usize;
+        }
+      }
+      if found == 0 {
+        let mut best: f64 = limit;
+        for n in 0..27 {
+          if n != 13 {
+            let slot: usize = find_cell(table, cells, mask, cx + ((n / 9) as f64 - 1.0), cy + ((n / 3 % 3) as f64 - 1.0), cz + ((n % 3) as f64 - 1.0));
+            let end: usize = table[slot] as usize;
+            if end != 0 {
+              let mut id: usize = next[end - 1] as usize;
+              let mut open: bool = true;
+              while open {
+                let dx: f64 = firsts[3 * id - 3] - x;
+                let dy: f64 = firsts[3 * id - 2] - y;
+                let dz: f64 = firsts[3 * id - 1] - z;
+                let d: f64 = dx * dx + dy * dy + dz * dz;
+                if d <= best { best = d; found = id; }
+                if id == end { open = false; }
+                id = next[id - 1] as usize;
+              }
+            }
+          }
+        }
+      }
+    }
+    if found == 0 {
+      count += 1;
+      found = count;
+      firsts.push(x); firsts.push(y); firsts.push(z);
+      cells.push(cx); cells.push(cy); cells.push(cz);
+      next.push(count as u32);
+      if usable {
+        let last: usize = table[home] as usize;
+        if last != 0 {
+          next[count - 1] = next[last - 1];
+          next[last - 1] = count as u32;
+        }
+        table[home] = count as u32;
+      }
+    }
+    groups[i] = (found - 1) as u32;
+  }
+  ret count as u32;
+}

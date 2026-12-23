@@ -35,6 +35,7 @@ import {
 } from 'three';
 
 import { Mulberry32 } from './ProceduralScatter.js';
+import { getPoints, groupPoints } from '../wasm/RustyWeld.js';
 
 // Module-scoped scratch objects
 const _box3 = /*@__PURE__*/ new Box3();
@@ -395,32 +396,11 @@ function _makeStrut( rTop, rBottom, x0, y0, z0, x1, y1, z1, radialSegments, mat,
 function _sculptOrganicCanopy( geo, rng, amplitude ) {
 
 	const pos = geo.getAttribute( 'position' );
-	const array = pos.array;
-	const vertexScaleMap = new Map();
+	const { array } = pos;
+	const { groups, count } = groupPoints( getPoints( pos ), 1000 );
+	const factors = Array.from( { length: count }, () => 1.0 + ( rng() * 2.0 - 1.0 ) * amplitude );
 
-	for ( let i = 0; i < array.length; i += 3 ) {
-
-		const vx = array[ i ];
-		const vy = array[ i + 1 ];
-		const vz = array[ i + 2 ];
-
-		// one number for the three rounded coordinates, distinct up to 50 m from the origin
-		const key = ( Math.round( vx * 1000 ) * 1e5 + Math.round( vy * 1000 ) ) * 1e5 + Math.round( vz * 1000 );
-
-		let factor = vertexScaleMap.get( key );
-
-		if ( factor === undefined ) {
-
-			factor = 1.0 + ( rng() * 2.0 - 1.0 ) * amplitude;
-			vertexScaleMap.set( key, factor );
-
-		}
-
-		array[ i ] = vx * factor;
-		array[ i + 1 ] = vy * factor;
-		array[ i + 2 ] = vz * factor;
-
-	}
+	for ( let i = 0; i < array.length; i ++ ) array[ i ] *= factors[ groups[ i / 3 | 0 ] ];
 
 	pos.needsUpdate = true;
 	geo.computeVertexNormals();

@@ -33,6 +33,7 @@ import {
 } from 'three';
 
 import * as RustyWasm from '../wasm/RustyWasmCore.js';
+import { getPoints, groupPoints } from '../wasm/RustyWeld.js';
 import { bakeMeshMaps } from './MeshTextureBaker.js';
 
 const _scratchColor = new Color();
@@ -821,8 +822,7 @@ function _bakeGeometryCurvatureRGBA( geometry, width, height, dilationPx = 4 ) {
 	const triCount = idxAttr ? ( ( idxAttr.count / 3 ) | 0 ) : ( ( vertCount / 3 ) | 0 );
 
 	// 1. Spatially weld coincident vertices so hard-edged meshes (BoxGeometry, bevels) detect sharp ridges
-	const weldMap = new Map();
-	const vertToWeld = new Int32Array( vertCount );
+	const { groups: vertToWeld } = groupPoints( getPoints( posAttr ), 1000 );
 	const weldPosX = [];
 	const weldPosY = [];
 	const weldPosZ = [];
@@ -836,20 +836,13 @@ function _bakeGeometryCurvatureRGBA( geometry, width, height, dilationPx = 4 ) {
 
 	for ( let i = 0; i < vertCount; i ++ ) {
 
-		const x = posAttr.getX( i );
-		const y = posAttr.getY( i );
-		const z = posAttr.getZ( i );
-		const key = `${ Math.round( x * 1000 ) },${ Math.round( y * 1000 ) },${ Math.round( z * 1000 ) }`;
+		const wid = vertToWeld[ i ];
 
-		let wid = weldMap.get( key );
+		if ( wid === weldPosX.length ) {
 
-		if ( wid === undefined ) {
-
-			wid = weldPosX.length;
-			weldMap.set( key, wid );
-			weldPosX.push( x );
-			weldPosY.push( y );
-			weldPosZ.push( z );
+			weldPosX.push( posAttr.getX( i ) );
+			weldPosY.push( posAttr.getY( i ) );
+			weldPosZ.push( posAttr.getZ( i ) );
 			weldNormX.push( 0 );
 			weldNormY.push( 0 );
 			weldNormZ.push( 0 );
@@ -860,7 +853,6 @@ function _bakeGeometryCurvatureRGBA( geometry, width, height, dilationPx = 4 ) {
 
 		}
 
-		vertToWeld[ i ] = wid;
 		weldNormX[ wid ] += normAttr.getX( i );
 		weldNormY[ wid ] += normAttr.getY( i );
 		weldNormZ[ wid ] += normAttr.getZ( i );

@@ -33,6 +33,7 @@ import {
 	wasmXpbdStepCloth,
 	wasmXpbdStepRigidBodies
 } from '../wasm/RustyWasmCore.js';
+import { getPoints, groupPoints } from '../wasm/RustyWeld.js';
 
 const _DEFAULT_PHYSICS_WASM_BRIDGE = Object.freeze( {
 	stepCloth: wasmXpbdStepCloth,
@@ -176,32 +177,21 @@ function _weldGeometryToParticles( geometry, worldMatrix ) {
 
 	const posAttr = geometry.getAttribute( 'position' );
 	const vCount = posAttr.count;
-	const vertexToParticle = new Uint32Array( vCount );
-	const keyToIdx = new Map();
-	const uniqueCoords = [];
-	const applyXform = ! _isIdentityMatrix4( worldMatrix );
+	const points = getPoints( posAttr );
 
-	for ( let i = 0; i < vCount; i ++ ) {
+	if ( ! _isIdentityMatrix4( worldMatrix ) ) {
 
-		_v1.fromBufferAttribute( posAttr, i );
-		if ( applyXform ) _v1.applyMatrix4( worldMatrix );
+		for ( let i = 0; i < points.length; i += 3 ) _v1.fromArray( points, i ).applyMatrix4( worldMatrix ).toArray( points, i );
 
-		const qx = Math.round( _v1.x * 1e4 );
-		const qy = Math.round( _v1.y * 1e4 );
-		const qz = Math.round( _v1.z * 1e4 );
-		const key = `${ qx },${ qy },${ qz }`;
+	}
 
-		let pIdx = keyToIdx.get( key );
+	const { groups: vertexToParticle, count: particleCount } = groupPoints( points, 1e4 );
+	const particlePositions = new Float32Array( particleCount * 3 );
 
-		if ( pIdx === undefined ) {
+	for ( let i = 0, particle = 0; particle < particleCount; i ++ ) {
 
-			pIdx = uniqueCoords.length / 3;
-			keyToIdx.set( key, pIdx );
-			uniqueCoords.push( _v1.x, _v1.y, _v1.z );
-
-		}
-
-		vertexToParticle[ i ] = pIdx;
+		// the first vertex of each group gives the position
+		if ( vertexToParticle[ i ] === particle ) particlePositions.set( points.subarray( i * 3, i * 3 + 3 ), 3 * particle ++ );
 
 	}
 
@@ -236,8 +226,8 @@ function _weldGeometryToParticles( geometry, worldMatrix ) {
 	}
 
 	return {
-		particlePositions: new Float32Array( uniqueCoords ),
-		particleCount: uniqueCoords.length / 3,
+		particlePositions,
+		particleCount,
 		vertexToParticle,
 		triangles
 	};

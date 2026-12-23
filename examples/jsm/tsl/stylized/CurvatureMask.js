@@ -11,6 +11,7 @@ import {
 	uniform,
 	vec3
 } from 'three/tsl';
+import { getPoints, groupPoints } from '../../wasm/RustyWeld.js';
 
 /**
  * Wraps a scalar or `Node` in a live `UniformNode<float>`.
@@ -89,32 +90,12 @@ export function computeCurvatureAttribute( geometry, options = {} ) {
 	const invTol = weldTolerance > 0.0 ? 1.0 / weldTolerance : 1e5;
 
 	// 1. Spatial position welding for seamless adjacency across hard normals & UV seams
-	const weldIndexByKey = new Map();
-	const weldMap = new Uint32Array( vertexCount );
+	const { groups: weldMap } = groupPoints( getPoints( posAttr ), invTol );
 	const weldedPos = [];
 
 	for ( let i = 0; i < vertexCount; i ++ ) {
 
-		const px = posAttr.getX( i );
-		const py = posAttr.getY( i );
-		const pz = posAttr.getZ( i );
-
-		const qx = Math.round( px * invTol ) + 0;
-		const qy = Math.round( py * invTol ) + 0;
-		const qz = Math.round( pz * invTol ) + 0;
-		const key = `${ qx },${ qy },${ qz }`;
-
-		let w = weldIndexByKey.get( key );
-
-		if ( w === undefined ) {
-
-			w = weldedPos.length / 3;
-			weldIndexByKey.set( key, w );
-			weldedPos.push( px, py, pz );
-
-		}
-
-		weldMap[ i ] = w;
+		if ( weldMap[ i ] === weldedPos.length / 3 ) weldedPos.push( posAttr.getX( i ), posAttr.getY( i ), posAttr.getZ( i ) );
 
 	}
 

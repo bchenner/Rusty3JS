@@ -78,7 +78,9 @@ const KERNEL_NAMES = Object.freeze( [
 	'parse_triples',
 	'convex_hull',
 	'is_solid',
-	'fill_solid'
+	'fill_solid',
+	'group_points',
+	'weld_points'
 ] );
 
 /**
@@ -3189,6 +3191,71 @@ function wasmConvexHull( coordinates ) {
 }
 
 /**
+ * Runs one of the kernels in `smp/weld.smp`.
+ *
+ * @private
+ * @param {string} name - The name of the kernel.
+ * @param {Float64Array} points - Coordinates of the points.
+ * @param {...number} settings - The numbers that the kernel takes after the points.
+ * @return {?{ groups: Uint32Array, count: number }} The groups, or `null` when the JavaScript version must run.
+ */
+function _groupPoints( name, points, ...settings ) {
+
+	const exp = _getExports();
+	const count = points.length / 3;
+	if ( ! exp || typeof exp[ name ] !== 'function' || count < 32 || count > 1 << 27 ) return null;
+
+	const slots = 2 ** Math.ceil( Math.log2( count * 2 ) );
+	const bytes = points.length * 8 + ( count + slots ) * 4;
+	const ptr = _alloc( exp, bytes );
+	const ptrGroups = ptr + points.length * 8, ptrTable = ptrGroups + count * 4;
+
+	try {
+
+		new Float64Array( exp.memory.buffer, ptr, points.length ).set( points );
+		new Uint32Array( exp.memory.buffer, ptrTable, slots ).fill( 0 );
+		const groupCount = exp[ name ]( ptr, points.length, ...settings, ptrTable, slots, ptrGroups, count ) >>> 0;
+
+		return { groups: new Uint32Array( exp.memory.buffer, ptrGroups, count ).slice(), count: groupCount };
+
+	} finally {
+
+		_dealloc( exp, ptr, bytes );
+
+	}
+
+}
+
+/**
+ * Groups points by rounded coordinates (Schrimp, `smp/weld.smp`), for `groupPoints()` in `RustyWeld.js`.
+ *
+ * @param {Float64Array} points - Coordinates of the points.
+ * @param {number} scale - Steps of the grid per unit.
+ * @param {number} offset - Moves the grid, in steps.
+ * @return {?{ groups: Uint32Array, count: number }} The group of each point and the number of groups, or `null` when
+ * the JavaScript version must run.
+ */
+function wasmGroupPoints( points, scale, offset ) {
+
+	return _groupPoints( 'group_points', points, scale, offset );
+
+}
+
+/**
+ * Groups points by distance (Schrimp, `smp/weld.smp`), for `weldPoints()` in `RustyWeld.js`.
+ *
+ * @param {Float64Array} points - Coordinates of the points.
+ * @param {number} tolerance - The distance.
+ * @return {?{ groups: Uint32Array, count: number }} The group of each point and the number of groups, or `null` when
+ * the JavaScript version must run.
+ */
+function wasmWeldPoints( points, tolerance ) {
+
+	return _groupPoints( 'weld_points', points, tolerance );
+
+}
+
+/**
  * Tells whether a mesh is closed and faces outwards (Schrimp, `smp/solid.smp`), for `computeSolidVoxels()` in
  * `VXGISceneCollector.js`.
  *
@@ -3777,6 +3844,8 @@ export {
 	wasmParseTriples,
 	wasmBuildVoxelMesh,
 	wasmConvexHull,
+	wasmGroupPoints,
+	wasmWeldPoints,
 	wasmIsSolid,
 	wasmFillSolid
 };

@@ -377,6 +377,17 @@ export declare function wasmFillSolid(
 	target: Uint8Array
 ): boolean;
 
+export declare function wasmGroupPoints(
+	points: Float64Array,
+	scale: number,
+	offset: number
+): { groups: Uint32Array; count: number } | null;
+
+export declare function wasmWeldPoints(
+	points: Float64Array,
+	tolerance: number
+): { groups: Uint32Array; count: number } | null;
+
 export declare function wasmParseNumbers( text: string, commas?: boolean, integers?: boolean ): Float64Array | null;
 
 export declare function wasmParseTriples( text: string ): Float64Array | null;

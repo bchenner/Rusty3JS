@@ -8,3 +8,4 @@ mod obj;
 mod solid;
 mod unwrap;
 mod voxels;
+mod weld;
