@@ -1,0 +1,426 @@
+mod exr;
+
+// Block encoder behind examples/jsm/exporters/EXRExporter.js. One call turns the source rows of one
+// EXR block (RGBA, bottom row first) into channel-planar A, B, G, R lines, then prepares them for
+// the compression in `mode`: 0 = none, 1 = byte reorder and predictor (RLE, ZIP), 2 = PIZ.
+// Returns the number of bytes in `out`, or 0 when PIZ does not make the block smaller.
+
+// Same truncation, clamp and NaN as DataUtils.toHalfFloat().
+fn to_half(v: f32) u32 {
+  let bits: u32 = v.to_bits();
+  let sign: u32 = bits.wrapping_shr(16) & 32768;
+  let a: u32 = bits & 2147483647;
+  if a > 2139095040 { ret 32256; }
+  if a > 1199562752 { ret sign | 31743; }
+  if a >= 947912704 { ret sign | (a - 939524096).wrapping_shr(13); }
+  ret sign | ((v.abs() * 16777216.0) as u32);
+}
+
+fn from_half(h: u32) u32 {
+  let sign: u32 = (h & 32768).wrapping_shl(16);
+  let e: u32 = h.wrapping_shr(10) & 31;
+  let m: u32 = h & 1023;
+  if e == 31 { if m > 0 { ret 2143289344; } ret sign | 2139095040; }
+  if e == 0 { ret sign | ((m as f32) / 16777216.0).to_bits(); }
+  ret sign | (e + 112).wrapping_shl(23) | m.wrapping_shl(13);
+}
+
+// Input channel (RGBA) stored at output channel c (A, B, G, R).
+fn channel(c: usize) usize { ret 3 - c; }
+
+pub fn exr_block_f32(src: []f32, width: usize, half: u32, mode: u32, mut out: []u8, mut clamped: []u32) u32 {
+  let row: usize = width * 4;
+  if row == 0 || src.len % row != 0 { ret 0; }
+  let lines: usize = src.len / row;
+  let step: usize = if half == 1 { 1 } else { 2 };
+  let mut px: Vec[u16] = vec_filled(0, src.len * step);
+  let mut over: u32 = 0;
+  for y in 0..lines {
+    let from: usize = (lines - 1 - y) * row;
+    for c in 0..4 {
+      let s: usize = from + channel(c);
+      let d: usize = (y * 4 + c) * width * step;
+      if step == 1 {
+        for x in 0..width {
+          let v: f32 = src[s + x * 4];
+          if v.abs() > 65504.0 { over += 1; }
+          px[d + x] = to_half(v) as u16;
+        }
+      } else {
+        for x in 0..width {
+          let b: u32 = src[s + x * 4].to_bits();
+          px[d + x * 2] = b as u16;
+          px[d + x * 2 + 1] = b.wrapping_shr(16) as u16;
+        }
+      }
+    }
+  }
+  clamped[0] = clamped[0] + over;
+  ret pack(px, width, lines, step, mode, mut out);
+}
+
+pub fn exr_block_f16(src: []u16, width: usize, half: u32, mode: u32, mut out: []u8, mut clamped: []u32) u32 {
+  let row: usize = width * 4;
+  if row == 0 || src.len % row != 0 { ret 0; }
+  let lines: usize = src.len / row;
+  let step: usize = if half == 1 { 1 } else { 2 };
+  let mut px: Vec[u16] = vec_filled(0, src.len * step);
+  let mut over: u32 = 0;
+  for y in 0..lines {
+    let from: usize = (lines - 1 - y) * row;
+    for c in 0..4 {
+      let s: usize = from + channel(c);
+      let d: usize = (y * 4 + c) * width * step;
+      if step == 1 {
+        for x in 0..width {
+          let mut h: u16 = src[s + x * 4];
+          if (h & 31744) == 31744 {
+            if (h & 1023) == 0 { over += 1; h = (h & 32768) | 31743; } else { h = 32256; }
+          }
+          px[d + x] = h;
+        }
+      } else {
+        for x in 0..width {
+          let b: u32 = from_half(src[s + x * 4] as u32);
+          px[d + x * 2] = b as u16;
+          px[d + x * 2 + 1] = b.wrapping_shr(16) as u16;
+        }
+      }
+    }
+  }
+  clamped[0] = clamped[0] + over;
+  ret pack(px, width, lines, step, mode, mut out);
+}
+
+fn pack(px: []u16, width: usize, lines: usize, step: usize, mode: u32, mut out: []u8) u32 {
+  let n: usize = px.len;
+  if out.len < n * 2 { ret 0; }
+  if mode == 2 { ret piz(px, width, lines, step, mut out); }
+  if mode == 1 {
+    let mut p: u32 = 128;
+    for i in 0..n {
+      let b: u32 = (px[i] as u32) & 255;
+      out[i] = (b + 384 - p) as u8;
+      p = b;
+    }
+    for i in 0..n {
+      let b: u32 = px[i].wrapping_shr(8) as u32;
+      out[n + i] = (b + 384 - p) as u8;
+      p = b;
+    }
+    ret (n * 2) as u32;
+  }
+  for i in 0..n {
+    out[2 * i] = px[i] as u8;
+    out[2 * i + 1] = px[i].wrapping_shr(8) as u8;
+  }
+  ret (n * 2) as u32;
+}
+
+// PIZ: value table, Haar wavelet, Huffman. Byte-identical to compressPIZ() in EXRExporter.js.
+fn piz(px: []u16, width: usize, lines: usize, step: usize, mut out: []u8) u32 {
+  let n: usize = px.len;
+  let limit: usize = n * 2;
+  let bpl: usize = width * step;
+
+  let mut bitmap: Vec[u8] = vec_filled(0, 8192);
+  let mut seen: Vec[u16] = vec_filled(0, 65536);
+  for i in 0..n { seen[px[i] as usize] = 1; }
+  seen[0] = 0;
+  let mut lo: usize = 8191;
+  let mut hi: usize = 0;
+  let mut lut: Vec[u16] = vec_filled(0, 65536);
+  let mut k: u32 = 1;
+  for i in 0..8192 {
+    let mut b: u32 = 0;
+    for j in 0..8 {
+      if seen[i * 8 + j] == 1 {
+        b = b | (1 as u32).wrapping_shl(j as u32);
+        lut[i * 8 + j] = k as u16;
+        k += 1;
+      }
+    }
+    if b > 0 {
+      bitmap[i] = b as u8;
+      if i < lo { lo = i; }
+      hi = i;
+    }
+  }
+  let top: u32 = k - 1;
+
+  let mut buf: Vec[u16] = vec_filled(0, n);
+  for y in 0..lines {
+    for c in 0..4 {
+      let s: usize = (y * 4 + c) * bpl;
+      let d: usize = (c * lines + y) * bpl;
+      for i in 0..bpl { buf[d + i] = lut[px[s + i] as usize]; }
+    }
+  }
+  for c in 0..4 {
+    for j in 0..step { wavelet(mut buf, c * bpl * lines + j, width, step, lines, bpl, top < 16384); }
+  }
+
+  let mut at: usize = 4;
+  if lo <= hi { at = 4 + hi - lo + 1; }
+  if at + 24 >= limit { ret 0; }
+  out[0] = lo as u8; out[1] = (lo / 256) as u8;
+  out[2] = hi as u8; out[3] = (hi / 256) as u8;
+  if lo <= hi { for i in lo..(hi + 1) { out[4 + i - lo] = bitmap[i]; } }
+  let size: usize = huffman(buf, at + 4, limit, mut out);
+  if size == 0 || at + 4 + size >= limit { ret 0; }
+  put32(mut out, at, size as u32);
+  ret (at + 4 + size) as u32;
+}
+
+fn put32(mut out: []u8, at: usize, v: u32) {
+  out[at] = v as u8;
+  out[at + 1] = v.wrapping_shr(8) as u8;
+  out[at + 2] = v.wrapping_shr(16) as u8;
+  out[at + 3] = v.wrapping_shr(24) as u8;
+}
+
+fn low(a: u32, b: u32, small: bool) u32 {
+  if small { ret (((a as i16) as i32) + ((b as i16) as i32)).wrapping_shr(1) as u32 & 65535; }
+  let ao: u32 = (a + 32768) & 65535;
+  let m: u32 = (ao + b).wrapping_shr(1);
+  if ao < b { ret (m + 32768) & 65535; }
+  ret m;
+}
+
+fn high(a: u32, b: u32, small: bool) u32 {
+  if small { ret (a + 65536 - b) & 65535; }
+  ret (((a + 32768) & 65535) + 65536 - b) & 65535;
+}
+
+fn wavelet(mut buf: []u16, j: usize, nx: usize, ox: usize, ny: usize, oy: usize, small: bool) {
+  let n: usize = if nx > ny { ny } else { nx };
+  let mut p: usize = 1;
+  while p * 2 <= n {
+    let p2: usize = p * 2;
+    let ox1: usize = ox * p;
+    let oy1: usize = oy * p;
+    let cols: usize = nx / p2;
+    let rows: usize = ny / p2;
+    for r in 0..rows {
+      let py: usize = j + r * oy * p2;
+      for q in 0..cols {
+        let a: usize = py + q * ox * p2;
+        let v00: u32 = buf[a] as u32;
+        let v01: u32 = buf[a + ox1] as u32;
+        let v10: u32 = buf[a + oy1] as u32;
+        let v11: u32 = buf[a + oy1 + ox1] as u32;
+        let i00: u32 = low(v00, v01, small);
+        let i01: u32 = high(v00, v01, small);
+        let i10: u32 = low(v10, v11, small);
+        let i11: u32 = high(v10, v11, small);
+        buf[a] = low(i00, i10, small) as u16;
+        buf[a + oy1] = high(i00, i10, small) as u16;
+        buf[a + ox1] = low(i01, i11, small) as u16;
+        buf[a + oy1 + ox1] = high(i01, i11, small) as u16;
+      }
+      if (nx & p) > 0 {
+        let a: usize = py + cols * ox * p2;
+        let v0: u32 = buf[a] as u32;
+        let v1: u32 = buf[a + oy1] as u32;
+        buf[a] = low(v0, v1, small) as u16;
+        buf[a + oy1] = high(v0, v1, small) as u16;
+      }
+    }
+    if (ny & p) > 0 {
+      let py: usize = j + rows * oy * p2;
+      for q in 0..cols {
+        let a: usize = py + q * ox * p2;
+        let v0: u32 = buf[a] as u32;
+        let v1: u32 = buf[a + ox1] as u32;
+        buf[a] = low(v0, v1, small) as u16;
+        buf[a + ox1] = high(v0, v1, small) as u16;
+      }
+    }
+    p = p2;
+  }
+}
+
+struct Bits { acc: u64, n: u32, at: usize, full: bool }
+
+// Appends up to 32 bits, most significant first. Fewer than 32 bits are pending between calls.
+fn put_bits(mut w: Bits, mut out: []u8, limit: usize, len: u32, bits: u64) {
+  w.acc = w.acc.wrapping_shl(len) | bits;
+  w.n += len;
+  if w.n >= 32 {
+    w.n -= 32;
+    if w.at + 4 > limit { w.full = true; ret; }
+    let v: u32 = w.acc.wrapping_shr(w.n) as u32;
+    out[w.at] = v.wrapping_shr(24) as u8;
+    out[w.at + 1] = v.wrapping_shr(16) as u8;
+    out[w.at + 2] = v.wrapping_shr(8) as u8;
+    out[w.at + 3] = v as u8;
+    w.at += 4;
+  }
+}
+
+// Writes the pending bits, padding the last byte with zeros.
+fn flush_bits(mut w: Bits, mut out: []u8, limit: usize) {
+  while w.n > 0 {
+    if w.at >= limit { w.full = true; ret; }
+    if w.n >= 8 {
+      w.n -= 8;
+      out[w.at] = w.acc.wrapping_shr(w.n) as u8;
+    } else {
+      out[w.at] = w.acc.wrapping_shl(8 - w.n) as u8;
+      w.n = 0;
+    }
+    w.at += 1;
+  }
+}
+
+fn sift(mut heap: []u64, start: usize, n: usize) {
+  let v: u64 = heap[start];
+  let mut i: usize = start;
+  while i * 2 + 1 < n {
+    let mut c: usize = i * 2 + 1;
+    if c + 1 < n && heap[c + 1] < heap[c] { c += 1; }
+    if heap[c] >= v { break; }
+    heap[i] = heap[c];
+    i = c;
+  }
+  heap[i] = v;
+}
+
+// Writes the Huffman section (header, code lengths, data) at `base`. Returns its size, 0 when full.
+fn huffman(raw: []u16, base: usize, limit: usize, mut out: []u8) usize {
+  let mut freq: Vec[u32] = vec_filled(0, 65537);
+  for i in 0..raw.len { freq[raw[i] as usize] += 1; }
+
+  // Heap entries are frequency * 2^17 + symbol: ties go to the lower symbol. A merged pair keeps
+  // the symbol of its second member; node[symbol] is the tree node the symbol stands for.
+  let mut heap: Vec[u64] = vec_new();
+  let mut syms: Vec[u32] = vec_new();
+  let mut node: Vec[u32] = vec_filled(0, 65537);
+  for i in 0..65537 {
+    if freq[i] > 0 {
+      node[i] = syms.len as u32;
+      syms.push(i as u32);
+      heap.push((freq[i] as u64) * 131072 + (i as u64));
+    }
+  }
+  let first: usize = syms[0] as usize;
+  let rlc: usize = (syms[syms.len - 1] as usize) + 1;
+  node[rlc] = syms.len as u32;
+  syms.push(rlc as u32);
+  heap.push(131072 + (rlc as u64));
+
+  let leaves: usize = syms.len;
+  let mut n: usize = leaves;
+  let mut parent: Vec[u32] = vec_filled(0, leaves * 2);
+  let mut next: usize = leaves;
+  let mut h: usize = n / 2;
+  while h > 0 { h -= 1; sift(mut heap, h, n); }
+  while n > 1 {
+    let a: u64 = heap[0];
+    n -= 1;
+    heap[0] = heap[n];
+    sift(mut heap, 0, n);
+    let b: u64 = heap[0];
+    let sa: usize = (a & 131071) as usize;
+    let sb: usize = (b & 131071) as usize;
+    parent[node[sa] as usize] = next as u32;
+    parent[node[sb] as usize] = next as u32;
+    node[sb] = next as u32;
+    next += 1;
+    heap[0] = b + (a - (a & 131071));
+    sift(mut heap, 0, n);
+  }
+
+  let mut depth: Vec[u32] = vec_filled(0, next);
+  let mut at: usize = next - 1;
+  while at > 0 {
+    at -= 1;
+    depth[at] = depth[parent[at] as usize] + 1;
+  }
+
+  let mut count: Vec[u64] = vec_filled(0, 64);
+  for i in 0..leaves { count[depth[i] as usize] += 1; }
+  let mut c: u64 = 0;
+  let mut l: usize = 58;
+  while l > 0 {
+    let nc: u64 = (c + count[l]) / 2;
+    count[l] = c;
+    c = nc;
+    l -= 1;
+  }
+
+  // code * 64 + length for every symbol.
+  let mut codes: Vec[u64] = vec_filled(0, 65537);
+  for i in 0..leaves {
+    let d: usize = depth[i] as usize;
+    codes[syms[i] as usize] = count[d] * 64 + (d as u64);
+    count[d] += 1;
+  }
+
+  let table: usize = base + 20;
+  if table >= limit { ret 0; }
+  let mut w: Bits = Bits { acc: 0, n: 0, at: table, full: false };
+  let mut s: usize = first;
+  while s <= rlc {
+    let len: u64 = codes[s] & 63;
+    let mut run: usize = 1;
+    if len == 0 {
+      while s < rlc && run < 261 {
+        if codes[s + 1] > 0 { break; }
+        s += 1;
+        run += 1;
+      }
+    }
+    if run >= 6 {
+      put_bits(mut w, mut out, limit, 14, (63 * 256 + run - 6) as u64);
+    } else {
+      if run >= 2 { put_bits(mut w, mut out, limit, 6, (57 + run) as u64); } else { put_bits(mut w, mut out, limit, 6, len); }
+    }
+    s += 1;
+  }
+  flush_bits(mut w, mut out, limit);
+  let data: usize = w.at;
+
+  let run_code: u64 = codes[rlc] / 64;
+  let run_len: u32 = (codes[rlc] & 63) as u32;
+  let mut i: usize = 0;
+  while i < raw.len {
+    let v: u16 = raw[i];
+    let mut end: usize = i + 1;
+    while end < raw.len && end - i < 256 {
+      if raw[end] != v { break; }
+      end += 1;
+    }
+    let extra: u32 = (end - i - 1) as u32;
+    let code: u64 = codes[v as usize] / 64;
+    let len: u32 = (codes[v as usize] & 63) as u32;
+    if len + run_len + 8 < len * extra {
+      put_code(mut w, mut out, limit, len, code);
+      put_code(mut w, mut out, limit, run_len, run_code);
+      put_bits(mut w, mut out, limit, 8, extra as u64);
+    } else {
+      for _r in 0..(extra + 1) { put_code(mut w, mut out, limit, len, code); }
+    }
+    if w.full { ret 0; }
+    i = end;
+  }
+  let bits: usize = (w.at - data) * 8 + (w.n as usize);
+  flush_bits(mut w, mut out, limit);
+  if w.full { ret 0; }
+
+  put32(mut out, base, first as u32);
+  put32(mut out, base + 4, rlc as u32);
+  put32(mut out, base + 8, (data - table) as u32);
+  put32(mut out, base + 12, bits as u32);
+  put32(mut out, base + 16, 0);
+  ret w.at - base;
+}
+
+fn put_code(mut w: Bits, mut out: []u8, limit: usize, len: u32, code: u64) {
+  if len > 32 {
+    put_bits(mut w, mut out, limit, len - 32, code.wrapping_shr(32));
+    put_bits(mut w, mut out, limit, 32, code & 4294967295);
+  } else {
+    put_bits(mut w, mut out, limit, len, code);
+  }
+}

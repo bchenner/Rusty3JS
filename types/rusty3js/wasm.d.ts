@@ -290,6 +290,16 @@ export declare function wasmCreasedNormals(
 	hashMultiplier: number
 ): Float32Array | null;
 
+export declare function wasmEncodeEXRBlock(
+	data: Float32Array | Uint16Array,
+	width: number,
+	height: number,
+	firstLine: number,
+	lines: number,
+	half: boolean,
+	step: 0 | 1 | 2
+): { data: Uint8Array | null; clamped: number } | null;
+
 export declare function wasmXpbdStepCloth( state: Record<string, unknown> ): boolean;
 
 export declare function wasmXpbdStepRigidBodies( state: Record<string, unknown> ): boolean;

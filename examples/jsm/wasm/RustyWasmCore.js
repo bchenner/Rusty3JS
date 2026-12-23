@@ -58,7 +58,9 @@ const KERNEL_NAMES = Object.freeze( [
 	'synthesize_micro_pbr',
 	'decompose_image_to_pbr',
 	'weld_vertices_f32',
-	'creased_normals_f32'
+	'creased_normals_f32',
+	'exr_block_f32',
+	'exr_block_f16'
 ] );
 
 /**
@@ -2833,6 +2835,61 @@ function wasmCreasedNormals( positions, creaseDot, hashMultiplier ) {
 
 }
 
+/**
+ * EXR block encoder (Schrimp, `smp/exr.smp`) behind `EXRExporter`. Turns RGBA rows into channel-planar
+ * half or float lines and prepares them for a compression method. Same bytes as the JavaScript version.
+ *
+ * @param {(Float32Array|Uint16Array)} data - RGBA pixels as float or half-float values, bottom row first.
+ * @param {number} width - Image width.
+ * @param {number} height - Image height.
+ * @param {number} firstLine - First output line of the block, counted from the top.
+ * @param {number} lines - Number of lines in the block.
+ * @param {boolean} half - Whether to write half-float (`true`) or float (`false`) channels.
+ * @param {number} step - `0` for plain lines, `1` for byte reorder and predictor (RLE, ZIP), `2` for PIZ.
+ * @return {?{ data: ?Uint8Array, clamped: number }} The bytes (`null` when PIZ does not make the block smaller) and the
+ * number of values clamped to the half-float range, or `null` when the JavaScript version must run.
+ */
+function wasmEncodeEXRBlock( data, width, height, firstLine, lines, half, step ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.exr_block_f32 !== 'function' ) return null;
+
+	const isFloat = data instanceof Float32Array;
+	if ( ( ! isFloat && ! ( data instanceof Uint16Array ) ) || data.length < width * height * 4 ) return null;
+
+	const count = width * lines * 4;
+	const rawBytes = count * ( half ? 2 : 4 );
+	if ( count === 0 || count > MAX_KERNEL_FLOATS ) return null;
+
+	const start = width * ( height - firstLine - lines ) * 4;
+	const ptrData = _alloc( exp, count * data.BYTES_PER_ELEMENT );
+	const ptrOut = _alloc( exp, rawBytes );
+	const ptrClamped = _alloc( exp, 4 );
+
+	try {
+
+		const TypedArray = isFloat ? Float32Array : Uint16Array;
+		new TypedArray( exp.memory.buffer, ptrData, count ).set( data.subarray( start, start + count ) );
+		new Uint32Array( exp.memory.buffer, ptrClamped, 1 )[ 0 ] = 0;
+
+		const kernel = isFloat ? exp.exr_block_f32 : exp.exr_block_f16;
+		const size = kernel( ptrData, count, width, half ? 1 : 0, step, ptrOut, rawBytes, ptrClamped, 1 ) >>> 0;
+
+		return {
+			data: size > 0 ? new Uint8Array( exp.memory.buffer, ptrOut, size ).slice() : null,
+			clamped: new Uint32Array( exp.memory.buffer, ptrClamped, 1 )[ 0 ]
+		};
+
+	} finally {
+
+		_dealloc( exp, ptrClamped, 4 );
+		_dealloc( exp, ptrOut, rawBytes );
+		_dealloc( exp, ptrData, count * data.BYTES_PER_ELEMENT );
+
+	}
+
+}
+
 export {
 	KERNEL_NAMES,
 	initRustyWasm,
@@ -2876,5 +2933,6 @@ export {
 	wasmSynthesizeMicroPBR,
 	wasmDecomposeImageToPBR,
 	wasmWeldVertices,
-	wasmCreasedNormals
+	wasmCreasedNormals,
+	wasmEncodeEXRBlock
 };
