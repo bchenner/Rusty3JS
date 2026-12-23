@@ -9,6 +9,7 @@ import {
 	Vector3,
 	VectorKeyframeTrack
 } from 'three';
+import { parseNumbers } from '../wasm/RustyNumbers.js';
 
 /**
  * A loader for the BVH format.
@@ -131,7 +132,7 @@ class BVHLoader extends Loader {
 			}
 
 			const list = []; // collects flat array of all bones
-			const root = readNode( lines, nextLine( lines ), list );
+			readNode( lines, nextLine( lines ), list );
 
 			// read motion data
 
@@ -165,10 +166,19 @@ class BVHLoader extends Loader {
 
 			// read frame data line by line
 
+			const bones = list.filter( ( bone ) => bone.type !== 'ENDSITE' ); // end sites have no motion data
+
+			for ( const bone of bones ) {
+
+				bone.times = new Float32Array( numFrames );
+				bone.positions = new Float32Array( numFrames * 3 );
+				bone.rotations = new Float32Array( numFrames * 4 );
+
+			}
+
 			for ( let i = 0; i < numFrames; i ++ ) {
 
-				tokens = nextLine( lines ).split( /[\s]+/ );
-				readFrameData( tokens, i * frameTime, root );
+				readFrameData( parseNumbers( nextLine( lines ) ), i, i * frameTime, bones );
 
 			}
 
@@ -177,76 +187,65 @@ class BVHLoader extends Loader {
 		}
 
 		/*
-			Recursively reads data from a single frame into the bone hierarchy.
-			The passed bone hierarchy has to be structured in the same order as the BVH file.
-			keyframe data is stored in bone.frames.
+			Reads data from a single frame into the keyframes of the bones.
 
-			- data: splitted string array (frame values), values are shift()ed so
-			this should be empty after parsing the whole hierarchy.
+			- data: the values of the frame, in the order of the channels in the BVH file.
+			- frame: index of the frame.
 			- frameTime: playback time for this keyframe.
-			- bone: the bone to read frame data from.
+			- bones: the bones that have channels, in the order of the BVH file.
 		*/
-		function readFrameData( data, frameTime, bone ) {
+		function readFrameData( data, frame, frameTime, bones ) {
 
-			// end sites have no motion data
+			let index = 0;
 
-			if ( bone.type === 'ENDSITE' ) return;
+			for ( const bone of bones ) {
 
-			// add keyframe
+				position.set( 0, 0, 0 );
+				rotation.identity();
 
-			const keyframe = {
-				time: frameTime,
-				position: new Vector3(),
-				rotation: new Quaternion()
-			};
+				// parse values for each channel in node
 
-			bone.frames.push( keyframe );
+				for ( const channel of bone.channels ) {
 
-			const quat = new Quaternion();
+					switch ( channel ) {
 
-			const vx = new Vector3( 1, 0, 0 );
-			const vy = new Vector3( 0, 1, 0 );
-			const vz = new Vector3( 0, 0, 1 );
+						case 'Xposition':
+							position.x = data[ index ++ ];
+							break;
+						case 'Yposition':
+							position.y = data[ index ++ ];
+							break;
+						case 'Zposition':
+							position.z = data[ index ++ ];
+							break;
+						case 'Xrotation':
+							rotation.multiply( quat.setFromAxisAngle( vx, data[ index ++ ] * Math.PI / 180 ) );
+							break;
+						case 'Yrotation':
+							rotation.multiply( quat.setFromAxisAngle( vy, data[ index ++ ] * Math.PI / 180 ) );
+							break;
+						case 'Zrotation':
+							rotation.multiply( quat.setFromAxisAngle( vz, data[ index ++ ] * Math.PI / 180 ) );
+							break;
+						default:
+							console.warn( 'THREE.BVHLoader: Invalid channel type.' );
 
-			// parse values for each channel in node
-
-			for ( let i = 0; i < bone.channels.length; i ++ ) {
-
-				switch ( bone.channels[ i ] ) {
-
-					case 'Xposition':
-						keyframe.position.x = parseFloat( data.shift().trim() );
-						break;
-					case 'Yposition':
-						keyframe.position.y = parseFloat( data.shift().trim() );
-						break;
-					case 'Zposition':
-						keyframe.position.z = parseFloat( data.shift().trim() );
-						break;
-					case 'Xrotation':
-						quat.setFromAxisAngle( vx, parseFloat( data.shift().trim() ) * Math.PI / 180 );
-						keyframe.rotation.multiply( quat );
-						break;
-					case 'Yrotation':
-						quat.setFromAxisAngle( vy, parseFloat( data.shift().trim() ) * Math.PI / 180 );
-						keyframe.rotation.multiply( quat );
-						break;
-					case 'Zrotation':
-						quat.setFromAxisAngle( vz, parseFloat( data.shift().trim() ) * Math.PI / 180 );
-						keyframe.rotation.multiply( quat );
-						break;
-					default:
-						console.warn( 'THREE.BVHLoader: Invalid channel type.' );
+					}
 
 				}
 
+				// the animation system animates the position property,
+				// so we have to add the joint offset to all values
+
+				bone.times[ frame ] = frameTime;
+				position.add( bone.offset ).toArray( bone.positions, frame * 3 );
+				rotation.toArray( bone.rotations, frame * 4 );
+
 			}
 
-			// parse child nodes
+			if ( index > data.length ) {
 
-			for ( let i = 0; i < bone.children.length; i ++ ) {
-
-				readFrameData( data, frameTime, bone.children[ i ] );
+				throw new Error( 'THREE.BVHLoader: Too few values in frame ' + frame + '.' );
 
 			}
 
@@ -255,7 +254,7 @@ class BVHLoader extends Loader {
 		/*
 		 Recursively parses the HIERARCHY section of the BVH file
 
-		 - lines: all lines of the file. lines are consumed as we go along.
+		 - lines: all lines of the file.
 		 - firstline: line containing the node type and name e.g. 'JOINT hip'
 		 - list: collects a flat list of nodes
 
@@ -263,7 +262,7 @@ class BVHLoader extends Loader {
 		*/
 		function readNode( lines, firstline, list ) {
 
-			const node = { name: '', type: '', frames: [] };
+			const node = { name: '', type: '' };
 			list.push( node );
 
 			// parse node type and name
@@ -406,41 +405,15 @@ class BVHLoader extends Loader {
 				if ( bone.type === 'ENDSITE' )
 					continue;
 
-				// track data
-
-				const times = [];
-				const positions = [];
-				const rotations = [];
-
-				for ( let j = 0; j < bone.frames.length; j ++ ) {
-
-					const frame = bone.frames[ j ];
-
-					times.push( frame.time );
-
-					// the animation system animates the position property,
-					// so we have to add the joint offset to all values
-
-					positions.push( frame.position.x + bone.offset.x );
-					positions.push( frame.position.y + bone.offset.y );
-					positions.push( frame.position.z + bone.offset.z );
-
-					rotations.push( frame.rotation.x );
-					rotations.push( frame.rotation.y );
-					rotations.push( frame.rotation.z );
-					rotations.push( frame.rotation.w );
-
-				}
-
 				if ( scope.animateBonePositions ) {
 
-					tracks.push( new VectorKeyframeTrack( bone.name + '.position', times, positions ) );
+					tracks.push( new VectorKeyframeTrack( bone.name + '.position', bone.times.slice(), bone.positions ) );
 
 				}
 
 				if ( scope.animateBoneRotations ) {
 
-					tracks.push( new QuaternionKeyframeTrack( bone.name + '.quaternion', times, rotations ) );
+					tracks.push( new QuaternionKeyframeTrack( bone.name + '.quaternion', bone.times, bone.rotations ) );
 
 				}
 
@@ -457,7 +430,7 @@ class BVHLoader extends Loader {
 
 			let line;
 			// skip empty lines
-			while ( ( line = lines.shift().trim() ).length === 0 ) { }
+			while ( ( line = lines[ lineIndex ++ ].trim() ).length === 0 ) { }
 
 			return line;
 
@@ -465,7 +438,15 @@ class BVHLoader extends Loader {
 
 		const scope = this;
 
+		const position = new Vector3();
+		const rotation = new Quaternion();
+		const quat = new Quaternion();
+		const vx = new Vector3( 1, 0, 0 );
+		const vy = new Vector3( 0, 1, 0 );
+		const vz = new Vector3( 0, 0, 1 );
+
 		const lines = text.split( /[\r\n]+/g );
+		let lineIndex = 0;
 
 		const bones = readBvh( lines );
 
