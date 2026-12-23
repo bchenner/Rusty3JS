@@ -16,6 +16,8 @@ import {
 	Vector4,
 } from 'three';
 
+import { wasmCreasedNormals, wasmWeldVertices } from '../wasm/RustyWasmCore.js';
+
 /**
  * @module BufferGeometryUtils
  * @three_import import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
@@ -716,6 +718,9 @@ function mergeVertices( geometry, tolerance = 1e-4 ) {
 	const hashMultiplier = Math.pow( 10, Math.log10( 1 / tolerance ) );
 	const hashAdditive = halfTolerance * hashMultiplier;
 
+	const welded = wasmWeldVertices( attributes, sourceCount, indices, hashMultiplier, hashAdditive );
+	if ( welded !== null ) return createMergedGeometry( geometry, welded.indices, welded.sourceIndices );
+
 	const quantized = new Float64Array( sourceCount * stride );
 	let offset = 0;
 
@@ -821,8 +826,13 @@ function mergeVertices( geometry, tolerance = 1e-4 ) {
 
 	}
 
-	// generate result BufferGeometry
-	const sourceIndices = sourceIndicesAll.subarray( 0, nextIndex );
+	return createMergedGeometry( geometry, newIndices, sourceIndicesAll.subarray( 0, nextIndex ) );
+
+}
+
+// Builds the mergeVertices() result from the merged index and the source vertex of each merged vertex.
+function createMergedGeometry( geometry, newIndices, sourceIndices ) {
+
 	const buffers = new Map();
 	const result = geometry.clone();
 	for ( const name in geometry.attributes ) {
@@ -839,7 +849,7 @@ function mergeVertices( geometry, tolerance = 1e-4 ) {
 
 	// indices
 
-	result.setIndex( nextIndex > 65535 ? new Uint32BufferAttribute( newIndices.buffer, 1 ) : new Uint16BufferAttribute( newIndices, 1 ) );
+	result.setIndex( sourceIndices.length > 65535 ? new Uint32BufferAttribute( newIndices.buffer, 1 ) : new Uint16BufferAttribute( newIndices, 1 ) );
 
 	return result;
 
@@ -1427,6 +1437,14 @@ function toCreasedNormals( geometry, creaseAngle = Math.PI / 3 /* 60 degrees */,
 	const creaseDot = Math.cos( creaseAngle );
 	const hashMultiplier = ( 1 + 1e-10 ) / tolerance;
 	const faceCount = vertexCount / 3;
+
+	const creasedNormals = wasmCreasedNormals( positions, creaseDot, hashMultiplier );
+	if ( creasedNormals !== null ) {
+
+		resultGeometry.setAttribute( 'normal', new BufferAttribute( creasedNormals, 3, false ) );
+		return resultGeometry;
+
+	}
 
 	// compute the normal of each face
 	const faceNormals = new Float64Array( faceCount * 3 );

@@ -10,6 +10,10 @@
  * @module RustyWasmCore
  */
 
+// Largest typed array handed to a geometry kernel. Bigger inputs stay in JavaScript, because the
+// kernel's own tables must also fit in 4 GB of linear memory.
+const MAX_KERNEL_FLOATS = 1 << 26;
+
 let _exports = null;
 let _wasmEnabled = true;
 let _autoInitAttempted = false;
@@ -52,7 +56,9 @@ const KERNEL_NAMES = Object.freeze( [
 	'step_fluid_smoke_2d',
 	'build_bvh_sah',
 	'synthesize_micro_pbr',
-	'decompose_image_to_pbr'
+	'decompose_image_to_pbr',
+	'weld_vertices_f32',
+	'creased_normals_f32'
 ] );
 
 /**
@@ -2710,6 +2716,123 @@ function wasmDecomposeImageToPBR(
 
 }
 
+/**
+ * Vertex welding kernel (Schrimp, `smp/geometry_utils.smp`) behind `BufferGeometryUtils.mergeVertices()`.
+ * Produces the same vertex order and indices as the JavaScript version.
+ *
+ * @param {Array<BufferAttribute|InterleavedBufferAttribute>} attributes - Attributes that must match for two vertices to merge.
+ * @param {number} count - Number of source vertices.
+ * @param {?BufferAttribute} index - Source index, or `null`.
+ * @param {number} multiplier - Quantization scale.
+ * @param {number} additive - Quantization offset.
+ * @return {?{ indices: Uint32Array, sourceIndices: Uint32Array }} Merged index and the source vertex of each
+ * merged vertex, or `null` when the JavaScript version must run.
+ */
+function wasmWeldVertices( attributes, count, index, multiplier, additive ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.weld_vertices_f32 !== 'function' || count === 0 ) return null;
+
+	let floats = 0;
+
+	for ( const attribute of attributes ) {
+
+		const array = attribute.array;
+		if ( attribute.isInterleavedBufferAttribute || attribute.normalized || ! ( array instanceof Float32Array ) ) return null;
+		if ( array.length !== count * attribute.itemSize ) return null;
+		floats += array.length;
+
+	}
+
+	if ( index !== null && ( index.isInterleavedBufferAttribute || index.itemSize !== 1 ) ) return null;
+
+	const indexCount = index !== null ? index.count : 0;
+	const outCount = index !== null ? indexCount : count;
+	if ( outCount === 0 || floats > MAX_KERNEL_FLOATS || outCount > MAX_KERNEL_FLOATS ) return null;
+
+	const itemCount = attributes.length;
+	const ptrData = _alloc( exp, floats * 4 );
+	const ptrItems = _alloc( exp, itemCount * 4 );
+	const ptrIndex = _alloc( exp, indexCount * 4 );
+	const ptrOut = _alloc( exp, outCount * 4 );
+	const ptrSrc = _alloc( exp, count * 4 );
+
+	try {
+
+		const data = new Float32Array( exp.memory.buffer, ptrData, floats );
+		const items = new Uint32Array( exp.memory.buffer, ptrItems, itemCount );
+		let offset = 0;
+
+		for ( let i = 0; i < itemCount; i ++ ) {
+
+			data.set( attributes[ i ].array, offset );
+			items[ i ] = attributes[ i ].itemSize;
+			offset += attributes[ i ].array.length;
+
+		}
+
+		if ( indexCount > 0 ) new Uint32Array( exp.memory.buffer, ptrIndex, indexCount ).set( index.array );
+
+		const merged = exp.weld_vertices_f32(
+			ptrData, floats, ptrItems, itemCount, count, multiplier, additive,
+			ptrIndex, indexCount, ptrOut, outCount, ptrSrc, count
+		) >>> 0;
+
+		if ( merged === 0 ) return null;
+
+		return {
+			indices: new Uint32Array( exp.memory.buffer, ptrOut, outCount ).slice(),
+			sourceIndices: new Uint32Array( exp.memory.buffer, ptrSrc, merged ).slice()
+		};
+
+	} finally {
+
+		_dealloc( exp, ptrSrc, count * 4 );
+		_dealloc( exp, ptrOut, outCount * 4 );
+		_dealloc( exp, ptrIndex, indexCount * 4 );
+		_dealloc( exp, ptrItems, itemCount * 4 );
+		_dealloc( exp, ptrData, floats * 4 );
+
+	}
+
+}
+
+/**
+ * Crease-angle normals kernel (Schrimp, `smp/geometry_utils.smp`) behind `BufferGeometryUtils.toCreasedNormals()`.
+ * Bit-identical to the JavaScript version.
+ *
+ * @param {Float32Array} positions - Non-indexed triangle positions.
+ * @param {number} creaseDot - Cosine of the crease angle.
+ * @param {number} hashMultiplier - Quantization scale used to match vertex positions.
+ * @return {?Float32Array} Vertex normals, or `null` when the JavaScript version must run.
+ */
+function wasmCreasedNormals( positions, creaseDot, hashMultiplier ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.creased_normals_f32 !== 'function' ) return null;
+
+	const length = positions.length;
+	if ( length === 0 || length > MAX_KERNEL_FLOATS || ! ( positions instanceof Float32Array ) ) return null;
+
+	const bytes = length * 4;
+	const ptrPos = _alloc( exp, bytes );
+	const ptrNorm = _alloc( exp, bytes );
+
+	try {
+
+		new Float32Array( exp.memory.buffer, ptrPos, length ).set( positions );
+		if ( exp.creased_normals_f32( ptrPos, length, creaseDot, hashMultiplier, ptrNorm, length ) === 0 ) return null;
+		return new Float32Array( exp.memory.buffer, ptrNorm, length ).slice();
+
+	} finally {
+
+		_dealloc( exp, ptrNorm, bytes );
+		_dealloc( exp, ptrPos, bytes );
+
+	}
+
+}
+
 export {
 	KERNEL_NAMES,
 	initRustyWasm,
@@ -2751,5 +2874,7 @@ export {
 	wasmStepFluidSmoke2D,
 	wasmBuildBVHSah,
 	wasmSynthesizeMicroPBR,
-	wasmDecomposeImageToPBR
+	wasmDecomposeImageToPBR,
+	wasmWeldVertices,
+	wasmCreasedNormals
 };

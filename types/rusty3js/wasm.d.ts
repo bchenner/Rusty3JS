@@ -270,6 +270,26 @@ export declare function wasmRecomputeSmoothNormals(
 	indices: Uint32Array
 ): Float32Array | null;
 
+export interface WasmWeldAttribute {
+	readonly array: ArrayLike<number>;
+	readonly itemSize: number;
+	readonly count: number;
+}
+
+export declare function wasmWeldVertices(
+	attributes: ReadonlyArray<WasmWeldAttribute>,
+	count: number,
+	index: { readonly array: ArrayLike<number>; readonly count: number } | null,
+	multiplier: number,
+	additive: number
+): { indices: Uint32Array; sourceIndices: Uint32Array } | null;
+
+export declare function wasmCreasedNormals(
+	positions: Float32Array,
+	creaseDot: number,
+	hashMultiplier: number
+): Float32Array | null;
+
 export declare function wasmXpbdStepCloth( state: Record<string, unknown> ): boolean;
 
 export declare function wasmXpbdStepRigidBodies( state: Record<string, unknown> ): boolean;

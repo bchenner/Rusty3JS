@@ -17,6 +17,7 @@ mod physics;
 mod probes;
 mod procedural;
 mod sdf;
+mod smp;
 mod tracker;
 mod vfx;
 
