@@ -1,0 +1,242 @@
+mod voxels;
+
+// Kernels behind examples/jsm/lighting/LightProbeGridVoxelBaker.js, with the same results.
+
+// Same truncation as DataUtils.toHalfFloat(), for values from 0 to 65504.
+fn to_half(v: f64) u16 {
+  let f: f32 = clamp_half(v) as f32;
+  let bits: u32 = f.to_bits();
+  if bits >= 947912704 { ret (bits - 939524096).wrapping_shr(13) as u16; }
+  ret ((f * 16777216.0) as u32) as u16;
+}
+
+fn clamp_half(v: f64) f64 {
+  if v > 65504.0 { ret 65504.0; }
+  if v > 0.0 { ret v; }
+  ret 0.0;
+}
+
+// sqrt-encoded mean of `count` colors from 0 to 255, rounded as Math.round() does.
+fn encode(sum: u32, count: u32) u32 {
+  let x: f64 = sqrt_f64((sum as f64) / ((count as f64) * 255.0)) * 255.0;
+  let up: f64 = ceil_f64(x);
+  let r: f64 = if up - 0.5 > x { up - 1.0 } else { up };
+  ret if r > 255.0 { 255 } else { r as u32 };
+}
+
+// Adds the colors of all triangles to the voxels they pass through and writes the means.
+// `draws` has 20 numbers per draw: a column-major matrix, the first index, the number of triangles,
+// the first entry in `colors` and the first entry in `emissive` (-1 for none). `colors` has one entry
+// per triangle, 0xffbbggrr, or 0 to leave the triangle out; `emissive` has 3. `voxels` gets RGBA8 and
+// must hold zeros, `emissive_out` RGBA16F. `stats` gets the number of triangles in the grid, and
+// whether a voxel emits light. Returns 0 when an index is out of range.
+pub fn voxelize_triangles(positions: []f64, index: []u32, draws: []f64, colors: []u32, emissive: []f64, lo_x: f64, lo_y: f64, lo_z: f64, voxel_size: f64, vx: u32, vy: u32, vz: u32, mut voxels: []u32, mut emissive_out: []u16, mut stats: []u32) u32 {
+  let verts: usize = positions.len / 3;
+  for i in 0..index.len { if (index[i] as usize) >= verts { ret 0; } }
+
+  let nx: f64 = vx as f64; let ny: f64 = vy as f64; let nz: f64 = vz as f64;
+  let hi_x: f64 = lo_x + nx * voxel_size; let hi_y: f64 = lo_y + ny * voxel_size; let hi_z: f64 = lo_z + nz * voxel_size;
+  let inv: f64 = 1.0 / voxel_size;
+  let step: f64 = voxel_size / 3.0;
+  let sx: usize = vx as usize; let sy: usize = vy as usize;
+
+  // While triangles are added, `voxels` holds the number of the voxel's sums, counted from 1.
+  let mut sums: Vec[u32] = vec_new();
+  let mut light: Vec[f32] = vec_new();
+  let glows: bool = emissive_out.len > 0;
+  let mut triangles: u32 = 0;
+  let mut last: usize = voxels.len;
+  let mut s: usize = 0;
+
+  for d in 0..(draws.len / 20) {
+    let m: usize = 20 * d;
+    let m0: f64 = draws[m]; let m1: f64 = draws[m + 1]; let m2: f64 = draws[m + 2]; let m3: f64 = draws[m + 3];
+    let m4: f64 = draws[m + 4]; let m5: f64 = draws[m + 5]; let m6: f64 = draws[m + 6]; let m7: f64 = draws[m + 7];
+    let m8: f64 = draws[m + 8]; let m9: f64 = draws[m + 9]; let m10: f64 = draws[m + 10]; let m11: f64 = draws[m + 11];
+    let m12: f64 = draws[m + 12]; let m13: f64 = draws[m + 13]; let m14: f64 = draws[m + 14]; let m15: f64 = draws[m + 15];
+    let first: usize = draws[m + 16] as usize;
+    let first_color: usize = draws[m + 18] as usize;
+    let emits: bool = glows && draws[m + 19] >= 0.0;
+    let first_light: usize = if emits { draws[m + 19] as usize } else { 0 };
+
+    for t in 0..(draws[m + 17] as usize) {
+      let color: u32 = colors[first_color + t];
+      if color == 0 { cont; }
+
+      let ia: usize = 3 * (index[first + 3 * t] as usize);
+      let ib: usize = 3 * (index[first + 3 * t + 1] as usize);
+      let ic: usize = 3 * (index[first + 3 * t + 2] as usize);
+      let ox: f64 = positions[ia]; let oy: f64 = positions[ia + 1]; let oz: f64 = positions[ia + 2];
+      let wa: f64 = 1.0 / (m3 * ox + m7 * oy + m11 * oz + m15);
+      let mut ax: f64 = (m0 * ox + m4 * oy + m8 * oz + m12) * wa;
+      let mut ay: f64 = (m1 * ox + m5 * oy + m9 * oz + m13) * wa;
+      let mut az: f64 = (m2 * ox + m6 * oy + m10 * oz + m14) * wa;
+      let qx: f64 = positions[ib]; let qy: f64 = positions[ib + 1]; let qz: f64 = positions[ib + 2];
+      let wb: f64 = 1.0 / (m3 * qx + m7 * qy + m11 * qz + m15);
+      let mut bx: f64 = (m0 * qx + m4 * qy + m8 * qz + m12) * wb;
+      let mut by: f64 = (m1 * qx + m5 * qy + m9 * qz + m13) * wb;
+      let mut bz: f64 = (m2 * qx + m6 * qy + m10 * qz + m14) * wb;
+      let rx: f64 = positions[ic]; let ry: f64 = positions[ic + 1]; let rz: f64 = positions[ic + 2];
+      let wc: f64 = 1.0 / (m3 * rx + m7 * ry + m11 * rz + m15);
+      let mut cx: f64 = (m0 * rx + m4 * ry + m8 * rz + m12) * wc;
+      let mut cy: f64 = (m1 * rx + m5 * ry + m9 * rz + m13) * wc;
+      let mut cz: f64 = (m2 * rx + m6 * ry + m10 * rz + m14) * wc;
+
+      if (ax < lo_x && bx < lo_x && cx < lo_x) || (ax > hi_x && bx > hi_x && cx > hi_x) { cont; }
+      if (ay < lo_y && by < lo_y && cy < lo_y) || (ay > hi_y && by > hi_y && cy > hi_y) { cont; }
+      if (az < lo_z && bz < lo_z && cz < lo_z) || (az > hi_z && bz > hi_z && cz > hi_z) { cont; }
+      triangles += 1;
+
+      // Rows run along the longest edge, which becomes the edge from a to b.
+      let mut base2: f64 = (bx - ax) * (bx - ax) + (by - ay) * (by - ay) + (bz - az) * (bz - az);
+      let bc: f64 = (cx - bx) * (cx - bx) + (cy - by) * (cy - by) + (cz - bz) * (cz - bz);
+      let ca: f64 = (ax - cx) * (ax - cx) + (ay - cy) * (ay - cy) + (az - cz) * (az - cz);
+      if bc >= base2 && bc >= ca {
+        let tx: f64 = ax; let ty: f64 = ay; let tz: f64 = az;
+        ax = bx; ay = by; az = bz;
+        bx = cx; by = cy; bz = cz;
+        cx = tx; cy = ty; cz = tz;
+        base2 = bc;
+      } else {
+        if ca >= base2 && ca >= bc {
+          let tx: f64 = ax; let ty: f64 = ay; let tz: f64 = az;
+          ax = cx; ay = cy; az = cz;
+          cx = bx; cy = by; cz = bz;
+          bx = tx; by = ty; bz = tz;
+          base2 = ca;
+        }
+      }
+
+      let abx: f64 = bx - ax; let aby: f64 = by - ay; let abz: f64 = bz - az;
+      let acx: f64 = cx - ax; let acy: f64 = cy - ay; let acz: f64 = cz - az;
+      let root: f64 = sqrt_f64(base2);
+      // A missing coordinate or an endless edge marks no voxel.
+      if !(root < 1.0e300) { cont; }
+      let base: f64 = if root > 0.0 { root } else { 1.0e-9 };
+      let crx: f64 = aby * acz - abz * acy;
+      let cry: f64 = abz * acx - abx * acz;
+      let crz: f64 = abx * acy - aby * acx;
+      let altitude: f64 = sqrt_f64(crx * crx + cry * cry + crz * crz) / base;
+      let rows: usize = max_usize(1, ceil_f64(altitude / step) as usize);
+
+      let r8: u32 = color & 255;
+      let g8: u32 = color.wrapping_shr(8) & 255;
+      let b8: u32 = color.wrapping_shr(16) & 255;
+      let e: usize = 3 * (first_light + t);
+      let er: f64 = if emits { emissive[e] } else { 0.0 };
+      let eg: f64 = if emits { emissive[e + 1] } else { 0.0 };
+      let eb: f64 = if emits { emissive[e + 2] } else { 0.0 };
+      let lit: bool = er > 0.0 || eg > 0.0 || eb > 0.0;
+
+      for row in 0..(rows + 1) {
+        let v: f64 = (row as f64) / (rows as f64);
+        let w: f64 = 1.0 - v;
+        let cols: usize = max_usize(1, ceil_f64(base * w / step) as usize);
+        let px: f64 = ax + acx * v; let py: f64 = ay + acy * v; let pz: f64 = az + acz * v;
+        let dx: f64 = abx * w; let dy: f64 = aby * w; let dz: f64 = abz * w;
+
+        for col in 0..(cols + 1) {
+          let u: f64 = (col as f64) / (cols as f64);
+          let fx: f64 = (px + dx * u - lo_x) * inv;
+          let fy: f64 = (py + dy * u - lo_y) * inv;
+          let fz: f64 = (pz + dz * u - lo_z) * inv;
+          if !(fx >= 0.0 && fy >= 0.0 && fz >= 0.0 && fx < nx && fy < ny && fz < nz) { cont; }
+
+          // Most samples fall in the voxel of the previous one.
+          let at: usize = (fx as usize) + sx * ((fy as usize) + sy * (fz as usize));
+          if at != last {
+            last = at;
+            let mut slot: usize = voxels[at] as usize;
+            if slot == 0 {
+              sums.push(0); sums.push(0); sums.push(0); sums.push(0);
+              if glows { light.push(0.0); light.push(0.0); light.push(0.0); }
+              slot = sums.len / 4;
+              voxels[at] = slot as u32;
+            }
+            s = 4 * (slot - 1);
+          }
+          sums[s] = sums[s].wrapping_add(r8);
+          sums[s + 1] = sums[s + 1].wrapping_add(g8);
+          sums[s + 2] = sums[s + 2].wrapping_add(b8);
+          sums[s + 3] = sums[s + 3].wrapping_add(1);
+          if lit {
+            let l: usize = s / 4 * 3;
+            light[l] = ((light[l] as f64) + er) as f32;
+            light[l + 1] = ((light[l + 1] as f64) + eg) as f32;
+            light[l + 2] = ((light[l + 2] as f64) + eb) as f32;
+          }
+        }
+      }
+    }
+  }
+
+  let mut any: u32 = 0;
+  for i in 0..voxels.len {
+    let slot: usize = voxels[i] as usize;
+    if slot == 0 { cont; }
+    let s: usize = 4 * (slot - 1);
+    let count: u32 = sums[s + 3];
+    voxels[i] = encode(sums[s], count) | encode(sums[s + 1], count).wrapping_shl(8) | encode(sums[s + 2], count).wrapping_shl(16) | 4278190080;
+    if glows {
+      let l: usize = 3 * (slot - 1);
+      if light[l] > 0.0 || light[l + 1] > 0.0 || light[l + 2] > 0.0 {
+        let share: f64 = 1.0 / (count as f64);
+        emissive_out[4 * i] = to_half((light[l] as f64) * share);
+        emissive_out[4 * i + 1] = to_half((light[l + 1] as f64) * share);
+        emissive_out[4 * i + 2] = to_half((light[l + 2] as f64) * share);
+        any = 1;
+      }
+    }
+  }
+  stats[0] = triangles;
+  stats[1] = any;
+  ret 1;
+}
+
+fn max_usize(a: usize, b: usize) usize { ret if a > b { a } else { b }; }
+
+// Marks the voxels of `voxels` (RGBA8, alpha 0 = air) that air reaches from the voxels in `seeds`.
+// Fills whole runs along x and queues one voxel per open run in the four rows next to it.
+// Returns the number of marked voxels.
+pub fn flood_fill_air(voxels: []u8, vx: u32, vy: u32, vz: u32, seeds: []u32, mut mask: []u8) u32 {
+  let w: usize = vx as usize; let h: usize = vy as usize; let n: usize = vz as usize;
+  let plane: usize = w * h;
+  // 0 = air that is not reached yet, 1 = reached, 2 = solid
+  for i in 0..mask.len { mask[i] = if voxels[4 * i + 3] == 0 { 0 } else { 2 }; }
+
+  let mut stack: Vec[u32] = vec_new();
+  for i in 0..seeds.len { stack.push(seeds[i]); }
+  let mut reached: usize = 0;
+
+  while stack.len > 0 {
+    let at: usize = stack[stack.len - 1] as usize;
+    stack.pop();
+    if mask[at] != 0 { cont; }
+
+    let row: usize = at - at % w;
+    let mut from: usize = at;
+    let mut to: usize = at + 1;
+    while from > row && mask[from - 1] == 0 { from -= 1; }
+    while to < row + w && mask[to] == 0 { to += 1; }
+    for i in from..to { mask[i] = 1; }
+    reached += to - from;
+
+    let y: usize = (at / w) % h;
+    let z: usize = at / plane;
+    for side in 0..4 {
+      if side == 0 && y == 0 { cont; }
+      if side == 1 && y == h - 1 { cont; }
+      if side == 2 && z == 0 { cont; }
+      if side == 3 && z == n - 1 { cont; }
+      let a: usize = if side == 0 { from - w } else { if side == 1 { from + w } else { if side == 2 { from - plane } else { from + plane } } };
+      let mut open: bool = false;
+      for i in a..(a + to - from) {
+        let air: bool = mask[i] == 0;
+        if air && !open { stack.push(i as u32); }
+        open = air;
+      }
+    }
+  }
+  for i in 0..mask.len { mask[i] = mask[i] & 1; }
+  ret reached as u32;
+}

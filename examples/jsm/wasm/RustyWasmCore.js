@@ -67,7 +67,9 @@ const KERNEL_NAMES = Object.freeze( [
 	'unwrap_check_chart',
 	'unwrap_lscm',
 	'group_half_edges',
-	'edge_split'
+	'edge_split',
+	'voxelize_triangles',
+	'flood_fill_air'
 ] );
 
 /**
@@ -2923,6 +2925,154 @@ function wasmEdgeSplit( positions, index, cutOff ) {
 }
 
 /**
+ * Triangle voxelizer (Schrimp, `smp/voxels.smp`) behind `LightProbeGridVoxelBaker.voxelizeScene()`. Same voxels as
+ * the JavaScript version.
+ *
+ * @param {Array<{ positions: ArrayLike<number>, index: ?ArrayLike<number> }>} geometries - Vertex positions, 3 numbers
+ * each, and triangle indices.
+ * @param {Array<{ geometry: number, start: number, matrix: Array<number>, colors: Uint32Array, emissive: ?Float64Array }>} draws - What
+ * to voxelize: the number of a geometry, its first index, the world matrix, one `0xffbbggrr` color per triangle (`0`
+ * leaves it out) and 3 emissive values per triangle.
+ * @param {{ x: number, y: number, z: number }} lo - World minimum of the voxels.
+ * @param {number} voxelSize - World size of one voxel.
+ * @param {{ x: number, y: number, z: number }} dims - Number of voxels per axis.
+ * @param {Uint8Array} voxels - Receives RGBA8 voxels.
+ * @return {?{ triangles: number, emissive: ?Uint16Array }} The number of triangles in the grid and the RGBA16F emissive
+ * voxels (`null` when none emits), or `null` when the JavaScript version must run.
+ */
+function wasmVoxelizeTriangles( geometries, draws, lo, voxelSize, dims, voxels ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.voxelize_triangles !== 'function' ) return null;
+
+	const voxelCount = dims.x * dims.y * dims.z;
+	let floats = 0, indices = 0, triangles = 0, lights = 0;
+
+	const parts = geometries.map( ( { positions, index } ) => {
+
+		const part = { vertex: floats / 3, index: indices };
+		floats += positions.length;
+		indices += index !== null ? index.length : positions.length / 3;
+		return part;
+
+	} );
+
+	for ( const draw of draws ) {
+
+		triangles += draw.colors.length;
+		if ( draw.emissive !== null ) lights += draw.emissive.length;
+
+	}
+
+	const drawFloats = draws.length * 20;
+	const lightTexels = lights > 0 ? voxelCount * 4 : 0;
+	const bytes = ( floats + drawFloats + lights ) * 8 + ( indices + triangles + voxelCount + 2 ) * 4 + lightTexels * 2;
+	if ( triangles === 0 || floats === 0 || floats % 3 !== 0 || bytes > MAX_KERNEL_FLOATS * 4 ) return null;
+
+	const ptr = _alloc( exp, bytes );
+	const ptrDraws = ptr + floats * 8, ptrLights = ptrDraws + drawFloats * 8;
+	const ptrIndex = ptrLights + lights * 8, ptrColors = ptrIndex + indices * 4, ptrVoxels = ptrColors + triangles * 4;
+	const ptrStats = ptrVoxels + voxelCount * 4, ptrEmissive = ptrStats + 8;
+
+	try {
+
+		const buffer = exp.memory.buffer;
+		const heapIndex = new Uint32Array( buffer, ptrIndex, indices );
+		const heapDraws = new Float64Array( buffer, ptrDraws, drawFloats );
+
+		geometries.forEach( ( { positions, index }, g ) => {
+
+			const { vertex, index: first } = parts[ g ];
+			new Float64Array( buffer, ptr + vertex * 24, positions.length ).set( positions );
+
+			const count = index !== null ? index.length : positions.length / 3;
+			for ( let i = 0; i < count; i ++ ) heapIndex[ first + i ] = vertex + ( index !== null ? index[ i ] : i );
+
+		} );
+
+		let color = 0, light = 0;
+
+		draws.forEach( ( { geometry, start, matrix, colors, emissive }, d ) => {
+
+			heapDraws.set( matrix, d * 20 );
+			heapDraws.set( [ parts[ geometry ].index + start, colors.length, color, emissive !== null ? light : - 1 ], d * 20 + 16 );
+			new Uint32Array( buffer, ptrColors + color * 4, colors.length ).set( colors );
+			color += colors.length;
+
+			if ( emissive !== null ) {
+
+				new Float64Array( buffer, ptrLights + light * 24, emissive.length ).set( emissive );
+				light += emissive.length / 3;
+
+			}
+
+		} );
+
+		new Uint8Array( buffer, ptrVoxels, voxelCount * 4 ).fill( 0 );
+		new Uint8Array( buffer, ptrEmissive, lightTexels * 2 ).fill( 0 );
+
+		const done = exp.voxelize_triangles(
+			ptr, floats, ptrIndex, indices, ptrDraws, drawFloats, ptrColors, triangles, ptrLights, lights,
+			lo.x, lo.y, lo.z, voxelSize, dims.x, dims.y, dims.z,
+			ptrVoxels, voxelCount, ptrEmissive, lightTexels, ptrStats, 2
+		);
+
+		if ( done === 0 ) return null;
+
+		voxels.set( new Uint8Array( exp.memory.buffer, ptrVoxels, voxelCount * 4 ) );
+		const stats = new Uint32Array( exp.memory.buffer, ptrStats, 2 );
+
+		return {
+			triangles: stats[ 0 ],
+			emissive: stats[ 1 ] === 1 ? new Uint16Array( exp.memory.buffer, ptrEmissive, lightTexels ).slice() : null
+		};
+
+	} finally {
+
+		_dealloc( exp, ptr, bytes );
+
+	}
+
+}
+
+/**
+ * Flood fill (Schrimp, `smp/voxels.smp`) behind `LightProbeGridVoxelBaker.updateProbeValidity()`.
+ *
+ * @param {Uint8Array} voxels - RGBA8 voxels. Alpha `0` is air.
+ * @param {number} vx - Number of voxels along x.
+ * @param {number} vy - Number of voxels along y.
+ * @param {number} vz - Number of voxels along z.
+ * @param {Array<number>} seeds - Voxels to start from.
+ * @return {?Uint8Array} `1` for each voxel of air that a seed reaches, or `null` when the JavaScript version must run.
+ */
+function wasmFloodFillAir( voxels, vx, vy, vz, seeds ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.flood_fill_air !== 'function' ) return null;
+
+	const count = vx * vy * vz;
+	const bytes = count * 5 + seeds.length * 4;
+	if ( count === 0 || bytes > MAX_KERNEL_FLOATS * 4 ) return null;
+
+	const ptr = _alloc( exp, bytes );
+	const ptrVoxels = ptr + seeds.length * 4, ptrMask = ptrVoxels + count * 4;
+
+	try {
+
+		new Uint32Array( exp.memory.buffer, ptr, seeds.length ).set( seeds );
+		new Uint8Array( exp.memory.buffer, ptrVoxels, count * 4 ).set( voxels );
+		exp.flood_fill_air( ptrVoxels, count * 4, vx, vy, vz, ptr, seeds.length, ptrMask, count );
+		return new Uint8Array( exp.memory.buffer, ptrMask, count ).slice();
+
+	} finally {
+
+		_dealloc( exp, ptr, bytes );
+
+	}
+
+}
+
+/**
  * EXR block encoder (Schrimp, `smp/exr.smp`) behind `EXRExporter`. Turns RGBA rows into channel-planar
  * half or float lines and prepares them for a compression method. Same bytes as the JavaScript version.
  *
@@ -3194,5 +3344,7 @@ export {
 	wasmCheckChart,
 	wasmSolveLSCM,
 	wasmGroupHalfEdges,
-	wasmEdgeSplit
+	wasmEdgeSplit,
+	wasmVoxelizeTriangles,
+	wasmFloodFillAir
 };

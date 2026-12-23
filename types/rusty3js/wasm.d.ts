@@ -336,6 +336,29 @@ export declare function wasmEdgeSplit(
 	cutOff: number
 ): { index: Uint32Array; sources: Uint32Array } | null;
 
+export declare function wasmVoxelizeTriangles(
+	geometries: ReadonlyArray<{ positions: ArrayLike<number>; index: ArrayLike<number> | null }>,
+	draws: ReadonlyArray<{
+		geometry: number;
+		start: number;
+		matrix: ArrayLike<number>;
+		colors: Uint32Array;
+		emissive: Float64Array | null;
+	}>,
+	lo: { x: number; y: number; z: number },
+	voxelSize: number,
+	dims: { x: number; y: number; z: number },
+	voxels: Uint8Array
+): { triangles: number; emissive: Uint16Array | null } | null;
+
+export declare function wasmFloodFillAir(
+	voxels: Uint8Array,
+	vx: number,
+	vy: number,
+	vz: number,
+	seeds: ReadonlyArray<number>
+): Uint8Array | null;
+
 export declare function wasmXpbdStepCloth( state: Record<string, unknown> ): boolean;
 
 export declare function wasmXpbdStepRigidBodies( state: Record<string, unknown> ): boolean;

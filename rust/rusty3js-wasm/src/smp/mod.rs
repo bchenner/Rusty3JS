@@ -4,3 +4,4 @@ mod exr;
 mod geometry_utils;
 mod inflate;
 mod unwrap;
+mod voxels;
