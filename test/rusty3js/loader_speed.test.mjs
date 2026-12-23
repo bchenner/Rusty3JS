@@ -5,12 +5,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { FloatType, HalfFloatType } from 'three';
+import { FloatType, HalfFloatType, UnsignedByteType } from 'three';
 import { UltraHDRLoader } from 'three/addons/loaders/UltraHDRLoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
 import { TGALoader } from 'three/addons/loaders/TGALoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { IESLoader } from 'three/addons/loaders/IESLoader.js';
 
 const ROOT = path.resolve( path.dirname( fileURLToPath( import.meta.url ) ), '../..' );
 
@@ -1754,6 +1755,39 @@ describe( 'FBXLoader golden parity', () => {
 			() => loader.parse( bin.buffer, '' ),
 			{ message: 'THREE.FBXLoader: FBX version not supported, FileVersion: 6100' }
 		);
+
+	} );
+
+} );
+
+describe( 'IESLoader golden parity', () => {
+
+	it( 'matches golden hashes for the sample lamps in all texture types', () => {
+
+		const golden = {
+			'007cfb11e343e2f42e3b476be4ab684e.ies': '88da91c00ee19d0558c23e45d1fc2c4f3cb831dbb0bb45ca7a2e58bcf63effe1',
+			'02a7562c650498ebb301153dbbf59207.ies': '3d55cb17418cd5455fde00fd113359c8cf175fc80fd2f9d6b79d4e57dde6a387',
+			'06b4cfdc8805709e767b5e2e904be8ad.ies': '7ce3ce2ea52b115926440d281d7e85d27e43d893e71432ebbe25fb07ac93730f',
+			'1a936937a49c63374e6d4fbed9252b29.ies': 'bfb796c962063e76a39a3b7b1d45fd07dcc29d34f02c9d9d19ee625cf314c7f3'
+		};
+
+		for ( const file in golden ) {
+
+			const text = fs.readFileSync( path.join( ROOT, 'examples/ies', file ), 'utf8' );
+			const hash = crypto.createHash( 'sha256' );
+
+			for ( const type of [ HalfFloatType, FloatType, UnsignedByteType ] ) {
+
+				const loader = new IESLoader();
+				loader.type = type;
+				const { data } = loader.parse( text ).image;
+				hash.update( new Uint8Array( data.buffer, data.byteOffset, data.byteLength ) );
+
+			}
+
+			assert.equal( hash.digest( 'hex' ), golden[ file ], file );
+
+		}
 
 	} );
 
