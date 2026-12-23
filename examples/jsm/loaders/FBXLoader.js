@@ -1892,7 +1892,7 @@ class GeometryParser {
 
 		}
 
-		this.addMorphTargets( geo, geoNode, morphTargets, preTransform );
+		this.addMorphTargets( geo, buffers.vertices, morphTargets, preTransform );
 
 		return geo;
 
@@ -1974,30 +1974,27 @@ class GeometryParser {
 
 	genBuffers( geoInfo ) {
 
-		const buffers = {
-			vertex: [],
-			normal: [],
-			colors: [],
-			uvs: [],
-			materialIndex: [],
-			vertexWeights: [],
-			weightsIndices: [],
-		};
+		const { vertexIndices, vertexPositions } = geoInfo;
+		const count = vertexIndices.length;
 
+		// data of each polygon vertex, in the order of the file
+		const colors = new Float32Array( geoInfo.color ? count * 3 : 0 );
+		const normals = new Float32Array( geoInfo.normal ? count * 3 : 0 );
+		const uvs = geoInfo.uv ? geoInfo.uv.map( () => new Float32Array( count * 2 ) ) : [];
+		const skinWeights = new Float32Array( geoInfo.skeleton ? count * 4 : 0 );
+		const skinIndices = new Uint16Array( geoInfo.skeleton ? count * 4 : 0 );
+
+		// polygon vertex and material index of each triangle corner
+		const corners = [];
+		const materialIndices = [];
+
+		const skins = new Map();
 		let polygonIndex = 0;
-		let faceLength = 0;
+		let faceStart = 0;
 		let displayedWeightsWarning = false;
 
-		// these will hold data for a single face
-		let facePositionIndexes = [];
-		let faceNormals = [];
-		let faceColors = [];
-		let faceUVs = [];
-		let faceWeights = [];
-		let faceWeightIndices = [];
-
 		const scope = this;
-		geoInfo.vertexIndices.forEach( function ( vertexIndex, polygonVertexIndex ) {
+		vertexIndices.forEach( function ( vertexIndex, polygonVertexIndex ) {
 
 			let materialIndex;
 			let endOfFace = false;
@@ -2016,84 +2013,36 @@ class GeometryParser {
 
 			}
 
-			let weightIndices = [];
-			let weights = [];
-
-			facePositionIndexes.push( vertexIndex * 3, vertexIndex * 3 + 1, vertexIndex * 3 + 2 );
-
 			if ( geoInfo.color ) {
 
 				const data = getData( polygonVertexIndex, polygonIndex, vertexIndex, geoInfo.color );
 
-				faceColors.push( data[ 0 ], data[ 1 ], data[ 2 ] );
+				for ( let i = 0; i < 3; i ++ ) colors[ polygonVertexIndex * 3 + i ] = data[ i ];
 
 			}
 
 			if ( geoInfo.skeleton ) {
 
-				if ( geoInfo.weightTable[ vertexIndex ] !== undefined ) {
+				let skin = skins.get( vertexIndex );
 
-					geoInfo.weightTable[ vertexIndex ].forEach( function ( wt ) {
+				if ( skin === undefined ) {
 
-						weights.push( wt.weight );
-						weightIndices.push( wt.id );
+					skin = getStrongestWeights( geoInfo.weightTable[ vertexIndex ] );
+					skins.set( vertexIndex, skin );
 
-					} );
-
-
-				}
-
-				if ( weights.length > 4 ) {
-
-					if ( ! displayedWeightsWarning ) {
+					if ( skin.removed && ! displayedWeightsWarning ) {
 
 						console.warn( 'THREE.FBXLoader: Vertex has more than 4 skinning weights assigned to vertex. Deleting additional weights.' );
 						displayedWeightsWarning = true;
 
 					}
 
-					const wIndex = [ 0, 0, 0, 0 ];
-					const Weight = [ 0, 0, 0, 0 ];
-
-					weights.forEach( function ( weight, weightIndex ) {
-
-						let currentWeight = weight;
-						let currentIndex = weightIndices[ weightIndex ];
-
-						Weight.forEach( function ( comparedWeight, comparedWeightIndex, comparedWeightArray ) {
-
-							if ( currentWeight > comparedWeight ) {
-
-								comparedWeightArray[ comparedWeightIndex ] = currentWeight;
-								currentWeight = comparedWeight;
-
-								const tmp = wIndex[ comparedWeightIndex ];
-								wIndex[ comparedWeightIndex ] = currentIndex;
-								currentIndex = tmp;
-
-							}
-
-						} );
-
-					} );
-
-					weightIndices = wIndex;
-					weights = Weight;
-
 				}
 
-				// if the weight array is shorter than 4 pad with 0s
-				while ( weights.length < 4 ) {
+				for ( let i = 0; i < 4; i ++ ) {
 
-					weights.push( 0 );
-					weightIndices.push( 0 );
-
-				}
-
-				for ( let i = 0; i < 4; ++ i ) {
-
-					faceWeights.push( weights[ i ] );
-					faceWeightIndices.push( weightIndices[ i ] );
+					skinWeights[ polygonVertexIndex * 4 + i ] = skin.weights[ i ];
+					skinIndices[ polygonVertexIndex * 4 + i ] = skin.indices[ i ];
 
 				}
 
@@ -2103,7 +2052,7 @@ class GeometryParser {
 
 				const data = getData( polygonVertexIndex, polygonIndex, vertexIndex, geoInfo.normal );
 
-				faceNormals.push( data[ 0 ], data[ 1 ], data[ 2 ] );
+				for ( let i = 0; i < 3; i ++ ) normals[ polygonVertexIndex * 3 + i ] = data[ i ];
 
 			}
 
@@ -2120,47 +2069,44 @@ class GeometryParser {
 
 			}
 
-			if ( geoInfo.uv ) {
+			for ( let i = 0; i < uvs.length; i ++ ) {
 
-				geoInfo.uv.forEach( function ( uv, i ) {
+				const data = getData( polygonVertexIndex, polygonIndex, vertexIndex, geoInfo.uv[ i ] );
 
-					const data = getData( polygonVertexIndex, polygonIndex, vertexIndex, uv );
-
-					if ( faceUVs[ i ] === undefined ) {
-
-						faceUVs[ i ] = [];
-
-					}
-
-					faceUVs[ i ].push( data[ 0 ] );
-					faceUVs[ i ].push( data[ 1 ] );
-
-				} );
+				uvs[ i ][ polygonVertexIndex * 2 ] = data[ 0 ];
+				uvs[ i ][ polygonVertexIndex * 2 + 1 ] = data[ 1 ];
 
 			}
 
-			faceLength ++;
-
 			if ( endOfFace ) {
 
-				scope.genFace( buffers, geoInfo, facePositionIndexes, materialIndex, faceNormals, faceColors, faceUVs, faceWeights, faceWeightIndices, faceLength );
+				scope.genFace( corners, geoInfo, faceStart, polygonVertexIndex + 1 );
+
+				if ( geoInfo.material && geoInfo.material.mappingType !== 'AllSame' ) {
+
+					while ( materialIndices.length < corners.length ) materialIndices.push( materialIndex );
+
+				}
 
 				polygonIndex ++;
-				faceLength = 0;
-
-				// reset arrays for the next face
-				facePositionIndexes = [];
-				faceNormals = [];
-				faceColors = [];
-				faceUVs = [];
-				faceWeights = [];
-				faceWeightIndices = [];
+				faceStart = polygonVertexIndex + 1;
 
 			}
 
 		} );
 
-		return buffers;
+		const vertices = corners.map( ( corner ) => getVertexIndex( vertexIndices[ corner ] ) );
+
+		return {
+			vertices: vertices, // vertex index of each corner
+			vertex: gather( vertexPositions, vertices, 3 ),
+			normal: geoInfo.normal ? gather( normals, corners, 3 ) : [],
+			colors: geoInfo.color ? gather( colors, corners, 3 ) : [],
+			uvs: corners.length > 0 ? uvs.map( ( uv ) => gather( uv, corners, 2 ) ) : [],
+			materialIndex: materialIndices,
+			vertexWeights: gather( skinWeights, geoInfo.skeleton ? corners : [], 4 ),
+			weightsIndices: gather( skinIndices, geoInfo.skeleton ? corners : [], 4, Uint16Array ),
+		};
 
 	}
 
@@ -2211,28 +2157,21 @@ class GeometryParser {
 
 	}
 
-	// Generate data for a single face in a geometry. If the face is a quad then split it into 2 tris
-	genFace( buffers, geoInfo, facePositionIndexes, materialIndex, faceNormals, faceColors, faceUVs, faceWeights, faceWeightIndices, faceLength ) {
+	// Add the triangle corners of a single face. If the face is a quad then split it into 2 tris
+	genFace( corners, geoInfo, start, end ) {
 
-		let triangles;
-
-		if ( faceLength > 3 ) {
+		if ( end - start > 3 ) {
 
 			// Triangulate n-gon using earcut
 
+			const { vertexIndices, vertexPositions } = geoInfo;
 			const vertices = [];
-			// in morphing scenario vertexPositions represent morphPositions
-			// while baseVertexPositions represent the original geometry's positions
-			const positions = geoInfo.baseVertexPositions || geoInfo.vertexPositions;
-			for ( let i = 0; i < facePositionIndexes.length; i += 3 ) {
 
-				vertices.push(
-					new Vector3(
-						positions[ facePositionIndexes[ i ] ],
-						positions[ facePositionIndexes[ i + 1 ] ],
-						positions[ facePositionIndexes[ i + 2 ] ]
-					)
-				);
+			for ( let i = start; i < end; i ++ ) {
+
+				const index = getVertexIndex( vertexIndices[ i ] ) * 3;
+
+				vertices.push( new Vector3( vertexPositions[ index ], vertexPositions[ index + 1 ], vertexPositions[ index + 2 ] ) );
 
 			}
 
@@ -2245,133 +2184,23 @@ class GeometryParser {
 
 			}
 
-			// When vertices is an array of [0,0,0] elements (which is the case for vertices not participating in morph)
-			// the triangulationInput will be an array of [0,0] elements
-			// resulting in an array of 0 triangles being returned from ShapeUtils.triangulateShape
-			// leading to not pushing into buffers.vertex the redundant vertices (the vertices that are not morphed).
-			// That's why, in order to support morphing scenario, "positions" is looking first for baseVertexPositions,
-			// so that we don't end up with an array of 0 triangles for the faces not participating in morph.
-			triangles = ShapeUtils.triangulateShape( triangulationInput, [] );
+			for ( const [ i0, i1, i2 ] of ShapeUtils.triangulateShape( triangulationInput, [] ) ) {
+
+				corners.push( start + i0, start + i1, start + i2 );
+
+			}
 
 		} else {
 
-			// Regular triangle, skip earcut triangulation step
-			triangles = [[ 0, 1, 2 ]];
+			// Regular triangle, skip earcut triangulation step. Missing vertices become NaN.
 
-		}
-
-		for ( const [ i0, i1, i2 ] of triangles ) {
-
-			buffers.vertex.push( geoInfo.vertexPositions[ facePositionIndexes[ i0 * 3 ] ] );
-			buffers.vertex.push( geoInfo.vertexPositions[ facePositionIndexes[ i0 * 3 + 1 ] ] );
-			buffers.vertex.push( geoInfo.vertexPositions[ facePositionIndexes[ i0 * 3 + 2 ] ] );
-
-			buffers.vertex.push( geoInfo.vertexPositions[ facePositionIndexes[ i1 * 3 ] ] );
-			buffers.vertex.push( geoInfo.vertexPositions[ facePositionIndexes[ i1 * 3 + 1 ] ] );
-			buffers.vertex.push( geoInfo.vertexPositions[ facePositionIndexes[ i1 * 3 + 2 ] ] );
-
-			buffers.vertex.push( geoInfo.vertexPositions[ facePositionIndexes[ i2 * 3 ] ] );
-			buffers.vertex.push( geoInfo.vertexPositions[ facePositionIndexes[ i2 * 3 + 1 ] ] );
-			buffers.vertex.push( geoInfo.vertexPositions[ facePositionIndexes[ i2 * 3 + 2 ] ] );
-
-			if ( geoInfo.skeleton ) {
-
-				buffers.vertexWeights.push( faceWeights[ i0 * 4 ] );
-				buffers.vertexWeights.push( faceWeights[ i0 * 4 + 1 ] );
-				buffers.vertexWeights.push( faceWeights[ i0 * 4 + 2 ] );
-				buffers.vertexWeights.push( faceWeights[ i0 * 4 + 3 ] );
-
-				buffers.vertexWeights.push( faceWeights[ i1 * 4 ] );
-				buffers.vertexWeights.push( faceWeights[ i1 * 4 + 1 ] );
-				buffers.vertexWeights.push( faceWeights[ i1 * 4 + 2 ] );
-				buffers.vertexWeights.push( faceWeights[ i1 * 4 + 3 ] );
-
-				buffers.vertexWeights.push( faceWeights[ i2 * 4 ] );
-				buffers.vertexWeights.push( faceWeights[ i2 * 4 + 1 ] );
-				buffers.vertexWeights.push( faceWeights[ i2 * 4 + 2 ] );
-				buffers.vertexWeights.push( faceWeights[ i2 * 4 + 3 ] );
-
-				buffers.weightsIndices.push( faceWeightIndices[ i0 * 4 ] );
-				buffers.weightsIndices.push( faceWeightIndices[ i0 * 4 + 1 ] );
-				buffers.weightsIndices.push( faceWeightIndices[ i0 * 4 + 2 ] );
-				buffers.weightsIndices.push( faceWeightIndices[ i0 * 4 + 3 ] );
-
-				buffers.weightsIndices.push( faceWeightIndices[ i1 * 4 ] );
-				buffers.weightsIndices.push( faceWeightIndices[ i1 * 4 + 1 ] );
-				buffers.weightsIndices.push( faceWeightIndices[ i1 * 4 + 2 ] );
-				buffers.weightsIndices.push( faceWeightIndices[ i1 * 4 + 3 ] );
-
-				buffers.weightsIndices.push( faceWeightIndices[ i2 * 4 ] );
-				buffers.weightsIndices.push( faceWeightIndices[ i2 * 4 + 1 ] );
-				buffers.weightsIndices.push( faceWeightIndices[ i2 * 4 + 2 ] );
-				buffers.weightsIndices.push( faceWeightIndices[ i2 * 4 + 3 ] );
-
-			}
-
-			if ( geoInfo.color ) {
-
-				buffers.colors.push( faceColors[ i0 * 3 ] );
-				buffers.colors.push( faceColors[ i0 * 3 + 1 ] );
-				buffers.colors.push( faceColors[ i0 * 3 + 2 ] );
-
-				buffers.colors.push( faceColors[ i1 * 3 ] );
-				buffers.colors.push( faceColors[ i1 * 3 + 1 ] );
-				buffers.colors.push( faceColors[ i1 * 3 + 2 ] );
-
-				buffers.colors.push( faceColors[ i2 * 3 ] );
-				buffers.colors.push( faceColors[ i2 * 3 + 1 ] );
-				buffers.colors.push( faceColors[ i2 * 3 + 2 ] );
-
-			}
-
-			if ( geoInfo.material && geoInfo.material.mappingType !== 'AllSame' ) {
-
-				buffers.materialIndex.push( materialIndex );
-				buffers.materialIndex.push( materialIndex );
-				buffers.materialIndex.push( materialIndex );
-
-			}
-
-			if ( geoInfo.normal ) {
-
-				buffers.normal.push( faceNormals[ i0 * 3 ] );
-				buffers.normal.push( faceNormals[ i0 * 3 + 1 ] );
-				buffers.normal.push( faceNormals[ i0 * 3 + 2 ] );
-
-				buffers.normal.push( faceNormals[ i1 * 3 ] );
-				buffers.normal.push( faceNormals[ i1 * 3 + 1 ] );
-				buffers.normal.push( faceNormals[ i1 * 3 + 2 ] );
-
-				buffers.normal.push( faceNormals[ i2 * 3 ] );
-				buffers.normal.push( faceNormals[ i2 * 3 + 1 ] );
-				buffers.normal.push( faceNormals[ i2 * 3 + 2 ] );
-
-			}
-
-			if ( geoInfo.uv ) {
-
-				geoInfo.uv.forEach( function ( uv, j ) {
-
-					if ( buffers.uvs[ j ] === undefined ) buffers.uvs[ j ] = [];
-
-					buffers.uvs[ j ].push( faceUVs[ j ][ i0 * 2 ] );
-					buffers.uvs[ j ].push( faceUVs[ j ][ i0 * 2 + 1 ] );
-
-					buffers.uvs[ j ].push( faceUVs[ j ][ i1 * 2 ] );
-					buffers.uvs[ j ].push( faceUVs[ j ][ i1 * 2 + 1 ] );
-
-					buffers.uvs[ j ].push( faceUVs[ j ][ i2 * 2 ] );
-					buffers.uvs[ j ].push( faceUVs[ j ][ i2 * 2 + 1 ] );
-
-				} );
-
-			}
+			corners.push( start, start + 1 < end ? start + 1 : - 1, start + 2 < end ? start + 2 : - 1 );
 
 		}
 
 	}
 
-	addMorphTargets( parentGeo, parentGeoNode, morphTargets, preTransform ) {
+	addMorphTargets( parentGeo, vertices, morphTargets, preTransform ) {
 
 		if ( morphTargets.length === 0 ) return;
 
@@ -2396,7 +2225,7 @@ class GeometryParser {
 
 				if ( morphGeoNode !== undefined ) {
 
-					scope.genMorphGeometry( parentGeo, parentGeoNode, morphGeoNode, morphPreTransform, rawTarget.name );
+					scope.genMorphGeometry( parentGeo, vertices, morphGeoNode, morphPreTransform, rawTarget.name );
 
 				}
 
@@ -2410,10 +2239,8 @@ class GeometryParser {
 	// in FBXTree.Objects.Geometry, however it can only have attributes for position, normal
 	// and a special attribute Index defining which vertices of the original geometry are affected
 	// Normal and position attributes only have data for the vertices that are affected by the morph
-	genMorphGeometry( parentGeo, parentGeoNode, morphGeoNode, preTransform, name ) {
-
-		const basePositions = parentGeoNode.Vertices !== undefined ? parentGeoNode.Vertices.a : [];
-		const baseIndices = parentGeoNode.PolygonVertexIndex !== undefined ? parentGeoNode.PolygonVertexIndex.a : [];
+	// `vertices` holds the vertex index of each triangle corner of the original geometry
+	genMorphGeometry( parentGeo, vertices, morphGeoNode, preTransform, name ) {
 
 		const morphPositionsSparse = morphGeoNode.Vertices !== undefined ? morphGeoNode.Vertices.a : [];
 		const morphIndices = morphGeoNode.Indexes !== undefined ? morphGeoNode.Indexes.a : [];
@@ -2432,15 +2259,7 @@ class GeometryParser {
 		}
 
 		// TODO: add morph normal support
-		const morphGeoInfo = {
-			vertexIndices: baseIndices,
-			vertexPositions: morphPositions,
-			baseVertexPositions: basePositions
-		};
-
-		const morphBuffers = this.genBuffers( morphGeoInfo );
-
-		const positionAttribute = new Float32BufferAttribute( morphBuffers.vertex, 3 );
+		const positionAttribute = new Float32BufferAttribute( gather( morphPositions, vertices, 3 ), 3 );
 		positionAttribute.name = name || morphGeoNode.attrName;
 
 		positionAttribute.applyMatrix4( preTransform );
@@ -4418,6 +4237,66 @@ function getFbxVersion( text ) {
 function convertFBXTimeToSeconds( time ) {
 
 	return time / 46186158000;
+
+}
+
+// The last vertex index of a face is stored as - index - 1.
+function getVertexIndex( value ) {
+
+	return value < 0 ? value ^ - 1 : value;
+
+}
+
+// Copies the given items of an array. Missing ones become NaN or 0.
+function gather( source, indices, itemSize, TargetArray = Float32Array ) {
+
+	const target = new TargetArray( indices.length * itemSize );
+
+	for ( let i = 0, o = 0; i < indices.length; i ++ ) {
+
+		const from = indices[ i ] * itemSize;
+
+		for ( let k = 0; k < itemSize; k ++ ) target[ o ++ ] = source[ from + k ];
+
+	}
+
+	return target;
+
+}
+
+// Returns the four largest skinning weights of a vertex, padded with 0s.
+function getStrongestWeights( table = [] ) {
+
+	const weights = [ 0, 0, 0, 0 ];
+	const indices = [ 0, 0, 0, 0 ];
+	const removed = table.length > 4;
+
+	for ( let i = 0; i < table.length; i ++ ) {
+
+		let { weight, id } = table[ i ];
+
+		if ( ! removed ) {
+
+			weights[ i ] = weight;
+			indices[ i ] = id;
+			continue;
+
+		}
+
+		for ( let j = 0; j < 4; j ++ ) {
+
+			if ( weight > weights[ j ] ) {
+
+				[ weight, weights[ j ] ] = [ weights[ j ], weight ];
+				[ id, indices[ j ] ] = [ indices[ j ], id ];
+
+			}
+
+		}
+
+	}
+
+	return { weights, indices, removed };
 
 }
 
