@@ -63,7 +63,11 @@ const KERNEL_NAMES = Object.freeze( [
 	'exr_block_f16',
 	'exr_unpiz_block',
 	'exr_unzip_block',
-	'inflate_raw'
+	'inflate_raw',
+	'unwrap_check_chart',
+	'unwrap_lscm',
+	'group_half_edges',
+	'edge_split'
 ] );
 
 /**
@@ -2839,6 +2843,86 @@ function wasmCreasedNormals( positions, creaseDot, hashMultiplier ) {
 }
 
 /**
+ * Half-edge grouping kernel (Schrimp, `smp/geometry_utils.smp`) behind `groupHalfEdges()` in `RustyTopology.js`,
+ * which documents the arrays.
+ *
+ * @param {Uint32Array} start - Start vertex per half edge, or `0xffffffff` to leave it out.
+ * @param {Uint32Array} end - End vertex per half edge.
+ * @return {?{ first: Uint32Array, next: Uint32Array }} The groups, or `null` when the JavaScript version must run.
+ */
+function wasmGroupHalfEdges( start, end ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.group_half_edges !== 'function' ) return null;
+
+	const count = start.length, bytes = count * 4;
+	if ( count === 0 || count > MAX_KERNEL_FLOATS / 4 || end.length !== count ) return null;
+
+	const ptr = _alloc( exp, bytes * 4 );
+
+	try {
+
+		new Uint32Array( exp.memory.buffer, ptr, count ).set( start );
+		new Uint32Array( exp.memory.buffer, ptr + bytes, count ).set( end );
+
+		const groups = exp.group_half_edges( ptr, count, ptr + bytes, count, ptr + bytes * 2, count, ptr + bytes * 3, count ) >>> 0;
+
+		return {
+			first: new Uint32Array( exp.memory.buffer, ptr + bytes * 3, groups ).slice(),
+			next: new Uint32Array( exp.memory.buffer, ptr + bytes * 2, count ).slice()
+		};
+
+	} finally {
+
+		_dealloc( exp, ptr, bytes * 4 );
+
+	}
+
+}
+
+/**
+ * Edge split kernel (Schrimp, `smp/edge_split.smp`) behind `EdgeSplitModifier`. Same result as the JavaScript version.
+ *
+ * @param {Float32Array} positions - Vertex positions.
+ * @param {(Uint16Array|Uint32Array)} index - Triangle indices.
+ * @param {number} cutOff - Cosine of the angle above which two faces at a vertex are separated.
+ * @return {?{ index: Uint32Array, sources: Uint32Array }} The new index, where copy `i` of a vertex has number
+ * `index.length + i`, and the vertex behind each copy, or `null` when the JavaScript version must run.
+ */
+function wasmEdgeSplit( positions, index, cutOff ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.edge_split !== 'function' ) return null;
+
+	const count = index.length, floats = positions.length;
+	if ( count === 0 || floats === 0 || count > MAX_KERNEL_FLOATS / 4 || floats > MAX_KERNEL_FLOATS || ! ( positions instanceof Float32Array ) ) return null;
+
+	const bytes = floats * 4 + count * 12;
+	const ptrPos = _alloc( exp, bytes );
+	const ptrIndex = ptrPos + floats * 4, ptrOut = ptrIndex + count * 4, ptrSources = ptrOut + count * 4;
+
+	try {
+
+		new Float32Array( exp.memory.buffer, ptrPos, floats ).set( positions );
+		new Uint32Array( exp.memory.buffer, ptrIndex, count ).set( index );
+
+		const copies = exp.edge_split( ptrPos, floats, ptrIndex, count, cutOff, ptrOut, count, ptrSources, count ) >>> 0;
+		if ( copies === 0xffffffff ) return null;
+
+		return {
+			index: new Uint32Array( exp.memory.buffer, ptrOut, count ).slice(),
+			sources: new Uint32Array( exp.memory.buffer, ptrSources, copies ).slice()
+		};
+
+	} finally {
+
+		_dealloc( exp, ptrPos, bytes );
+
+	}
+
+}
+
+/**
  * EXR block encoder (Schrimp, `smp/exr.smp`) behind `EXRExporter`. Turns RGBA rows into channel-planar
  * half or float lines and prepares them for a compression method. Same bytes as the JavaScript version.
  *
@@ -2962,6 +3046,104 @@ function _unpack( name, data, size, run ) {
 
 }
 
+/**
+ * Chart validation kernel (Schrimp, `smp/unwrap.smp`) behind `unwrapUVs()`: flipped triangles, stretch, area
+ * ratio and overlap. Same result as the JavaScript version.
+ *
+ * @param {Array<{ x: number, y: number, z: number }>} positions - Chart vertices.
+ * @param {Array<Array<number>>} triangles - Vertex indices, three per triangle.
+ * @param {Array<Array<number>>} uv - One `[ u, v ]` pair per vertex.
+ * @param {number} worldArea - Area of the triangles in 3D.
+ * @param {number} maxStretch - Largest stretch of a triangle.
+ * @param {number} maxAreaRatio - Largest deviation of a triangle from the mean area scale.
+ * @return {?{ valid: boolean, area: number, maxStretch: number }} The UV area and largest stretch of a valid chart, or `null` when the JavaScript version must run.
+ */
+function wasmCheckChart( positions, triangles, uv, worldArea, maxStretch, maxAreaRatio ) {
+
+	return _runChart( 'unwrap_check_chart', positions, triangles, uv, ( exp, args, ptrOut ) => {
+
+		const state = exp.unwrap_check_chart( ...args, worldArea, maxStretch, maxAreaRatio, ptrOut, 2 );
+		const out = new Float64Array( exp.memory.buffer, ptrOut, 2 );
+		return state === 2 ? null : { valid: state === 1, area: out[ 0 ], maxStretch: out[ 1 ] };
+
+	} );
+
+}
+
+/**
+ * Least squares conformal map solver (Schrimp, `smp/unwrap.smp`) behind `unwrapUVs()`. Bit-identical to the
+ * JavaScript version.
+ *
+ * @param {Array<{ x: number, y: number, z: number }>} positions - Chart vertices.
+ * @param {Array<Array<number>>} triangles - Vertex indices, three per triangle.
+ * @param {Array<Array<number>>} initial - Start values, one `[ u, v ]` pair per vertex.
+ * @return {?Array<Array<number>>} The solution, or `null` when the JavaScript version must run (also when there is no solution).
+ */
+function wasmSolveLSCM( positions, triangles, initial ) {
+
+	return _runChart( 'unwrap_lscm', positions, triangles, initial, ( exp, args ) => {
+
+		if ( exp.unwrap_lscm( ...args ) !== 1 ) return null;
+		const solution = new Float64Array( exp.memory.buffer, args[ 4 ], args[ 5 ] );
+		return initial.map( ( p, i ) => [ solution[ i * 2 ], solution[ i * 2 + 1 ] ] );
+
+	} );
+
+}
+
+/**
+ * Copies a UV chart into WASM memory and runs a kernel on it.
+ *
+ * @private
+ * @param {string} name - Export that must exist.
+ * @param {Array<{ x: number, y: number, z: number }>} positions - Chart vertices.
+ * @param {Array<Array<number>>} triangles - Vertex indices, three per triangle.
+ * @param {Array<Array<number>>} uv - One `[ u, v ]` pair per vertex.
+ * @param {function(Object, Array<number>, number): any} run - Gets the exports, pointer and length of the three arrays, and room for two doubles.
+ * @return {any} The result of `run`, or `null` without kernels.
+ */
+function _runChart( name, positions, triangles, uv, run ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp[ name ] !== 'function' ) return null;
+
+	const vertices = positions.length, faces = triangles.length;
+	if ( vertices === 0 || faces === 0 || vertices > MAX_KERNEL_FLOATS / 8 || faces > MAX_KERNEL_FLOATS / 8 ) return null;
+
+	const bytes = vertices * 40 + faces * 12 + 16;
+	const ptrOut = _alloc( exp, bytes );
+	const ptrPositions = ptrOut + 16, ptrUV = ptrPositions + vertices * 24, ptrTriangles = ptrUV + vertices * 16;
+
+	try {
+
+		const values = new Float64Array( exp.memory.buffer, ptrPositions, vertices * 5 );
+		const indices = new Uint32Array( exp.memory.buffer, ptrTriangles, faces * 3 );
+
+		for ( let i = 0; i < vertices; i ++ ) {
+
+			const p = positions[ i ], q = uv[ i ];
+			values[ i * 3 ] = p.x; values[ i * 3 + 1 ] = p.y; values[ i * 3 + 2 ] = p.z;
+			values[ vertices * 3 + i * 2 ] = q[ 0 ]; values[ vertices * 3 + i * 2 + 1 ] = q[ 1 ];
+
+		}
+
+		for ( let i = 0; i < faces; i ++ ) {
+
+			const t = triangles[ i ];
+			indices[ i * 3 ] = t[ 0 ]; indices[ i * 3 + 1 ] = t[ 1 ]; indices[ i * 3 + 2 ] = t[ 2 ];
+
+		}
+
+		return run( exp, [ ptrPositions, vertices * 3, ptrTriangles, faces * 3, ptrUV, vertices * 2 ], ptrOut );
+
+	} finally {
+
+		_dealloc( exp, ptrOut, bytes );
+
+	}
+
+}
+
 export {
 	KERNEL_NAMES,
 	initRustyWasm,
@@ -3008,5 +3190,9 @@ export {
 	wasmCreasedNormals,
 	wasmEncodeEXRBlock,
 	wasmUnpackEXRBlock,
-	wasmInflate
+	wasmInflate,
+	wasmCheckChart,
+	wasmSolveLSCM,
+	wasmGroupHalfEdges,
+	wasmEdgeSplit
 };

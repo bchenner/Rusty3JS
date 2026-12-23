@@ -193,3 +193,49 @@ pub fn creased_normals_f32(pos: []f32, crease_dot: f64, hash_mult: f64, mut out_
   }
   ret n as u32;
 }
+
+// Groups half edges `start[h] -> end[h]` that connect the same two vertices, in either direction.
+// `first` gets the first half edge of each group, `next` the following half edge of the same group
+// (4294967295 = none), both in input order. Half edges that start at 4294967295 are left out.
+// Returns the number of groups.
+pub fn group_half_edges(start: []u32, end: []u32, mut next: []u32, mut first: []u32) u32 {
+  let none: u32 = 4294967295;
+  let mut size: usize = 1024;
+  while size < start.len + start.len / 2 { size = size * 2; }
+  let mut table: Vec[u32] = vec_filled(none, size);
+  let mut last: Vec[u32] = vec_filled(0, start.len);
+  let mut groups: usize = 0;
+  for h in 0..start.len {
+    next[h] = none;
+    let a: u32 = start[h];
+    if a == none { cont; }
+    let b: u32 = end[h];
+    let lo: u32 = if a < b { a } else { b };
+    let hi: u32 = if a < b { b } else { a };
+    // Neighboring vertices mostly have the same few differences, so equal differences stay together
+    // in the table: large meshes then cause far fewer cache misses.
+    let spread: u32 = finish(((hi - lo) as u64).wrapping_mul(7046029254386353131));
+    let mut s: usize = (spread.wrapping_add(lo.wrapping_mul(3)) as usize) & (size - 1);
+    let mut open: bool = true;
+    while open {
+      let f: u32 = table[s];
+      if f == none {
+        table[s] = h as u32;
+        last[h] = h as u32;
+        first[groups] = h as u32;
+        groups += 1;
+        open = false;
+      } else {
+        let g: usize = f as usize;
+        if (start[g] == a && end[g] == b) || (start[g] == b && end[g] == a) {
+          next[last[g] as usize] = h as u32;
+          last[g] = h as u32;
+          open = false;
+        } else {
+          s = (s + 1) & (size - 1);
+        }
+      }
+    }
+  }
+  ret groups as u32;
+}

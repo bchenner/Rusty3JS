@@ -310,6 +310,32 @@ export declare function wasmUnpackEXRBlock(
 
 export declare function wasmInflate( data: Uint8Array, start: number, size: number ): Uint8Array | null;
 
+export declare function wasmCheckChart(
+	positions: ReadonlyArray<{ x: number; y: number; z: number }>,
+	triangles: ReadonlyArray<ArrayLike<number>>,
+	uv: ReadonlyArray<ArrayLike<number>>,
+	worldArea: number,
+	maxStretch: number,
+	maxAreaRatio: number
+): { valid: boolean; area: number; maxStretch: number } | null;
+
+export declare function wasmSolveLSCM(
+	positions: ReadonlyArray<{ x: number; y: number; z: number }>,
+	triangles: ReadonlyArray<ArrayLike<number>>,
+	initial: ReadonlyArray<ArrayLike<number>>
+): Array<[ number, number ]> | null;
+
+export declare function wasmGroupHalfEdges(
+	start: Uint32Array,
+	end: Uint32Array
+): { first: Uint32Array; next: Uint32Array } | null;
+
+export declare function wasmEdgeSplit(
+	positions: Float32Array,
+	index: Uint16Array | Uint32Array,
+	cutOff: number
+): { index: Uint32Array; sources: Uint32Array } | null;
+
 export declare function wasmXpbdStepCloth( state: Record<string, unknown> ): boolean;
 
 export declare function wasmXpbdStepRigidBodies( state: Record<string, unknown> ): boolean;
