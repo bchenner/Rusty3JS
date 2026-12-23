@@ -4,7 +4,7 @@ import {
 	Loader
 } from 'three';
 
-import { gunzipSync } from '../libs/fflate.module.js';
+import { gunzipSync } from '../wasm/RustyInflate.js';
 import { ZSTDDecoder } from '../libs/zstddec.module.js';
 import { SH_BAND_COMPONENTS, SH_BAND_WORDS, SH_C0, createGaussianSplatGeometry, createPackedSphericalHarmonicsBand, writeCovariance } from '../utils/GaussianSplatUtils.js';
 
