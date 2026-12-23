@@ -1,9 +1,6 @@
 import {
 	BufferGeometry,
-	Color,
-	Float32BufferAttribute,
-	Vector2,
-	Vector3
+	Float32BufferAttribute
 } from 'three';
 
 /**
@@ -65,239 +62,120 @@ class TessellateModifier {
 		const maxIterations = this.maxIterations;
 		const maxEdgeLengthSquared = this.maxEdgeLength * this.maxEdgeLength;
 
-		const va = new Vector3();
-		const vb = new Vector3();
-		const vc = new Vector3();
-		const vm = new Vector3();
-		const vs = [ va, vb, vc, vm ];
-
-		const na = new Vector3();
-		const nb = new Vector3();
-		const nc = new Vector3();
-		const nm = new Vector3();
-		const ns = [ na, nb, nc, nm ];
-
-		const ca = new Color();
-		const cb = new Color();
-		const cc = new Color();
-		const cm = new Color();
-		const cs = [ ca, cb, cc, cm ];
-
-		const ua = new Vector2();
-		const ub = new Vector2();
-		const uc = new Vector2();
-		const um = new Vector2();
-		const us = [ ua, ub, uc, um ];
-
-		const u2a = new Vector2();
-		const u2b = new Vector2();
-		const u2c = new Vector2();
-		const u2m = new Vector2();
-		const u2s = [ u2a, u2b, u2c, u2m ];
-
 		const attributes = geometry.attributes;
-		const hasNormals = attributes.normal !== undefined;
-		const hasColors = attributes.color !== undefined;
-		const hasUVs = attributes.uv !== undefined;
-		const hasUV1s = attributes.uv1 !== undefined;
+		const names = [ 'position' ];
+		const sizes = [ 3 ];
+		const arrays = [ attributes.position.array ];
 
-		let positions = attributes.position.array;
-		let normals = hasNormals ? attributes.normal.array : null;
-		let colors = hasColors ? attributes.color.array : null;
-		let uvs = hasUVs ? attributes.uv.array : null;
-		let uv1s = hasUV1s ? attributes.uv1.array : null;
+		for ( const [ name, size ] of [[ 'normal', 3 ], [ 'color', 3 ], [ 'uv', 2 ], [ 'uv1', 2 ]] ) {
 
-		let positions2 = positions;
-		let normals2 = normals;
-		let colors2 = colors;
-		let uvs2 = uvs;
-		let uv1s2 = uv1s;
+			if ( attributes[ name ] !== undefined ) {
 
-		let iteration = 0;
-		let tessellating = true;
-
-		function addTriangle( a, b, c ) {
-
-			const v1 = vs[ a ];
-			const v2 = vs[ b ];
-			const v3 = vs[ c ];
-
-			positions2.push( v1.x, v1.y, v1.z );
-			positions2.push( v2.x, v2.y, v2.z );
-			positions2.push( v3.x, v3.y, v3.z );
-
-			if ( hasNormals ) {
-
-				const n1 = ns[ a ];
-				const n2 = ns[ b ];
-				const n3 = ns[ c ];
-
-				normals2.push( n1.x, n1.y, n1.z );
-				normals2.push( n2.x, n2.y, n2.z );
-				normals2.push( n3.x, n3.y, n3.z );
-
-			}
-
-			if ( hasColors ) {
-
-				const c1 = cs[ a ];
-				const c2 = cs[ b ];
-				const c3 = cs[ c ];
-
-				colors2.push( c1.r, c1.g, c1.b );
-				colors2.push( c2.r, c2.g, c2.b );
-				colors2.push( c3.r, c3.g, c3.b );
-
-			}
-
-			if ( hasUVs ) {
-
-				const u1 = us[ a ];
-				const u2 = us[ b ];
-				const u3 = us[ c ];
-
-				uvs2.push( u1.x, u1.y );
-				uvs2.push( u2.x, u2.y );
-				uvs2.push( u3.x, u3.y );
-
-			}
-
-			if ( hasUV1s ) {
-
-				const u21 = u2s[ a ];
-				const u22 = u2s[ b ];
-				const u23 = u2s[ c ];
-
-				uv1s2.push( u21.x, u21.y );
-				uv1s2.push( u22.x, u22.y );
-				uv1s2.push( u23.x, u23.y );
+				names.push( name );
+				sizes.push( size );
+				arrays.push( attributes[ name ].array );
 
 			}
 
 		}
 
-		while ( tessellating && iteration < maxIterations ) {
+		let ownedFloat32 = false;
 
-			iteration ++;
-			tessellating = false;
+		for ( let iteration = 1; iteration <= maxIterations; iteration ++ ) {
 
-			positions = positions2;
-			positions2 = [];
+			const pos = arrays[ 0 ];
+			const triCount = Math.floor( pos.length / 9 );
+			const modes = new Uint8Array( triCount );
+			let outTris = triCount;
 
-			if ( hasNormals ) {
+			for ( let t = 0, i = 0; t < triCount; t ++, i += 9 ) {
 
-				normals = normals2;
-				normals2 = [];
+				const ax = pos[ i ], ay = pos[ i + 1 ], az = pos[ i + 2 ];
+				const bx = pos[ i + 3 ], by = pos[ i + 4 ], bz = pos[ i + 5 ];
+				const cx = pos[ i + 6 ], cy = pos[ i + 7 ], cz = pos[ i + 8 ];
 
-			}
+				const abx = ax - bx, aby = ay - by, abz = az - bz;
+				const bcx = bx - cx, bcy = by - cy, bcz = bz - cz;
+				const acx = ax - cx, acy = ay - cy, acz = az - cz;
 
-			if ( hasColors ) {
-
-				colors = colors2;
-				colors2 = [];
-
-			}
-
-			if ( hasUVs ) {
-
-				uvs = uvs2;
-				uvs2 = [];
-
-			}
-
-			if ( hasUV1s ) {
-
-				uv1s = uv1s2;
-				uv1s2 = [];
-
-			}
-
-			for ( let i = 0, i2 = 0, il = positions.length; i < il; i += 9, i2 += 6 ) {
-
-				va.fromArray( positions, i + 0 );
-				vb.fromArray( positions, i + 3 );
-				vc.fromArray( positions, i + 6 );
-
-				if ( hasNormals ) {
-
-					na.fromArray( normals, i + 0 );
-					nb.fromArray( normals, i + 3 );
-					nc.fromArray( normals, i + 6 );
-
-				}
-
-				if ( hasColors ) {
-
-					ca.fromArray( colors, i + 0 );
-					cb.fromArray( colors, i + 3 );
-					cc.fromArray( colors, i + 6 );
-
-				}
-
-				if ( hasUVs ) {
-
-					ua.fromArray( uvs, i2 + 0 );
-					ub.fromArray( uvs, i2 + 2 );
-					uc.fromArray( uvs, i2 + 4 );
-
-				}
-
-				if ( hasUV1s ) {
-
-					u2a.fromArray( uv1s, i2 + 0 );
-					u2b.fromArray( uv1s, i2 + 2 );
-					u2c.fromArray( uv1s, i2 + 4 );
-
-				}
-
-				const dab = va.distanceToSquared( vb );
-				const dbc = vb.distanceToSquared( vc );
-				const dac = va.distanceToSquared( vc );
+				const dab = abx * abx + aby * aby + abz * abz;
+				const dbc = bcx * bcx + bcy * bcy + bcz * bcz;
+				const dac = acx * acx + acy * acy + acz * acz;
 
 				if ( dab > maxEdgeLengthSquared || dbc > maxEdgeLengthSquared || dac > maxEdgeLengthSquared ) {
 
-					tessellating = true;
+					outTris ++;
+					modes[ t ] = ( dab >= dbc && dab >= dac ) ? 1 : ( ( dbc >= dab && dbc >= dac ) ? 2 : 3 );
 
-					if ( dab >= dbc && dab >= dac ) {
+				}
 
-						vm.lerpVectors( va, vb, 0.5 );
-						if ( hasNormals ) nm.lerpVectors( na, nb, 0.5 );
-						if ( hasColors ) cm.lerpColors( ca, cb, 0.5 );
-						if ( hasUVs ) um.lerpVectors( ua, ub, 0.5 );
-						if ( hasUV1s ) u2m.lerpVectors( u2a, u2b, 0.5 );
+			}
 
-						addTriangle( 0, 3, 2 );
-						addTriangle( 3, 1, 2 );
+			if ( outTris === triCount ) break;
 
-					} else if ( dbc >= dab && dbc >= dac ) {
+			const isFinal = iteration === maxIterations;
+			ownedFloat32 = isFinal;
 
-						vm.lerpVectors( vb, vc, 0.5 );
-						if ( hasNormals ) nm.lerpVectors( nb, nc, 0.5 );
-						if ( hasColors ) cm.lerpColors( cb, cc, 0.5 );
-						if ( hasUVs ) um.lerpVectors( ub, uc, 0.5 );
-						if ( hasUV1s ) u2m.lerpVectors( u2b, u2c, 0.5 );
+			for ( let a = 0; a < arrays.length; a ++ ) {
 
-						addTriangle( 0, 1, 3 );
-						addTriangle( 3, 2, 0 );
+				const size = sizes[ a ];
+				const s2 = size * 2, s3 = size * 3, s4 = size * 4, s5 = size * 5;
+				const src = arrays[ a ];
+				const dst = isFinal ? new Float32Array( outTris * s3 ) : new Float64Array( outTris * s3 );
+
+				for ( let t = 0, i = 0, o = 0; t < triCount; t ++, i += s3 ) {
+
+					const mode = modes[ t ];
+
+					if ( mode === 0 ) {
+
+						for ( let k = 0; k < s3; k ++ ) dst[ o + k ] = src[ i + k ];
+						o += s3;
+
+					} else if ( mode === 1 ) {
+
+						for ( let k = 0; k < size; k ++ ) {
+
+							const va = src[ i + k ], vb = src[ i + size + k ], vc = src[ i + s2 + k ];
+							const vm = va + ( vb - va ) * 0.5;
+							dst[ o + k ] = va; dst[ o + size + k ] = vm; dst[ o + s2 + k ] = vc;
+							dst[ o + s3 + k ] = vm; dst[ o + s4 + k ] = vb; dst[ o + s5 + k ] = vc;
+
+						}
+
+						o += s3 * 2;
+
+					} else if ( mode === 2 ) {
+
+						for ( let k = 0; k < size; k ++ ) {
+
+							const va = src[ i + k ], vb = src[ i + size + k ], vc = src[ i + s2 + k ];
+							const vm = vb + ( vc - vb ) * 0.5;
+							dst[ o + k ] = va; dst[ o + size + k ] = vb; dst[ o + s2 + k ] = vm;
+							dst[ o + s3 + k ] = vm; dst[ o + s4 + k ] = vc; dst[ o + s5 + k ] = va;
+
+						}
+
+						o += s3 * 2;
 
 					} else {
 
-						vm.lerpVectors( va, vc, 0.5 );
-						if ( hasNormals ) nm.lerpVectors( na, nc, 0.5 );
-						if ( hasColors ) cm.lerpColors( ca, cc, 0.5 );
-						if ( hasUVs ) um.lerpVectors( ua, uc, 0.5 );
-						if ( hasUV1s ) u2m.lerpVectors( u2a, u2c, 0.5 );
+						for ( let k = 0; k < size; k ++ ) {
 
-						addTriangle( 0, 1, 3 );
-						addTriangle( 3, 1, 2 );
+							const va = src[ i + k ], vb = src[ i + size + k ], vc = src[ i + s2 + k ];
+							const vm = va + ( vc - va ) * 0.5;
+							dst[ o + k ] = va; dst[ o + size + k ] = vb; dst[ o + s2 + k ] = vm;
+							dst[ o + s3 + k ] = vm; dst[ o + s4 + k ] = vb; dst[ o + s5 + k ] = vc;
+
+						}
+
+						o += s3 * 2;
 
 					}
 
-				} else {
-
-					addTriangle( 0, 1, 2 );
-
 				}
+
+				arrays[ a ] = dst;
 
 			}
 
@@ -305,29 +183,10 @@ class TessellateModifier {
 
 		const geometry2 = new BufferGeometry();
 
-		geometry2.setAttribute( 'position', new Float32BufferAttribute( positions2, 3 ) );
+		for ( let a = 0; a < arrays.length; a ++ ) {
 
-		if ( hasNormals ) {
-
-			geometry2.setAttribute( 'normal', new Float32BufferAttribute( normals2, 3 ) );
-
-		}
-
-		if ( hasColors ) {
-
-			geometry2.setAttribute( 'color', new Float32BufferAttribute( colors2, 3 ) );
-
-		}
-
-		if ( hasUVs ) {
-
-			geometry2.setAttribute( 'uv', new Float32BufferAttribute( uvs2, 2 ) );
-
-		}
-
-		if ( hasUV1s ) {
-
-			geometry2.setAttribute( 'uv1', new Float32BufferAttribute( uv1s2, 2 ) );
+			const data = arrays[ a ];
+			geometry2.setAttribute( names[ a ], new Float32BufferAttribute( ownedFloat32 ? data.buffer : data, sizes[ a ] ) );
 
 		}
 
