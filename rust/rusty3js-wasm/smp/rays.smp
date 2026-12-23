@@ -1,0 +1,598 @@
+mod rays;
+
+// Rays against triangles: a tree whose nodes have the boxes of four children and whose leaves have four triangles,
+// so that one test with 128-bit vectors covers four. Boxes are slightly too large on purpose. A ray then always
+// gets the answer that a test of every triangle would give, whatever the shape of the tree.
+
+const LEAF: u32 = 2147483648;
+const NO_HIT: u32 = 4294967295;
+const BINS: usize = 16;
+const INFINITE: f32 = f32::from_bits(2139095040);
+
+pub struct RayTree {
+  boxes: Vec[F32x4], // 6 per node: low x, y, z and high x, y, z of four children
+  kids: Vec[u32],    // 4 per node: a node, or LEAF + a block of triangles
+  tris: Vec[F32x4],  // 9 per block: a corner, the edge to the second one and the edge to the third one
+  ids: Vec[u32],     // 4 per block: the number of the triangle
+  rim: f32,          // how far outside a triangle a ray still hits it, as a part of its edges
+  flat: f32          // rays with a smaller determinant pass beside the triangle
+}
+
+pub struct RayHit { t: f32, id: u32, u: f32, v: f32 }
+
+fn corner(index: []u32, i: usize) usize { if index.len == 0 { ret i; } ret index[i] as usize; }
+
+fn point(pos: []f32, i: usize) F32x4 { ret F32x4::new(pos[3 * i], pos[3 * i + 1], pos[3 * i + 2], 0.0); }
+
+// Half the surface of a box.
+fn surface(low: F32x4, high: F32x4) f32 {
+  let size = high.sub(low);
+  ret size.mul(size.swizzle(1, 2, 0, 3)).with_lane(3, 0.0).hsum();
+}
+
+struct Halves { low: Vec[F32x4], high: Vec[F32x4], left: Vec[u32], first: Vec[u32], count: Vec[u32] }
+
+// The nodes of a tree with two children per node. `order` ends up with the triangles of a leaf side by side.
+fn split_all(low: []F32x4, high: []F32x4, mut order: Vec[u32]) Halves {
+  let none = F32x4::splat(INFINITE);
+  let mut h: Halves = Halves { low: vec_new(), high: vec_new(), left: vec_new(), first: vec_new(), count: vec_new() };
+  let mut bin_low: Vec[F32x4] = vec_filled(none, 3 * BINS);
+  let mut bin_high: Vec[F32x4] = vec_filled(none, 3 * BINS);
+  let mut bin_count: Vec[u32] = vec_filled(0, 3 * BINS);
+  let mut right: Vec[f32] = vec_filled(0.0, BINS);
+  let mut todo: Vec[u32] = vec_new();
+  let mut depths: Vec[u32] = vec_new();
+  add_half(mut h, low, high, order, 0, order.len);
+  todo.push(0); depths.push(0);
+  while todo.len > 0 {
+    let node: usize = todo[todo.len - 1] as usize;
+    let depth: u32 = depths[depths.len - 1];
+    todo.pop(); depths.pop();
+    let first: usize = h.first[node] as usize;
+    let count: usize = h.count[node] as usize;
+    if count > 4 {
+      let mut a = none; let mut b = none.neg();
+      for i in first..(first + count) {
+        let mid = low[order[i] as usize].add(high[order[i] as usize]);
+        a = mid.min(a); b = mid.max(b);
+      }
+      let size = b.sub(a);
+      let scale = F32x4::splat(BINS as f32 - 0.01).div(size.max(F32x4::splat(1e-30)));
+      for k in 0..(3 * BINS) { bin_low[k] = none; bin_high[k] = none.neg(); bin_count[k] = 0; }
+      for i in first..(first + count) {
+        let t: usize = order[i] as usize;
+        let bins = low[t].add(high[t]).sub(a).mul(scale).to_i32().min(I32x4::splat(BINS as i32 - 1));
+        for axis in 0..3 {
+          let k: usize = axis * BINS + (bins.lane(axis) as usize);
+          bin_low[k] = low[t].min(bin_low[k]);
+          bin_high[k] = high[t].max(bin_high[k]);
+          bin_count[k] += 1;
+        }
+      }
+      // The split with the least surface times triangles on both sides.
+      let mut best: f32 = INFINITE; let mut best_axis: usize = 0; let mut best_bin: usize = 0;
+      for axis in 0..3 {
+        let base: usize = axis * BINS;
+        let mut l = none; let mut u = none.neg(); let mut n: u32 = 0;
+        let mut k: usize = BINS - 1;
+        while k > 0 {
+          l = l.min(bin_low[base + k]); u = u.max(bin_high[base + k]); n += bin_count[base + k];
+          right[k] = if n == 0 { 0.0 } else { surface(l, u) * (n as f32) };
+          k -= 1;
+        }
+        l = none; u = none.neg(); n = 0;
+        for j in 0..(BINS - 1) {
+          l = l.min(bin_low[base + j]); u = u.max(bin_high[base + j]); n += bin_count[base + j];
+          if n > 0 && (n as usize) < count {
+            let cost: f32 = surface(l, u) * (n as f32) + right[j + 1];
+            if cost < best { best = cost; best_axis = axis; best_bin = j; }
+          }
+        }
+      }
+      // In half when there is no such split, or when there were very many already.
+      let mut middle: usize = first + count / 2;
+      if best < INFINITE && depth < 40 {
+        let mut i: usize = first; let mut j: usize = first + count;
+        while i < j {
+          let t: usize = order[i] as usize;
+          let bins = low[t].add(high[t]).sub(a).mul(scale).to_i32().min(I32x4::splat(BINS as i32 - 1));
+          if (bins.lane(best_axis) as usize) <= best_bin { i += 1; } else {
+            j -= 1;
+            order[i] = order[j]; order[j] = t as u32;
+          }
+        }
+        middle = i;
+      }
+      let left: usize = h.left.len;
+      add_half(mut h, low, high, order, first, middle - first);
+      add_half(mut h, low, high, order, middle, first + count - middle);
+      h.left[node] = left as u32;
+      h.count[node] = 0;
+      todo.push((left + 1) as u32); depths.push(depth + 1);
+      todo.push(left as u32); depths.push(depth + 1);
+    }
+  }
+  ret h;
+}
+
+fn add_half(mut h: Halves, low: []F32x4, high: []F32x4, order: []u32, first: usize, count: usize) {
+  let mut l = F32x4::splat(INFINITE); let mut u = l.neg();
+  for i in first..(first + count) { l = low[order[i] as usize].min(l); u = high[order[i] as usize].max(u); }
+  h.low.push(l); h.high.push(u); h.left.push(0); h.first.push(first as u32); h.count.push(count as u32);
+}
+
+// An empty index means that the vertices follow each other. Triangles with a vertex that does not exist are left out.
+pub fn ray_tree(pos: []f32, index: []u32, rim: f32, flat: f32) RayTree {
+  let mut tree: RayTree = RayTree { boxes: vec_new(), kids: vec_new(), tris: vec_new(), ids: vec_new(), rim: rim, flat: flat };
+  let points: usize = pos.len / 3;
+  let corners: usize = if index.len == 0 { points } else { index.len };
+  let mut low: Vec[F32x4] = vec_new(); let mut high: Vec[F32x4] = vec_new(); let mut order: Vec[u32] = vec_new();
+  for t in 0..(corners / 3) {
+    let a: usize = corner(index, 3 * t); let b: usize = corner(index, 3 * t + 1); let c: usize = corner(index, 3 * t + 2);
+    let mut l = F32x4::splat(0.0); let mut u = l;
+    if a < points && b < points && c < points {
+      let pa = point(pos, a); let pb = point(pos, b); let pc = point(pos, c);
+      l = pa.min(pb).min(pc); u = pa.max(pb).max(pc);
+      let room = u.sub(l).mul(F32x4::splat(2.5 * rim)).add(u.abs().max(l.abs()).mul(F32x4::splat(3e-7)));
+      l = l.sub(room); u = u.add(room);
+      order.push(t as u32);
+    }
+    low.push(l); high.push(u);
+  }
+  if order.len == 0 { ret tree; }
+
+  let h: Halves = split_all(low, high, mut order);
+
+  // Each node takes its grandchildren in, the largest first, until it has four.
+  let none = F32x4::splat(INFINITE);
+  let mut lanes: Vec[f32] = vec_filled(0.0, 36);
+  let mut four: Vec[u32] = vec_filled(0, 4);
+  let mut todo: Vec[u32] = vec_new();
+  let mut slots: Vec[u32] = vec_new();
+  todo.push(0); slots.push(NO_HIT);
+  while todo.len > 0 {
+    let from: u32 = todo[todo.len - 1];
+    let slot: u32 = slots[slots.len - 1];
+    todo.pop(); slots.pop();
+    let me: usize = tree.kids.len;
+    if slot != NO_HIT { tree.kids[slot as usize] = (me / 4) as u32; }
+    four[0] = from;
+    let mut n: usize = 1;
+    let mut more: bool = true;
+    while n < 4 && more {
+      let mut widest: usize = 4; let mut most: f32 = -1.0;
+      for i in 0..n {
+        let k: usize = four[i] as usize;
+        if h.count[k] == 0 {
+          let s: f32 = surface(h.low[k], h.high[k]);
+          if widest == 4 || s > most { widest = i; most = s; }
+        }
+      }
+      if widest == 4 { more = false; } else {
+        let k: u32 = h.left[four[widest] as usize];
+        four[widest] = k; four[n] = k + 1;
+        n += 1;
+      }
+    }
+    for i in 0..36 { lanes[i] = 0.0; }
+    for i in 0..4 {
+      let l = if i < n { h.low[four[i] as usize] } else { none };
+      let u = if i < n { h.high[four[i] as usize] } else { none.neg() };
+      for axis in 0..3 { lanes[4 * axis + i] = l.lane(axis); lanes[4 * axis + 12 + i] = u.lane(axis); }
+      tree.kids.push(LEAF);
+    }
+    for k in 0..6 { tree.boxes.push(F32x4::load(lanes, 4 * k)); }
+    for back in 0..n {
+      let i: usize = n - 1 - back;
+      let k: usize = four[i] as usize;
+      let count: usize = h.count[k] as usize;
+      if count == 0 { todo.push(k as u32); slots.push((me + i) as u32); } else {
+        tree.kids[me + i] = LEAF + (tree.ids.len / 4) as u32;
+        for j in 0..36 { lanes[j] = 0.0; }
+        for lane in 0..4 {
+          if lane < count {
+            let t: usize = order[(h.first[k] as usize) + lane] as usize;
+            let a: usize = 3 * corner(index, 3 * t); let b: usize = 3 * corner(index, 3 * t + 1); let c: usize = 3 * corner(index, 3 * t + 2);
+            for axis in 0..3 {
+              lanes[4 * axis + lane] = pos[a + axis];
+              lanes[4 * axis + 12 + lane] = pos[b + axis] - pos[a + axis];
+              lanes[4 * axis + 24 + lane] = pos[c + axis] - pos[a + axis];
+            }
+            tree.ids.push(t as u32);
+          } else { tree.ids.push(NO_HIT); }
+        }
+        for j in 0..9 { tree.tris.push(F32x4::load(lanes, 4 * j)); }
+      }
+    }
+  }
+  ret tree;
+}
+
+fn inverse(d: f32) f32 { if abs_f32(d) > 1e-12 { ret 1.0 / d; } ret 1e12; }
+
+// The closest triangle from t_min to t_max along a ray; the id is NO_HIT and t is infinite when there is none.
+// `nodes` and `starts` are room for the nodes still to visit and for where the ray enters them, 256 each.
+pub fn closest_hit(tree: RayTree, ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32, t_min: f32, t_max: f32, mut nodes: []u32, mut starts: []f32) RayHit {
+  let mut hit: RayHit = RayHit { t: INFINITE, id: NO_HIT, u: 0.0, v: 0.0 };
+  if tree.kids.len == 0 { ret hit; }
+  let ix: f32 = inverse(dx); let iy: f32 = inverse(dy); let iz: f32 = inverse(dz);
+  // where the near and the far side of a box are in a node
+  let nx: usize = if ix < 0.0 { 3 } else { 0 }; let ny: usize = if iy < 0.0 { 4 } else { 1 }; let nz: usize = if iz < 0.0 { 5 } else { 2 };
+  let ox4 = F32x4::splat(ox); let oy4 = F32x4::splat(oy); let oz4 = F32x4::splat(oz);
+  let dx4 = F32x4::splat(dx); let dy4 = F32x4::splat(dy); let dz4 = F32x4::splat(dz);
+  let ix4 = F32x4::splat(ix); let iy4 = F32x4::splat(iy); let iz4 = F32x4::splat(iz);
+  let start = F32x4::splat(t_min);
+  let low = F32x4::splat(-tree.rim); let high = F32x4::splat(1.0 + tree.rim); let flat = F32x4::splat(tree.flat);
+  let mut best: f32 = t_max;
+  let mut waiting: usize = 0;
+  let mut at: u32 = 0;
+  let mut open: bool = true;
+  while open {
+    let mut inside: bool = false;
+    if at < LEAF {
+      let b: usize = 6 * (at as usize);
+      let near = tree.boxes[b + nx].sub(ox4).mul(ix4).max(tree.boxes[b + ny].sub(oy4).mul(iy4)).max(tree.boxes[b + nz].sub(oz4).mul(iz4).max(start));
+      let far = tree.boxes[b + 3 - nx].sub(ox4).mul(ix4).min(tree.boxes[b + 5 - ny].sub(oy4).mul(iy4)).min(tree.boxes[b + 7 - nz].sub(oz4).mul(iz4));
+      let mut kids: u32 = near.le(far.mul(F32x4::splat(1.0000004)).min(F32x4::splat(best))).bitmask();
+      if kids != 0 {
+        inside = true;
+        let k: usize = 4 * (at as usize);
+        let mut i: u32 = kids.trailing_zeros();
+        kids = kids & (kids - 1);
+        at = tree.kids[k + (i as usize)];
+        if kids != 0 {
+          // Go to the nearest child. The others, up to three, wait with the nearest of them on top.
+          near.store(mut starts, waiting + 3);
+          let base: usize = waiting; let from: usize = waiting + 3;
+          let mut t: f32 = starts[from + (i as usize)];
+          while kids != 0 {
+            i = kids.trailing_zeros();
+            kids = kids & (kids - 1);
+            let mut other: u32 = tree.kids[k + (i as usize)];
+            let mut other_t: f32 = starts[from + (i as usize)];
+            if other_t < t { let swap: u32 = at; at = other; other = swap; let swap_t: f32 = t; t = other_t; other_t = swap_t; }
+            let mut j: usize = waiting;
+            while j > base && starts[j - 1] < other_t { starts[j] = starts[j - 1]; nodes[j] = nodes[j - 1]; j -= 1; }
+            starts[j] = other_t; nodes[j] = other;
+            waiting += 1;
+          }
+        }
+      }
+    } else {
+      let block: usize = (at - LEAF) as usize;
+      let q: usize = 9 * block;
+      let e1x = tree.tris[q + 3]; let e1y = tree.tris[q + 4]; let e1z = tree.tris[q + 5];
+      let e2x = tree.tris[q + 6]; let e2y = tree.tris[q + 7]; let e2z = tree.tris[q + 8];
+      let px = dy4.mul(e2z).sub(dz4.mul(e2y)); let py = dz4.mul(e2x).sub(dx4.mul(e2z)); let pz = dx4.mul(e2y).sub(dy4.mul(e2x));
+      let det = e1x.mul(px).add(e1y.mul(py)).add(e1z.mul(pz));
+      let inv = F32x4::splat(1.0).div(det);
+      let sx = ox4.sub(tree.tris[q]); let sy = oy4.sub(tree.tris[q + 1]); let sz = oz4.sub(tree.tris[q + 2]);
+      let u = inv.mul(sx.mul(px).add(sy.mul(py)).add(sz.mul(pz)));
+      let mut ok = det.abs().ge(flat).and(u.ge(low)).and(u.le(high));
+      if ok.any() {
+        let qx = sy.mul(e1z).sub(sz.mul(e1y)); let qy = sz.mul(e1x).sub(sx.mul(e1z)); let qz = sx.mul(e1y).sub(sy.mul(e1x));
+        let v = inv.mul(dx4.mul(qx).add(dy4.mul(qy)).add(dz4.mul(qz)));
+        let t = inv.mul(e2x.mul(qx).add(e2y.mul(qy)).add(e2z.mul(qz)));
+        ok = ok.and(v.ge(low)).and(u.add(v).le(high)).and(t.ge(start)).and(t.lt(F32x4::splat(best)));
+        if ok.any() {
+          let ts = ok.select(t, F32x4::splat(INFINITE));
+          best = ts.hmin();
+          let lane: usize = ts.eq(F32x4::splat(best)).bitmask().trailing_zeros() as usize;
+          hit = RayHit { t: best, id: tree.ids[4 * block + lane], u: u.lane(lane), v: v.lane(lane) };
+        }
+      }
+    }
+    if !inside {
+      open = false;
+      while waiting > 0 && !open {
+        waiting -= 1;
+        if starts[waiting] <= best { at = nodes[waiting]; open = true; }
+      }
+    }
+  }
+  ret hit;
+}
+
+// --- Texture maps for examples/jsm/scene/MeshTextureBaker.js ---
+
+struct Axis { x: f32, y: f32, z: f32 }
+
+fn zero() Axis { ret Axis { x: 0.0, y: 0.0, z: 0.0 }; }
+
+fn axis_at(v: []f32, i: usize) Axis { ret Axis { x: v[3 * i], y: v[3 * i + 1], z: v[3 * i + 2] }; }
+
+fn unit(x: f32, y: f32, z: f32) Axis {
+  let size: f32 = sqrt_f32(x * x + y * y + z * z);
+  if size > 1e-8 { let k: f32 = 1.0 / size; ret Axis { x: x * k, y: y * k, z: z * k }; }
+  ret Axis { x: 0.0, y: 1.0, z: 0.0 };
+}
+
+fn to_byte(v: f32) u8 { ret (min_f32(max_f32(v, 0.0), 1.0) * 255.0 + 0.5) as u8; }
+
+// A triangle in the map: the texels it can cover, its corners in texels, places and normals, and the directions in
+// which u and v grow.
+struct Face {
+  ok: bool, x0: usize, x1: usize, y0: usize, y1: usize,
+  u0: f32, v0: f32, u1: f32, v1: f32, u2: f32, v2: f32, scale: f32,
+  p0: Axis, p1: Axis, p2: Axis, n0: Axis, n1: Axis, n2: Axis, skew: bool, t: Axis, b: Axis
+}
+
+fn face_at(pos: []f32, norm: []f32, uv: []f32, index: []u32, face: usize, width: usize, height: usize) Face {
+  let mut f: Face = Face {
+    ok: false, x0: 0, x1: 0, y0: 0, y1: 0,
+    u0: 0.0, v0: 0.0, u1: 0.0, v1: 0.0, u2: 0.0, v2: 0.0, scale: 0.0,
+    p0: zero(), p1: zero(), p2: zero(), n0: zero(), n1: zero(), n2: zero(), skew: false, t: zero(), b: zero()
+  };
+  let a: usize = index[3 * face] as usize; let b: usize = index[3 * face + 1] as usize; let c: usize = index[3 * face + 2] as usize;
+  let points: usize = pos.len / 3;
+  if a >= points || b >= points || c >= points { ret f; }
+  let w: f32 = width as f32; let h: f32 = height as f32;
+  f.u0 = uv[2 * a] * w; f.v0 = uv[2 * a + 1] * h;
+  f.u1 = uv[2 * b] * w; f.v1 = uv[2 * b + 1] * h;
+  f.u2 = uv[2 * c] * w; f.v2 = uv[2 * c + 1] * h;
+  let area: f32 = (f.u1 - f.u0) * (f.v2 - f.v0) - (f.u2 - f.u0) * (f.v1 - f.v0);
+  if !(abs_f32(area) >= 1e-6) { ret f; }
+  f.ok = true;
+  f.scale = 1.0 / area;
+  f.x0 = max_f32(floor_f32(min_f32(min_f32(f.u0, f.u1), f.u2)), 0.0) as usize;
+  f.x1 = max_f32(min_f32(ceil_f32(max_f32(max_f32(f.u0, f.u1), f.u2)), w - 1.0), 0.0) as usize;
+  f.y0 = max_f32(floor_f32(min_f32(min_f32(f.v0, f.v1), f.v2)), 0.0) as usize;
+  f.y1 = max_f32(min_f32(ceil_f32(max_f32(max_f32(f.v0, f.v1), f.v2)), h - 1.0), 0.0) as usize;
+  f.p0 = axis_at(pos, a); f.p1 = axis_at(pos, b); f.p2 = axis_at(pos, c);
+  f.n0 = axis_at(norm, a); f.n1 = axis_at(norm, b); f.n2 = axis_at(norm, c);
+
+  let e1: Axis = Axis { x: f.p1.x - f.p0.x, y: f.p1.y - f.p0.y, z: f.p1.z - f.p0.z };
+  let e2: Axis = Axis { x: f.p2.x - f.p0.x, y: f.p2.y - f.p0.y, z: f.p2.z - f.p0.z };
+  let du1: f32 = uv[2 * b] - uv[2 * a]; let dv1: f32 = uv[2 * b + 1] - uv[2 * a + 1];
+  let du2: f32 = uv[2 * c] - uv[2 * a]; let dv2: f32 = uv[2 * c + 1] - uv[2 * a + 1];
+  let det: f32 = du1 * dv2 - du2 * dv1;
+  f.skew = abs_f32(det) < 1e-8;
+  if !f.skew {
+    let k: f32 = 1.0 / det;
+    f.t = Axis { x: k * (dv2 * e1.x - dv1 * e2.x), y: k * (dv2 * e1.y - dv1 * e2.y), z: k * (dv2 * e1.z - dv1 * e2.z) };
+    f.b = Axis { x: k * (-du2 * e1.x + du1 * e2.x), y: k * (-du2 * e1.y + du1 * e2.y), z: k * (-du2 * e1.z + du1 * e2.z) };
+  }
+  ret f;
+}
+
+// The surface at the middle of a texel, with its normal, tangent and bitangent.
+struct Spot { ok: bool, x: f32, y: f32, z: f32, n: Axis, t: Axis, b: Axis }
+
+fn spot_at(f: Face, column: usize, row: usize) Spot {
+  let cx: f32 = column as f32 + 0.5; let cy: f32 = row as f32 + 0.5;
+  let w0: f32 = ((f.u1 - cx) * (f.v2 - cy) - (f.u2 - cx) * (f.v1 - cy)) * f.scale;
+  let w1: f32 = ((f.u2 - cx) * (f.v0 - cy) - (f.u0 - cx) * (f.v2 - cy)) * f.scale;
+  let w2: f32 = 1.0 - w0 - w1;
+  let mut s: Spot = Spot { ok: false, x: 0.0, y: 0.0, z: 0.0, n: zero(), t: zero(), b: zero() };
+  if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 { ret s; }
+  s.ok = true;
+  s.x = w0 * f.p0.x + w1 * f.p1.x + w2 * f.p2.x;
+  s.y = w0 * f.p0.y + w1 * f.p1.y + w2 * f.p2.y;
+  s.z = w0 * f.p0.z + w1 * f.p1.z + w2 * f.p2.z;
+  let n: Axis = unit(w0 * f.n0.x + w1 * f.n1.x + w2 * f.n2.x, w0 * f.n0.y + w1 * f.n1.y + w2 * f.n2.y, w0 * f.n0.z + w1 * f.n1.z + w2 * f.n2.z);
+  if f.skew {
+    let up: bool = abs_f32(n.y) < 0.99;
+    let x: f32 = if up { 0.0 } else { 1.0 }; let y: f32 = if up { 1.0 } else { 0.0 };
+    s.t = unit(y * n.z - 0.0 * n.y, 0.0 * n.x - x * n.z, x * n.y - y * n.x);
+    s.b = Axis { x: n.y * s.t.z - n.z * s.t.y, y: n.z * s.t.x - n.x * s.t.z, z: n.x * s.t.y - n.y * s.t.x };
+    s.n = n;
+    ret s;
+  }
+  let along: f32 = n.x * f.t.x + n.y * f.t.y + n.z * f.t.z;
+  s.t = unit(f.t.x - n.x * along, f.t.y - n.y * along, f.t.z - n.z * along);
+  let b: Axis = Axis { x: n.y * s.t.z - n.z * s.t.y, y: n.z * s.t.x - n.x * s.t.z, z: n.x * s.t.y - n.y * s.t.x };
+  let side: f32 = if b.x * f.b.x + b.y * f.b.y + b.z * f.b.z < 0.0 { -1.0 } else { 1.0 };
+  s.b = Axis { x: b.x * side, y: b.y * side, z: b.z * side };
+  s.n = n;
+  ret s;
+}
+
+// Fills texels without a surface from their neighbours, one row of texels further with each pass.
+fn spread(mut map: []u8, covered: Vec[u8], width: usize, height: usize, passes: u32) {
+  let mut done: Vec[u8] = copy(covered);
+  let mut fresh: Vec[u32] = vec_new();
+  for pass in 0..passes {
+    fresh.clear();
+    for y in 0..height {
+      for x in 0..width {
+        let i: usize = y * width + x;
+        if done[i] == 0 {
+          let mut r: u32 = 0; let mut g: u32 = 0; let mut b: u32 = 0; let mut a: u32 = 0; let mut n: u32 = 0;
+          for ny in (if y > 0 { y - 1 } else { 0 })..(if y + 1 < height { y + 2 } else { height }) {
+            for nx in (if x > 0 { x - 1 } else { 0 })..(if x + 1 < width { x + 2 } else { width }) {
+              let k: usize = ny * width + nx;
+              if done[k] != 0 {
+                r += map[4 * k] as u32; g += map[4 * k + 1] as u32; b += map[4 * k + 2] as u32; a += map[4 * k + 3] as u32;
+                n += 1;
+              }
+            }
+          }
+          if n > 0 {
+            map[4 * i] = (r / n) as u8; map[4 * i + 1] = (g / n) as u8; map[4 * i + 2] = (b / n) as u8; map[4 * i + 3] = (a / n) as u8;
+            fresh.push(i as u32);
+          }
+        }
+      }
+    }
+    if fresh.len == 0 { ret; }
+    for i in 0..fresh.len { done[fresh[i] as usize] = 1; }
+  }
+}
+
+fn put(mut map: []u8, texel: usize, r: u8, g: u8, b: u8) {
+  map[4 * texel] = r; map[4 * texel + 1] = g; map[4 * texel + 2] = b; map[4 * texel + 3] = 255;
+}
+
+const TURN: f32 = 6.283185307179586;
+const GOLDEN_ANGLE: f32 = 2.39996323;
+
+// A number from 0 to 1 for a texel.
+fn noise(x: u32, y: u32) f32 {
+  let mut h: u32 = x.wrapping_mul(73856093) ^ y.wrapping_mul(19349663);
+  h = (h ^ h.wrapping_shr(16)).wrapping_mul(2146121005);
+  h = (h ^ h.wrapping_shr(15)).wrapping_mul(2221713035);
+  h = h ^ h.wrapping_shr(16);
+  ret (h as f32) * (1.0 / 4294967296.0);
+}
+
+// Bakes ambient occlusion, the least occluded direction in tangent space and the thickness as RGBA. `thick` may be
+// empty. Returns the number of texels with a surface.
+pub fn bake_mesh_ao_bent_thickness(
+  pos: []f32, norm: []f32, uv: []f32, index: []u32, width: usize, height: usize,
+  samples: u32, max_distance: f32, bias: f32, dilation: u32, mut ao: []u8, mut bent: []u8, mut thick: []u8
+) u32 {
+  let texels: usize = width * height;
+  for i in 0..texels {
+    put(mut ao, i, 255, 255, 255);
+    put(mut bent, i, 128, 128, 255);
+    if thick.len > 0 { put(mut thick, i, 255, 255, 255); }
+  }
+  let tree: RayTree = ray_tree(pos, index, 1e-5, 1e-8);
+  if tree.kids.len == 0 { ret 0; }
+
+  // Directions around the normal, more of them close to it, and the same for rays into the surface.
+  let rays: usize = max_u32(min_u32(samples, 128), 4) as usize;
+  let part: f32 = 1.0 / (rays as f32);
+  let mut out_x: Vec[f32] = vec_new(); let mut out_y: Vec[f32] = vec_new(); let mut out_z: Vec[f32] = vec_new();
+  for s in 0..rays {
+    let share: f32 = (s as f32 + 0.5) * part;
+    let r: f32 = sqrt_f32(share);
+    let turn: f32 = (s as f32) * GOLDEN_ANGLE;
+    out_x.push(r * cos_f32(turn)); out_y.push(r * sin_f32(turn)); out_z.push(sqrt_f32(max_f32(1.0 - share, 0.0)));
+  }
+  let in_rays: usize = if rays / 2 > 4 { rays / 2 } else { 4 };
+  let in_part: f32 = 1.0 / (in_rays as f32);
+  let mut in_x: Vec[f32] = vec_new(); let mut in_y: Vec[f32] = vec_new(); let mut in_z: Vec[f32] = vec_new();
+  for s in 0..in_rays {
+    let r: f32 = sqrt_f32((s as f32 + 0.5) * in_part) * 0.8;
+    let turn: f32 = (s as f32) * GOLDEN_ANGLE;
+    in_x.push(r * cos_f32(turn)); in_y.push(r * sin_f32(turn)); in_z.push(sqrt_f32(max_f32(1.0 - r * r, 0.0)));
+  }
+
+  let reach: f32 = max_f32(max_distance, 1e-3);
+  let per_reach: f32 = 1.0 / reach;
+  let lift: f32 = max_f32(bias, 1e-5);
+  let start: f32 = lift * 0.25;
+  let mut nodes: Vec[u32] = vec_filled(0, 256); let mut starts: Vec[f32] = vec_filled(0.0, 256);
+  let mut covered: Vec[u8] = vec_filled(0, texels);
+  let mut count: u32 = 0;
+  for face in 0..(index.len / 3) {
+    let f: Face = face_at(pos, norm, uv, index, face, width, height);
+    if f.ok {
+      for y in f.y0..(f.y1 + 1) {
+        for x in f.x0..(f.x1 + 1) {
+          let i: usize = y * width + x;
+          if covered[i] == 0 {
+            let s: Spot = spot_at(f, x, y);
+            if s.ok {
+              covered[i] = 1;
+              count += 1;
+              let n: Axis = s.n;
+              // every texel turns the directions by another angle
+              let turn: f32 = noise(x as u32, y as u32) * TURN;
+              let co: f32 = cos_f32(turn); let si: f32 = sin_f32(turn);
+              let t: Axis = Axis { x: s.t.x * co + s.b.x * si, y: s.t.y * co + s.b.y * si, z: s.t.z * co + s.b.z * si };
+              let b: Axis = Axis { x: -s.t.x * si + s.b.x * co, y: -s.t.y * si + s.b.y * co, z: -s.t.z * si + s.b.z * co };
+
+              let ox: f32 = s.x + n.x * lift; let oy: f32 = s.y + n.y * lift; let oz: f32 = s.z + n.z * lift;
+              let mut hidden: f32 = 0.0;
+              let mut bx: f32 = 0.0; let mut by: f32 = 0.0; let mut bz: f32 = 0.0;
+              for k in 0..rays {
+                let rx: f32 = out_x[k]; let ry: f32 = out_y[k]; let rz: f32 = out_z[k];
+                let hit: RayHit = closest_hit(tree, ox, oy, oz, t.x * rx + b.x * ry + n.x * rz, t.y * rx + b.y * ry + n.y * rz, t.z * rx + b.z * ry + n.z * rz, start, reach, mut nodes, mut starts);
+                if hit.id != NO_HIT {
+                  let d: f32 = min_f32(max_f32(hit.t * per_reach, 0.0), 1.0);
+                  hidden += 1.0 - d * d;
+                } else {
+                  bx += rx * co - ry * si; by += rx * si + ry * co; bz += rz;
+                }
+              }
+              let light: u8 = to_byte(min_f32(max_f32(1.0 - hidden * part, 0.0), 1.0));
+              put(mut ao, i, light, light, light);
+              let size: f32 = sqrt_f32(bx * bx + by * by + bz * bz);
+              if size > 1e-5 {
+                put(mut bent, i, to_byte(bx / size * 0.5 + 0.5), to_byte(by / size * 0.5 + 0.5), to_byte(bz / size * 0.5 + 0.5));
+              } else { put(mut bent, i, 128, 128, 255); }
+
+              if thick.len > 0 {
+                let ix: f32 = s.x - n.x * lift; let iy: f32 = s.y - n.y * lift; let iz: f32 = s.z - n.z * lift;
+                let mut depth: f32 = 0.0;
+                for k in 0..in_rays {
+                  let rx: f32 = in_x[k]; let ry: f32 = in_y[k]; let rz: f32 = in_z[k];
+                  let hit: RayHit = closest_hit(tree, ix, iy, iz, t.x * rx + b.x * ry - n.x * rz, t.y * rx + b.y * ry - n.y * rz, t.z * rx + b.z * ry - n.z * rz, start, reach, mut nodes, mut starts);
+                  depth += if hit.id != NO_HIT { min_f32(max_f32(hit.t * per_reach, 0.0), 1.0) } else { 1.0 };
+                }
+                let level: u8 = to_byte(depth * in_part);
+                put(mut thick, i, level, level, level);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if count > 0 {
+    let passes: u32 = min_u32(dilation, 32);
+    spread(mut ao, covered, width, height, passes);
+    spread(mut bent, covered, width, height, passes);
+    if thick.len > 0 { spread(mut thick, covered, width, height, passes); }
+  }
+  ret count;
+}
+
+// Bakes the normals of a detailed mesh into a normal map of a simple one. Returns the number of texels that found it.
+pub fn bake_high_to_low_normal(
+  pos: []f32, norm: []f32, uv: []f32, index: []u32, high_pos: []f32, high_norm: []f32, high_index: []u32,
+  width: usize, height: usize, cage_offset: f32, max_distance: f32, dilation: u32, mut out: []u8
+) u32 {
+  let texels: usize = width * height;
+  for i in 0..texels { put(mut out, i, 128, 128, 255); }
+  let tree: RayTree = ray_tree(high_pos, high_index, 1e-5, 1e-8);
+  if tree.kids.len == 0 { ret 0; }
+  let cage: f32 = max_f32(cage_offset, 1e-4);
+  let reach: f32 = max_f32(max_distance, cage * 2.0);
+  let mut nodes: Vec[u32] = vec_filled(0, 256); let mut starts: Vec[f32] = vec_filled(0.0, 256);
+  let mut covered: Vec[u8] = vec_filled(0, texels);
+  let mut count: u32 = 0;
+  for face in 0..(index.len / 3) {
+    let f: Face = face_at(pos, norm, uv, index, face, width, height);
+    if f.ok {
+      for y in f.y0..(f.y1 + 1) {
+        for x in f.x0..(f.x1 + 1) {
+          let i: usize = y * width + x;
+          if covered[i] == 0 {
+            let s: Spot = spot_at(f, x, y);
+            if s.ok {
+              covered[i] = 1;
+              let n: Axis = s.n;
+              // inwards from outside the surface, or else outwards from inside it
+              let mut hit: RayHit = closest_hit(tree, s.x + n.x * cage, s.y + n.y * cage, s.z + n.z * cage, -n.x, -n.y, -n.z, 1e-6, reach, mut nodes, mut starts);
+              if hit.id == NO_HIT {
+                let back: f32 = cage * 0.25;
+                hit = closest_hit(tree, s.x - n.x * back, s.y - n.y * back, s.z - n.z * back, n.x, n.y, n.z, 1e-6, reach, mut nodes, mut starts);
+              }
+              if hit.id != NO_HIT {
+                count += 1;
+                let t: usize = hit.id as usize;
+                let a: Axis = axis_at(high_norm, high_index[3 * t] as usize);
+                let b: Axis = axis_at(high_norm, high_index[3 * t + 1] as usize);
+                let c: Axis = axis_at(high_norm, high_index[3 * t + 2] as usize);
+                let u: f32 = min_f32(max_f32(hit.u, 0.0), 1.0); let v: f32 = min_f32(max_f32(hit.v, 0.0), 1.0);
+                let w: f32 = 1.0 - u - v;
+                let m: Axis = unit(w * a.x + u * b.x + v * c.x, w * a.y + u * b.y + v * c.y, w * a.z + u * b.z + v * c.z);
+                let r: Axis = unit(
+                  m.x * s.t.x + m.y * s.t.y + m.z * s.t.z,
+                  m.x * s.b.x + m.y * s.b.y + m.z * s.b.z,
+                  max_f32(m.x * n.x + m.y * n.y + m.z * n.z, 0.05)
+                );
+                put(mut out, i, to_byte(r.x * 0.5 + 0.5), to_byte(r.y * 0.5 + 0.5), to_byte(r.z * 0.5 + 0.5));
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if count > 0 { spread(mut out, covered, width, height, min_u32(dilation, 32)); }
+  ret count;
+}

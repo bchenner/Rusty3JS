@@ -1759,7 +1759,7 @@ function wasmSdfMeshSurfaceNets( ops, opCount, minX, minY, minZ, maxX, maxY, max
 }
 
 /**
- * Rust/WASM BVH-accelerated 2D UV Ambient Occlusion, Bent Normal & SSS Thickness baker (`baking.rs`).
+ * Schrimp/WASM ray traced UV Ambient Occlusion, Bent Normal & SSS Thickness baker (`smp/rays.smp`).
  *
  * @param {Float32Array} positions - Vertex positions (`vertCount * 3`).
  * @param {Float32Array} normals - Vertex normals (`vertCount * 3`).
@@ -1783,6 +1783,7 @@ function wasmBakeMeshAOBentThickness( positions, normals, uvs, indices, width, h
 	const idxCount = indices.length | 0;
 	const totalPx = ( width | 0 ) * ( height | 0 );
 	if ( vertCount <= 0 || idxCount < 3 || totalPx <= 0 ) return null;
+	if ( normals.length < vertCount * 3 || uvs.length < vertCount * 2 ) return null;
 
 	const posBytes = positions.byteLength;
 	const normBytes = normals.byteLength;
@@ -1807,12 +1808,11 @@ function wasmBakeMeshAOBentThickness( positions, normals, uvs, indices, width, h
 		new Uint32Array( buf, pIdx, indices.length ).set( indices );
 
 		const covered = exp.bake_mesh_ao_bent_thickness(
-			pPos, pNorm, pUv, vertCount,
+			pPos, vertCount * 3, pNorm, vertCount * 3, pUv, vertCount * 2,
 			pIdx, idxCount,
 			width | 0, height | 0,
-			samples >>> 0, maxDistance, bias,
-			dilationPx >>> 0, bakeThickness ? 1 : 0,
-			pAo, pBent, pThick
+			samples >>> 0, maxDistance, bias, dilationPx >>> 0,
+			pAo, rgbaBytes, pBent, rgbaBytes, pThick, bakeThickness ? rgbaBytes : 0
 		);
 
 		const aoRGBA = new Uint8Array( rgbaBytes );
@@ -1847,7 +1847,7 @@ function wasmBakeMeshAOBentThickness( positions, normals, uvs, indices, width, h
 }
 
 /**
- * Rust/WASM BVH-accelerated high-poly -> low-poly tangent-space normal map baker (`baking.rs`).
+ * Schrimp/WASM ray traced high-poly -> low-poly tangent-space normal map baker (`smp/rays.smp`).
  *
  * @param {Float32Array} lowPos - Low-poly positions.
  * @param {Float32Array} lowNorm - Low-poly normals.
@@ -1872,6 +1872,7 @@ function wasmBakeHighToLowNormal( lowPos, lowNorm, lowUv, lowIdx, hiPos, hiNorm,
 	const hiV = ( hiPos.length / 3 ) | 0;
 	const totalPx = ( width | 0 ) * ( height | 0 );
 	if ( lowV <= 0 || hiV <= 0 || lowIdx.length < 3 || hiIdx.length < 3 || totalPx <= 0 ) return null;
+	if ( lowNorm.length < lowV * 3 || lowUv.length < lowV * 2 || hiNorm.length < hiV * 3 ) return null;
 
 	const rgbaBytes = totalPx * 4;
 	const pLowPos = _alloc( exp, lowPos.byteLength );
@@ -1895,11 +1896,11 @@ function wasmBakeHighToLowNormal( lowPos, lowNorm, lowUv, lowIdx, hiPos, hiNorm,
 		new Uint32Array( buf, pHiIdx, hiIdx.length ).set( hiIdx );
 
 		const hits = exp.bake_high_to_low_normal(
-			pLowPos, pLowNorm, pLowUv, lowV, pLowIdx, lowIdx.length,
-			pHiPos, pHiNorm, hiV, pHiIdx, hiIdx.length,
+			pLowPos, lowV * 3, pLowNorm, lowV * 3, pLowUv, lowV * 2, pLowIdx, lowIdx.length,
+			pHiPos, hiV * 3, pHiNorm, hiV * 3, pHiIdx, hiIdx.length,
 			width | 0, height | 0,
 			cageOffset, maxRayDistance, dilationPx >>> 0,
-			pOut
+			pOut, rgbaBytes
 		);
 
 		const normalRGBA = new Uint8Array( rgbaBytes );
