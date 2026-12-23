@@ -1,0 +1,215 @@
+mod solid;
+
+// Kernels behind computeSolidVoxels() in examples/jsm/lighting/vxgi/VXGISceneCollector.js, with the
+// same result. An empty index means that the vertices follow each other.
+
+fn corner(index: []u32, i: usize) usize { if index.len == 0 { ret i; } ret index[i] as usize; }
+
+fn table_size(n: usize) usize {
+  let mut size: usize = 4;
+  while size < 2 * n { size = size * 2; }
+  ret size;
+}
+
+fn spread(key: u64) usize {
+  let h: u64 = key.wrapping_mul(11400714819323198485);
+  ret (h ^ h.wrapping_shr(32)) as usize;
+}
+
+fn quantize(v: f64) u64 {
+  let low: f64 = v.floor();
+  if v - low >= 0.5 { ret (low + 1.0) as u64; }
+  ret low as u64;
+}
+
+// 1 when every edge is shared by an even number of triangles and the triangles face outwards, 0 when
+// not, and 2 when the JavaScript version must decide. Vertices at the same place count as one.
+pub fn is_solid(pos: []f32, index: []u32) u32 {
+  let verts: usize = pos.len / 3;
+  let corners: usize = if index.len == 0 { verts } else { index.len };
+  let tris: usize = corners / 3;
+  for i in 0..index.len { if (index[i] as usize) >= verts { ret 2; } }
+  if verts == 0 { ret 2; }
+
+  let mut low: Vec[f64] = vec_filled(0.0, 3);
+  let mut scale: Vec[f64] = vec_filled(0.0, 3);
+  for j in 0..3 {
+    let mut a: f32 = pos[j]; let mut b: f32 = pos[j];
+    for i in 0..verts {
+      let v: f32 = pos[3 * i + j];
+      if !(v.abs() < 1e30) { ret 2; }
+      if v < a { a = v; }
+      if v > b { b = v; }
+    }
+    let size: f64 = b as f64 - a as f64;
+    low[j] = a as f64;
+    scale[j] = 131072.0 / (if size > 1e-9 { size } else { 1e-9 });
+  }
+
+  let none: u64 = 18446744073709551615;
+  let mut ids: Vec[u32] = vec_filled(0, verts);
+  let slots: usize = table_size(verts);
+  let mut keys: Vec[u64] = vec_filled(none, slots);
+  let mut firsts: Vec[u32] = vec_filled(0, slots);
+  for i in 0..verts {
+    let x: u64 = quantize((pos[3 * i] as f64 - low[0]) * scale[0]);
+    let y: u64 = quantize((pos[3 * i + 1] as f64 - low[1]) * scale[1]);
+    let z: u64 = quantize((pos[3 * i + 2] as f64 - low[2]) * scale[2]);
+    let key: u64 = x + y * 262144 + z * 68719476736;
+    let mut s: usize = spread(key) & (slots - 1);
+    while keys[s] != none && keys[s] != key { s = (s + 1) & (slots - 1); }
+    if keys[s] == none { keys[s] = key; firsts[s] = i as u32; }
+    ids[i] = firsts[s];
+  }
+
+  let room: usize = table_size(tris * 3);
+  let mut edges: Vec[u64] = vec_filled(none, room);
+  let mut odd: Vec[bool] = vec_filled(false, room);
+  let mut open: usize = 0;
+  for t in 0..tris {
+    let a: u32 = ids[corner(index, 3 * t)]; let b: u32 = ids[corner(index, 3 * t + 1)]; let c: u32 = ids[corner(index, 3 * t + 2)];
+    if a == b || b == c || c == a { cont; }
+    for k in 0..3 {
+      let p: u64 = (if k == 0 { a } else { if k == 1 { b } else { c } }) as u64;
+      let q: u64 = (if k == 0 { b } else { if k == 1 { c } else { a } }) as u64;
+      let key: u64 = if p < q { p * 4294967296 + q } else { q * 4294967296 + p };
+      // Edges of neighbouring vertices get neighbouring places, which keeps the table in the cache.
+      let mut s: usize = (key.wrapping_shr(32) * 4 + (key & 4294967295)) as usize & (room - 1);
+      while edges[s] != none && edges[s] != key { s = (s + 1) & (room - 1); }
+      edges[s] = key;
+      if odd[s] { odd[s] = false; open -= 1; } else { odd[s] = true; open += 1; }
+    }
+  }
+  if open != 0 { ret 0; }
+
+  let ox: f64 = pos[0] as f64; let oy: f64 = pos[1] as f64; let oz: f64 = pos[2] as f64;
+  let mut volume: f64 = 0.0;
+  for t in 0..tris {
+    let a: usize = 3 * corner(index, 3 * t); let b: usize = 3 * corner(index, 3 * t + 1); let c: usize = 3 * corner(index, 3 * t + 2);
+    let ax: f64 = pos[a] as f64 - ox; let ay: f64 = pos[a + 1] as f64 - oy; let az: f64 = pos[a + 2] as f64 - oz;
+    let bx: f64 = pos[b] as f64 - ox; let by: f64 = pos[b + 1] as f64 - oy; let bz: f64 = pos[b + 2] as f64 - oz;
+    let cx: f64 = pos[c] as f64 - ox; let cy: f64 = pos[c + 1] as f64 - oy; let cz: f64 = pos[c + 2] as f64 - oz;
+    volume = volume + (ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx));
+  }
+  if volume > 0.0 { ret 1; }
+  ret 0;
+}
+
+fn edge(ay: f64, az: f64, by: f64, bz: f64, y: f64, z: f64) f64 { ret (ay - y) * (bz - z) - (az - z) * (by - y); }
+
+// A point on an edge belongs to one of the two triangles only (top-left rule).
+fn inside(w: f64, ay: f64, az: f64, by: f64, bz: f64) bool {
+  if w != 0.0 { ret w > 0.0; }
+  let dz: f64 = bz - az;
+  ret dz < 0.0 || (dz == 0.0 && by > ay);
+}
+
+fn least(a: f64, b: f64, c: f64) f64 { let m: f64 = if a < b { a } else { b }; if m < c { ret m; } ret c; }
+fn most(a: f64, b: f64, c: f64) f64 { let m: f64 = if a > b { a } else { b }; if m > c { ret m; } ret c; }
+
+// Marks the sub-voxels between pairs of surface crossings along each sub-voxel column in x. `m` holds
+// the matrix, the corner of the grid and the number of sub-voxels per unit.
+pub fn fill_solid(pos: []f32, index: []u32, m: []f64, nx: u32, ny: u32, nz: u32, mut voxels: []u8) {
+  let corners: usize = if index.len == 0 { pos.len / 3 } else { index.len };
+  let rows: i32 = (ny * 2) as i32; let layers: i32 = (nz * 2) as i32; let length: f64 = (nx * 2) as f64;
+  let mut columns: Vec[u32] = vec_new();
+  let mut hits: Vec[f64] = vec_new();
+  let mut j_low: i32 = rows; let mut j_high: i32 = -1;
+  let mut k_low: i32 = layers; let mut k_high: i32 = -1;
+
+  let mut grid: Vec[f64] = vec_filled(0.0, pos.len);
+  let m0: f64 = m[0]; let m4: f64 = m[4]; let m8: f64 = m[8]; let m12: f64 = m[12]; let low_x: f64 = m[16];
+  let m1: f64 = m[1]; let m5: f64 = m[5]; let m9: f64 = m[9]; let m13: f64 = m[13]; let low_y: f64 = m[17];
+  let m2: f64 = m[2]; let m6: f64 = m[6]; let m10: f64 = m[10]; let m14: f64 = m[14]; let low_z: f64 = m[18];
+  let m3: f64 = m[3]; let m7: f64 = m[7]; let m11: f64 = m[11]; let m15: f64 = m[15]; let scale: f64 = m[19];
+  for v in 0..(pos.len / 3) {
+    let x: f64 = pos[3 * v] as f64; let y: f64 = pos[3 * v + 1] as f64; let z: f64 = pos[3 * v + 2] as f64;
+    let w: f64 = 1.0 / (m3 * x + m7 * y + m11 * z + m15);
+    grid[3 * v] = ((m0 * x + m4 * y + m8 * z + m12) * w - low_x) * scale;
+    grid[3 * v + 1] = ((m1 * x + m5 * y + m9 * z + m13) * w - low_y) * scale;
+    grid[3 * v + 2] = ((m2 * x + m6 * y + m10 * z + m14) * w - low_z) * scale;
+  }
+
+  for t in 0..(corners / 3) {
+    let a: usize = 3 * corner(index, 3 * t);
+    let p: usize = 3 * corner(index, 3 * t + 1);
+    let q: usize = 3 * corner(index, 3 * t + 2);
+    let ay: f64 = grid[a + 1]; let az: f64 = grid[a + 2];
+    let area: f64 = edge(ay, az, grid[p + 1], grid[p + 2], grid[q + 1], grid[q + 2]);
+    if area == 0.0 || area != area { cont; }
+    let b: usize = if area < 0.0 { q } else { p };
+    let c: usize = if area < 0.0 { p } else { q };
+    let by: f64 = grid[b + 1]; let bz: f64 = grid[b + 2];
+    let cy: f64 = grid[c + 1]; let cz: f64 = grid[c + 2];
+
+    let j0: i32 = most((least(ay, by, cy) - 0.5).ceil(), 0.0, 0.0) as i32;
+    let j1: i32 = least((most(ay, by, cy) - 0.5).floor(), (rows - 1) as f64, (rows - 1) as f64) as i32;
+    let k0: i32 = most((least(az, bz, cz) - 0.5).ceil(), 0.0, 0.0) as i32;
+    let k1: i32 = least((most(az, bz, cz) - 0.5).floor(), (layers - 1) as f64, (layers - 1) as f64) as i32;
+
+    let mut k: i32 = k0;
+    while k <= k1 {
+      let z: f64 = k as f64 + 0.5;
+      let mut j: i32 = j0;
+      while j <= j1 {
+        let y: f64 = j as f64 + 0.5;
+        let wa: f64 = edge(by, bz, cy, cz, y, z);
+        let wb: f64 = edge(cy, cz, ay, az, y, z);
+        let wc: f64 = edge(ay, az, by, bz, y, z);
+        if inside(wa, by, bz, cy, cz) && inside(wb, cy, cz, ay, az) && inside(wc, ay, az, by, bz) {
+          columns.push((j + k * rows) as u32);
+          hits.push((wa * grid[a] + wb * grid[b] + wc * grid[c]) / (wa + wb + wc));
+          if j < j_low { j_low = j; }
+          if j > j_high { j_high = j; }
+          if k < k_low { k_low = k; }
+          if k > k_high { k_high = k; }
+        }
+        j += 1;
+      }
+      k += 1;
+    }
+  }
+  if hits.len() == 0 { ret; }
+
+  // Group the crossings by column, sort each group and fill between pairs.
+  let wide: i32 = j_high - j_low + 1;
+  let groups: usize = (wide * (k_high - k_low + 1)) as usize;
+  let mut offs: Vec[u32] = vec_filled(0, groups + 1);
+  for i in 0..columns.len() {
+    let c: i32 = columns[i] as i32;
+    let g: i32 = c % rows - j_low + (c / rows - k_low) * wide;
+    columns[i] = g as u32;
+    offs[(g as usize) + 1] += 1;
+  }
+  for g in 0..groups { offs[g + 1] += offs[g]; }
+  let mut sorted: Vec[f64] = vec_filled(0.0, hits.len());
+  let mut sizes: Vec[u32] = vec_filled(0, groups);
+  for i in 0..columns.len() {
+    let g: usize = columns[i] as usize;
+    let from: usize = offs[g] as usize;
+    let x: f64 = hits[i];
+    let mut at: usize = from + (sizes[g] as usize);
+    while at > from && sorted[at - 1] > x { sorted[at] = sorted[at - 1]; at -= 1; }
+    sorted[at] = x;
+    sizes[g] += 1;
+  }
+  for g in 0..groups {
+    let from: usize = offs[g] as usize; let size: usize = sizes[g] as usize;
+    if size == 0 || size % 2 != 0 { cont; }
+    let j: usize = g % (wide as usize) + (j_low as usize);
+    let k: usize = g / (wide as usize) + (k_low as usize);
+    let offset: usize = (nx as usize) * (j / 2 + (ny as usize) * (k / 2));
+    let bit: u32 = ((j % 2) * 2 + (k % 2) * 4) as u32;
+    let mut n: usize = from;
+    while n < from + size {
+      let i0: usize = most((sorted[n] - 0.5).ceil(), 0.0, 0.0) as usize;
+      let last: f64 = least((sorted[n + 1] - 0.5).ceil(), length, length);
+      let i1: usize = if last > 0.0 { last as usize } else { 0 };
+      for i in i0..i1 {
+        let one: u32 = 1;
+        voxels[offset + i / 2] = voxels[offset + i / 2] | (one.wrapping_shl(((i % 2) as u32) | bit) as u8);
+      }
+      n += 2;
+    }
+  }
+}

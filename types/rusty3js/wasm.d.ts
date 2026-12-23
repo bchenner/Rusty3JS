@@ -367,6 +367,16 @@ export declare function wasmBuildVoxelMesh(
 
 export declare function wasmConvexHull( coordinates: Float64Array ): { tolerance: number; faces: Int32Array } | null;
 
+export declare function wasmIsSolid( positions: Float32Array, index: ArrayLike<number> | null ): boolean | null;
+
+export declare function wasmFillSolid(
+	meshes: ReadonlyArray<{ positions: Float32Array; index: ArrayLike<number> | null; matrices: ReadonlyArray<{ elements: ArrayLike<number> }> }>,
+	boundsMin: { x: number; y: number; z: number },
+	voxelSize: number,
+	gridSize: { x: number; y: number; z: number },
+	target: Uint8Array
+): boolean;
+
 export declare function wasmParseOBJ( text: string ): {
 	vertices: Float64Array;
 	colors: Float64Array | null;

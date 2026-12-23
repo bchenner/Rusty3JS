@@ -5,5 +5,6 @@ mod geometry_utils;
 mod hull;
 mod inflate;
 mod obj;
+mod solid;
 mod unwrap;
 mod voxels;

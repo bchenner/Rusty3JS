@@ -74,7 +74,9 @@ const KERNEL_NAMES = Object.freeze( [
 	'vox_mesh',
 	'obj_count',
 	'obj_parse',
-	'convex_hull'
+	'convex_hull',
+	'is_solid',
+	'fill_solid'
 ] );
 
 /**
@@ -3185,6 +3187,106 @@ function wasmConvexHull( coordinates ) {
 }
 
 /**
+ * Tells whether a mesh is closed and faces outwards (Schrimp, `smp/solid.smp`), for `computeSolidVoxels()` in
+ * `VXGISceneCollector.js`.
+ *
+ * @param {Float32Array} positions - Vertex positions.
+ * @param {?TypedArray} index - The index, or `null`.
+ * @return {?boolean} The answer, or `null` when the JavaScript version must run.
+ */
+function wasmIsSolid( positions, index ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.is_solid !== 'function' || positions.length === 0 ) return null;
+
+	const corners = index !== null ? index.length : 0;
+	const bytes = ( positions.length + corners ) * 4;
+	const ptr = _alloc( exp, bytes );
+
+	try {
+
+		new Float32Array( exp.memory.buffer, ptr, positions.length ).set( positions );
+		if ( index !== null ) new Uint32Array( exp.memory.buffer, ptr + positions.length * 4, corners ).set( index );
+		const answer = exp.is_solid( ptr, positions.length, ptr + positions.length * 4, corners );
+
+		return answer === 2 ? null : answer === 1;
+
+	} finally {
+
+		_dealloc( exp, ptr, bytes );
+
+	}
+
+}
+
+/**
+ * Marks the sub-voxels inside closed meshes (Schrimp, `smp/solid.smp`), for `computeSolidVoxels()` in
+ * `VXGISceneCollector.js`.
+ *
+ * @param {Array<{ positions: Float32Array, index: ?TypedArray, matrices: Array<Matrix4> }>} meshes - The meshes and
+ * their world matrices.
+ * @param {Vector3} boundsMin - The minimum corner of the voxel grid.
+ * @param {number} voxelSize - The size of a voxel.
+ * @param {Vector3} gridSize - The number of voxels per axis.
+ * @param {Uint8Array} target - One byte per voxel that receives the 2x2x2 sub-voxel bits.
+ * @return {boolean} Whether the kernel ran.
+ */
+function wasmFillSolid( meshes, boundsMin, voxelSize, gridSize, target ) {
+
+	const exp = _getExports();
+	const { x, y, z } = gridSize;
+	const voxels = x * y * z;
+	if ( ! exp || typeof exp.fill_solid !== 'function' || voxels > target.length || ! ( voxels > 0 && y * z < 2 ** 28 ) ) return false;
+
+	const bytes = 160 + voxels;
+	const ptrMatrix = _alloc( exp, bytes ), ptrVoxels = ptrMatrix + 160;
+	let ptr = 0, meshBytes = 0;
+
+	try {
+
+		new Uint8Array( exp.memory.buffer, ptrVoxels, voxels ).set( target.subarray( 0, voxels ) );
+
+		for ( const { positions, index, matrices } of meshes ) {
+
+			const corners = index !== null ? index.length : 0;
+			meshBytes = ( positions.length + corners ) * 4;
+			ptr = _alloc( exp, meshBytes );
+
+			const ptrIndex = ptr + positions.length * 4;
+			new Float32Array( exp.memory.buffer, ptr, positions.length ).set( positions );
+			if ( index !== null ) new Uint32Array( exp.memory.buffer, ptrIndex, corners ).set( index );
+
+			for ( const matrix of matrices ) {
+
+				const values = new Float64Array( exp.memory.buffer, ptrMatrix, 20 );
+				values.set( matrix.elements );
+				values[ 16 ] = boundsMin.x;
+				values[ 17 ] = boundsMin.y;
+				values[ 18 ] = boundsMin.z;
+				values[ 19 ] = 2 / voxelSize;
+				exp.fill_solid( ptr, positions.length, ptrIndex, corners, ptrMatrix, 20, x, y, z, ptrVoxels, voxels );
+
+			}
+
+			_dealloc( exp, ptr, meshBytes );
+			ptr = 0;
+
+		}
+
+		target.set( new Uint8Array( exp.memory.buffer, ptrVoxels, voxels ) );
+
+		return true;
+
+	} finally {
+
+		_dealloc( exp, ptr, meshBytes );
+		_dealloc( exp, ptrMatrix, bytes );
+
+	}
+
+}
+
+/**
  * OBJ parser (Schrimp, `smp/obj.smp`) behind `OBJLoader`. Reads the `v`, `vt`, `vn` and `f` lines and leaves the
  * others to the caller.
  *
@@ -3553,5 +3655,7 @@ export {
 	wasmFloodFillAir,
 	wasmParseOBJ,
 	wasmBuildVoxelMesh,
-	wasmConvexHull
+	wasmConvexHull,
+	wasmIsSolid,
+	wasmFillSolid
 };

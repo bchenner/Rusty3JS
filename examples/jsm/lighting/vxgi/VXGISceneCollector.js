@@ -1,4 +1,5 @@
 import { Box3, Color, MathUtils, Matrix4, Vector2, Vector3, BackSide, DoubleSide, FrontSide, SRGBColorSpace } from 'three/webgpu';
+import { wasmFillSolid, wasmIsSolid } from '../../wasm/RustyWasmCore.js';
 
 const _matrix = /*@__PURE__*/ new Matrix4();
 const _box = /*@__PURE__*/ new Box3();
@@ -496,7 +497,8 @@ export function computeSolidVoxels( scene, options, target ) {
 
 	const { boundsMin, voxelSize, gridSize, layers, exclude } = options;
 
-	const closedGeometries = new Map();
+	const solids = new Map();
+	const meshes = [];
 
 	scene.traverseVisible( ( object ) => {
 
@@ -504,27 +506,41 @@ export function computeSolidVoxels( scene, options, target ) {
 
 		const geometry = object.geometry;
 
-		if ( closedGeometries.has( geometry ) === false ) closedGeometries.set( geometry, isClosed( geometry ) && facesOutwards( geometry ) );
+		if ( solids.has( geometry ) === false ) solids.set( geometry, getSolid( geometry ) );
 
-		if ( closedGeometries.get( geometry ) === false ) return;
+		const solid = solids.get( geometry );
+
+		if ( solid === null ) return;
+
+		const matrices = [];
+		meshes.push( { ...solid, matrices } );
 
 		if ( object.isInstancedMesh === true ) {
 
 			for ( let i = 0; i < object.count; i ++ ) {
 
 				object.getMatrixAt( i, _matrix );
-				_matrix.premultiply( object.matrixWorld );
-				fillInterior( geometry, _matrix, boundsMin, voxelSize, gridSize, target );
+				matrices.push( _matrix.premultiply( object.matrixWorld ).clone() );
 
 			}
 
 		} else {
 
-			fillInterior( geometry, object.matrixWorld, boundsMin, voxelSize, gridSize, target );
+			matrices.push( object.matrixWorld );
 
 		}
 
 	} );
+
+	const filled = wasmFillSolid( meshes.filter( ( mesh ) => mesh.positions !== null ), boundsMin, voxelSize, gridSize, target );
+
+	for ( const { geometry, positions, matrices } of meshes ) {
+
+		if ( filled && positions !== null ) continue;
+
+		for ( const matrix of matrices ) fillInterior( geometry, matrix, boundsMin, voxelSize, gridSize, target );
+
+	}
 
 }
 
@@ -544,6 +560,30 @@ function hasSolidMaterials( mesh ) {
 	}
 
 	return true;
+
+}
+
+/**
+ * Returns the geometry when it is closed and faces outwards, else `null`. The positions and the index are
+ * given when the WebAssembly kernel can read them.
+ *
+ * @private
+ */
+function getSolid( geometry ) {
+
+	const position = geometry.getAttribute( 'position' );
+
+	if ( position !== undefined && position.isInterleavedBufferAttribute !== true && position.array instanceof Float32Array && position.itemSize === 3 ) {
+
+		const positions = position.array.subarray( 0, position.count * 3 );
+		const index = geometry.index !== null ? geometry.index.array : null;
+		const solid = wasmIsSolid( positions, index );
+
+		if ( solid !== null ) return solid ? { geometry, positions, index } : null;
+
+	}
+
+	return isClosed( geometry ) && facesOutwards( geometry ) ? { geometry, positions: null, index: null } : null;
 
 }
 
