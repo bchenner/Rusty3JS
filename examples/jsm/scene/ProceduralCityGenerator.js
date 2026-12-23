@@ -626,6 +626,7 @@ function _createCityContext( styleConfig, options ) {
 		ownedMaterials,
 		instancedMeshes,
 		props,
+		lamp: null,
 		getMaterial,
 		trackGeo,
 		makeMesh,
@@ -1747,14 +1748,16 @@ function _dressBlockSidewalks( {
 				const px = cx + edge.dirX * along + edge.normX * lampDist;
 				const pz = cz + edge.dirZ * along + edge.normZ * lampDist;
 
-				const lamp = buildStreetLamp( {
+				// All lamps of a city look the same, so they share the geometries of the first one
+				const lamp = ctx.lamp ? ctx.lamp.clone() : buildStreetLamp( {
 					scale: lampScale,
-					seed: propSeed,
 					castShadow: ctx.castShadow,
 					receiveShadow: ctx.receiveShadow,
-					materials: lampMaterials,
-					name: `City_Lamp_${ block.gridX }_${ block.gridZ }_${ edge.id }_${ s }`
+					materials: lampMaterials
 				} );
+				if ( ! ctx.lamp ) ctx.lamp = lamp;
+				lamp.name = `City_Lamp_${ block.gridX }_${ block.gridZ }_${ edge.id }_${ s }`;
+				lamp.userData.seed = propSeed;
 				lamp.position.set( px, SIDEWALK_HEIGHT, pz );
 				lamp.rotation.y = edge.lampRotY;
 				lamp.userData.cityPropType = 'streetLamp';
