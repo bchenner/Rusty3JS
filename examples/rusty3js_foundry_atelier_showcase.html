@@ -1,0 +1,831 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rusty3JS v0.10.0 — Limits Test: The Foundry Atelier</title>
+<style>
+	* { box-sizing: border-box; }
+	html, body { margin: 0; width: 100%; height: 100%; background: #05070b; color: #f3f1ec; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; overflow: hidden; }
+	#stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+	canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
+	#hud { position: fixed; top: 14px; left: 16px; padding: 10px 14px; border-radius: 10px; background: rgba( 10, 14, 22, 0.86 ); border: 1px solid rgba( 255, 255, 255, 0.14 ); font-size: 12px; z-index: 20; }
+	#hud b { color: #ffcf6d; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../src/Three.WebGPU.js",
+    "three/webgpu": "../src/Three.WebGPU.js",
+    "three/tsl": "../src/Three.TSL.js",
+    "three/addons/": "./jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="stage"></div>
+<div id="hud">
+	<div><b>Rusty3JS v0.10.0 Limits Test</b> — The Foundry Atelier</div>
+	<div id="meta">Run <code>node --import ./test/rusty3js/loader.mjs examples/rusty3js_foundry_atelier_render.mjs prep</code> first (CC0 scans + soundtrack).</div>
+</div>
+
+<script type="module">
+// Prerequisite: examples/rusty3js_foundry_atelier_render.mjs prep (fills ../.rusty3js-cache/studio-pack).
+// ?mode=raster (default): CinemaPipeline video/stills. ?mode=pathtrace&spp=128: WebGPU path-traced hero still.
+import * as THREE from 'three/webgpu';
+import { initRustyWasm, getRustyWasmInfo } from 'three/addons/wasm/RustyWasmCore.js';
+import {
+	CineCamera,
+	createCinemaPipeline,
+	createPCSSFilter,
+	RaymarchedFireVolume,
+	createGPUParticleSystem,
+	applyHexTilingToNodeMaterial,
+	WebGPUPathTracer
+} from 'three/addons/cine/CineWebGPU.js';
+import {
+	loadScannedMaterial,
+	createMicroBeveledBoxGeometry,
+	createMicroBeveledCylinderGeometry,
+	applyStudioLookdev,
+	createMaterialFromImage,
+	auditCameraTrackBlockage,
+	detectMeshPhasing
+} from 'three/addons/scene/Scene.js';
+import { attach2DFaceToCharacter, Surface2DAnimation, SURFACE_2D_PROJECTIONS } from 'three/addons/2d/TwoD.js';
+import { wordToVisemes } from 'three/addons/animation/LipSync.js';
+import { SceneCollisionSystem } from 'three/addons/fx/SceneCollisionSystem.js';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
+
+const PACK = '../.rusty3js-cache/studio-pack/';
+const params = new URLSearchParams( location.search );
+const hideHud = params.get( 'hud' ) === '0' || navigator.webdriver === true;
+const width = Math.max( 160, Math.floor( Number( params.get( 'w' ) || 1280 ) ) );
+const height = Math.max( 90, Math.floor( Number( params.get( 'h' ) || 720 ) ) );
+const fps = Math.max( 12, Math.floor( Number( params.get( 'fps' ) || 30 ) ) );
+const totalFrames = Math.max( 2, Math.floor( Number( params.get( 'frames' ) || 240 ) ) );
+const mode = params.get( 'mode' ) === 'pathtrace' ? 'pathtrace' : 'raster';
+const spp = Math.max( 8, Math.floor( Number( params.get( 'spp' ) || 128 ) ) );
+const duration = ( totalFrames - 1 ) / fps;
+const meta = document.getElementById( 'meta' );
+
+if ( hideHud ) document.getElementById( 'hud' ).style.display = 'none';
+
+const smooth = ( a, b, x ) => {
+
+	const u = Math.min( 1, Math.max( 0, ( x - a ) / ( b - a ) ) );
+	return u * u * ( 3 - 2 * u );
+
+};
+
+// ---------------------------------------------------------------------------
+// CC0 scans: local 2K Poly Haven files from the pre-fetched studio pack
+// ---------------------------------------------------------------------------
+async function loadJSON( url ) {
+
+	const res = await fetch( url );
+	if ( ! res.ok ) throw new Error( `Missing ${ url } (HTTP ${ res.status }). Run the prep step first.` );
+	return res.json();
+
+}
+
+function meanAlbedo( texture ) {
+
+	// Mean linear albedo of the scan: the path tracer cannot read a hex-tiled colorNode, so it gets the scan's true average color.
+	const c = document.createElement( 'canvas' );
+	c.width = c.height = 64;
+	const ctx = c.getContext( '2d', { willReadFrequently: true } );
+	ctx.drawImage( texture.image, 0, 0, 64, 64 );
+	const px = ctx.getImageData( 0, 0, 64, 64 ).data;
+	const sum = [ 0, 0, 0 ];
+
+	for ( let i = 0; i < px.length; i += 4 ) {
+
+		for ( let k = 0; k < 3; k ++ ) {
+
+			const v = px[ i + k ] / 255;
+			sum[ k ] += v <= 0.04045 ? v / 12.92 : Math.pow( ( v + 0.055 ) / 1.055, 2.4 );
+
+		}
+
+	}
+
+	return sum.map( ( s ) => s / ( px.length / 4 ) );
+
+}
+
+async function scanned( manifest, key, options = {} ) {
+
+	const entry = manifest.materials[ key ];
+	if ( ! entry || entry.source !== 'polyhaven' ) throw new Error( `Scan ${ key } is not a cached Poly Haven asset.` );
+	const local = ( name ) => entry.localFiles[ name ] ? `${ PACK }${ entry.assetId }/${ entry.resolution }/${ entry.localFiles[ name ].split( /[\\/]/ ).pop() }` : null;
+
+	const handle = await loadScannedMaterial( {
+		id: entry.assetId,
+		albedoUrl: local( 'albedo' ),
+		normalUrl: local( 'normal' ),
+		roughnessUrl: local( 'roughness' ),
+		aoUrl: local( 'ao' ),
+		displacementUrl: local( 'displacement' ),
+		metalnessUrl: options.useMetalnessMap ? local( 'metalness' ) : null
+	}, {
+		repeat: options.repeat || [ 1, 1 ],
+		anisotropy: 16,
+		normalScale: options.normalScale,
+		metalness: options.metalness,
+		roughness: options.roughness,
+		useDisplacement: Boolean( options.heightMap ),
+		offlineFallback: false
+	} );
+
+	const mat = handle.material;
+	mat.displacementMap = null; // height drives POM only, never vertex displacement
+	mat.displacementScale = 0;
+
+	if ( options.ptProcedural ) {
+
+		// Hex-tiled scans only: the path tracer samples every other scan's maps itself, and would multiply ptAlbedo on top of them.
+		mat.userData.ptAlbedo = meanAlbedo( handle.textures.map ).map( ( v, i ) => v * [ mat.color.r, mat.color.g, mat.color.b ][ i ] );
+		mat.userData.ptProcedural = options.ptProcedural;
+		if ( options.ptProceduralScale ) mat.userData.ptProceduralScale = options.ptProceduralScale;
+
+	}
+
+	return handle;
+
+}
+
+function hexTiled( handle, preset, overrides ) {
+
+	// Stochastic hex-tiling + POM needs a node material: rebuild the scan on MeshPhysicalNodeMaterial.
+	const src = handle.material;
+	const mat = new THREE.MeshPhysicalNodeMaterial( {
+		name: src.name + '_HexPOM',
+		color: src.color.clone(),
+		roughness: 1.0,
+		metalness: src.metalness,
+		normalScale: src.normalScale.clone(),
+		aoMapIntensity: 0.85
+	} );
+	mat.userData = { ...src.userData };
+	applyHexTilingToNodeMaterial( mat, {
+		map: handle.textures.map,
+		normalMap: handle.textures.normalMap,
+		roughnessMap: handle.textures.roughnessMap,
+		aoMap: handle.textures.aoMap,
+		heightMap: handle.textures.displacementMap
+	}, { preset, ...overrides } );
+	return mat;
+
+}
+
+function lipSyncWordsPerSecond( text, seconds ) {
+
+	// Solve the face rig's word timing (max(0.16, visemes / (wps * 3.2)) + 0.05 gaps) so the mouth spans the voice line.
+	const words = text.trim().split( /\s+/ ).map( ( w ) => wordToVisemes( w ).length );
+	const total = ( wps ) => words.reduce( ( s, n ) => s + Math.max( 0.16, n / ( wps * 3.2 ) ), 0 ) + 0.05 * ( words.length - 1 );
+	let lo = 0.5;
+	let hi = 20;
+
+	for ( let i = 0; i < 40; i ++ ) {
+
+		const mid = 0.5 * ( lo + hi );
+		if ( total( mid ) > seconds ) lo = mid; else hi = mid;
+
+	}
+
+	return hi;
+
+}
+
+async function boot() {
+
+	await initRustyWasm();
+	const wasmInfo = getRustyWasmInfo();
+	const [ manifest, audio ] = await Promise.all( [ loadJSON( PACK + 'manifest.json' ), loadJSON( PACK + 'limits_audio.json' ) ] );
+
+	const renderer = new THREE.WebGPURenderer( { antialias: true } );
+	renderer.setPixelRatio( 1 );
+	renderer.setSize( width, height, false );
+	renderer.shadowMap.enabled = true;
+	renderer.shadowMap.type = THREE.PCFShadowMap;
+	renderer.toneMapping = THREE.NoToneMapping; // Blender AgX is applied by the CinemaPipeline / path tracer
+	await renderer.init();
+	document.getElementById( 'stage' ).appendChild( renderer.domElement );
+
+	const scene = new THREE.Scene();
+	scene.background = new THREE.Color( 0x06080c );
+
+	const hdri = await new HDRLoader().loadAsync( PACK + 'hdri/' + manifest.hdris.FOUNDRY_WORKSHOP.localPath.split( /[\\/]/ ).pop() );
+	hdri.mapping = THREE.EquirectangularReflectionMapping;
+	scene.environment = hdri;
+	scene.environmentIntensity = 0.3;
+	scene.environmentRotation.y = 1.2;
+
+	// -----------------------------------------------------------------------
+	// 1. Real CC0 scanned materials (2K Poly Haven), hex-tiled + POM on the big surfaces
+	// -----------------------------------------------------------------------
+	const [ floorScan, plasterScan, brickScan, woodScan, rustScan, plateScan, paintScan ] = await Promise.all( [
+		scanned( manifest, 'concrete_floor_worn_001', { heightMap: true, normalScale: 1.0, ptProcedural: 'BOARD_CONCRETE', ptProceduralScale: 0.35 } ),
+		scanned( manifest, 'WEATHERED_CONCRETE', { heightMap: true, normalScale: 1.1, ptProcedural: 'BOARD_CONCRETE' } ),
+		scanned( manifest, 'AGED_BRICK_WALL', { repeat: [ 0.5, 0.5 ], normalScale: 1.2 } ),
+		scanned( manifest, 'DARK_WALNUT_PLANKS', { repeat: [ 1, 1 ], normalScale: 0.8 } ),
+		scanned( manifest, 'RUSTY_STEEL', { repeat: [ 1.2, 1.2 ], metalness: 0.12, normalScale: 1.0 } ),
+		scanned( manifest, 'HAMMERED_IRON', { repeat: [ 1.4, 1.4 ], useMetalnessMap: true, metalness: 1.0, normalScale: 1.0 } ),
+		scanned( manifest, 'BRUSHED_METAL', { repeat: [ 1.6, 1.6 ], metalness: 0.25, normalScale: 0.7 } )
+	] );
+
+	const floorMat = hexTiled( floorScan, 'ARCHITECTURAL_STONE', { scale: 1 / 2.6, pomScale: 0.006, pomSteps: 12, rotStrength: 0.5, macroBreakup: 0.2 } );
+	const plasterMat = hexTiled( plasterScan, 'FINE_PLASTER', { scale: 1 / 2.2, pomScale: 0.008, pomSteps: 10, macroBreakup: 0.18 } );
+	const brickMat = brickScan.material;
+	const woodMat = woodScan.material;
+	woodMat.clearcoat = 0.35;
+	woodMat.clearcoatRoughness = 0.32;
+	const rustMat = rustScan.material;
+	const plateMat = plateScan.material;
+	const paintMat = paintScan.material;
+	paintMat.clearcoat = 0.25;
+	paintMat.clearcoatRoughness = 0.4;
+
+	// Rust/WASM Kernel #37 ImageToPBR: derive normal/roughness/AO/height from the scan's albedo PHOTO alone
+	// (dark cast iron for the brazier bowl and scope case, no authored PBR set).
+	const caseMat = createMaterialFromImage( rustScan.textures.map.image, { materialClass: 'METAL', repeat: [ 1.5, 1.5 ], color: 0x6f747a, metalness: 0.2, normalScale: 0.8 } );
+	caseMat.name = 'ImageToPBR_CastIron';
+
+	const chromeMat = new THREE.MeshPhysicalMaterial( { name: 'BallBearingChrome', color: 0xd8dade, metalness: 1.0, roughness: 0.12 } );
+	chromeMat.userData.ptProcedural = 'CLEAN_PBR';
+	const rubberMat = new THREE.MeshPhysicalMaterial( { name: 'BlackRubberBezel', color: 0x141416, roughness: 0.62, metalness: 0.0 } );
+	rubberMat.userData.ptProcedural = 'CLEAN_PBR';
+
+	const bevelBox = ( w, h, d, r = 0.012 ) => createMicroBeveledBoxGeometry( w, h, d, { bevelRadius: r, bevelSegments: 3, uvScale: 1 } );
+	const bevelCyl = ( rt, rb, h, r = 0.01, seg = 48 ) => createMicroBeveledCylinderGeometry( rt, rb, h, { bevelRadius: r, bevelSegments: 3, radialSegments: seg } );
+	const mesh = ( geo, mat, name, x, y, z, parent ) => {
+
+		const m = new THREE.Mesh( geo, mat );
+		m.name = name;
+		m.position.set( x, y, z );
+		m.castShadow = true;
+		m.receiveShadow = true;
+		( parent || scene ).add( m );
+		return m;
+
+	};
+
+	// Floor (UVs in meters so hex-tiling scale = 1 / tile size)
+	const floorGeo = new THREE.PlaneGeometry( 16, 12 );
+	const uvs = floorGeo.attributes.uv;
+	for ( let i = 0; i < uvs.count; i ++ ) uvs.setXY( i, uvs.getX( i ) * 16, uvs.getY( i ) * 12 );
+	const floor = mesh( floorGeo, floorMat, 'ScannedConcreteFloor', 0, 0, - 1 );
+	floor.rotation.x = - Math.PI / 2;
+	floor.castShadow = false;
+
+	mesh( bevelBox( 16, 5.6, 0.3, 0.02 ), plasterMat, 'PlasterBackWall', 0, 2.8, - 4.0 );
+	mesh( bevelBox( 0.9, 5.6, 0.6, 0.025 ), brickMat, 'BrickPilasterLeft', - 4.3, 2.8, - 3.545 );
+	mesh( bevelBox( 0.9, 5.6, 0.6, 0.025 ), brickMat, 'BrickPilasterRight', 4.7, 2.8, - 3.545 );
+
+	// -----------------------------------------------------------------------
+	// 2. Props: auto micro-beveled geometry (no razor 90-degree CG edges)
+	// -----------------------------------------------------------------------
+	const forge = new THREE.Group();
+	forge.name = 'ForgeBrazier';
+	forge.position.set( - 2.3, 0, - 1.25 );
+	scene.add( forge );
+	mesh( bevelBox( 1.5, 0.05, 1.5, 0.012 ), plateMat, 'DiamondPlateBase', 0, 0.025, 0, forge );
+	mesh( bevelCyl( 0.5, 0.38, 0.6, 0.03, 64 ), caseMat, 'CastIronBowl', 0, 0.35, 0, forge );
+	const rim = mesh( new THREE.TorusGeometry( 0.49, 0.035, 16, 72 ), caseMat, 'BowlRim', 0, 0.645, 0, forge );
+	rim.rotation.x = Math.PI / 2;
+	// Glowing coal bed: dark scanned-rock relief with scattered hot ember spots, never a flat emissive disc
+	const emberCanvas = document.createElement( 'canvas' );
+	emberCanvas.width = emberCanvas.height = 256;
+	const eg = emberCanvas.getContext( '2d' );
+	eg.fillStyle = '#000';
+	eg.fillRect( 0, 0, 256, 256 );
+	let seed = 1234;
+	const rnd = () => ( seed = ( seed * 16807 ) % 2147483647 ) / 2147483647;
+	for ( let i = 0; i < 70; i ++ ) {
+
+		const x = rnd() * 256, y = rnd() * 256, r = 6 + rnd() * 22;
+		const grd = eg.createRadialGradient( x, y, 0, x, y, r );
+		grd.addColorStop( 0, `rgba( 255, ${ 90 + rnd() * 110 | 0 }, 30, ${ 0.25 + rnd() * 0.6 } )` );
+		grd.addColorStop( 1, 'rgba( 0, 0, 0, 0 )' );
+		eg.fillStyle = grd;
+		eg.fillRect( x - r, y - r, 2 * r, 2 * r );
+
+	}
+
+	const emberMap = new THREE.CanvasTexture( emberCanvas );
+	emberMap.colorSpace = THREE.SRGBColorSpace;
+	const coalMat = new THREE.MeshStandardMaterial( { name: 'CoalBed', color: 0x0d0b0a, roughness: 1.0, normalMap: caseMat.normalMap, normalScale: new THREE.Vector2( 2.5, 2.5 ), emissive: 0xffffff, emissiveMap: emberMap, emissiveIntensity: 1.6 } );
+	coalMat.userData.ptProcedural = 'CLEAN_PBR';
+	const coalGeo = new THREE.SphereGeometry( 0.47, 128, 24, 0, Math.PI * 2, 0, Math.PI / 2 );
+	coalGeo.scale( 1, 0.22, 1 );
+	const cp = coalGeo.attributes.position;
+	for ( let i = 0; i < cp.count; i ++ ) {
+
+		const x = cp.getX( i ), z = cp.getZ( i );
+		cp.setY( i, cp.getY( i ) * ( 1 + 0.45 * Math.sin( x * 23 ) * Math.sin( z * 19 ) + 0.3 * Math.sin( x * 41 + z * 37 ) ) ); // lumpy coal heap
+		coalGeo.attributes.uv.setXY( i, x / 0.94 + 0.5, z / 0.94 + 0.5 ); // planar UVs: no pole pinch
+
+	}
+
+	coalGeo.computeVertexNormals();
+	const coals = mesh( coalGeo, coalMat, 'CoalBed', 0, 0.64, 0, forge );
+	coals.userData.ignoreLookdev = true;
+	const fireBaseY = 0.62;
+
+	const bench = new THREE.Group();
+	bench.name = 'Workbench';
+	bench.position.set( 0.85, 0, - 1.6 );
+	scene.add( bench );
+	const benchTop = mesh( bevelBox( 2.3, 0.08, 0.95, 0.014 ), woodMat, 'WalnutBenchTop', 0, 0.88, 0, bench );
+	for ( const [ lx, lz ] of [[ - 1.05, - 0.38 ], [ 1.05, - 0.38 ], [ - 1.05, 0.38 ], [ 1.05, 0.38 ]] ) {
+
+		mesh( bevelBox( 0.08, 0.838, 0.08, 0.01 ), rustMat, 'SteelLeg', lx, 0.419, lz, bench );
+
+	}
+
+	mesh( bevelBox( 2.18, 0.04, 0.84, 0.008 ), rustMat, 'LowerShelf', 0, 0.22, 0, bench );
+	const benchTopY = 0.92;
+
+	const crates = new THREE.Group();
+	crates.name = 'SteelCrates';
+	crates.position.set( 3.05, 0, - 2.7 );
+	scene.add( crates );
+	mesh( bevelBox( 0.8, 0.8, 0.8, 0.02 ), paintMat, 'CrateLarge', 0, 0.4, 0, crates );
+	const crateSmall = mesh( bevelBox( 0.5, 0.5, 0.5, 0.018 ), paintMat, 'CrateSmall', 0.05, 1.052, 0.02, crates );
+	crateSmall.rotation.y = 0.32;
+
+	// Oscilloscope on the bench (ImageToPBR case + live 2D screen)
+	const scope = new THREE.Group();
+	scope.name = 'Oscilloscope';
+	scope.position.set( 1.55, benchTopY, - 1.62 );
+	scope.rotation.y = - 0.38;
+	scene.add( scope );
+	mesh( bevelBox( 0.5, 0.34, 0.4, 0.02 ), caseMat, 'ScopeCase', 0, 0.17, 0, scope );
+	const bezel = mesh( bevelBox( 0.4, 0.26, 0.012, 0.004 ), rubberMat, 'ScopeBezel', - 0.03, 0.19, 0.206, scope );
+	for ( let k = 0; k < 3; k ++ ) {
+
+		const knob = mesh( bevelCyl( 0.018, 0.02, 0.025, 0.004, 24 ), rubberMat, 'ScopeKnob', 0.205, 0.26 - k * 0.07, 0.212, scope );
+		knob.rotation.x = Math.PI / 2;
+
+	}
+
+	// Pendant work lamp over the bench
+	const lamp = new THREE.Group();
+	lamp.name = 'PendantLamp';
+	lamp.position.set( 0.85, 2.25, - 1.55 );
+	scene.add( lamp );
+	mesh( bevelCyl( 0.06, 0.24, 0.2, 0.008, 48 ), plateMat, 'LampShade', 0, 0, 0, lamp ).castShadow = false;
+	mesh( new THREE.CylinderGeometry( 0.006, 0.006, 3.3, 8 ), rubberMat, 'LampCable', 0, 1.75, 0, lamp );
+	const bulbMat = new THREE.MeshStandardMaterial( { name: 'TungstenBulb', color: 0xfff1d6, emissive: 0xffb45e, emissiveIntensity: 6.0, roughness: 0.3 } );
+	bulbMat.userData.ptProcedural = 'CLEAN_PBR';
+	const bulb = mesh( new THREE.SphereGeometry( 0.045, 24, 16 ), bulbMat, 'Bulb', 0, - 0.11, 0, lamp );
+	bulb.castShadow = false;
+	bulb.userData.ignoreLookdev = true;
+
+	// Robot bust ("FORGE_BOT") with a pivoting head
+	const robot = new THREE.Group();
+	robot.name = 'ForgeBot';
+	robot.position.set( 0.38, benchTopY, - 1.62 );
+	scene.add( robot );
+	mesh( bevelCyl( 0.17, 0.19, 0.05, 0.01, 48 ), plateMat, 'BotBase', 0, 0.025, 0, robot );
+	mesh( bevelBox( 0.44, 0.24, 0.27, 0.05 ), rustMat, 'BotTorso', 0, 0.17, 0, robot );
+	mesh( bevelCyl( 0.055, 0.065, 0.08, 0.008, 32 ), plateMat, 'BotNeck', 0, 0.33, 0, robot );
+	const headPivot = new THREE.Group();
+	headPivot.name = 'BotHeadPivot';
+	headPivot.position.set( 0, 0.37, 0 );
+	robot.add( headPivot );
+	const headGeo = new THREE.SphereGeometry( 0.2, 64, 48 );
+	headGeo.scale( 1.12, 0.92, 1.0 );
+	const head = mesh( headGeo, rustMat, 'Head', 0, 0.18, 0, headPivot );
+	for ( const s of [ - 1, 1 ] ) {
+
+		const ear = mesh( bevelCyl( 0.065, 0.065, 0.05, 0.01, 40 ), plateMat, 'BotEar', s * 0.235, 0.18, 0, headPivot );
+		ear.rotation.z = Math.PI / 2;
+
+	}
+
+	mesh( new THREE.CylinderGeometry( 0.006, 0.008, 0.12, 12 ), rustMat, 'BotAntenna', 0.06, 0.4, - 0.03, headPivot );
+
+	// Chrome ball bearings for the collision demo (start in the air above the bench)
+	const balls = [];
+	const ballStarts = [[ 0.92, 1.55, - 1.52, 0.35, - 0.1 ], [ 1.02, 1.85, - 1.72, - 0.2, 0.15 ], [ 1.12, 1.4, - 1.6, 0.1, 0.25 ], [ 0.82, 2.1, - 1.66, 0.25, 0.05 ], [ 1.2, 2.35, - 1.5, - 0.3, - 0.1 ]];
+	for ( let i = 0; i < ballStarts.length; i ++ ) {
+
+		const [ bx, by, bz ] = ballStarts[ i ];
+		balls.push( mesh( new THREE.SphereGeometry( 0.04, 40, 28 ), chromeMat, `BallBearing${ i }`, bx, by, bz ) );
+
+	}
+
+	// Substance-style lookdev on every prop: edge wear, cavity AO, floor-contact grounding, roughness imperfection
+	const lookdevProps = applyStudioLookdev( forge, { preset: 'FORGED_INDUSTRIAL', floorY: 0, seed: 7 } );
+	const lookdevBench = applyStudioLookdev( bench, { preset: 'WARM_GALLERY_WOOD', floorY: 0, seed: 11 } );
+	const lookdevCrates = applyStudioLookdev( crates, { preset: 'AGED_EXTERIOR', floorY: 0, seed: 13 } );
+	const lookdevBot = applyStudioLookdev( robot, { preset: 'CLEAN_STUDIO', floorY: benchTopY, seed: 17 } );
+	applyStudioLookdev( scope, { preset: 'CLEAN_STUDIO', floorY: benchTopY, seed: 19 } );
+	const lookdevMeshes = lookdevProps.processedMeshes + lookdevBench.processedMeshes + lookdevCrates.processedMeshes + lookdevBot.processedMeshes;
+
+	// -----------------------------------------------------------------------
+	// 3. 2D animation on 3D objects: LED face rig on the robot head + live scope screen
+	// -----------------------------------------------------------------------
+	const line = audio.dialogue[ 0 ];
+	const face = attach2DFaceToCharacter( head, {
+		style: 'ROBOT_LED',
+		width: 512,
+		height: 512,
+		projection: SURFACE_2D_PROJECTIONS.ELLIPSOIDAL_PATCH,
+		emissiveIntensity: 0.85,
+		arcHorizontal: 1.25,
+		arcVertical: 0.9,
+		surfaceOffset: 0.003,
+		autoBlink: true,
+		autoSaccades: true,
+		blinkInterval: 2.6,
+		seed: 1010
+	} );
+	face.addExpressionKeyframe( 0.0, 'NEUTRAL', 0.2 );
+	face.addExpressionKeyframe( 0.55, 'SURPRISED', 0.12 );
+	face.addExpressionKeyframe( 1.4, 'NEUTRAL', 0.3 );
+	face.addExpressionKeyframe( 2.0, 'HAPPY', 0.25 );
+	face.addExpressionKeyframe( 4.9, 'NEUTRAL', 0.3 );
+	face.addExpressionKeyframe( 6.3, 'EXCITED', 0.25 );
+	face.setVisemeSequence( line.text, { startTime: line.start, wordsPerSecond: lipSyncWordsPerSecond( line.text, line.duration ) } );
+	face.mesh.userData.ignorePhasing = true;
+
+	const scopeScreen = new Surface2DAnimation( {
+		width: 512,
+		height: 320,
+		emissive: true,
+		emissiveIntensity: 0.9,
+		draw: ( ctx, t ) => {
+
+			const W = 512;
+			const H = 320;
+			const f = Math.min( audio.frames - 1, Math.max( 0, Math.round( t * audio.fps ) ) );
+			ctx.fillStyle = '#020805';
+			ctx.fillRect( 0, 0, W, H );
+			ctx.strokeStyle = 'rgba( 80, 255, 140, 0.13 )';
+			ctx.lineWidth = 1;
+			for ( let gx = 0; gx <= W; gx += W / 10 ) {
+
+				ctx.beginPath(); ctx.moveTo( gx, 0 ); ctx.lineTo( gx, H ); ctx.stroke();
+
+			}
+
+			for ( let gy = 0; gy <= H; gy += H / 8 ) {
+
+				ctx.beginPath(); ctx.moveTo( 0, gy ); ctx.lineTo( W, gy ); ctx.stroke();
+
+			}
+
+			// Real soundtrack samples for this video frame (written by the prep step from the muxed WAV)
+			const n = audio.wavePoints;
+			const gain = 0.42 * H / Math.max( 0.2, audio.peak );
+			for ( const [ width2, color ] of [[ 7, 'rgba( 60, 255, 130, 0.22 )' ], [ 2.4, '#9dffbe' ]] ) {
+
+				ctx.strokeStyle = color;
+				ctx.lineWidth = width2;
+				ctx.beginPath();
+				for ( let k = 0; k < n; k ++ ) {
+
+					const x = 10 + ( W - 20 ) * k / ( n - 1 );
+					const y = H * 0.5 - audio.wave[ f * n + k ] * gain;
+					if ( k === 0 ) ctx.moveTo( x, y ); else ctx.lineTo( x, y );
+
+				}
+
+				ctx.stroke();
+
+			}
+
+			ctx.fillStyle = '#7dffaa';
+			ctx.font = '600 20px ui-monospace, monospace';
+			ctx.fillText( `CH1  RMS ${ ( audio.rms[ f ] * 100 ).toFixed( 0 ).padStart( 3, ' ' ) }%`, 16, 30 );
+			ctx.fillText( `${ audio.bpm } BPM   t=${ t.toFixed( 2 ) }s`, 16, H - 16 );
+
+		}
+	} );
+	const scopePatch = scopeScreen.attachToMesh( bezel, { projection: SURFACE_2D_PROJECTIONS.FLAT_PLANE, width: 0.36, height: 0.225, surfaceOffset: 0.0015 } );
+	scopePatch.userData.ignorePhasing = true;
+
+	// -----------------------------------------------------------------------
+	// 4. Toggleable deterministic collision physics: ball bearings drop, bounce and settle on the bench
+	// -----------------------------------------------------------------------
+	const physics = new SceneCollisionSystem( { enabled: true, floorY: 0, substeps: 8, solverIterations: 6, snapshotInterval: 0.5 } );
+	physics.registerObject( benchTop, { mode: 'STATIC', shape: 'BOX', restitution: 0.35, friction: 0.55 } );
+	physics.registerObject( robot.getObjectByName( 'BotTorso' ), { mode: 'STATIC', shape: 'BOX', restitution: 0.3 } );
+	physics.registerObject( scope.getObjectByName( 'ScopeCase' ), { mode: 'STATIC', shape: 'BOX', restitution: 0.3 } );
+	balls.forEach( ( ball, i ) => physics.registerObject( ball, {
+		mode: 'DYNAMIC', shape: 'SPHERE', radius: 0.04, mass: 0.27, restitution: 0.55, friction: 0.35, linearDamping: 0.6,
+		velocity: [ ballStarts[ i ][ 3 ], 0, ballStarts[ i ][ 4 ] ]
+	} ) );
+
+	// -----------------------------------------------------------------------
+	// Lights
+	// -----------------------------------------------------------------------
+	const moon = new THREE.DirectionalLight( 0x9fbfff, 2.2 );
+	moon.position.set( 5.5, 7.5, - 1.5 );
+	moon.castShadow = true;
+	moon.shadow.mapSize.set( 2048, 2048 );
+	Object.assign( moon.shadow.camera, { near: 1, far: 22, left: - 7, right: 7, top: 6, bottom: - 4 } );
+	moon.shadow.bias = - 0.0004;
+	moon.shadow.filterNode = createPCSSFilter( { lightSize: 0.12, blockerSamples: 8, pcfSamples: 12 } );
+	scene.add( moon );
+	scene.add( new THREE.HemisphereLight( 0x46597a, 0x140f0c, 0.35 ) );
+	const coolFill = new THREE.DirectionalLight( 0x8fb0ff, 1.3 ); // off-screen window, camera right: rakes the plaster to show its POM relief
+	coolFill.position.set( 7, 5, 2.5 );
+	scene.add( coolFill );
+
+	// Moonlight through an off-screen factory window: real mullion shadows rake across the plaster (and its POM relief)
+	const moonSpot = new THREE.SpotLight( 0xa9c2ff, 450, 0, 0.42, 0.2, 2 );
+	moonSpot.position.set( 6.5, 5.5, 1.5 );
+	moonSpot.target.position.set( - 0.8, 2.1, - 3.85 );
+	moonSpot.castShadow = true;
+	moonSpot.shadow.mapSize.set( 1024, 1024 );
+	moonSpot.shadow.bias = - 0.0005;
+	Object.assign( moonSpot.shadow.camera, { near: 0.5, far: 16 } );
+	scene.add( moonSpot, moonSpot.target );
+	const windowFrame = new THREE.Group();
+	windowFrame.name = 'OffscreenWindowFrame';
+	windowFrame.position.copy( moonSpot.position ).lerp( moonSpot.target.position, 0.2 );
+	windowFrame.lookAt( moonSpot.target.position );
+	const frameMat = new THREE.MeshStandardMaterial( { name: 'WindowFrame', color: 0x222222 } );
+	const winW = 0.56, winH = 0.72, bar = 0.018;
+	const windowParts = [
+		[ 4, 1.6, 0, winH / 2 + 0.8 ], [ 4, 1.6, 0, - winH / 2 - 0.8 ], [ 1.6, winH, - winW / 2 - 0.8, 0 ], [ 1.6, winH, winW / 2 + 0.8, 0 ], // opaque surround
+		[ bar, winH, - winW / 6, 0 ], [ bar, winH, winW / 6, 0 ], [ winW, bar, 0, - winH / 4 ], [ winW, bar, 0, 0 ], [ winW, bar, 0, winH / 4 ] // 3x4 mullions
+	];
+	for ( const [ bw, bh, bx, by ] of windowParts ) mesh( new THREE.BoxGeometry( bw, bh, 0.02 ), frameMat, 'WindowPart', bx, by, 0, windowFrame ).receiveShadow = false;
+
+	scene.add( windowFrame );
+
+	const workLight = new THREE.SpotLight( 0xffc98f, 28.0, 0, 0.85, 0.7, 2 );
+	workLight.position.set( 0.85, 2.12, - 1.55 );
+	workLight.target.position.set( 0.85, 0.9, - 1.6 );
+	workLight.castShadow = true;
+	workLight.shadow.mapSize.set( 1024, 1024 );
+	workLight.shadow.bias = - 0.0006;
+	scene.add( workLight, workLight.target );
+
+	// -----------------------------------------------------------------------
+	// Camera + shot rig (pure function of time, used by the render AND the pre-flight audit)
+	// -----------------------------------------------------------------------
+	const camera = new CineCamera( { focalLength: 35, fStop: 2.8, focusDistance: 4.5, aspect: width / height, near: 0.05, far: 60 } );
+	const camFrom = new THREE.Vector3( - 0.75, 1.55, 3.55 );
+	const camTo = new THREE.Vector3( 1.05, 1.42, 0.95 );
+	const aimFrom = new THREE.Vector3( - 0.55, 1.0, - 1.45 );
+	const aimTo = new THREE.Vector3( 0.8, 1.17, - 1.62 );
+	const aim = new THREE.Vector3();
+	const look = new THREE.Vector3();
+	const tmp = new THREE.Vector3();
+	const headWorld = new THREE.Vector3();
+	const fireTarget = new THREE.Vector3( - 2.3, 1.15, - 1.25 );
+	const ballsTarget = new THREE.Vector3( 1.0, 0.95, - 1.6 );
+
+	function evaluateShotRig( t ) {
+
+		const e = smooth( 0, duration, t );
+		camera.position.lerpVectors( camFrom, camTo, e );
+		camera.position.y += Math.sin( t * 0.9 ) * 0.012; // operator breathing
+		aim.lerpVectors( aimFrom, aimTo, e );
+		camera.lookAt( aim );
+		camera.updateMatrixWorld( true );
+
+		// Robot attention: fire -> camera (speaks) -> ball bearings -> camera
+		const wFire = 1 - smooth( 1.4, 2.0, t );
+		const wBalls = smooth( 4.8, 5.3, t ) * ( 1 - smooth( 6.1, 6.6, t ) );
+		look.copy( camera.position ).multiplyScalar( 1 - wFire - wBalls ).addScaledVector( fireTarget, wFire ).addScaledVector( ballsTarget, wBalls );
+
+		robot.updateMatrixWorld( true );
+		headPivot.getWorldPosition( headWorld );
+		tmp.subVectors( look, headWorld );
+		headPivot.rotation.y = THREE.MathUtils.clamp( Math.atan2( tmp.x, tmp.z ), - 0.62, 0.62 ) * 0.85;
+		headPivot.rotation.x = THREE.MathUtils.clamp( - Math.atan2( tmp.y, Math.hypot( tmp.x, tmp.z ) ), - 0.3, 0.4 ) * 0.8;
+		const speaking = t >= line.start && t <= line.start + line.duration;
+		if ( speaking ) headPivot.rotation.x += Math.sin( ( t - line.start ) * 9.0 ) * 0.025;
+		headPivot.updateMatrixWorld( true );
+		face.lookAtWorld( look, head );
+
+		physics.evaluate( t, 1 / 240 );
+		scene.updateMatrixWorld( true );
+
+	}
+
+	// -----------------------------------------------------------------------
+	// Automated pre-flight diagnostics: camera track blockage + mesh phasing / floor sinks (start AND end pose)
+	// -----------------------------------------------------------------------
+	evaluateShotRig( 0 );
+	const cameraAudit = auditCameraTrackBlockage( scene, camera, [ robot, forge, scope ], ( t ) => evaluateShotRig( t ), { startTime: 0, endTime: duration, fps: 12, minClearance: 0.15 } );
+	const phasingStart = ( evaluateShotRig( 0 ), detectMeshPhasing( scene, { floorY: 0, floorTolerance: 0.02 } ) );
+	const phasingEnd = ( evaluateShotRig( duration ), detectMeshPhasing( scene, { floorY: 0, floorTolerance: 0.02 } ) );
+	const settled = balls.map( ( b ) => Number( ( b.position.y - benchTopY - 0.04 ).toFixed( 4 ) ) );
+
+	const preflight = {
+		mode,
+		cameraAudit: { passed: cameraAudit.passed, samples: cameraAudit.totalFrames, blockedFrames: cameraAudit.blockedFrameCount, summary: cameraAudit.summary },
+		phasing: {
+			start: { pairs: phasingStart.pairCount, floorSinks: phasingStart.floorSinkCount, summary: phasingStart.summary },
+			end: { pairs: phasingEnd.pairCount, floorSinks: phasingEnd.floorSinkCount, summary: phasingEnd.summary }
+		},
+		physics: { enabled: physics.isEnabled(), bodies: physics.getBodies().length, contactsAtEnd: physics.getContacts().length, ballRestHeightAboveBench: settled },
+		lookdevMeshes,
+		scans: Object.values( manifest.materials ).map( ( m ) => `${ m.assetId }@${ m.resolution }:${ m.source }` ).concat( `${ manifest.hdris.FOUNDRY_WORKSHOP.assetId }@${ manifest.hdris.FOUNDRY_WORKSHOP.resolution }:hdri` ),
+		wasm: { version: wasmInfo.version, kernels: wasmInfo.kernels.length },
+		imageToPBRBackend: caseMat.userData.imageToPBR ? caseMat.userData.imageToPBR.backend : 'n/a'
+	};
+	window.__RUSTY_PREFLIGHT = preflight;
+	console.warn( '[LIMITS_PREFLIGHT] ' + JSON.stringify( preflight ) );
+
+	if ( mode === 'pathtrace' ) {
+
+		await bootPathTracer( { renderer, scene, head, face, scopePatch, audio, evaluateShotRig, camera, preflight } );
+		return;
+
+	}
+
+	// -----------------------------------------------------------------------
+	// 5. True 3D raymarched volumetric fire + self-shadowed smoke + WebGPU compute sparks
+	// -----------------------------------------------------------------------
+	const vfx = [];
+	const volFire = new RaymarchedFireVolume( {
+		preset: 'REALISTIC_FORGE_FIRE',
+		width: 0.95, height: 1.9, depth: 0.95,
+		steps: 64, shadowSteps: 4,
+		fireIntensity: 2.4, smokeDensity: 2.6, turbulence: 1.9, swirlStrength: 1.3, noiseScale: 2.6, internalGlow: 2.4,
+		lightDirection: [ 0.6, 0.75, - 0.1 ], lightColor: 0x9cc0f0,
+		enableLight: true, lightIntensity: 7.0, lightDistance: 12.0,
+		seed: 77
+	} );
+	volFire.position.set( - 2.3, fireBaseY - 0.1, - 1.25 );
+	vfx.push( volFire );
+
+	const sparks = createGPUParticleSystem( 'MOLTEN_FORGE_SPARKS', {
+		count: 260, emitterRadius: 0.3, emitterHeight: 0.08, speedMin: 0.9, speedMax: 2.3,
+		sizeMin: 0.0022, sizeMax: 0.0045, velocityStretch: 0.032, curlStrength: 1.2, curlFrequency: 0.9,
+		gravity: [ 0, - 5.4, 0 ], drag: 0.36, floorY: 0.06 - ( fireBaseY + 0.04 ), bounceRestitution: 0.45, floorFriction: 0.76,
+		colorStart: 0xffe49c, colorMid: 0xff6210, colorEnd: 0x8a1804, opacity: 0.8, seed: 109
+	} );
+	sparks.position.set( - 2.3, fireBaseY + 0.04, - 1.25 );
+	vfx.push( sparks );
+
+	const embers = createGPUParticleSystem( 'CINEMA_EMBER_STORM', {
+		count: 320, emitterRadius: 0.35, emitterHeight: 0.2, speedMin: 0.35, speedMax: 1.1,
+		sizeMin: 0.003, sizeMax: 0.007, velocityStretch: 0.02, curlStrength: 1.4, curlFrequency: 0.65, opacity: 0.7, seed: 211
+	} );
+	embers.position.set( - 2.3, fireBaseY + 0.15, - 1.25 );
+	vfx.push( embers );
+
+	const hearthLight = new THREE.PointLight( 0xff8a3a, 2.2, 10, 1.8 );
+	hearthLight.position.set( - 1.85, 1.15, - 0.85 );
+	scene.add( hearthLight );
+
+	for ( const v of vfx ) {
+
+		v.userData.ignorePhasing = true;
+		v.userData.ignoreCameraBlockage = true;
+		v.userData.isVFX = true;
+		scene.add( v );
+
+	}
+
+	await sparks.warmUpGPU( renderer, 90, 1 / 60 );
+	await embers.warmUpGPU( renderer, 75, 1 / 60 );
+
+	const pipeline = createCinemaPipeline( renderer, scene, camera, {
+		cleanPhysical: true,
+		gi: params.get( 'gi' ) === '0' ? 'none' : { preset: 'studio', giIntensity: 0.3, ssrIntensity: 0.0, aoRadius: 0.45, aoIntensity: 0.9 },
+		contactShadows: params.get( 'cs' ) === '0' ? false : { light: workLight, steps: 14, maxDistance: 0.4, opacity: 0.6 }, // key light only: a back-light here darkens the wall and leaves a halo
+		agx: { look: 'PUNCHY', exposure: Number( params.get( 'exposure' ) || 1.4 ) }
+	} );
+
+	evaluateShotRig( 0 );
+	for ( let w = 0; w < 8; w ++ ) {
+
+		pipeline.renderFrame( w );
+		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	}
+
+	let lastPrepared = - 1;
+
+	async function prepareFrame( frameIndex ) {
+
+		const t = frameIndex / fps;
+		evaluateShotRig( t );
+		const level = audio.rms[ Math.min( audio.frames - 1, frameIndex ) ] || 0;
+		volFire.evaluate( 2.5 + t );
+		hearthLight.intensity = 2.0 + Math.sin( t * 9.1 ) * 0.3 + Math.cos( t * 15.3 ) * 0.2 + level * 0.5;
+		face.evaluate( t );
+		scopeScreen.evaluate( t );
+
+		if ( frameIndex > lastPrepared ) {
+
+			const steps = Math.max( 1, frameIndex - lastPrepared );
+			for ( let s = 0; s < steps; s ++ ) {
+
+				sparks.stepGPU( renderer, 1 / fps );
+				embers.stepGPU( renderer, 1 / fps );
+
+			}
+
+			lastPrepared = frameIndex;
+
+		}
+
+		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
+
+	}
+
+	function renderFrameSync( frameIndex ) {
+
+		meta.textContent = `Frame ${ frameIndex + 1 }/${ totalFrames } | blocked=${ cameraAudit.blockedFrameCount } phasing=${ phasingStart.pairCount }/${ phasingEnd.pairCount } sinks=${ phasingEnd.floorSinkCount } | WASM v${ wasmInfo.version }`;
+		pipeline.renderFrame( 8 + frameIndex );
+
+	}
+
+	await prepareFrame( 0 );
+	renderFrameSync( 0 );
+
+	window.__rusty3js = { width, height, fps, durationInFrames: totalFrames, canvas: renderer.domElement, renderer, prepareFrame, renderFrameSync };
+	window.RUSTY3JS_READY = true;
+
+}
+
+// ---------------------------------------------------------------------------
+// Path-traced hero still: same set, same micro-beveled geometry, same scans
+// ---------------------------------------------------------------------------
+async function bootPathTracer( { renderer, scene, head, face, scopePatch, audio, evaluateShotRig, camera, preflight } ) {
+
+	// The path tracer has no volumes: the fire's light is an emissive coal bed + warm area light at the brazier.
+	// The LED face and the scope trace become emissive geometry behind smoked glass.
+	face.mesh.material = new THREE.MeshPhysicalMaterial( { name: 'SmokedVisorGlass', color: 0x0b1220, roughness: 0.06, clearcoat: 1.0, emissive: 0x1ad8ff, emissiveIntensity: 0.03 } );
+	const ledMat = new THREE.MeshStandardMaterial( { name: 'VisorLED', color: 0x000000, emissive: 0x5fe8ff, emissiveIntensity: 3.0 } );
+	const led = ( x, y, sx, sy, rotY ) => {
+
+		// head-local point on the 0.224 x 0.184 x 0.2 ellipsoid, pushed just past the visor patch
+		const z = 0.2 * Math.sqrt( 1 - ( x / 0.224 ) ** 2 - ( y / 0.184 ) ** 2 ) + 0.006;
+		const m = new THREE.Mesh( new THREE.SphereGeometry( 0.024, 24, 12 ), ledMat );
+		m.scale.set( sx, sy, 0.3 );
+		m.position.set( x, y, z );
+		m.rotation.y = rotY;
+		head.add( m );
+
+	};
+
+	led( - 0.065, 0.025, 0.85, 0.75, - 0.32 );
+	led( 0.065, 0.025, 0.85, 0.75, 0.32 );
+	led( 0, - 0.06, 1.9, 0.22, 0 );
+	scopePatch.material = new THREE.MeshStandardMaterial( { name: 'PhosphorScreen', color: 0x020805, roughness: 0.25, emissive: 0x3dff8a, emissiveIntensity: 0.012 } );
+	const tHero = Number( params.get( 't' ) || 3.2 );
+	const wf = Math.min( audio.frames - 1, Math.round( tHero * audio.fps ) );
+	const gainM = 0.42 * 0.225 / Math.max( 0.2, audio.peak );
+	const trace = [];
+	for ( let k = 0; k < audio.wavePoints; k ++ ) trace.push( new THREE.Vector3( - 0.17 + 0.34 * k / ( audio.wavePoints - 1 ), audio.wave[ wf * audio.wavePoints + k ] * gainM, 0.004 ) );
+	const traceMat = new THREE.MeshStandardMaterial( { name: 'PhosphorTrace', color: 0x000000, emissive: 0x7dffb0, emissiveIntensity: 2.5 } );
+	scopePatch.add( new THREE.Mesh( new THREE.TubeGeometry( new THREE.CatmullRomCurve3( trace ), 288, 0.0012, 6 ), traceMat ) );
+	scene.getObjectByName( 'CoalBed' ).material.emissiveIntensity = 9.0;
+	const fireGlow = new THREE.RectAreaLight( 0xff8a3a, 6.0, 0.9, 0.9 );
+	fireGlow.position.set( - 2.3, 1.2, - 1.25 );
+	fireGlow.lookAt( 0.4, 1.1, - 1.0 );
+	scene.add( fireGlow );
+	const bulbLight = new THREE.PointLight( 0xffc98f, 5.0, 0, 2 );
+	bulbLight.position.set( 0.85, 2.1, - 1.55 );
+	scene.add( bulbLight );
+
+	evaluateShotRig( tHero );
+	const focus = camera.position.distanceTo( new THREE.Vector3( 0.38, 1.47, - 1.62 ) );
+	const pt = new WebGPUPathTracer( renderer, scene, camera, {
+		width, height,
+		maxBounces: 8, samplesPerDispatch: 2, indirectClamp: 8.0,
+		denoise: true, denoisePasses: 4,
+		agxLook: 'PUNCHY', exposure: Number( params.get( 'exposure' ) || 2.2 ),
+		aperture: 0.012, focusDistance: focus,
+		environment: 'NIGHT_ARCHITECTURAL', envIntensity: 0.35,
+		sunDirection: [ 0.55, 0.75, - 0.15 ], sunIntensity: 1.4, sunAngularRadius: 0.012, sunColor: [ 0.62, 0.74, 1.0 ]
+	} );
+	const stats = pt.syncScene( scene );
+	const t0 = performance.now();
+	await pt.renderSamples( spp, { present: true } );
+	preflight.pathTracer = { spp, ms: Math.round( performance.now() - t0 ), triangles: stats.triCount, bvhNodes: stats.nodeCount, bvh: stats.bvh.backend, heroTime: tHero };
+	console.warn( '[LIMITS_PATHTRACE] ' + JSON.stringify( preflight.pathTracer ) );
+	meta.textContent = `Path traced ${ spp } SPP in ${ preflight.pathTracer.ms } ms | ${ stats.triCount } tris | BVH ${ stats.bvh.backend }`;
+
+	window.__rusty3js = {
+		width, height, fps: 30, durationInFrames: 1, canvas: renderer.domElement, renderer,
+		renderFrameSync: () => pt.present()
+	};
+	window.RUSTY3JS_READY = true;
+
+}
+
+boot().catch( ( err ) => {
+
+	console.error( err );
+	meta.textContent = 'Error: ' + err.message;
+	if ( hideHud ) throw err;
+
+} );
+</script>
+</body>
+</html>
