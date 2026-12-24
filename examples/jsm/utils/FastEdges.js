@@ -29,7 +29,7 @@ function createEdgesGeometry( geometry, thresholdAngle = 1 ) {
 	const position = _readPositions( geometry.attributes.position );
 	const points = _numberPoints( position, 1e4 );
 	const normals = new Float64Array( corners.length );
-	const edges = new _EdgeTable( corners.length );
+	const edges = new PairTable( corners.length );
 	const pairs = [];
 
 	for ( let i = 0; i + 2 < corners.length; i += 3 ) {
@@ -89,7 +89,7 @@ function createWireframeGeometry( geometry ) {
 	const position = _readPositions( geometry.attributes.position );
 	const points = _numberPoints( position );
 	const groups = geometry.index !== null && geometry.groups.length > 0 ? geometry.groups : [ { start: 0, count: corners.length } ];
-	const edges = new _EdgeTable( corners.length );
+	const edges = new PairTable( corners.length );
 	const pairs = [];
 
 	for ( const { start, count } of groups ) {
@@ -115,15 +115,45 @@ function createWireframeGeometry( geometry ) {
 
 }
 
+/**
+ * Numbers the edges of triangles in the order in which they come first. An edge has the same number in both directions.
+ *
+ * @param {Uint32Array} corners - Three vertices for each triangle.
+ * @return {{ count: number, edges: Uint32Array, uses: Uint32Array, first: Uint32Array, second: Uint32Array }} How many
+ * edges there are, the edge from each corner to the next one of its triangle, and for each edge how often it is used and
+ * the first two corners where it starts.
+ */
+function numberEdges( corners ) {
+
+	const table = new PairTable( corners.length );
+	const edges = new Uint32Array( corners.length ), uses = new Uint32Array( corners.length );
+	const first = new Uint32Array( corners.length ), second = new Uint32Array( corners.length );
+
+	for ( let i = 0; i + 2 < corners.length; i += 3 ) {
+
+		for ( let j = 0; j < 3; j ++ ) {
+
+			const corner = i + j, a = corners[ corner ], b = corners[ i + ( j + 1 ) % 3 ], p = a < b ? a : b, q = a < b ? b : a;
+			const edge = table.number( p, q ), use = uses[ edge ] ++;
+			edges[ corner ] = edge;
+			if ( use === 0 ) first[ edge ] = corner;
+			else if ( use === 1 ) second[ edge ] = corner;
+
+		}
+
+	}
+
+	return { count: table.count, edges, uses, first, second };
+
+}
+
 // What the table of edges has for a pair of points that it does not know, and for an edge that has both of its faces
 const FREE = 0, CLOSED = - 1;
 
 /**
- * A hash table for pairs of points.
- *
- * @private
+ * A hash table for pairs of whole numbers.
  */
-class _EdgeTable {
+class PairTable {
 
 	/**
 	 * Makes an empty table.
@@ -174,6 +204,22 @@ class _EdgeTable {
 		this.to[ place ] = q;
 		this.values[ place ] = value;
 		this.places[ this.count ++ ] = place;
+
+	}
+
+	/**
+	 * Numbers pairs in the order in which they come first.
+	 *
+	 * @param {number} p - The first number of the pair.
+	 * @param {number} q - The second number of the pair.
+	 * @return {number} The number of the pair, from 0 on. It is new when `count` grows.
+	 */
+	number( p, q ) {
+
+		const place = this.find( p, q );
+		if ( this.values[ place ] === FREE ) this.add( place, p, q, this.count + 1 );
+
+		return this.values[ place ] - 1;
 
 	}
 
@@ -314,4 +360,4 @@ function _setPairs( geometry, position, pairs ) {
 
 }
 
-export { createEdgesGeometry, createWireframeGeometry };
+export { createEdgesGeometry, createWireframeGeometry, numberEdges, PairTable };

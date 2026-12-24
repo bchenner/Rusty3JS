@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 
-import { createEdgesGeometry, createWireframeGeometry } from '../../examples/jsm/utils/FastEdges.js';
+import { createEdgesGeometry, createWireframeGeometry, numberEdges } from '../../examples/jsm/utils/FastEdges.js';
 import { WireframeGeometry2 } from '../../examples/jsm/lines/WireframeGeometry2.js';
 import { LineSegmentsGeometry } from '../../examples/jsm/lines/LineSegmentsGeometry.js';
 
@@ -70,5 +70,30 @@ test( 'wide wireframes have all edges', () => {
 	const { sphere } = geometries, count = new THREE.WireframeGeometry( sphere ).attributes.position.count / 2;
 	assert.equal( new WireframeGeometry2( sphere ).attributes.instanceStart.count, count );
 	assert.equal( new LineSegmentsGeometry().fromMesh( new THREE.Mesh( sphere ) ).attributes.instanceStart.count, count );
+
+} );
+
+test( 'numbers the edges of triangles in the order in which they come', () => {
+
+	const corners = Uint32Array.from( { length: 900 }, () => Math.floor( random() * 40 ) );
+	const { count, edges, uses, first, second } = numberEdges( corners );
+	const expected = new Map();
+
+	for ( let i = 0; i < corners.length; i ++ ) {
+
+		const next = i % 3 === 2 ? i - 2 : i + 1, key = [ corners[ i ], corners[ next ] ].sort().join();
+		if ( ! expected.has( key ) ) expected.set( key, [] );
+		expected.get( key ).push( i );
+
+	}
+
+	assert.equal( count, expected.size );
+
+	[ ...expected.values() ].forEach( ( used, edge ) => {
+
+		assert.deepEqual( [ uses[ edge ], first[ edge ], second[ edge ] ], [ used.length, used[ 0 ], used[ 1 ] ?? 0 ] );
+		for ( const corner of used ) assert.equal( edges[ corner ], edge );
+
+	} );
 
 } );
