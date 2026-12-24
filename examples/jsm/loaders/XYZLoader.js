@@ -1,11 +1,11 @@
 import {
 	BufferGeometry,
-	Color,
 	FileLoader,
 	Float32BufferAttribute,
-	Loader,
-	SRGBColorSpace
+	Loader
 } from 'three';
+import { createByteToLinear } from './PointColors.js';
+import { wasmParseNumbers } from '../wasm/RustyWasmCore.js';
 
 /**
  * A loader for the XYZ format.
@@ -83,11 +83,41 @@ class XYZLoader extends Loader {
 	 */
 	parse( text ) {
 
+		const toLinear = createByteToLinear();
+
+		const columns = text.trimStart().split( '\n', 1 )[ 0 ].trim().split( /\s+/ ).length;
+		const numbers = ( columns === 3 || columns === 6 ) && text.includes( '#' ) === false ? wasmParseNumbers( text, false, false, columns ) : null;
+
+		if ( numbers !== null ) {
+
+			const count = numbers.length / columns;
+			const geometry = new BufferGeometry();
+			geometry.setAttribute( 'position', new Float32BufferAttribute( columns === 3 ? numbers : count * 3, 3 ) );
+
+			if ( columns === 6 ) {
+
+				const position = geometry.attributes.position.array, color = new Float32Array( count * 3 );
+
+				for ( let i = 0; i < numbers.length; i ++ ) {
+
+					const to = Math.floor( i / 6 ) * 3 + i % 3;
+					if ( i % 6 < 3 ) position[ to ] = numbers[ i ];
+					else color[ to ] = toLinear( numbers[ i ] );
+
+				}
+
+				geometry.setAttribute( 'color', new Float32BufferAttribute( color, 3 ) );
+
+			}
+
+			return geometry;
+
+		}
+
 		const lines = text.split( '\n' );
 
 		const vertices = [];
 		const colors = [];
-		const color = new Color();
 
 		for ( let line of lines ) {
 
@@ -115,13 +145,7 @@ class XYZLoader extends Loader {
 				vertices.push( parseFloat( lineValues[ 1 ] ) );
 				vertices.push( parseFloat( lineValues[ 2 ] ) );
 
-				const r = parseFloat( lineValues[ 3 ] ) / 255;
-				const g = parseFloat( lineValues[ 4 ] ) / 255;
-				const b = parseFloat( lineValues[ 5 ] ) / 255;
-
-				color.setRGB( r, g, b, SRGBColorSpace );
-
-				colors.push( color.r, color.g, color.b );
+				colors.push( toLinear( parseFloat( lineValues[ 3 ] ) ), toLinear( parseFloat( lineValues[ 4 ] ) ), toLinear( parseFloat( lineValues[ 5 ] ) ) );
 
 			}
 

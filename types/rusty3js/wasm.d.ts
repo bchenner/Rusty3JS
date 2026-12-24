@@ -353,7 +353,7 @@ export declare function wasmWeldPoints(
 	tolerance: number
 ): { groups: Uint32Array; count: number } | null;
 
-export declare function wasmParseNumbers( text: string, commas?: boolean, integers?: boolean ): Float64Array | null;
+export declare function wasmParseNumbers( text: string, commas?: boolean, integers?: boolean, columns?: number ): Float64Array | null;
 
 export declare function wasmParseTriples( text: string ): Float64Array | null;
 

@@ -363,7 +363,8 @@ pub fn obj_parse(text: []u8, mut vertices: []f64, mut colors: []f64, mut positio
 
 // Reads a list of numbers, separated by blanks or by commas. `state` holds the next character and the
 // next place in `out`. Returns 1 at the end of the text, 0 at an item that JavaScript must read, and 2
-// after 4096 numbers: engines start with slow code and can only change to fast code between two calls.
+// after 4096 numbers: engines start with slow code and can only change to fast code between two calls. A longer `state`
+// also holds the number of items that each line must have and the first number of the line. 3 is a line that differs.
 pub fn parse_numbers(text: []u8, commas: u32, integers: u32, mut state: []u32, mut out: []f64) u32 {
   let mut tens: Vec[f64] = vec_filled(1.0, 28);
   let mut fives: Vec[u64] = vec_filled(1, 28);
@@ -371,12 +372,22 @@ pub fn parse_numbers(text: []u8, commas: u32, integers: u32, mut state: []u32, m
   let mut at: usize = state[0] as usize;
   let mut count: usize = state[1] as usize;
   let pause: usize = count + 4096;
+  let columns: usize = if state.len > 3 { state[2] as usize } else { 0 };
+  let mut row: usize = if columns > 0 { state[3] as usize } else { 0 };
   while at <= text.len {
-    if count == pause { state[0] = at as u32; state[1] = count as u32; ret 2; }
+    if count == pause { state[0] = at as u32; state[1] = count as u32; if columns > 0 { state[3] = row as u32; } ret 2; }
     let from: usize = at;
     let mut end: usize = text.len;
     if commas == 0 {
       at = skip(text, at, text.len);
+      if columns > 0 {
+        let mut ends: bool = at >= text.len;
+        for i in from..at { if text[i] == 10 { ends = true; } }
+        if ends && count != row {
+          if count != row + columns { ret 3; }
+          row = count;
+        }
+      }
       if at >= text.len { break; }
     } else {
       end = at;
@@ -389,7 +400,7 @@ pub fn parse_numbers(text: []u8, commas: u32, integers: u32, mut state: []u32, m
     if ok && integers != 0 {
       for i in at..v.next { if text[i] == 46 || text[i] == 101 || text[i] == 69 { ok = false; } }
     }
-    if !ok { state[0] = from as u32; state[1] = count as u32; ret 0; }
+    if !ok { state[0] = from as u32; state[1] = count as u32; if columns > 0 { state[3] = row as u32; } ret 0; }
     out[count] = v.value;
     count += 1;
     at = if commas == 0 { v.next } else { end + 1 };

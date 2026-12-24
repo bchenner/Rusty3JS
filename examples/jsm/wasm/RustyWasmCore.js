@@ -2432,27 +2432,29 @@ function _writeText( exp, text ) {
  * @param {string} text - The numbers.
  * @param {boolean} [commas=false] - Whether commas separate the items, instead of white space.
  * @param {boolean} [integers=false] - Whether to read integers.
+ * @param {number} [columns=0] - The number of items that each line must have, apart from blank lines. `0` for any.
  * @return {?Float64Array} The numbers, or `null` when the JavaScript version must run.
  */
-function wasmParseNumbers( text, commas = false, integers = false ) {
+function wasmParseNumbers( text, commas = false, integers = false, columns = 0 ) {
 
 	const exp = _getExports();
 	if ( ! exp || typeof exp.parse_numbers !== 'function' || text.length === 0 || text.length > 1 << 28 ) return null;
 
 	const { ptr: ptrText, size, written } = _writeText( exp, text );
-	const capacity = ( written >> 1 ) + 1, bytes = 8 + capacity * 8;
+	const capacity = ( written >> 1 ) + 1, bytes = 16 + capacity * 8;
 	let ptr = 0, unusual = 0;
 
 	try {
 
 		ptr = _alloc( exp, bytes );
-		new Uint32Array( exp.memory.buffer, ptr, 2 ).fill( 0 );
+		new Uint32Array( exp.memory.buffer, ptr, 4 ).set( [ 0, 0, columns, 0 ] );
 
 		let result;
 
-		while ( ( result = exp.parse_numbers( ptrText, written, commas ? 1 : 0, integers ? 1 : 0, ptr, 2, ptr + 8, capacity ) ) !== 1 ) {
+		while ( ( result = exp.parse_numbers( ptrText, written, commas ? 1 : 0, integers ? 1 : 0, ptr, 4, ptr + 16, capacity ) ) !== 1 ) {
 
 			if ( result === 2 ) continue;
+			if ( result === 3 ) return null;
 
 			// an unusual item, such as NaN or a number with more than 19 digits
 
@@ -2474,14 +2476,14 @@ function wasmParseNumbers( text, commas = false, integers = false ) {
 			if ( item.some( ( byte ) => byte > 127 ) ) return null;
 
 			const word = String.fromCharCode( ...item );
-			new Float64Array( exp.memory.buffer, ptr + 8, capacity )[ state[ 1 ] ++ ] = integers ? parseInt( word ) : parseFloat( word );
+			new Float64Array( exp.memory.buffer, ptr + 16, capacity )[ state[ 1 ] ++ ] = integers ? parseInt( word ) : parseFloat( word );
 			state[ 0 ] = commas ? end + 1 : end;
 
 		}
 
 		const count = new Uint32Array( exp.memory.buffer, ptr, 2 )[ 1 ];
 
-		return count > 0 ? new Float64Array( exp.memory.buffer, ptr + 8, count ).slice() : null;
+		return count > 0 ? new Float64Array( exp.memory.buffer, ptr + 16, count ).slice() : null;
 
 	} finally {
 
