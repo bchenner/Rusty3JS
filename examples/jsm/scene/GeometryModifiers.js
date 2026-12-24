@@ -22,7 +22,9 @@ import {
 	BoxGeometry,
 	BufferAttribute,
 	BufferGeometry,
-	Float32BufferAttribute
+	Float32BufferAttribute,
+	Triangle,
+	Vector3
 } from 'three';
 import {
 	wasmDisplaceMeshFbm,
@@ -983,7 +985,8 @@ function _evalRationalArc( a, c, b, wArc, t ) {
  * Automatically detects hard edges whose adjacent face normals differ by more than
  * `angleThreshold` degrees, insets face corners along adjacent hard edges, generates
  * smooth circular-arc multi-segment bevel strips, and fills multi-edge corner fillets
- * with seamless manifold topology.
+ * with seamless manifold topology. Keeps texture coordinates: a bevel shows the texture that was
+ * next to its edge, and each half of it follows its own face where the texture has a seam.
  *
  * @param {BufferGeometry} geometry - Input mesh geometry (not mutated).
  * @param {Object} [options={}] - Bevel configuration.
@@ -1556,6 +1559,7 @@ export function bevelMesh( geometry, options = {} ) {
 				vid,
 				normal: [ nx, ny, nz ],
 				pos: [ px + ox, py + oy, pz + oz ],
+				triangle: fanTris[ 0 ].t,
 				exitEdge: eEnd
 			} );
 
@@ -1570,6 +1574,7 @@ export function bevelMesh( geometry, options = {} ) {
 	}
 
 	const outIdx = [];
+	const outSource = []; // the corner of the source triangles that has the texture of each output corner
 
 	// 4. Emit inset original triangles
 	for ( let t = 0; t < fCount; t ++ ) {
@@ -1581,18 +1586,19 @@ export function bevelMesh( geometry, options = {} ) {
 		if ( a >= 0 && v1 >= 0 && c >= 0 && a !== v1 && v1 !== c && c !== a ) {
 
 			outIdx.push( a, v1, c );
+			outSource.push( b, b + 1, b + 2 );
 
 		}
 
 	}
 
-	// Helper to locate output corner vertex for `(vertex, triangle)`
-	function getCornerVertex( v, t ) {
+	// Helper to locate the corner of a triangle at a vertex
+	function getCorner( v, t ) {
 
 		const b = t * 3;
-		if ( idx[ b ] === v ) return triVertCorner[ b ];
-		if ( idx[ b + 1 ] === v ) return triVertCorner[ b + 1 ];
-		return triVertCorner[ b + 2 ];
+		if ( idx[ b ] === v ) return b;
+		if ( idx[ b + 1 ] === v ) return b + 1;
+		return b + 2;
 
 	}
 
@@ -1646,10 +1652,10 @@ export function bevelMesh( geometry, options = {} ) {
 
 		const u = e.u;
 		const v = e.v;
-		const a0 = getCornerVertex( u, e.t0 );
-		const a1 = getCornerVertex( u, e.t1 );
-		const b0 = getCornerVertex( v, e.t0 );
-		const b1 = getCornerVertex( v, e.t1 );
+		const a0 = triVertCorner[ getCorner( u, e.t0 ) ];
+		const a1 = triVertCorner[ getCorner( u, e.t1 ) ];
+		const b0 = triVertCorner[ getCorner( v, e.t0 ) ];
+		const b1 = triVertCorner[ getCorner( v, e.t1 ) ];
 		if ( a0 < 0 || a1 < 0 || b0 < 0 || b1 < 0 ) continue;
 
 		// Unit edge direction d = normalize(P_v - P_u)
@@ -1698,7 +1704,45 @@ export function bevelMesh( geometry, options = {} ) {
 			const v1 = chainV[ s + 1 ];
 			outIdx.push( u0, u1, v1, u0, v1, v0 );
 
+			// Each half of the strip belongs to the face next to it
+			const t = s < segments / 2 ? e.t0 : e.t1;
+			const cu = getCorner( u, t );
+			const cv = getCorner( v, t );
+			outSource.push( cu, cu, cv, cu, cv, cv );
+
 		}
+
+	}
+
+	// Adds a triangle of a corner fillet, which belongs to the closest face
+	function pushFilletTriangle( v, fans, a, b, c ) {
+
+		outIdx.push( a, b, c );
+
+		let closest = null;
+		let least = Infinity;
+
+		for ( let j = 0; j < fans.length; j ++ ) {
+
+			let distance = 0;
+
+			for ( let k = 0; k < 3; k ++ ) {
+
+				distance += ( ( outPos[ a * 3 + k ] + outPos[ b * 3 + k ] + outPos[ c * 3 + k ] ) / 3 - fans[ j ].pos[ k ] ) ** 2;
+
+			}
+
+			if ( distance < least ) {
+
+				least = distance;
+				closest = fans[ j ];
+
+			}
+
+		}
+
+		const corner = getCorner( v, closest.triangle );
+		outSource.push( corner, corner, corner );
 
 	}
 
@@ -1744,7 +1788,7 @@ export function bevelMesh( geometry, options = {} ) {
 
 			for ( let j = 1; j < k - 1; j ++ ) {
 
-				outIdx.push( c0, fans[ j ].vid, fans[ j + 1 ].vid );
+				pushFilletTriangle( v, fans, c0, fans[ j ].vid, fans[ j + 1 ].vid );
 
 			}
 
@@ -1785,14 +1829,29 @@ export function bevelMesh( geometry, options = {} ) {
 
 		}
 
-		const isConvex = ( ( orig[ 0 ] - avgCx ) * avgNx + ( orig[ 1 ] - avgCy ) * avgNy + ( orig[ 2 ] - avgCz ) * avgNz ) > 1e-7;
+		// A sphere fits if all edges are convex, or all concave. Then no face, or each, rises above the one before it
+		let convex = true;
+		let concave = true;
 
-		// Estimate spherical fillet center O and radius R for convex corners
+		for ( let j = 0; j < k; j ++ ) {
+
+			const next = fans[ ( j + 1 ) % k ].pos;
+			const { normal } = fans[ j ];
+			const rise = ( next[ 0 ] - orig[ 0 ] ) * normal[ 0 ] + ( next[ 1 ] - orig[ 1 ] ) * normal[ 1 ] + ( next[ 2 ] - orig[ 2 ] ) * normal[ 2 ];
+			if ( rise > 1e-7 ) convex = false;
+			if ( rise < - 1e-7 ) concave = false;
+
+		}
+
+		const isSpherical = convex !== concave;
+		const outward = convex ? 1 : - 1; // the normals point away from the center of the sphere, or to it
+
+		// Estimate spherical fillet center O and radius R
 		let ox = 0;
 		let oy = 0;
 		let oz = 0;
 
-		if ( isConvex ) {
+		if ( isSpherical ) {
 
 			// Estimate effective radius from boundary chains
 			let chordSum = 0;
@@ -1812,7 +1871,7 @@ export function bevelMesh( geometry, options = {} ) {
 
 			}
 
-			const estR = halfSinSum > 1e-6 ? chordSum / halfSinSum : width;
+			const estR = outward * ( halfSinSum > 1e-6 ? chordSum / halfSinSum : width );
 
 			for ( let j = 0; j < k; j ++ ) {
 
@@ -1847,10 +1906,10 @@ export function bevelMesh( geometry, options = {} ) {
 
 			}
 
-			// Compute fillet sphere radius if convex
+			// Compute fillet sphere radius
 			let rSphere = 0;
 
-			if ( isConvex ) {
+			if ( isSpherical ) {
 
 				for ( let j = 0; j < 3; j ++ ) {
 
@@ -1883,7 +1942,7 @@ export function bevelMesh( geometry, options = {} ) {
 					let vy;
 					let vz;
 
-					if ( isConvex && rSphere > 1e-9 ) {
+					if ( isSpherical && rSphere > 1e-9 ) {
 
 						let nnx = b0 * n0[ 0 ] + b1 * n1[ 0 ] + b2 * n2[ 0 ];
 						let nny = b0 * n0[ 1 ] + b1 * n1[ 1 ] + b2 * n2[ 1 ];
@@ -1895,9 +1954,9 @@ export function bevelMesh( geometry, options = {} ) {
 							nnx /= nl;
 							nny /= nl;
 							nnz /= nl;
-							vx = ox + nnx * rSphere;
-							vy = oy + nny * rSphere;
-							vz = oz + nnz * rSphere;
+							vx = ox + nnx * rSphere * outward;
+							vy = oy + nny * rSphere * outward;
+							vz = oz + nnz * rSphere * outward;
 
 						} else {
 
@@ -1909,7 +1968,7 @@ export function bevelMesh( geometry, options = {} ) {
 
 					} else {
 
-						// Smooth transfinite fallback toward apex for concave / non-spherical corners
+						// Smooth transfinite fallback toward apex for non-spherical corners
 						const midWeight = 4.0 * b0 * b1 * b2 * 2.25;
 						const flatX = b0 * p0[ 0 ] + b1 * p1[ 0 ] + b2 * p2[ 0 ];
 						const flatY = b0 * p0[ 1 ] + b1 * p1[ 1 ] + b2 * p2[ 1 ];
@@ -1934,11 +1993,11 @@ export function bevelMesh( geometry, options = {} ) {
 
 				for ( let j = 0; j < maxJ; j ++ ) {
 
-					outIdx.push( grid[ i ][ j ], grid[ i + 1 ][ j ], grid[ i ][ j + 1 ] );
+					pushFilletTriangle( v, fans, grid[ i ][ j ], grid[ i + 1 ][ j ], grid[ i ][ j + 1 ] );
 
 					if ( j < maxJ - 1 ) {
 
-						outIdx.push( grid[ i + 1 ][ j ], grid[ i + 1 ][ j + 1 ], grid[ i ][ j + 1 ] );
+						pushFilletTriangle( v, fans, grid[ i + 1 ][ j ], grid[ i + 1 ][ j + 1 ], grid[ i ][ j + 1 ] );
 
 					}
 
@@ -1965,7 +2024,7 @@ export function bevelMesh( geometry, options = {} ) {
 			let apexY = avgCy;
 			let apexZ = avgCz;
 
-			if ( isConvex && anLen > 1e-9 ) {
+			if ( isSpherical && anLen > 1e-9 ) {
 
 				let rSum = 0;
 
@@ -1976,7 +2035,7 @@ export function bevelMesh( geometry, options = {} ) {
 
 				}
 
-				const r = rSum / k;
+				const r = outward * rSum / k;
 				apexX = ox + avgNx * r;
 				apexY = oy + avgNy * r;
 				apexZ = oz + avgNz * r;
@@ -1994,7 +2053,7 @@ export function bevelMesh( geometry, options = {} ) {
 
 			for ( let i = 0; i < m; i ++ ) {
 
-				outIdx.push( apexId, loop[ i ], loop[ ( i + 1 ) % m ] );
+				pushFilletTriangle( v, fans, apexId, loop[ i ], loop[ ( i + 1 ) % m ] );
 
 			}
 
@@ -2002,7 +2061,77 @@ export function bevelMesh( geometry, options = {} ) {
 
 	}
 
-	return _buildGeometry( new Float32Array( outPos ), new Uint32Array( outIdx ) );
+	const outIndices = new Uint32Array( outIdx );
+	const texture = welded.texture && _bevelTexture( welded, vertTris, outPos, outIndices, outSource );
+	return _buildGeometry( new Float32Array( outPos ), outIndices, texture );
+
+}
+
+/**
+ * Finds the texture coordinates of a beveled mesh: those of the closest point on the source triangles around the vertex.
+ * Only triangles that share the texture coordinate of the source corner count, so that no triangle crosses a seam.
+ *
+ * @private
+ * @param {{ positions: Float32Array, indices: Uint32Array, texture: Texture }} source - The welded source mesh.
+ * @param {Array<Array<Object>>} vertTris - The triangles around each source vertex.
+ * @param {Array<number>} positions - The points of the beveled mesh.
+ * @param {Uint32Array} indices - The points of its triangles.
+ * @param {Array<number>} sources - The source corner of each corner of its triangles.
+ * @return {Texture} The texture coordinates.
+ */
+function _bevelTexture( source, vertTris, positions, indices, sources ) {
+
+	const { uvs, corners } = source.texture;
+	const sides = corners || source.indices; // the texture coordinate of each source corner
+	const numbers = new Map();
+	const points = [];
+	const values = [];
+
+	const triangle = new Triangle();
+	const point = new Vector3();
+	const onTriangle = new Vector3();
+	const weights = new Vector3();
+
+	const vertices = indices.map( ( id, i ) => {
+
+		const vertex = source.indices[ sources[ i ] ];
+		const side = sides[ sources[ i ] ];
+		const key = id * ( uvs.length / 2 ) + side;
+		let number = numbers.get( key );
+		if ( number !== undefined ) return number;
+
+		number = points.length;
+		numbers.set( key, number );
+		points.push( id );
+		point.fromArray( positions, id * 3 );
+
+		let least = onTriangle.fromArray( source.positions, vertex * 3 ).distanceToSquared( point );
+		let u = uvs[ side * 2 ];
+		let v = uvs[ side * 2 + 1 ];
+
+		for ( const { t } of least > 0 ? vertTris[ vertex ] : [] ) {
+
+			const a = t * 3;
+			if ( sides[ a ] !== side && sides[ a + 1 ] !== side && sides[ a + 2 ] !== side ) continue;
+
+			triangle.a.fromArray( source.positions, source.indices[ a ] * 3 );
+			triangle.b.fromArray( source.positions, source.indices[ a + 1 ] * 3 );
+			triangle.c.fromArray( source.positions, source.indices[ a + 2 ] * 3 );
+			const distance = triangle.closestPointToPoint( point, onTriangle ).distanceToSquared( point );
+			if ( distance >= least || triangle.getBarycoord( onTriangle, weights ) === null ) continue;
+
+			least = distance;
+			u = weights.x * uvs[ sides[ a ] * 2 ] + weights.y * uvs[ sides[ a + 1 ] * 2 ] + weights.z * uvs[ sides[ a + 2 ] * 2 ];
+			v = weights.x * uvs[ sides[ a ] * 2 + 1 ] + weights.y * uvs[ sides[ a + 1 ] * 2 + 1 ] + weights.z * uvs[ sides[ a + 2 ] * 2 + 1 ];
+
+		}
+
+		values.push( u, v );
+		return number;
+
+	} );
+
+	return _weldTexture( new BufferAttribute( new Float64Array( values ), 2 ), new Uint32Array( points ), positions.length / 3, vertices );
 
 }
 
