@@ -105,6 +105,7 @@ function _parseColorRGB( input, fallbackHex ) {
 
 	}
 
+	_tmpColor.convertLinearToSRGB();
 	return [ _tmpColor.r, _tmpColor.g, _tmpColor.b ];
 
 }
