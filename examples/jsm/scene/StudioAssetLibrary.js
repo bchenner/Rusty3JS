@@ -915,35 +915,24 @@ async function loadScannedMaterial( nameOrConfig, options = {} ) {
 		if ( typeof document !== 'undefined' ) {
 
 			const loadMap = async ( u, isSrgb ) => u ? await _loadTextureUrlBrowser( u, isSrgb, repeatX, repeatY, anisotropy ) : null;
-			textures.map = await loadMap( urls.albedoUrl, true );
-			textures.normalMap = await loadMap( urls.normalUrl, false );
+			const useArm = ! urls.roughnessUrl && Boolean( urls.armUrl );
 
-			if ( urls.roughnessUrl ) {
+			const [ map, normalMap, roughnessMap, aoMap, metalnessMap, displacementMap ] = await Promise.all( [
+				loadMap( urls.albedoUrl, true ),
+				loadMap( urls.normalUrl, false ),
+				loadMap( useArm ? urls.armUrl : urls.roughnessUrl, false ),
+				loadMap( urls.roughnessUrl ? urls.aoUrl : null, false ),
+				loadMap( urls.metalnessUrl, false ),
+				loadMap( options.useDisplacement ? urls.displacementUrl : null, false )
+			] );
 
-				textures.roughnessMap = await loadMap( urls.roughnessUrl, false );
-				textures.aoMap = await loadMap( urls.aoUrl, false );
-
-			} else if ( urls.armUrl ) {
-
-				// Poly Haven ARM texture: R = AO, G = Roughness, B = Metalness — compatible with Three.js!
-				const armTex = await loadMap( urls.armUrl, false );
-				textures.roughnessMap = armTex;
-				textures.aoMap = armTex;
-				if ( metalnessVal > 0.05 ) textures.metalnessMap = armTex;
-
-			}
-
-			if ( urls.metalnessUrl ) {
-
-				textures.metalnessMap = await loadMap( urls.metalnessUrl, false );
-
-			}
-
-			if ( options.useDisplacement && urls.displacementUrl ) {
-
-				textures.displacementMap = await loadMap( urls.displacementUrl, false );
-
-			}
+			textures.map = map;
+			textures.normalMap = normalMap;
+			textures.roughnessMap = roughnessMap;
+			// Poly Haven ARM texture: R = AO, G = Roughness, B = Metalness — compatible with Three.js!
+			textures.aoMap = useArm ? roughnessMap : aoMap;
+			textures.metalnessMap = metalnessMap || ( useArm && metalnessVal > 0.05 ? roughnessMap : null );
+			textures.displacementMap = displacementMap;
 
 		}
 
