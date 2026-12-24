@@ -3,7 +3,8 @@
  * WASM kernels (Schrimp, `smp/modeling.smp`) and JavaScript versions that give the same.
  *
  * The modifiers join vertices at the same place, so that split primitives such as `BoxGeometry` stay closed. Where the
- * texture has a seam there, the result has a vertex for each side of it, with the same position and normal.
+ * texture has a seam there, the result has a vertex for each side of it, with the same position and normal. The same goes
+ * for vertex colors and more texture coordinates (`uv1` to `uv3`). Triangles with the same material become one group.
  *
  * Includes:
  * - {@link subdivideMesh} — Loop (1987) triangle subdivision & Catmull-Clark (1978) quad-aware subdivision
@@ -34,6 +35,7 @@ import {
 } from '../wasm/RustyWasmCore.js';
 import { groupHalfEdges, NO_EDGE } from '../wasm/RustyTopology.js';
 import { averageGroups, getPoints, groupPoints } from '../wasm/RustyWeld.js';
+import { applyCorners, numberCorners, readCorners, takeCorners } from './CornerData.js';
 
 const _DEFAULT_MODELING_WASM_BRIDGE = Object.freeze( {
 	subdivideMesh: wasmSubdivideMesh,
@@ -244,14 +246,15 @@ function _computeSmoothNormals( positions, indices ) {
  * @private
  * @param {BufferGeometry} geometry - Source geometry.
  * @param {number} [tolerance=1e-5] - Spatial welding tolerance (`<= 0` disables welding).
- * @return {{ positions: Float32Array, indices: Uint32Array, texture: ?Texture }} Welded buffers.
+ * @return {{ positions: Float32Array, indices: Uint32Array, texture: ?Texture, paint: ?CornerData }} Welded buffers. The
+ * paint has the vertex colors, materials and further texture coordinates of the corners.
  */
 function _weldGeometry( geometry, tolerance = 1e-5 ) {
 
 	const posAttr = geometry && geometry.attributes ? geometry.attributes.position : null;
 	if ( ! posAttr || posAttr.count === 0 ) {
 
-		return { positions: new Float32Array( 0 ), indices: new Uint32Array( 0 ), texture: null };
+		return { positions: new Float32Array( 0 ), indices: new Uint32Array( 0 ), texture: null, paint: null };
 
 	}
 
@@ -263,6 +266,7 @@ function _weldGeometry( geometry, tolerance = 1e-5 ) {
 	const cornerCount = index !== null ? geometry.index.count : posAttr.count;
 	const indices = new Uint32Array( cornerCount );
 	const vertices = new Uint32Array( cornerCount ); // of the source
+	const sources = new Uint32Array( cornerCount ); // the corners of the source
 	let size = 0;
 
 	for ( let c = 0; c + 2 < cornerCount; c += 3 ) {
@@ -278,6 +282,9 @@ function _weldGeometry( geometry, tolerance = 1e-5 ) {
 		vertices[ size ] = a;
 		vertices[ size + 1 ] = b;
 		vertices[ size + 2 ] = d;
+		sources[ size ] = c;
+		sources[ size + 1 ] = c + 1;
+		sources[ size + 2 ] = c + 2;
 		indices[ size ++ ] = ga;
 		indices[ size ++ ] = gb;
 		indices[ size ++ ] = gd;
@@ -287,7 +294,9 @@ function _weldGeometry( geometry, tolerance = 1e-5 ) {
 	const uvAttr = geometry.attributes.uv;
 	const texture = uvAttr && uvAttr.count === posAttr.count ? _weldTexture( uvAttr, groups, count, vertices.subarray( 0, size ) ) : null;
 
-	return { positions, indices: indices.slice( 0, size ), texture };
+	const paint = takeCorners( readCorners( geometry, [ 'uv' ] ), sources.subarray( 0, size ) );
+
+	return { positions, indices: indices.slice( 0, size ), texture, paint };
 
 }
 
@@ -931,10 +940,16 @@ export function subdivideMesh( geometry, options = {} ) {
 	const algorithm = opts.algorithm || 'loop';
 	const weldTolerance = opts.weldTolerance !== undefined ? opts.weldTolerance : 1e-5;
 
-	const { positions, indices, texture } = _weldGeometry( geometry, weldTolerance );
-	if ( indices.length === 0 || levels === 0 ) return _buildGeometry( positions, indices, texture );
+	const { positions, indices, texture, paint } = _weldGeometry( geometry, weldTolerance );
+	if ( indices.length === 0 || levels === 0 ) return applyCorners( _buildGeometry( positions, indices, texture ), paint );
 
 	const quads = algorithm === 'catmull-clark';
+	const result = _subdivide( positions, indices, texture, levels, quads );
+	return paint === null ? result : _subdividePaint( result, positions, indices, texture, paint, levels, quads );
+
+}
+
+function _subdivide( positions, indices, texture, levels, quads ) {
 
 	if ( _wasmBridge && typeof _wasmBridge.subdivideMesh === 'function' ) {
 
@@ -944,6 +959,106 @@ export function subdivideMesh( geometry, options = {} ) {
 	}
 
 	return _subdivideJS( positions, indices, texture, levels, quads );
+
+}
+
+/**
+ * Subdivides colors and materials the way texture coordinates are, two numbers at a time.
+ *
+ * @private
+ * @param {BufferGeometry} result - The subdivided mesh.
+ * @param {Float32Array} positions - The points of the mesh.
+ * @param {Uint32Array} indices - The points of its triangles.
+ * @param {?Texture} texture - Its texture coordinates.
+ * @param {CornerData} paint - Its colors and materials.
+ * @param {number} levels - How often it was subdivided.
+ * @param {boolean} quads - Whether with the scheme of Catmull and Clark.
+ * @return {BufferGeometry} The subdivided mesh with them.
+ */
+function _subdividePaint( result, positions, indices, texture, paint, levels, quads ) {
+
+	const { layout, size, materials } = paint;
+	const width = size + ( materials !== null ? 1 : 0 );
+	const all = new Float32Array( indices.length * width );
+
+	for ( let c = 0; c < indices.length; c ++ ) {
+
+		for ( let k = 0; k < size; k ++ ) all[ c * width + k ] = paint.values[ c * size + k ];
+		if ( materials !== null ) all[ c * width + size ] = materials[ Math.floor( c / 3 ) ];
+
+	}
+
+	// A seam wherever the texture or the paint has one
+	const sides = texture !== null && texture.corners !== null ? texture.corners : indices;
+	const { groups: corners, count } = numberCorners( { size: width, values: all }, sides );
+	const points = new Uint32Array( count );
+	for ( let c = 0; c < corners.length; c ++ ) points[ corners[ c ] ] = indices[ c ];
+
+	const subdivide = ( list, from, step, stride ) => {
+
+		const uvs = new Float32Array( count * 2 );
+
+		for ( let c = 0; c < corners.length; c ++ ) {
+
+			const i = list === all ? c : sides[ c ];
+			uvs[ corners[ c ] * 2 ] = list[ i * stride + from ];
+			uvs[ corners[ c ] * 2 + 1 ] = list[ i * stride + from + step ];
+
+		}
+
+		return _subdivide( positions, indices, { uvs, corners, points }, levels, quads );
+
+	};
+
+	let part = subdivide( all, 0, width > 1 ? 1 : 0, width );
+
+	if ( quads && ! _isSameSurface( result, part ) ) {
+
+		// Some quads went across a seam of the paint
+		result = subdivide( texture !== null ? texture.uvs : new Float32Array( positions.length ), 0, 1, 2 );
+		if ( texture === null ) result.deleteAttribute( 'uv' );
+
+	}
+
+	const cornerCount = result.index.count;
+	const values = new Float32Array( cornerCount * size );
+	const faces = materials !== null ? new Int32Array( cornerCount / 3 ) : null;
+
+	for ( let k = 0; k < width; k += 2 ) {
+
+		const step = k + 1 < width ? 1 : 0;
+		if ( k > 0 ) part = subdivide( all, k, step, width );
+		const vertices = part.index.array, uvs = part.attributes.uv.array;
+
+		for ( let c = 0; c < cornerCount; c ++ ) {
+
+			for ( let j = 0; j <= step; j ++ ) {
+
+				if ( k + j < size ) values[ c * size + k + j ] = uvs[ vertices[ c ] * 2 + j ];
+				else if ( c % 3 === 0 ) faces[ c / 3 ] = Math.round( uvs[ vertices[ c ] * 2 + j ] );
+
+			}
+
+		}
+
+	}
+
+	return applyCorners( result, { layout, size, values, materials: faces } );
+
+}
+
+function _isSameSurface( { attributes: { position: p }, index: i }, { attributes: { position: q }, index: j } ) {
+
+	if ( i.count !== j.count ) return false;
+
+	for ( let c = 0; c < i.count; c ++ ) {
+
+		const a = i.array[ c ] * 3, b = j.array[ c ] * 3;
+		if ( p.array[ a ] !== q.array[ b ] || p.array[ a + 1 ] !== q.array[ b + 1 ] || p.array[ a + 2 ] !== q.array[ b + 2 ] ) return false;
+
+	}
+
+	return true;
 
 }
 
@@ -1006,15 +1121,13 @@ export function bevelMesh( geometry, options = {} ) {
 	const clampOverlap = opts.clampOverlap !== undefined ? Boolean( opts.clampOverlap ) : true;
 	const weldTolerance = opts.weldTolerance !== undefined ? opts.weldTolerance : 1e-5;
 
-	const welded = _weldGeometry( geometry, weldTolerance );
-	const pos = welded.positions;
-	const idx = welded.indices;
+	const { positions: pos, indices: idx, texture, paint } = _weldGeometry( geometry, weldTolerance );
 	const vCount = ( pos.length / 3 ) | 0;
 	const fCount = ( idx.length / 3 ) | 0;
 
 	if ( vCount === 0 || fCount === 0 || width <= 1e-9 ) {
 
-		return _buildGeometry( pos, idx, welded.texture );
+		return applyCorners( _buildGeometry( pos, idx, texture ), paint );
 
 	}
 
@@ -1143,7 +1256,7 @@ export function bevelMesh( geometry, options = {} ) {
 
 	if ( hardEdgeCount === 0 ) {
 
-		return _buildGeometry( pos, idx, welded.texture );
+		return applyCorners( _buildGeometry( pos, idx, texture ), paint );
 
 	}
 
@@ -2061,77 +2174,104 @@ export function bevelMesh( geometry, options = {} ) {
 
 	}
 
-	const outIndices = new Uint32Array( outIdx );
-	const texture = welded.texture && _bevelTexture( welded, vertTris, outPos, outIndices, outSource );
-	return _buildGeometry( new Float32Array( outPos ), outIndices, texture );
+	const beveled = _buildGeometry( new Float32Array( outPos ), new Uint32Array( outIdx ) );
+	const corners = _joinTexture( texture, idx, paint );
+	return corners === null ? beveled : applyCorners( beveled, _bevelCorners( pos, idx, corners, vertTris, outPos, outIdx, outSource ) );
+
+}
+
+// Texture coordinates and paint of a mesh in one
+function _joinTexture( texture, indices, paint ) {
+
+	if ( texture === null ) return paint;
+
+	const { uvs } = texture;
+	const sides = texture.corners || indices;
+	const { layout, size, values, materials } = paint || { layout: [], size: 0, values: null, materials: null };
+	const joined = new Float32Array( indices.length * ( size + 2 ) );
+
+	for ( let c = 0; c < indices.length; c ++ ) {
+
+		joined[ c * ( size + 2 ) ] = uvs[ sides[ c ] * 2 ];
+		joined[ c * ( size + 2 ) + 1 ] = uvs[ sides[ c ] * 2 + 1 ];
+		for ( let k = 0; k < size; k ++ ) joined[ c * ( size + 2 ) + 2 + k ] = values[ c * size + k ];
+
+	}
+
+	return { layout: [ { name: 'uv', itemSize: 2 }, ...layout ], size: size + 2, values: joined, materials };
 
 }
 
 /**
- * Finds the texture coordinates of a beveled mesh: those of the closest point on the source triangles around the vertex.
- * Only triangles that share the texture coordinate of the source corner count, so that no triangle crosses a seam.
+ * Finds the texture coordinates and colors of a beveled mesh: those of the closest point on the source triangles around the
+ * vertex. Only triangles that look the same at the vertex as the source corner count, so that no triangle crosses a seam.
  *
  * @private
- * @param {{ positions: Float32Array, indices: Uint32Array, texture: Texture }} source - The welded source mesh.
- * @param {Array<Array<Object>>} vertTris - The triangles around each source vertex.
+ * @param {Float32Array} points - The points of the source mesh.
+ * @param {Uint32Array} triangles - The points of its triangles.
+ * @param {CornerData} data - Its texture coordinates, colors and materials.
+ * @param {Array<Array<Object>>} vertTris - The triangles around each of its points.
  * @param {Array<number>} positions - The points of the beveled mesh.
- * @param {Uint32Array} indices - The points of its triangles.
+ * @param {Array<number>} indices - The points of its triangles.
  * @param {Array<number>} sources - The source corner of each corner of its triangles.
- * @return {Texture} The texture coordinates.
+ * @return {CornerData} The data of the beveled mesh.
  */
-function _bevelTexture( source, vertTris, positions, indices, sources ) {
+function _bevelCorners( points, triangles, data, vertTris, positions, indices, sources ) {
 
-	const { uvs, corners } = source.texture;
-	const sides = corners || source.indices; // the texture coordinate of each source corner
-	const numbers = new Map();
-	const points = [];
-	const values = [];
+	const result = takeCorners( data, sources );
+	const { size, values } = result;
+	if ( size === 0 ) return result;
+
+	const { groups: sides, count } = numberCorners( data, triangles );
+	const known = new Map();
 
 	const triangle = new Triangle();
 	const point = new Vector3();
-	const onTriangle = new Vector3();
+	const closest = new Vector3();
 	const weights = new Vector3();
 
-	const vertices = indices.map( ( id, i ) => {
+	for ( let i = 0; i < indices.length; i ++ ) {
 
-		const vertex = source.indices[ sources[ i ] ];
+		const vertex = triangles[ sources[ i ] ];
 		const side = sides[ sources[ i ] ];
-		const key = id * ( uvs.length / 2 ) + side;
-		let number = numbers.get( key );
-		if ( number !== undefined ) return number;
+		const key = indices[ i ] * count + side;
+		const same = known.get( key );
 
-		number = points.length;
-		numbers.set( key, number );
-		points.push( id );
-		point.fromArray( positions, id * 3 );
+		if ( same !== undefined ) {
 
-		let least = onTriangle.fromArray( source.positions, vertex * 3 ).distanceToSquared( point );
-		let u = uvs[ side * 2 ];
-		let v = uvs[ side * 2 + 1 ];
+			for ( let k = 0; k < size; k ++ ) values[ i * size + k ] = values[ same * size + k ];
+			continue;
+
+		}
+
+		known.set( key, i );
+		point.fromArray( positions, indices[ i ] * 3 );
+		let least = closest.fromArray( points, vertex * 3 ).distanceToSquared( point );
 
 		for ( const { t } of least > 0 ? vertTris[ vertex ] : [] ) {
 
 			const a = t * 3;
 			if ( sides[ a ] !== side && sides[ a + 1 ] !== side && sides[ a + 2 ] !== side ) continue;
 
-			triangle.a.fromArray( source.positions, source.indices[ a ] * 3 );
-			triangle.b.fromArray( source.positions, source.indices[ a + 1 ] * 3 );
-			triangle.c.fromArray( source.positions, source.indices[ a + 2 ] * 3 );
-			const distance = triangle.closestPointToPoint( point, onTriangle ).distanceToSquared( point );
-			if ( distance >= least || triangle.getBarycoord( onTriangle, weights ) === null ) continue;
+			triangle.a.fromArray( points, triangles[ a ] * 3 );
+			triangle.b.fromArray( points, triangles[ a + 1 ] * 3 );
+			triangle.c.fromArray( points, triangles[ a + 2 ] * 3 );
+			const distance = triangle.closestPointToPoint( point, closest ).distanceToSquared( point );
+			if ( distance >= least || triangle.getBarycoord( closest, weights ) === null ) continue;
 
 			least = distance;
-			u = weights.x * uvs[ sides[ a ] * 2 ] + weights.y * uvs[ sides[ a + 1 ] * 2 ] + weights.z * uvs[ sides[ a + 2 ] * 2 ];
-			v = weights.x * uvs[ sides[ a ] * 2 + 1 ] + weights.y * uvs[ sides[ a + 1 ] * 2 + 1 ] + weights.z * uvs[ sides[ a + 2 ] * 2 + 1 ];
+
+			for ( let k = 0; k < size; k ++ ) {
+
+				values[ i * size + k ] = weights.x * data.values[ a * size + k ] + weights.y * data.values[ ( a + 1 ) * size + k ] + weights.z * data.values[ ( a + 2 ) * size + k ];
+
+			}
 
 		}
 
-		values.push( u, v );
-		return number;
+	}
 
-	} );
-
-	return _weldTexture( new BufferAttribute( new Float64Array( values ), 2 ), new Uint32Array( points ), positions.length / 3, vertices );
+	return result;
 
 }
 
@@ -2467,7 +2607,7 @@ export function smoothMesh( geometry, options = {} ) {
 	const welded = _weldGeometry( geometry, weldTolerance );
 	if ( welded.positions.length === 0 || welded.indices.length === 0 || iterations === 0 ) {
 
-		return _buildGeometry( welded.positions, welded.indices, welded.texture );
+		return applyCorners( _buildGeometry( welded.positions, welded.indices, welded.texture ), welded.paint );
 
 	}
 
@@ -2496,7 +2636,7 @@ export function smoothMesh( geometry, options = {} ) {
 
 	}
 
-	return _buildGeometry( smoothedPos, welded.indices, welded.texture );
+	return applyCorners( _buildGeometry( smoothedPos, welded.indices, welded.texture ), welded.paint );
 
 }
 
@@ -2605,7 +2745,7 @@ export function solidifyMesh( geometry, options = {} ) {
 
 	if ( vCount === 0 || fCount === 0 || Math.abs( thickness ) <= 1e-9 ) {
 
-		return _buildGeometry( srcPos, srcIdx, srcTexture );
+		return applyCorners( _buildGeometry( srcPos, srcIdx, srcTexture ), welded.paint );
 
 	}
 
@@ -2670,7 +2810,8 @@ export function solidifyMesh( geometry, options = {} ) {
 
 	}
 
-	return _buildGeometry( outPos, _solidCorners( srcIdx, vCount, open ), texture );
+	const paint = takeCorners( welded.paint, _solidCorners( srcIdx.map( ( _, c ) => c ), 0, open ) );
+	return applyCorners( _buildGeometry( outPos, _solidCorners( srcIdx, vCount, open ), texture ), paint );
 
 }
 

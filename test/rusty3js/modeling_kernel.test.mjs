@@ -33,6 +33,7 @@ function createLump( seed ) {
 	}
 
 	geometry.deleteAttribute( 'uv' );
+	geometry.clearGroups(); // keeps the triangles in their order
 	return geometry;
 
 }

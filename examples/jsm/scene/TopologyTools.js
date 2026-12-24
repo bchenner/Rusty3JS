@@ -34,6 +34,7 @@ import {
 import { smoothMesh } from './GeometryModifiers.js';
 import { numberEdges, PairTable } from '../utils/FastEdges.js';
 import { averageGroups, getPoints, weldPoints } from '../wasm/RustyWeld.js';
+import { applyCorners, readCorners, takeCorners } from './CornerData.js';
 
 const TWO_PI = Math.PI * 2.0;
 const DEG_TO_RAD = Math.PI / 180.0;
@@ -1624,7 +1625,11 @@ export function repairMeshTopology( geometry, options = {} ) {
 
 	let positions = welded.positions;
 	let indices = welded.indices;
-	let uvs = welded.uvs;
+
+	// The corner of the source for each corner that is left, to find its texture coordinates, colors and material
+	const forceUVs = uvMode === 'box' || uvMode === 'cylindrical' || uvMode === 'spherical';
+	const cornerData = welded.srcVertexCount > 0 ? readCorners( geometry, forceUVs ? [ 'uv' ] : [] ) : null;
+	let sources = indices.map( ( _, i ) => i );
 
 	const weldedVertices = Math.max( 0, welded.srcVertexCount - welded.weldedVertexCount );
 	let removedDegenerates = 0;
@@ -1738,17 +1743,21 @@ export function repairMeshTopology( geometry, options = {} ) {
 
 			}
 
+			sources[ keptCount ] = b;
+			sources[ keptCount + 1 ] = b + 1;
+			sources[ keptCount + 2 ] = b + 2;
 			keptIdx[ keptCount ++ ] = ia;
 			keptIdx[ keptCount ++ ] = ib;
 			keptIdx[ keptCount ++ ] = ic;
 
 		}
 
+		sources = sources.slice( 0, keptCount );
+
 		// Compact referenced vertices only
 		const oldVCount = ( positions.length / 3 ) | 0;
 		const compactRemap = new Int32Array( oldVCount ).fill( - 1 );
 		const newPos = new Float32Array( positions.length );
-		const newUV = uvs ? new Float32Array( uvs.length ) : null;
 		let nextId = 0;
 
 		for ( let i = 0; i < keptCount; i ++ ) {
@@ -1765,13 +1774,6 @@ export function repairMeshTopology( geometry, options = {} ) {
 				newPos[ mapped * 3 + 1 ] = positions[ o + 1 ];
 				newPos[ mapped * 3 + 2 ] = positions[ o + 2 ];
 
-				if ( newUV ) {
-
-					newUV[ mapped * 2 ] = uvs[ oldId * 2 ];
-					newUV[ mapped * 2 + 1 ] = uvs[ oldId * 2 + 1 ];
-
-				}
-
 			}
 
 			keptIdx[ i ] = mapped;
@@ -1780,9 +1782,20 @@ export function repairMeshTopology( geometry, options = {} ) {
 
 		positions = newPos.slice( 0, nextId * 3 );
 		indices = keptIdx.slice( 0, keptCount );
-		uvs = newUV ? newUV.slice( 0, nextId * 2 ) : null;
 
 	}
+
+	const flipFace = ( face ) => {
+
+		for ( const corners of [ indices, sources ] ) {
+
+			const tmp = corners[ face * 3 + 1 ];
+			corners[ face * 3 + 1 ] = corners[ face * 3 + 2 ];
+			corners[ face * 3 + 2 ] = tmp;
+
+		}
+
+	};
 
 	// Step 2: BFS manifold winding unification + signed-volume outward check per closed shell
 	if ( unifyWinding && indices.length > 0 ) {
@@ -1854,14 +1867,7 @@ export function repairMeshTopology( geometry, options = {} ) {
 
 				const f = shellFaces[ i ];
 
-				if ( flipFlag[ f ] ) {
-
-					const b = f * 3;
-					const tmp = indices[ b + 1 ];
-					indices[ b + 1 ] = indices[ b + 2 ];
-					indices[ b + 2 ] = tmp;
-
-				}
+				if ( flipFlag[ f ] ) flipFace( f );
 
 			}
 
@@ -1920,12 +1926,8 @@ export function repairMeshTopology( geometry, options = {} ) {
 
 					for ( let i = 0; i < shellN; i ++ ) {
 
-						const f = shellFaces[ i ];
-						const b = f * 3;
-						const tmp = indices[ b + 1 ];
-						indices[ b + 1 ] = indices[ b + 2 ];
-						indices[ b + 2 ] = tmp;
-						flipFlag[ f ] ^= 1;
+						flipFace( shellFaces[ i ] );
+						flipFlag[ shellFaces[ i ] ] ^= 1;
 
 					}
 
@@ -1946,7 +1948,7 @@ export function repairMeshTopology( geometry, options = {} ) {
 	// Step 3: Optional Taubin volume-preserving fairing
 	if ( smoothIterations > 0 && positions.length > 0 && indices.length > 0 ) {
 
-		const tempGeo = _buildGeometry( positions, indices, null, uvs );
+		const tempGeo = _buildGeometry( positions, indices );
 		const smoothed = smoothMesh( tempGeo, {
 			iterations: smoothIterations,
 			weldTolerance: 0
@@ -1955,23 +1957,31 @@ export function repairMeshTopology( geometry, options = {} ) {
 
 		const sPos = smoothed.attributes.position;
 		positions = new Float32Array( sPos.array );
-		const sIdx = smoothed.index;
-		if ( sIdx ) indices = new Uint32Array( sIdx.array );
-		uvs = smoothed.attributes.uv ? new Float32Array( smoothed.attributes.uv.array ) : uvs;
 		smoothed.dispose();
+
+		// Smoothing leaves out triangles that have a point twice
+		const isWhole = ( _, i ) => {
+
+			const b = i - i % 3;
+			return indices[ b ] !== indices[ b + 1 ] && indices[ b + 1 ] !== indices[ b + 2 ] && indices[ b + 2 ] !== indices[ b ];
+
+		};
+
+		sources = sources.filter( isWhole );
+		indices = indices.filter( isWhole );
 
 	}
 
 	// Step 4: Crease-aware auto-smooth normals
-	const creased = _computeCreaseAwareBuffers( positions, indices, creaseAngle, uvs );
-	const repaired = _buildGeometry( creased.positions, creased.indices, creased.normals, creased.uvs );
+	const creased = _computeCreaseAwareBuffers( positions, indices, creaseAngle );
+	const repaired = applyCorners( _buildGeometry( creased.positions, creased.indices, creased.normals ), takeCorners( cornerData, sources ) );
 
 	// Step 5: Generate clean UVs if requested or missing
 	if ( uvMode === 'if-missing' && ! hadUVs ) {
 
 		generateCleanUVs( repaired, { mode: 'box', inPlace: true } );
 
-	} else if ( uvMode === 'box' || uvMode === 'cylindrical' || uvMode === 'spherical' ) {
+	} else if ( forceUVs ) {
 
 		generateCleanUVs( repaired, { mode: uvMode, inPlace: true } );
 
@@ -4286,9 +4296,9 @@ export function mirrorSymmetryMesh( geometry, options = {} ) {
 
 	}
 
-	const uvAttr = geometry.attributes.uv && geometry.attributes.uv.count === posAttr.count
-		? geometry.attributes.uv
-		: null;
+	const cornerData = readCorners( geometry );
+	const { size, values, materials } = cornerData || { size: 0, values: null, materials: null };
+	const stride = 3 + size;
 	const idxAttr = geometry.index;
 	const triCount = ( ( idxAttr ? idxAttr.count : posAttr.count ) / 3 ) | 0;
 
@@ -4322,36 +4332,33 @@ export function mirrorSymmetryMesh( geometry, options = {} ) {
 
 	// Clipping leaves at most two triangles, and each of them gets a mirrored copy
 	const rawPos = new Float32Array( triCount * 36 );
-	const rawUV = uvAttr ? new Float32Array( triCount * 24 ) : null;
+	const rawValues = new Float32Array( triCount * 12 * size );
+	const rawMaterials = materials && new Int32Array( triCount * 4 );
 	let rawCount = 0;
 
-	// x, y, z, u and v for the corners of a triangle, and of what is left of it
-	const input = new Float64Array( 15 );
-	const poly = new Float64Array( 20 );
+	// x, y, z, texture coordinates and colors for the corners of a triangle, and of what is left of it
+	const input = new Float64Array( 3 * stride );
+	const poly = new Float64Array( 4 * stride );
 	const dists = [ 0, 0, 0 ];
 
 	const emitVert = ( verts, i, mirrored ) => {
 
 		for ( let k = 0; k < 3; k ++ ) {
 
-			const value = verts[ i * 5 + k ];
+			const value = verts[ i * stride + k ];
 			rawPos[ rawCount * 3 + k ] = mirrored && k === axisIdx ? - value : value;
 
 		}
 
-		if ( rawUV ) {
-
-			rawUV[ rawCount * 2 ] = verts[ i * 5 + 3 ];
-			rawUV[ rawCount * 2 + 1 ] = verts[ i * 5 + 4 ];
-
-		}
+		for ( let k = 0; k < size; k ++ ) rawValues[ rawCount * size + k ] = verts[ i * stride + 3 + k ];
 
 		rawCount ++;
 
 	};
 
-	const emitTri = ( verts, a, b, c ) => {
+	const emitTri = ( verts, a, b, c, material ) => {
 
+		if ( materials !== null ) rawMaterials.fill( material, rawCount / 3, rawCount / 3 + 2 );
 		emitVert( verts, a, false );
 		emitVert( verts, b, false );
 		emitVert( verts, c, false );
@@ -4364,20 +4371,17 @@ export function mirrorSymmetryMesh( geometry, options = {} ) {
 
 	for ( let t = 0; t < triCount; t ++ ) {
 
+		const material = materials !== null ? materials[ t ] : - 1;
+
 		for ( let i = 0; i < 3; i ++ ) {
 
 			const idx = idxAttr ? idxAttr.getX( t * 3 + i ) : t * 3 + i;
-			const o = i * 5;
+			const o = i * stride;
 			input[ o ] = posAttr.getX( idx );
 			input[ o + 1 ] = posAttr.getY( idx );
 			input[ o + 2 ] = posAttr.getZ( idx );
 
-			if ( uvAttr ) {
-
-				input[ o + 3 ] = uvAttr.getX( idx );
-				input[ o + 4 ] = uvAttr.getY( idx );
-
-			}
+			for ( let k = 0; k < size; k ++ ) input[ o + 3 + k ] = values[ ( t * 3 + i ) * size + k ];
 
 			if ( clipCenter && Math.abs( input[ o + axisIdx ] ) <= clipTolerance ) input[ o + axisIdx ] = 0;
 			dists[ i ] = input[ o + axisIdx ] * sideSign;
@@ -4404,7 +4408,7 @@ export function mirrorSymmetryMesh( geometry, options = {} ) {
 
 					if ( dCur >= 0 ) {
 
-						for ( let k = 0; k < 5; k ++ ) poly[ polyCount * 5 + k ] = input[ i * 5 + k ];
+						for ( let k = 0; k < stride; k ++ ) poly[ polyCount * stride + k ] = input[ i * stride + k ];
 						polyCount ++;
 
 					}
@@ -4412,23 +4416,23 @@ export function mirrorSymmetryMesh( geometry, options = {} ) {
 					if ( ( dCur > 0 && dNxt < 0 ) || ( dCur < 0 && dNxt > 0 ) ) {
 
 						const alpha = dCur / ( dCur - dNxt );
-						for ( let k = 0; k < 5; k ++ ) poly[ polyCount * 5 + k ] = input[ i * 5 + k ] + ( input[ next * 5 + k ] - input[ i * 5 + k ] ) * alpha;
-						poly[ polyCount * 5 + axisIdx ] = 0;
+						for ( let k = 0; k < stride; k ++ ) poly[ polyCount * stride + k ] = input[ i * stride + k ] + ( input[ next * stride + k ] - input[ i * stride + k ] ) * alpha;
+						poly[ polyCount * stride + axisIdx ] = 0;
 						polyCount ++;
 
 					}
 
 				}
 
-				if ( polyCount >= 3 ) emitTri( poly, 0, 1, 2 );
-				if ( polyCount === 4 ) emitTri( poly, 0, 2, 3 );
+				if ( polyCount >= 3 ) emitTri( poly, 0, 1, 2, material );
+				if ( polyCount === 4 ) emitTri( poly, 0, 2, 3, material );
 				continue;
 
 			}
 
 		}
 
-		emitTri( input, 0, 1, 2 );
+		emitTri( input, 0, 1, 2, material );
 
 	}
 
@@ -4437,9 +4441,7 @@ export function mirrorSymmetryMesh( geometry, options = {} ) {
 
 	const tempGeo = _buildGeometry(
 		rawPos.subarray( 0, rawCount * 3 ),
-		rawIdx,
-		null,
-		rawUV ? rawUV.subarray( 0, rawCount * 2 ) : null
+		rawIdx
 	);
 
 	// Weld seam vertices cleanly and recompute crease-aware normals
@@ -4448,6 +4450,7 @@ export function mirrorSymmetryMesh( geometry, options = {} ) {
 
 	// Strip any zero-area sliver introduced by clipping
 	const cleanIdx = new Uint32Array( welded.indices.length );
+	const sources = new Uint32Array( welded.indices.length );
 	let cleanCount = 0;
 	const fCount = ( welded.indices.length / 3 ) | 0;
 
@@ -4472,6 +4475,9 @@ export function mirrorSymmetryMesh( geometry, options = {} ) {
 		const ny = abz * acx - abx * acz;
 		const nz = abx * acy - aby * acx;
 		if ( 0.5 * Math.sqrt( nx * nx + ny * ny + nz * nz ) < 1e-10 ) continue;
+		sources[ cleanCount ] = b;
+		sources[ cleanCount + 1 ] = b + 1;
+		sources[ cleanCount + 2 ] = b + 2;
 		cleanIdx[ cleanCount ++ ] = ia;
 		cleanIdx[ cleanCount ++ ] = ib;
 		cleanIdx[ cleanCount ++ ] = ic;
@@ -4479,8 +4485,9 @@ export function mirrorSymmetryMesh( geometry, options = {} ) {
 	}
 
 	const finalIndices = cleanIdx.slice( 0, cleanCount );
-	const creased = _computeCreaseAwareBuffers( welded.positions, finalIndices, creaseAngle, welded.uvs );
-	const result = _buildGeometry( creased.positions, creased.indices, creased.normals, creased.uvs );
+	const creased = _computeCreaseAwareBuffers( welded.positions, finalIndices, creaseAngle );
+	const mirrored = takeCorners( cornerData && { ...cornerData, values: rawValues, materials: rawMaterials }, sources.subarray( 0, cleanCount ) );
+	const result = applyCorners( _buildGeometry( creased.positions, creased.indices, creased.normals ), mirrored );
 
 	if ( ! result.attributes.uv ) {
 

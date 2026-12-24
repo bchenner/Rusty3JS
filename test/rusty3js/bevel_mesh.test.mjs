@@ -41,6 +41,7 @@ test( 'bevelMesh keeps the texture where faces stay and never smears it over a s
 
 	for ( const [ name, geometry ] of Object.entries( { box: new BoxGeometry( 1, 1.5, 2 ), boxes: new BoxGeometry( 2, 2, 2, 2, 3, 2 ), cylinder: new CylinderGeometry( 0.5, 0.5, 1, 24 ), L: L() } ) ) {
 
+		geometry.clearGroups(); // keeps the triangles in their order
 		const source = trianglesOf( geometry );
 		const steepest = ( triangles ) => Math.max( ...triangles.flatMap( ( { triangle: { a, b, c }, uvs } ) => [[ a, b, 0, 1 ], [ b, c, 1, 2 ], [ c, a, 2, 0 ]].map( ( [ p, q, i, j ] ) => uvs[ i ].distanceTo( uvs[ j ] ) / p.distanceTo( q ) ) ) );
 
