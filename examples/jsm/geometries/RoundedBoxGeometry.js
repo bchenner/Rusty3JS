@@ -94,15 +94,6 @@ class RoundedBoxGeometry extends BoxGeometry {
 		// if totalSegments is 1, no rounding is needed - return regular box
 		if ( totalSegments === 1 ) return;
 
-		const geometry2 = this.toNonIndexed();
-
-		this.index = null;
-		this.attributes.position = geometry2.attributes.position;
-		this.attributes.normal = geometry2.attributes.normal;
-		this.attributes.uv = geometry2.attributes.uv;
-
-		//
-
 		const position = new Vector3();
 		const normal = new Vector3();
 
@@ -188,6 +179,13 @@ class RoundedBoxGeometry extends BoxGeometry {
 			}
 
 		}
+
+		const geometry2 = this.toNonIndexed();
+
+		this.index = null;
+		this.attributes.position = geometry2.attributes.position;
+		this.attributes.normal = geometry2.attributes.normal;
+		this.attributes.uv = geometry2.attributes.uv;
 
 	}
 
