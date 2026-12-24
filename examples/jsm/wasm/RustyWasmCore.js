@@ -48,7 +48,7 @@ const KERNEL_NAMES = Object.freeze( [
 	'analyze_beat_grid_f32',
 	'track_points',
 	'subject_matte',
-	'fracture_voronoi_box',
+	'fracture_box',
 	'match_frame_color_rgba',
 	'sort_splats_by_depth',
 	'bake_smart_material_maps',
@@ -1677,7 +1677,7 @@ function wasmExtractSubjectMatte( currRGBA, prevRGBA, width, height, sensitivity
 }
 
 /**
- * Rust/WASM accelerated exact 3D Voronoi box fracture (`vfx.rs`).
+ * Breaks a box into Voronoi cells (Schrimp, `smp/fracture.smp`), for `VoronoiFracture.js`.
  *
  * @param {number} sx - Box width.
  * @param {number} sy - Box height.
@@ -1693,73 +1693,38 @@ function wasmExtractSubjectMatte( currRGBA, prevRGBA, width, height, sensitivity
  *   centroids: Float32Array,
  *   volumes: Float32Array,
  *   vertexCount: number
- * }} Fractured shard geometry buffers or `null`.
+ * }} Triangles of each shard, relative to its centroid, or `null`.
  */
 function wasmFractureVoronoiBox( sx, sy, sz, seeds, seedCount ) {
 
-	const exp = _getExports();
-	if ( ! exp || typeof exp.fracture_voronoi_box !== 'function' ) return null;
+	if ( ! ( seedCount > 0 ) || ! seeds || seeds.length < seedCount * 3 ) return null;
 
-	const n = seedCount >>> 0;
-	if ( n === 0 || ! seeds || seeds.length < n * 3 ) return null;
+	const cells = new Float32Array( seeds.subarray ? seeds.subarray( 0, seedCount * 3 ) : seeds.slice( 0, seedCount * 3 ) );
+	const starts = new Uint32Array( seedCount + 1 ), pieces = new Float32Array( seedCount * 4 );
+	let room = seedCount * 150, positions, normals, uvs, vertexCount;
 
-	const maxVerts = Math.min( 400000, Math.max( 1024, n * 384 ) );
-	const seedBytes = n * 3 * 4;
-	const posBytes = maxVerts * 3 * 4;
-	const uvBytes = maxVerts * 2 * 4;
-	const metaU32Bytes = n * 4;
-	const centBytes = n * 3 * 4;
+	do {
 
-	const pSeeds = _alloc( exp, seedBytes );
-	const pPos = _alloc( exp, posBytes );
-	const pNorm = _alloc( exp, posBytes );
-	const pUv = _alloc( exp, uvBytes );
-	const pOff = _alloc( exp, metaU32Bytes );
-	const pCnt = _alloc( exp, metaU32Bytes );
-	const pCent = _alloc( exp, centBytes );
-	const pVol = _alloc( exp, metaU32Bytes );
+		if ( vertexCount !== undefined ) room = vertexCount;
+		positions = new Float32Array( room * 3 );
+		normals = new Float32Array( room * 3 );
+		uvs = new Float32Array( room * 2 );
+		vertexCount = _runOnArrays( _getExports(), 'fracture_box', [ cells, positions, normals, uvs, starts, pieces ], [ positions, normals, uvs, starts, pieces ], sx, sy, sz ) - 1;
 
-	try {
+	} while ( vertexCount > room );
 
-		new Float32Array( exp.memory.buffer, pSeeds, n * 3 ).set( seeds.subarray ? seeds.subarray( 0, n * 3 ) : seeds );
-		const vCount = exp.fracture_voronoi_box(
-			Number( sx ) || 1,
-			Number( sy ) || 1,
-			Number( sz ) || 1,
-			pSeeds, n, maxVerts,
-			pPos, pNorm, pUv, pOff, pCnt, pCent, pVol
-		) >>> 0;
+	if ( vertexCount < 0 ) return null;
 
-		const positions = new Float32Array( vCount * 3 );
-		const normals = new Float32Array( vCount * 3 );
-		const uvs = new Float32Array( vCount * 2 );
-		const shardOffsets = new Uint32Array( n );
-		const shardCounts = new Uint32Array( n );
-		const centroids = new Float32Array( n * 3 );
-		const volumes = new Float32Array( n );
-
-		positions.set( new Float32Array( exp.memory.buffer, pPos, vCount * 3 ) );
-		normals.set( new Float32Array( exp.memory.buffer, pNorm, vCount * 3 ) );
-		uvs.set( new Float32Array( exp.memory.buffer, pUv, vCount * 2 ) );
-		shardOffsets.set( new Uint32Array( exp.memory.buffer, pOff, n ) );
-		shardCounts.set( new Uint32Array( exp.memory.buffer, pCnt, n ) );
-		centroids.set( new Float32Array( exp.memory.buffer, pCent, n * 3 ) );
-		volumes.set( new Float32Array( exp.memory.buffer, pVol, n ) );
-
-		return { positions, normals, uvs, shardOffsets, shardCounts, centroids, volumes, vertexCount: vCount };
-
-	} finally {
-
-		_dealloc( exp, pVol, metaU32Bytes );
-		_dealloc( exp, pCent, centBytes );
-		_dealloc( exp, pCnt, metaU32Bytes );
-		_dealloc( exp, pOff, metaU32Bytes );
-		_dealloc( exp, pUv, uvBytes );
-		_dealloc( exp, pNorm, posBytes );
-		_dealloc( exp, pPos, posBytes );
-		_dealloc( exp, pSeeds, seedBytes );
-
-	}
+	return {
+		positions: positions.subarray( 0, vertexCount * 3 ),
+		normals: normals.subarray( 0, vertexCount * 3 ),
+		uvs: uvs.subarray( 0, vertexCount * 2 ),
+		shardOffsets: starts.subarray( 0, seedCount ),
+		shardCounts: starts.map( ( start, i ) => starts[ i + 1 ] - start ).subarray( 0, seedCount ),
+		centroids: new Float32Array( seedCount * 3 ).map( ( _, i ) => pieces[ Math.floor( i / 3 ) * 4 + i % 3 ] ),
+		volumes: new Float32Array( seedCount ).map( ( _, i ) => pieces[ i * 4 + 3 ] ),
+		vertexCount
+	};
 
 }
 
