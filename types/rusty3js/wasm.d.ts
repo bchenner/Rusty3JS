@@ -184,6 +184,11 @@ export declare function wasmRenderNotes(
 ): WasmSynthTrackResult | null;
 
 export declare function wasmPcm16( left: Float32Array, right: Float32Array, out: Int16Array ): boolean;
+export declare function wasmMixSources(
+	sources: Array<{ samples: Float32Array; blocks: Float64Array; first: number; share: number; loop: boolean }>,
+	count: number,
+	room: { delays: Uint32Array; from: number; to: number; keep: number; gain: number } | null
+): { left: Float32Array; right: Float32Array } | null;
 
 export declare function wasmPoissonDiskSample2D(
 	minX: number,

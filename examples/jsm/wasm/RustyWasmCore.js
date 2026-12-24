@@ -31,6 +31,8 @@ const KERNEL_NAMES = Object.freeze( [
 	'spectra',
 	'render_notes',
 	'pcm16',
+	'play_source',
+	'add_room',
 	'spread_points',
 	'terrain',
 	'subdivide',
@@ -579,6 +581,77 @@ function wasmRenderNotes( notes, count, seed, fade ) {
 function wasmPcm16( left, right, out ) {
 
 	return _runInto( _getExports(), 'pcm16', [ left, right ], [ out ] ) === 1;
+
+}
+
+/**
+ * Mixes moving sounds and the room around them (Schrimp, `smp/mixer.smp`), for `mixSpatialAudioScene()` in
+ * `SpatialAudioMixer.js`. The mix stays in WASM memory until all sources are in it.
+ *
+ * @param {Array<{ samples: Float32Array, blocks: Float64Array, first: number, share: number, loop: boolean }>} sources - Each
+ * sound, 8 numbers for each 64 samples of the mix, which are explained in `smp/mixer.smp`, the sample of the mix where it
+ * starts, how much of it goes to the room, and whether it starts again after its end.
+ * @param {number} count - How many samples to make.
+ * @param {?{ delays: Uint32Array, from: number, to: number, keep: number, gain: number }} room - Six delays for the left and
+ * six for the right side, the first and the end of the samples with sound, how much of an echo comes back, and its loudness.
+ * @return {?{ left: Float32Array, right: Float32Array }} The mix, or `null`.
+ */
+function wasmMixSources( sources, count, room ) {
+
+	const exp = _getExports();
+	const length = count + 64, bytes = length * 4; // the last block can go on after the end
+	if ( ! exp || typeof exp.play_source !== 'function' || length > MAX_KERNEL_FLOATS / 4 ) return null;
+
+	const mix = _alloc( exp, 4 * bytes );
+	const [ left, right, roomL, roomR ] = [ 0, 1, 2, 3 ].map( ( i ) => [ mix + i * bytes, length ] );
+
+	try {
+
+		new Float32Array( exp.memory.buffer, mix, 4 * length ).fill( 0 );
+
+		for ( const { samples, blocks, first, share, loop } of sources ) {
+
+			const size = blocks.byteLength + samples.byteLength, ptr = _alloc( exp, size );
+
+			try {
+
+				new Float64Array( exp.memory.buffer, ptr, blocks.length ).set( blocks );
+				new Float32Array( exp.memory.buffer, ptr + blocks.byteLength, samples.length ).set( samples );
+				if ( exp.play_source( ptr + blocks.byteLength, samples.length, ptr, blocks.length, ...left, ...right, ...roomL, ...roomR, first, share, loop ? 1 : 0 ) !== 1 ) return null;
+
+			} finally {
+
+				_dealloc( exp, ptr, size );
+
+			}
+
+		}
+
+		if ( room !== null ) {
+
+			const ptr = _alloc( exp, 48 );
+
+			try {
+
+				new Uint32Array( exp.memory.buffer, ptr, 12 ).set( room.delays );
+				exp.add_room( ...roomL, ...roomR, ptr, 6, ...left, room.from, room.to, room.keep, room.gain );
+				exp.add_room( ...roomR, ...roomL, ptr + 24, 6, ...right, room.from, room.to, room.keep, room.gain );
+
+			} finally {
+
+				_dealloc( exp, ptr, 48 );
+
+			}
+
+		}
+
+		return { left: new Float32Array( exp.memory.buffer, left[ 0 ], count ).slice(), right: new Float32Array( exp.memory.buffer, right[ 0 ], count ).slice() };
+
+	} finally {
+
+		_dealloc( exp, mix, 4 * bytes );
+
+	}
 
 }
 
@@ -2975,6 +3048,7 @@ export {
 	wasmMeasureSpectra,
 	wasmRenderNotes,
 	wasmPcm16,
+	wasmMixSources,
 	wasmPoissonDiskSample2D,
 	wasmGenerateTerrainHeightfield,
 	wasmSubdivideMesh,

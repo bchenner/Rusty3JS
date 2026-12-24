@@ -1,0 +1,128 @@
+// Moving sounds and the room around them, for examples/jsm/offline/SpatialAudioMixer.js.
+mod mixer;
+
+const FIELDS: usize = 8; // numbers of a block, see play_source()
+const BLOCK: usize = 64; // samples of a block
+const CHUNK: usize = 2048; // samples that go through the room together
+
+fn all(v: f32) F32x4 { ret F32x4::splat(v); }
+
+// The four samples around a place near an end of a sound.
+fn at_end(samples: []f32, place: i32, repeat: bool) F32x4 {
+  let count: i32 = samples.len as i32;
+  let mut four = all(0.0);
+  for i in 0..4 {
+    let mut at: i32 = place - 1 + i as i32;
+    if repeat { at = (at + count) % count; }
+    if at < 0 { at = 0; }
+    if at >= count { at = count - 1; }
+    four = four.with_lane(i, samples[at as usize]);
+  }
+  ret four;
+}
+
+// A low-pass that takes `s` of each new sample: four outputs from four inputs and the last output in all lanes of `low`.
+fn smooth(x: F32x4, low: F32x4, s: F32x4, q: F32x4, q2: F32x4, powers: F32x4) F32x4 {
+  let none = all(0.0); let a = x.mul(s);
+  let b = a.add(none.shuffle(a, 3, 4, 5, 6).mul(q));
+  ret b.add(none.shuffle(b, 2, 3, 4, 5).mul(q2)).add(low.mul(powers));
+}
+
+fn powers_of(q: f32) F32x4 { ret F32x4::new(q, q * q, q * q * q, q * q * q * q); }
+
+// Adds a sound to both sides of a mix from the sample `first` on, and `share` of that to what goes to the room.
+// The numbers of each block of 64 samples:
+//   0 the place in the sound, 1 how far that moves with each sample, 2 how much faster it gets with each sample
+//   3 how much of a new sample the low-pass takes, 4, 5 loudness left and its change with each sample, 6, 7 the same right
+pub fn play_source(samples: []f32, blocks: []f64, mut left: []f32, mut right: []f32, mut room_l: []f32, mut room_r: []f32, first: u32, share: f32, repeat: u32) u32 {
+  let count: usize = blocks.len / FIELDS; let end: usize = first as usize + count * BLOCK;
+  if samples.len == 0 || end > left.len || end > right.len || end > room_l.len || end > room_r.len { ret 0; }
+  let length: i32 = samples.len as i32; let half = all(0.5); let one = all(1.0); let send = all(share);
+  let mut low = all(0.0);
+  for b in 0..count {
+    let o: usize = b * FIELDS; let start: usize = first as usize + b * BLOCK;
+    let whole: f64 = floor_f64(blocks[o]); let base: i32 = whole as i32;
+    let part = all((blocks[o] - whole) as f32); let speed = all(blocks[o + 1] as f32); let bend = all((blocks[o + 2] * 0.5) as f32);
+    let s: f32 = blocks[o + 3] as f32; let q: f32 = 1.0 - s; let sv = all(s); let qv = all(q); let q2 = all(q * q); let powers = powers_of(q);
+    let gl = all(blocks[o + 4] as f32); let dl = all(blocks[o + 5] as f32); let gr = all(blocks[o + 6] as f32); let dr = all(blocks[o + 7] as f32);
+    let mut k = F32x4::new(0.0, 1.0, 2.0, 3.0);
+    for g in 0..BLOCK / 4 {
+      let along = part.add(k.mul(speed)).add(k.mul(k.sub(one)).mul(bend));
+      let steps = along.floor(); let f = along.sub(steps); let i = steps.to_i32().add(I32x4::splat(base));
+      let i0: i32 = i.lane(0); let i1: i32 = i.lane(1); let i2: i32 = i.lane(2); let i3: i32 = i.lane(3);
+      let mut a = all(0.0); let mut b1 = all(0.0); let mut c = all(0.0); let mut d = all(0.0);
+      if i0 > 0 && i3 + 2 < length {
+        a = F32x4::load(samples, (i0 - 1) as usize); b1 = F32x4::load(samples, (i1 - 1) as usize); c = F32x4::load(samples, (i2 - 1) as usize); d = F32x4::load(samples, (i3 - 1) as usize);
+      } else {
+        a = at_end(samples, i0, repeat == 1); b1 = at_end(samples, i1, repeat == 1); c = at_end(samples, i2, repeat == 1); d = at_end(samples, i3, repeat == 1);
+      }
+      let ab = a.shuffle(b1, 0, 4, 1, 5); let cd = c.shuffle(d, 0, 4, 1, 5); let ef = a.shuffle(b1, 2, 6, 3, 7); let gh = c.shuffle(d, 2, 6, 3, 7);
+      let y0 = ab.shuffle(cd, 0, 1, 4, 5); let y1 = ab.shuffle(cd, 2, 3, 6, 7); let y2 = ef.shuffle(gh, 0, 1, 4, 5); let y3 = ef.shuffle(gh, 2, 3, 6, 7);
+      // Catmull-Rom
+      let u = y3.sub(y0).mul(half).add(y1.sub(y2).mul(all(1.5)));
+      let v = y0.sub(y1.mul(all(2.5))).add(y2.add(y2)).sub(y3.mul(half));
+      let dry = u.mul(f).add(v).mul(f).add(y2.sub(y0).mul(half)).mul(f).add(y1);
+      let mut y = smooth(dry, low, sv, qv, q2, powers);
+      low = y.swizzle(3, 3, 3, 3);
+      if repeat != 1 && i3 >= length { y = i.lt(I32x4::splat(length)).select(y, all(0.0)); }
+
+      let to: usize = start + 4 * g;
+      let l = y.mul(gl.add(dl.mul(k))); let r = y.mul(gr.add(dr.mul(k)));
+      F32x4::load(left, to).add(l).store(mut left, to); F32x4::load(right, to).add(r).store(mut right, to);
+      F32x4::load(room_l, to).add(l.mul(send)).store(mut room_l, to); F32x4::load(room_r, to).add(r.mul(send)).store(mut room_r, to);
+      k = k.add(all(4.0));
+    }
+    if abs_f32(low.lane(0)) < 1e-15 { low = all(0.0); } // tiny numbers are slow
+  }
+  ret 1;
+}
+
+// Adds the sound of a room to one side of a mix, from the samples `from` to `to`: four echoes that lose their high notes,
+// side by side, then two all-pass filters. `delays` are the samples that each of the six keeps, `near` and `far` what this
+// side and the other one send to the room. The slices have at least three samples after `to`.
+pub fn add_room(near: []f32, far: []f32, delays: []u32, mut out: []f32, from: u32, to: u32, keep: f32, gain: f32) u32 {
+  if delays.len != 6 || to as usize + 3 > out.len || to as usize + 3 > near.len || to as usize + 3 > far.len { ret 0; }
+  let mut starts: Vec[usize] = vec_new(); let mut size: usize = 0;
+  for l in 0..6 { if delays[l] < 4 { ret 0; } starts.push(size); size += delays[l] as usize + CHUNK + 8; }
+  let mut lines: Vec[f32] = vec_filled(0.0, size);
+  let mut input: Vec[F32x4] = vec_filled(all(0.0), CHUNK / 4); let mut sum: Vec[F32x4] = vec_filled(all(0.0), CHUNK / 4);
+  let mut lows: Vec[F32x4] = vec_filled(all(0.0), 4);
+  let damp: f32 = 0.24; let s = all(1.0 - damp); let q = all(damp); let q2 = all(damp * damp); let powers = powers_of(damp);
+  let quarter = all(0.25); let half = all(0.5); let kept = all(keep); let loud = all(gain);
+
+  let mut at: usize = from as usize;
+  while at < to as usize {
+    let fours: usize = min_u32(CHUNK as u32 / 4, (to - at as u32 + 3) / 4) as usize;
+    for i in 0..fours {
+      let p: usize = at + 4 * i;
+      // Never quite silent, as tiny numbers are slow
+      input[i] = F32x4::load(near, p).mul(all(0.8)).add(F32x4::load(far, p).mul(all(0.2))).add(all(1e-18));
+      sum[i] = all(0.0);
+    }
+    for l in 0..6 {
+      let line: usize = starts[l]; let delay: usize = delays[l] as usize;
+      if l < 4 {
+        let mut low = lows[l];
+        for i in 0..fours {
+          let old = F32x4::load(lines, line + 4 * i);
+          let y = smooth(old, low, s, q, q2, powers);
+          low = y.swizzle(3, 3, 3, 3);
+          input[i].add(y.mul(kept)).store(mut lines, line + delay + 4 * i);
+          sum[i] = sum[i].add(old.mul(quarter));
+        }
+        lows[l] = low;
+      } else {
+        for i in 0..fours {
+          let old = F32x4::load(lines, line + 4 * i);
+          sum[i].add(old.mul(half)).store(mut lines, line + delay + 4 * i);
+          sum[i] = old.sub(sum[i]);
+        }
+      }
+      // What was not heard yet goes to the start
+      for i in 0..(delay + 3) / 4 { F32x4::load(lines, line + 4 * (fours + i)).store(mut lines, line + 4 * i); }
+    }
+    for i in 0..fours { let p: usize = at + 4 * i; F32x4::load(out, p).add(sum[i].mul(loud)).store(mut out, p); }
+    at += 4 * fours;
+  }
+  ret 1;
+}
