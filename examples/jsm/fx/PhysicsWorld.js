@@ -2483,11 +2483,17 @@ class ClothBody {
 		const attachments = this._pinnedAttachments;
 		if ( attachments.length === 0 ) return;
 
+		let last = null;
+
 		for ( let i = 0; i < attachments.length; i ++ ) {
 
 			const att = attachments[ i ];
 			const obj = att.object;
-			if ( typeof obj.updateMatrixWorld === 'function' ) obj.updateMatrixWorld( true );
+
+			// a garment has many pins on one bone
+			if ( obj !== last && typeof obj.updateMatrixWorld === 'function' ) obj.updateMatrixWorld( true );
+
+			last = obj;
 
 			_v1.copy( att.offset ).applyMatrix4( obj.matrixWorld );
 			const o = att.particleIdx * 3;

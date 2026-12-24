@@ -599,7 +599,7 @@ export interface AttachedCharacterClothHandle {
 	};
 	syncAnchors(): void;
 	step( dt?: number ): void;
-	evaluate( timeSeconds: number, poseCallback?: ( ( t: number ) => void ) | null, options?: { preRollSeconds?: number; dt?: number } ): void;
+	evaluate( timeSeconds: number, poseCallback?: ( ( t: number ) => void ) | null, preRoll?: number | { preRollSeconds?: number } ): void;
 	dispose(): void;
 }
 
