@@ -6,13 +6,11 @@
 //! near-native speed with zero `wasm-bindgen` runtime overhead.
 
 mod audio;
-mod music;
 mod smp;
 
 use std::alloc::{alloc, dealloc, Layout};
 
 pub use audio::*;
-pub use music::*;
 
 /// ABI version returned to JavaScript bridge for compatibility checks.
 #[no_mangle]

@@ -28,7 +28,7 @@ const KERNEL_NAMES = Object.freeze( [
 	'measure_brightness',
 	'count_scopes',
 	'measure_light',
-	'analyze_pcm_envelope_f32',
+	'spectra',
 	'generate_synth_track_f32',
 	'encode_wav_pcm16_stereo',
 	'spread_points',
@@ -45,7 +45,6 @@ const KERNEL_NAMES = Object.freeze( [
 	'bake_mesh_ao_bent_thickness',
 	'bake_high_to_low_normal',
 	'seamless_maps',
-	'analyze_beat_grid_f32',
 	'track_points',
 	'subject_matte',
 	'fracture_box',
@@ -534,65 +533,20 @@ function wasmMeasureLight( rgba, width, height, { stride, mask, normals, directi
 }
 
 /**
- * Rust/WASM accelerated Hann-windowed radix-2 FFT audio envelope extractor.
+ * Looks at the loudness and the frequencies of pieces of a sound (Schrimp, `smp/spectra.smp`), for `AudioSpectra.js`.
  *
- * @param {Float32Array} samples - Mono PCM samples.
- * @param {number} sampleRate - Sample rate in Hz.
- * @param {Object} params - `{ hopFps, fftSize, bassRange, midRange, trebleRange, speechThreshold, normalize, frameCount }`.
- * @return {?Object} `{ rms, peak, bass, mid, treble, onset, speechGate }` Float32Arrays or `null`.
+ * @param {Float32Array} samples - The sound.
+ * @param {Float32Array} window - What to multiply each piece by. Its length, a power of two, is that of a piece.
+ * @param {Int32Array} starts - The first sample of each piece.
+ * @param {Uint32Array} edges - The first frequency of each band and the end of the last one, in waves per piece.
+ * @param {boolean} loud - Whether to compare loudness and not amplitudes.
+ * @return {?Float32Array} For each piece the sum of squares and the peak, then the power in each band, then how much the
+ * frequencies in each band got stronger. `null` when the kernel did not run.
  */
-function wasmAnalyzePCMEnvelope( samples, sampleRate, params ) {
+function wasmMeasureSpectra( samples, window, starts, edges, loud ) {
 
-	if ( ! ( samples instanceof Float32Array ) ) return null;
-	const exp = _getExports();
-	if ( ! exp ) return null;
-
-	const numSamples = samples.length;
-	const frameCount = params.frameCount;
-	const inBytes = numSamples * 4;
-	const outBytes = frameCount * 7 * 4;
-
-	const ptrIn = _alloc( exp, inBytes );
-	const ptrOut = _alloc( exp, outBytes );
-
-	try {
-
-		new Float32Array( exp.memory.buffer, ptrIn, numSamples ).set( samples );
-
-		exp.analyze_pcm_envelope_f32(
-			ptrIn, numSamples, sampleRate, params.hopFps, params.fftSize,
-			params.bassRange[ 0 ], params.bassRange[ 1 ],
-			params.midRange[ 0 ], params.midRange[ 1 ],
-			params.trebleRange[ 0 ], params.trebleRange[ 1 ],
-			params.speechThreshold, params.normalize ? 1 : 0,
-			frameCount, ptrOut
-		);
-
-		const all = new Float32Array( exp.memory.buffer, ptrOut, frameCount * 7 );
-		const copyPlane = ( idx ) => {
-
-			const plane = new Float32Array( frameCount );
-			plane.set( all.subarray( idx * frameCount, ( idx + 1 ) * frameCount ) );
-			return plane;
-
-		};
-
-		return {
-			rms: copyPlane( 0 ),
-			peak: copyPlane( 1 ),
-			bass: copyPlane( 2 ),
-			mid: copyPlane( 3 ),
-			treble: copyPlane( 4 ),
-			onset: copyPlane( 5 ),
-			speechGate: copyPlane( 6 )
-		};
-
-	} finally {
-
-		_dealloc( exp, ptrOut, outBytes );
-		_dealloc( exp, ptrIn, inBytes );
-
-	}
+	const out = new Float32Array( starts.length * 2 * edges.length );
+	return _runInto( _getExports(), 'spectra', [ samples, window, starts, edges ], [ out ], loud ? 1 : 0 ) === 1 ? out : null;
 
 }
 
@@ -1332,93 +1286,6 @@ function wasmGenerateSeamlessPBRMaps( width, height, presetId, seed, scale, norm
 	if ( _runInto( _getExports(), 'seamless_maps', [], maps, width, height, presetId, period, seed, normalStrength, baseR, baseG, baseB ) !== 1 ) return null;
 	const [ albedoRGBA, normalRGBA, roughRGBA, aoRGBA ] = maps.map( ( map ) => new Uint8Array( map.buffer ) );
 	return { albedoRGBA, normalRGBA, roughRGBA, aoRGBA };
-
-}
-
-/**
- * Rust/WASM accelerated music beat-grid, BPM, downbeat & spectral-flux analyzer (`music.rs`).
- *
- * @param {Float32Array} pcm - Mono PCM audio samples in `[-1, 1]`.
- * @param {number} sampleRate - Sample rate in Hz.
- * @param {Object} [params={}] - `{ hopSize = 512, fftSize = 1024, minBpm = 68, maxBpm = 185, beatsPerBar = 4 }`.
- * @return {?{ bpm: number, confidence: number, downbeatOffset: number, frameRate: number, flux: Float32Array, lowFlux: Float32Array, energy: Float32Array, beats: Float32Array }} Beat grid buffers or `null`.
- */
-function wasmAnalyzeBeatGrid( pcm, sampleRate, params = {} ) {
-
-	if ( ! ( pcm instanceof Float32Array ) || pcm.length < 64 ) return null;
-	const exp = _getExports();
-	if ( ! exp || typeof exp.analyze_beat_grid_f32 !== 'function' ) return null;
-
-	const hopSize = Math.max( 64, ( params.hopSize || 512 ) | 0 );
-	const fftSize = Math.max( 128, ( params.fftSize || 1024 ) | 0 );
-	const minBpm = params.minBpm !== undefined ? params.minBpm : 68;
-	const maxBpm = params.maxBpm !== undefined ? params.maxBpm : 185;
-	const beatsPerBar = ( params.beatsPerBar || 4 ) >>> 0;
-
-	const numSamples = pcm.length;
-	const numFrames = numSamples >= fftSize ? Math.floor( ( numSamples - fftSize ) / hopSize ) + 1 : 1;
-	const duration = numSamples / sampleRate;
-	const maxBeats = Math.max( 16, Math.ceil( duration * ( maxBpm / 60 ) ) + 32 );
-
-	const pcmBytes = numSamples * 4;
-	const frameBytes = numFrames * 4;
-	const beatsBytes = maxBeats * 4;
-	const metaBytes = 6 * 4;
-
-	const pPcm = _alloc( exp, pcmBytes );
-	const pFlux = _alloc( exp, frameBytes );
-	const pEnergy = _alloc( exp, frameBytes );
-	const pLow = _alloc( exp, frameBytes );
-	const pBeats = _alloc( exp, beatsBytes );
-	const pMeta = _alloc( exp, metaBytes );
-
-	try {
-
-		new Float32Array( exp.memory.buffer, pPcm, numSamples ).set( pcm );
-
-		const writtenFrames = exp.analyze_beat_grid_f32(
-			pPcm, numSamples, sampleRate, hopSize, fftSize,
-			minBpm, maxBpm, beatsPerBar,
-			pFlux, pEnergy, pLow, pBeats, maxBeats, pMeta
-		);
-
-		if ( writtenFrames === 0 ) return null;
-
-		const memBuf = exp.memory.buffer;
-		const meta = new Float32Array( memBuf, pMeta, 6 );
-		const beatCount = Math.min( maxBeats, Math.max( 0, Math.round( meta[ 2 ] ) ) );
-
-		const flux = new Float32Array( writtenFrames );
-		const energy = new Float32Array( writtenFrames );
-		const lowFlux = new Float32Array( writtenFrames );
-		const beats = new Float32Array( beatCount );
-
-		flux.set( new Float32Array( memBuf, pFlux, writtenFrames ) );
-		energy.set( new Float32Array( memBuf, pEnergy, writtenFrames ) );
-		lowFlux.set( new Float32Array( memBuf, pLow, writtenFrames ) );
-		if ( beatCount > 0 ) beats.set( new Float32Array( memBuf, pBeats, beatCount ) );
-
-		return {
-			bpm: meta[ 0 ],
-			confidence: meta[ 1 ],
-			downbeatOffset: Math.round( meta[ 3 ] ),
-			frameRate: meta[ 4 ],
-			flux,
-			lowFlux,
-			energy,
-			beats
-		};
-
-	} finally {
-
-		_dealloc( exp, pMeta, metaBytes );
-		_dealloc( exp, pBeats, beatsBytes );
-		_dealloc( exp, pLow, frameBytes );
-		_dealloc( exp, pEnergy, frameBytes );
-		_dealloc( exp, pFlux, frameBytes );
-		_dealloc( exp, pPcm, pcmBytes );
-
-	}
 
 }
 
@@ -3119,7 +2986,7 @@ export {
 	wasmDetectBlank,
 	wasmCountScopes,
 	wasmMeasureLight,
-	wasmAnalyzePCMEnvelope,
+	wasmMeasureSpectra,
 	wasmGenerateSynthTrack,
 	wasmEncodeWavPCM16Stereo,
 	wasmPoissonDiskSample2D,
@@ -3136,7 +3003,6 @@ export {
 	wasmBakeMeshAOBentThickness,
 	wasmBakeHighToLowNormal,
 	wasmGenerateSeamlessPBRMaps,
-	wasmAnalyzeBeatGrid,
 	wasmTrackPoints,
 	wasmExtractSubjectMatte,
 	wasmFractureVoronoiBox,

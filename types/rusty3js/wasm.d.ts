@@ -63,27 +63,6 @@ export interface WasmLightSettings {
 	reds: Float64Array;
 }
 
-export interface WasmPCMEnvelopeParams {
-	hopFps: number;
-	fftSize: number;
-	bassRange: readonly [ number, number ];
-	midRange: readonly [ number, number ];
-	trebleRange: readonly [ number, number ];
-	speechThreshold: number;
-	normalize: boolean;
-	frameCount: number;
-}
-
-export interface WasmPCMEnvelopeResult {
-	rms: Float32Array;
-	peak: Float32Array;
-	bass: Float32Array;
-	mid: Float32Array;
-	treble: Float32Array;
-	onset: Float32Array;
-	speechGate: Float32Array;
-}
-
 export interface WasmSynthTrackResult {
 	left: Float32Array;
 	right: Float32Array;
@@ -189,11 +168,13 @@ export declare function wasmMeasureLight(
 	settings: WasmLightSettings
 ): Float64Array | null;
 
-export declare function wasmAnalyzePCMEnvelope(
+export declare function wasmMeasureSpectra(
 	samples: Float32Array,
-	sampleRate: number,
-	params: WasmPCMEnvelopeParams
-): WasmPCMEnvelopeResult | null;
+	window: Float32Array,
+	starts: Int32Array,
+	edges: Uint32Array,
+	loud: boolean
+): Float32Array | null;
 
 export declare function wasmGenerateSynthTrack(
 	numSamples: number,
@@ -470,36 +451,6 @@ export declare function wasmGenerateSeamlessPBRMaps(
 	baseG: number,
 	baseB: number
 ): { albedoRGBA: Uint8Array; normalRGBA: Uint8Array; roughRGBA: Uint8Array; aoRGBA: Uint8Array } | null;
-
-export interface WasmBeatGridOptions {
-	minBpm?: number;
-	maxBpm?: number;
-	fftSize?: number;
-	hopSize?: number;
-	beatsPerBar?: number;
-}
-
-export interface WasmBeatGridResult {
-	bpm: number;
-	confidence: number;
-	downbeatOffset: number;
-	beatPeriodFrames: number;
-	beatsPerBar: number;
-	frameRate: number;
-	duration: number;
-	frameCount: number;
-	beats: Float32Array;
-	bars: Float32Array;
-	onsetCurve: Float32Array;
-	energyCurve: Float32Array;
-	bassFluxCurve: Float32Array;
-}
-
-export declare function wasmAnalyzeBeatGrid(
-	samples: Float32Array,
-	sampleRate: number,
-	options?: WasmBeatGridOptions
-): WasmBeatGridResult | null;
 
 export declare function wasmTrackPoints(
 	prevRGBA: RGBAByteBuffer,

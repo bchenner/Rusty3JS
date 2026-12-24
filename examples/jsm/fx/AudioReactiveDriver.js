@@ -13,7 +13,7 @@
  * @module AudioReactiveDriver
  */
 
-import { wasmAnalyzePCMEnvelope } from '../wasm/RustyWasmCore.js';
+import { hannWindow, measureSpectra } from './AudioSpectra.js';
 
 const BAND_NAMES = Object.freeze( [
 	'rms',
@@ -81,82 +81,6 @@ function _readAscii( view, offset, len ) {
 	}
 
 	return out;
-
-}
-
-/**
- * In-place iterative Cooley-Tukey radix-2 complex FFT.
- * `re.length` and `im.length` must be equal and a power of 2.
- *
- * @private
- * @param {Float64Array} re - Real components (modified in-place).
- * @param {Float64Array} im - Imaginary components (modified in-place).
- */
-function _fftRadix2( re, im ) {
-
-	const n = re.length;
-
-	// Bit-reversal permutation
-	for ( let i = 1, j = 0; i < n; i ++ ) {
-
-		let bit = n >> 1;
-
-		for ( ; j & bit; bit >>= 1 ) {
-
-			j ^= bit;
-
-		}
-
-		j ^= bit;
-
-		if ( i < j ) {
-
-			const tr = re[ i ];
-			re[ i ] = re[ j ];
-			re[ j ] = tr;
-
-			const ti = im[ i ];
-			im[ i ] = im[ j ];
-			im[ j ] = ti;
-
-		}
-
-	}
-
-	// Butterfly stages
-	for ( let len = 2; len <= n; len <<= 1 ) {
-
-		const halfLen = len >> 1;
-		const ang = - 2 * Math.PI / len;
-		const wLenRe = Math.cos( ang );
-		const wLenIm = Math.sin( ang );
-
-		for ( let i = 0; i < n; i += len ) {
-
-			let wRe = 1;
-			let wIm = 0;
-
-			for ( let j = 0; j < halfLen; j ++ ) {
-
-				const uRe = re[ i + j ];
-				const uIm = im[ i + j ];
-				const vRe = re[ i + j + halfLen ] * wRe - im[ i + j + halfLen ] * wIm;
-				const vIm = re[ i + j + halfLen ] * wIm + im[ i + j + halfLen ] * wRe;
-
-				re[ i + j ] = uRe + vRe;
-				im[ i + j ] = uIm + vIm;
-				re[ i + j + halfLen ] = uRe - vRe;
-				im[ i + j + halfLen ] = uIm - vIm;
-
-				const nextWRe = wRe * wLenRe - wIm * wLenIm;
-				wIm = wRe * wLenIm + wIm * wLenRe;
-				wRe = nextWRe;
-
-			}
-
-		}
-
-	}
 
 }
 
@@ -392,7 +316,7 @@ function parseWavBuffer( arrayBufferOrUint8Array ) {
 /**
  * Analyzes mono PCM samples into a deterministic frame-indexed multi-band audio envelope.
  *
- * Uses a centered Hann-windowed radix-2 FFT to extract Parseval-calibrated `bass` (20-250 Hz),
+ * Uses a centered Hann-windowed FFT to extract Parseval-calibrated `bass` (20-250 Hz),
  * `mid` (250-2000 Hz), and `treble` (2000-8000 Hz) band energies alongside `rms`, `peak`,
  * positive spectral flux `onset`, and smooth `speechGate`.
  *
@@ -468,28 +392,6 @@ function analyzePCMToEnvelope( samples, sampleRate, options = {} ) {
 
 	const frameCount = Math.max( 1, Math.ceil( duration * hopFps ) + 1 );
 
-	const wasmEnv = wasmAnalyzePCMEnvelope( samples, sampleRate, {
-		hopFps,
-		fftSize,
-		bassRange,
-		midRange,
-		trebleRange,
-		speechThreshold,
-		normalize,
-		frameCount
-	} );
-
-	if ( wasmEnv !== null ) {
-
-		return {
-			fps: hopFps,
-			duration,
-			frameCount,
-			frames: wasmEnv
-		};
-
-	}
-
 	const rmsArr = new Float32Array( frameCount );
 	const peakArr = new Float32Array( frameCount );
 	const bassArr = new Float32Array( frameCount );
@@ -497,18 +399,6 @@ function analyzePCMToEnvelope( samples, sampleRate, options = {} ) {
 	const trebleArr = new Float32Array( frameCount );
 	const onsetArr = new Float32Array( frameCount );
 	const speechGateArr = new Float32Array( frameCount );
-
-	// Precompute periodic Hann window and its Parseval power norm
-	const hann = new Float64Array( fftSize );
-	let windowPower = 0;
-
-	for ( let n = 0; n < fftSize; n ++ ) {
-
-		const w = 0.5 * ( 1 - Math.cos( ( 2 * Math.PI * n ) / fftSize ) );
-		hann[ n ] = w;
-		windowPower += w * w;
-
-	}
 
 	const halfN = fftSize >> 1;
 	const binHz = sampleRate / fftSize;
@@ -521,123 +411,54 @@ function analyzePCMToEnvelope( samples, sampleRate, options = {} ) {
 	const trebleMinBin = Math.max( midMaxBin + 1, Math.ceil( trebleRange[ 0 ] / binHz ) );
 	const trebleMaxBin = Math.min( halfN, Math.floor( trebleRange[ 1 ] / binHz ) );
 
-	// Parseval scale converting one-sided squared DFT magnitude sum to equivalent sine peak amplitude
-	const parsevalScale = 2 / ( fftSize * windowPower );
-	const invN = 1 / fftSize;
+	// The ranges and the gaps between them, so that all frequencies are in a band
+	const edges = [ 1 ];
 
-	// Reusable scratch buffers
-	const re = new Float64Array( fftSize );
-	const im = new Float64Array( fftSize );
-	const prevMag = new Float64Array( halfN + 1 );
+	for ( const [ min, max ] of [[ bassMinBin, bassMaxBin ], [ midMinBin, midMaxBin ], [ trebleMinBin, trebleMaxBin ]] ) {
+
+		const end = edges.at( - 1 );
+		edges.push( ...( max < min ? [ end, end ] : [ min, max + 1 ] ) );
+
+	}
+
+	edges.push( halfN + 1 );
+
+	const hann = hannWindow( fftSize );
+	const starts = Int32Array.from( { length: frameCount }, ( _, f ) => Math.round( f / hopFps * sampleRate ) - halfN );
+	const { values, stride } = measureSpectra( samples, hann, starts, Uint32Array.from( edges ) );
+
+	// Parseval scale converting one-sided squared DFT magnitude sum to equivalent sine peak amplitude
+	const parsevalScale = 2 / ( fftSize * hann.reduce( ( sum, w ) => sum + w * w, 0 ) );
 	const rawFlux = new Float64Array( frameCount );
 
-	let maxBass = 0;
-	let maxMid = 0;
-	let maxTreble = 0;
+	let maxBand = 0;
 	let maxFlux = 0;
 
 	for ( let f = 0; f < frameCount; f ++ ) {
 
-		const timeSec = f / hopFps;
-		const center = Math.round( timeSec * sampleRate );
-		const start = center - halfN;
+		const [ sumSq, peak, , bassPow, , midPow, , treblePow, , ...rises ] = values.subarray( f * stride, ( f + 1 ) * stride );
+		const count = Math.min( numSamples, starts[ f ] + fftSize ) - Math.max( 0, starts[ f ] );
 
-		let sumSq = 0;
-		let validCount = 0;
-		let peak = 0;
-
-		for ( let n = 0; n < fftSize; n ++ ) {
-
-			const idx = start + n;
-
-			if ( idx >= 0 && idx < numSamples ) {
-
-				const s = samples[ idx ];
-				const absS = s < 0 ? - s : s;
-				if ( absS > peak ) peak = absS;
-				sumSq += s * s;
-				validCount ++;
-				re[ n ] = s * hann[ n ];
-
-			} else {
-
-				re[ n ] = 0;
-
-			}
-
-			im[ n ] = 0;
-
-		}
-
-		const rms = validCount > 0 ? Math.sqrt( sumSq / validCount ) : 0;
+		const rms = count > 0 ? Math.sqrt( sumSq / count ) : 0;
 		rmsArr[ f ] = _clamp( rms, 0, 1 );
 		peakArr[ f ] = _clamp( peak, 0, 1 );
 		speechGateArr[ f ] = _smoothstep( speechThreshold * 0.5, speechThreshold * 1.5, rms );
 
-		// Radix-2 FFT
-		_fftRadix2( re, im );
-
-		let bassPow = 0;
-		let midPow = 0;
-		let treblePow = 0;
-		let flux = 0;
-
-		for ( let k = 1; k <= halfN; k ++ ) {
-
-			const rk = re[ k ];
-			const ik = im[ k ];
-			const magSq = rk * rk + ik * ik;
-			const mag = Math.sqrt( magSq ) * invN;
-
-			if ( f > 0 ) {
-
-				const diff = mag - prevMag[ k ];
-				if ( diff > 0 ) flux += diff;
-
-			}
-
-			prevMag[ k ] = mag;
-
-			const weight = k === halfN ? 0.5 : 1.0;
-
-			if ( k >= bassMinBin && k <= bassMaxBin ) {
-
-				bassPow += magSq * weight;
-
-			} else if ( k >= midMinBin && k <= midMaxBin ) {
-
-				midPow += magSq * weight;
-
-			} else if ( k >= trebleMinBin && k <= trebleMaxBin ) {
-
-				treblePow += magSq * weight;
-
-			}
-
-		}
-
 		// Convert band Parseval RMS to peak-equivalent amplitude
-		const bassVal = Math.sqrt( bassPow * parsevalScale ) * Math.SQRT2;
-		const midVal = Math.sqrt( midPow * parsevalScale ) * Math.SQRT2;
-		const trebleVal = Math.sqrt( treblePow * parsevalScale ) * Math.SQRT2;
+		bassArr[ f ] = Math.sqrt( bassPow * parsevalScale ) * Math.SQRT2;
+		midArr[ f ] = Math.sqrt( midPow * parsevalScale ) * Math.SQRT2;
+		trebleArr[ f ] = Math.sqrt( treblePow * parsevalScale ) * Math.SQRT2;
+		rawFlux[ f ] = rises.reduce( ( sum, v ) => sum + v, 0 );
 
-		bassArr[ f ] = bassVal;
-		midArr[ f ] = midVal;
-		trebleArr[ f ] = trebleVal;
-		rawFlux[ f ] = flux;
-
-		if ( bassVal > maxBass ) maxBass = bassVal;
-		if ( midVal > maxMid ) maxMid = midVal;
-		if ( trebleVal > maxTreble ) maxTreble = trebleVal;
-		if ( flux > maxFlux ) maxFlux = flux;
+		maxBand = Math.max( maxBand, bassArr[ f ], midArr[ f ], trebleArr[ f ] );
+		maxFlux = Math.max( maxFlux, rawFlux[ f ] );
 
 	}
 
 	// Normalize spectral bands jointly so relative frequency balance is preserved accurately
 	if ( normalize ) {
 
-		const globalBandMax = Math.max( maxBass, maxMid, maxTreble );
-		const invBandMax = globalBandMax > 1e-4 ? 1 / globalBandMax : 0;
+		const invBandMax = maxBand > 1e-4 ? 1 / maxBand : 0;
 
 		for ( let f = 0; f < frameCount; f ++ ) {
 

@@ -671,9 +671,11 @@ export interface BeatGridAnalyzeOptions {
 
 export type BeatGridWasmBridgeFn = (
 	samples: Float32Array,
-	sampleRate: number,
-	options?: BeatGridAnalyzeOptions
-) => Record<string, unknown> | null;
+	window: Float32Array,
+	starts: Int32Array,
+	edges: Uint32Array,
+	loud: boolean
+) => Float32Array | null;
 
 export declare function setBeatGridWasmBridge( bridge: BeatGridWasmBridgeFn | null ): void;
 export declare function getBeatGridWasmBridge(): BeatGridWasmBridgeFn | null;

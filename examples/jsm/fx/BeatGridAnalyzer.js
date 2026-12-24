@@ -12,16 +12,15 @@
  */
 
 import { parseWavBuffer } from './AudioReactiveDriver.js';
-import { wasmAnalyzeBeatGrid } from '../wasm/RustyWasmCore.js';
+import { wasmMeasureSpectra } from '../wasm/RustyWasmCore.js';
+import { hannWindow, measureSpectra } from './AudioSpectra.js';
 
-const TWO_PI = Math.PI * 2;
-
-let _beatWasmBridge = wasmAnalyzeBeatGrid;
+let _beatWasmBridge = wasmMeasureSpectra;
 
 /**
- * Sets or clears the Rust/WASM bridge for beat-grid analysis (`null` forces pure JS).
+ * Sets or clears the WASM kernel that looks at the frequencies for beat-grid analysis (`null` forces pure JS).
  *
- * @param {?Function} bridge - Optional WASM analyzer function.
+ * @param {?Function} bridge - A function like `wasmMeasureSpectra()`.
  */
 export function setBeatGridWasmBridge( bridge ) {
 
@@ -40,117 +39,21 @@ export function getBeatGridWasmBridge() {
 
 }
 
-function _buildFftTables( n ) {
-
-	const bitRev = new Uint32Array( n );
-	let j = 0;
-
-	for ( let i = 1; i < n; i ++ ) {
-
-		let bit = n >> 1;
-
-		while ( ( j & bit ) !== 0 ) {
-
-			j ^= bit;
-			bit >>= 1;
-
-		}
-
-		j ^= bit;
-		bitRev[ i ] = j;
-
-	}
-
-	const twRe = new Float64Array( n );
-	const twIm = new Float64Array( n );
-	let off = 0;
-
-	for ( let len = 2; len <= n; len <<= 1 ) {
-
-		const half = len >> 1;
-		const ang = - TWO_PI / len;
-		const wRe = Math.cos( ang );
-		const wIm = Math.sin( ang );
-		let cRe = 1.0;
-		let cIm = 0.0;
-
-		for ( let k = 0; k < half; k ++ ) {
-
-			twRe[ off + k ] = cRe;
-			twIm[ off + k ] = cIm;
-			const nr = cRe * wRe - cIm * wIm;
-			const ni = cRe * wIm + cIm * wRe;
-			cRe = nr;
-			cIm = ni;
-
-		}
-
-		off += half;
-
-	}
-
-	return { bitRev, twRe, twIm };
-
-}
-
-function _fftForward( re, im, n, tables ) {
-
-	const { bitRev, twRe, twIm } = tables;
-
-	for ( let i = 0; i < n; i ++ ) {
-
-		const j = bitRev[ i ];
-
-		if ( i < j ) {
-
-			const tr = re[ i ];
-			re[ i ] = re[ j ];
-			re[ j ] = tr;
-			const ti = im[ i ];
-			im[ i ] = im[ j ];
-			im[ j ] = ti;
-
-		}
-
-	}
-
-	let off = 0;
-
-	for ( let len = 2; len <= n; len <<= 1 ) {
-
-		const half = len >> 1;
-
-		for ( let start = 0; start < n; start += len ) {
-
-			for ( let k = 0; k < half; k ++ ) {
-
-				const wr = twRe[ off + k ];
-				const wi = twIm[ off + k ];
-				const i0 = start + k;
-				const i1 = i0 + half;
-				const r1 = re[ i1 ];
-				const m1 = im[ i1 ];
-				const tr = r1 * wr - m1 * wi;
-				const ti = r1 * wi + m1 * wr;
-				re[ i1 ] = re[ i0 ] - tr;
-				im[ i1 ] = im[ i0 ] - ti;
-				re[ i0 ] += tr;
-				im[ i0 ] += ti;
-
-			}
-
-		}
-
-		off += half;
-
-	}
-
-}
-
-function _jsAnalyzeBeatGrid( pcm, sampleRate, params ) {
+/**
+ * Finds the tempo, the beats and the first beat of a bar.
+ *
+ * @private
+ * @param {Float32Array} pcm - Mono samples.
+ * @param {number} sampleRate - Sample rate in Hz.
+ * @param {Object} params - `{ hopSize, fftSize, minBpm, maxBpm, beatsPerBar }`.
+ * @param {?Function} kernel - The WASM kernel to use, or `null`.
+ * @return {{ backend: string, bpm: number, confidence: number, downbeatOffset: number, frameRate: number, flux: Float32Array, lowFlux: Float32Array, energy: Float32Array, beats: Float32Array }}
+ * What was found.
+ */
+function _findBeats( pcm, sampleRate, params, kernel ) {
 
 	const hopSize = Math.max( 64, ( params.hopSize || 512 ) | 0 );
-	const fftSize = Math.max( 128, ( params.fftSize || 1024 ) | 0 );
+	const fftSize = 2 ** Math.max( 7, Math.round( Math.log2( params.fftSize || 1024 ) ) );
 	const minBpm = params.minBpm !== undefined ? params.minBpm : 68;
 	const maxBpm = params.maxBpm !== undefined ? params.maxBpm : 185;
 	const beatsPerBar = Math.min( 8, Math.max( 2, ( params.beatsPerBar || 4 ) | 0 ) );
@@ -162,74 +65,28 @@ function _jsAnalyzeBeatGrid( pcm, sampleRate, params ) {
 	const halfBins = fftSize >> 1;
 	const binHz = sr / fftSize;
 
-	const hann = new Float64Array( fftSize );
-	const invN1 = fftSize > 1 ? 1.0 / ( fftSize - 1 ) : 1.0;
-
-	for ( let i = 0; i < fftSize; i ++ ) {
-
-		hann[ i ] = 0.5 * ( 1.0 - Math.cos( TWO_PI * i * invN1 ) );
-
-	}
-
 	const lowEnd = Math.min( halfBins, Math.max( 2, Math.round( 160.0 / binHz ) ) );
 	const midEnd = Math.min( halfBins, Math.max( lowEnd + 1, Math.round( 2500.0 / binHz ) ) );
 	const highEnd = Math.min( halfBins, Math.max( midEnd + 1, Math.round( 10000.0 / binHz ) ) );
 
-	const tables = _buildFftTables( fftSize );
-	const re = new Float64Array( fftSize );
-	const im = new Float64Array( fftSize );
-	const prevLogMag = new Float64Array( halfBins );
+	const { values, stride, backend } = measureSpectra(
+		pcm, hannWindow( fftSize, fftSize - 1 ),
+		Int32Array.from( { length: numFrames }, ( _, f ) => f * hopSize ),
+		Uint32Array.of( 1, lowEnd, midEnd, highEnd ), true, kernel
+	);
 
 	const rawFlux = new Float64Array( numFrames );
 	const rawLow = new Float64Array( numFrames );
 	const rawEnergy = new Float64Array( numFrames );
-	const invFft = 1.0 / fftSize;
 
 	for ( let f = 0; f < numFrames; f ++ ) {
 
-		const base = f * hopSize;
-		let sumSq = 0.0;
+		const o = f * stride;
+		const normL = values[ o + 5 ] / Math.max( 1, lowEnd );
+		const normM = values[ o + 6 ] / Math.max( 1, midEnd - lowEnd );
+		const normH = values[ o + 7 ] / Math.max( 1, highEnd - midEnd );
 
-		for ( let i = 0; i < fftSize; i ++ ) {
-
-			const idx = base + i;
-			const s = idx < numSamples ? pcm[ idx ] : 0.0;
-			sumSq += s * s;
-			re[ i ] = s * hann[ i ];
-			im[ i ] = 0.0;
-
-		}
-
-		rawEnergy[ f ] = Math.sqrt( sumSq * invFft );
-		_fftForward( re, im, fftSize, tables );
-
-		let lf = 0.0;
-		let mf = 0.0;
-		let hf = 0.0;
-
-		for ( let b = 1; b < highEnd; b ++ ) {
-
-			const rr = re[ b ];
-			const ii = im[ b ];
-			const mag = Math.sqrt( rr * rr + ii * ii ) * invFft;
-			const lmag = Math.log( 1.0 + 100.0 * mag );
-			const diff = lmag - prevLogMag[ b ];
-			prevLogMag[ b ] = lmag;
-
-			if ( f > 0 && diff > 0.0 ) {
-
-				if ( b < lowEnd ) lf += diff;
-				else if ( b < midEnd ) mf += diff;
-				else hf += diff;
-
-			}
-
-		}
-
-		const normL = lf / Math.max( 1, lowEnd );
-		const normM = mf / Math.max( 1, midEnd - lowEnd );
-		const normH = hf / Math.max( 1, highEnd - midEnd );
-
+		rawEnergy[ f ] = Math.sqrt( values[ o ] / fftSize );
 		rawLow[ f ] = normL;
 		rawFlux[ f ] = 0.52 * normL + 0.34 * normM + 0.14 * normH;
 
@@ -524,6 +381,7 @@ function _jsAnalyzeBeatGrid( pcm, sampleRate, params ) {
 	}
 
 	return {
+		backend,
 		bpm: estBpm,
 		confidence,
 		downbeatOffset: bestPhase,
@@ -1127,22 +985,7 @@ export function analyzeBeatGrid( pcmOrWav, sampleRateOrOptions = 44100, options 
 		beatsPerBar
 	};
 
-	let res = null;
-	let backend = 'js';
-
-	if ( opts.useWasm !== false && _beatWasmBridge ) {
-
-		res = _beatWasmBridge( pcm, sampleRate, params );
-		if ( res ) backend = 'wasm';
-
-	}
-
-	if ( ! res ) {
-
-		res = _jsAnalyzeBeatGrid( pcm, sampleRate, params );
-		backend = 'js';
-
-	}
+	const res = _findBeats( pcm, sampleRate, params, opts.useWasm !== false ? _beatWasmBridge : null );
 
 	// Derive bar downbeat array from beats + voted downbeatOffset
 	const barList = [];
@@ -1166,7 +1009,7 @@ export function analyzeBeatGrid( pcmOrWav, sampleRateOrOptions = 44100, options 
 		downbeatOffset: res.downbeatOffset,
 		duration,
 		frameRate: res.frameRate,
-		backend,
+		backend: res.backend,
 		elapsedMs,
 		beats: res.beats,
 		bars,
