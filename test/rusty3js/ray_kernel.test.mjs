@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { describe, it } from 'node:test';
 
-import { BufferAttribute, BufferGeometry, TorusGeometry, TorusKnotGeometry } from 'three';
+import { BoxGeometry, BufferAttribute, BufferGeometry, Color, Mesh, MeshStandardMaterial, PlaneGeometry, PointLight, Scene, TorusGeometry, TorusKnotGeometry } from 'three';
+import { IrradianceProbeVolume } from '../../examples/jsm/cine/IrradianceProbeVolume.js';
 import { bakeHighToLowNormalMap, bakeMeshMaps } from '../../examples/jsm/scene/MeshTextureBaker.js';
 
 const hash = ( bytes ) => createHash( 'sha1' ).update( bytes ).digest( 'hex' ).slice( 0, 12 );
@@ -81,6 +82,40 @@ describe( 'Ray kernel (Schrimp)', () => {
 		// 300 roofs at the same place, close above the middle of the square
 		const index = [ 0, 1, 2, 0, 2, 3, ...Array.from( { length: 300 }, () => [ 4, 5, 6, 4, 6, 7 ] ).flat() ];
 		assert.ok( bake( roof, both, index ).buffers.aoRGBA[ 4 * ( 8 * 16 + 8 ) ] < 20 );
+
+	} );
+
+	it( 'bakes light probes with the first of several surfaces at the same place', () => {
+
+		const bake = ( ...colors ) => {
+
+			const scene = new Scene(), light = new PointLight( 0xffffff, 30 );
+			light.position.set( 0.3, 1.5, 0.2 );
+			scene.add( light );
+
+			for ( const color of colors ) {
+
+				const floor = new Mesh( new PlaneGeometry( 4, 4, 3, 3 ).rotateX( - Math.PI / 2 ), new MeshStandardMaterial( { color } ) );
+				floor.position.y = - 1;
+				scene.add( floor );
+
+			}
+
+			scene.add( new Mesh( new BoxGeometry( 0.5, 0.5, 0.5 ), new MeshStandardMaterial( { color: new Color( 0.5, 0.5, 0.5 ) } ) ) );
+			scene.updateMatrixWorld( true );
+
+			const volume = new IrradianceProbeVolume( { resolution: [ 4, 4, 4 ] } );
+			assert.equal( volume.bakeFromScene( scene, { autoFitBounds: true, raysPerProbe: 64 } ).backend, 'wasm' );
+			return volume.shData;
+
+		};
+
+		const red = bake( 0xff0000 ), green = bake( 0x00ff00 );
+
+		assert.notDeepEqual( red, green );
+		assert.deepEqual( bake( 0xff0000, 0x00ff00 ), red );
+		assert.deepEqual( bake( 0x00ff00, 0xff0000 ), green );
+		assert.deepEqual( bake( 0xff0000, ...new Array( 40 ).fill( 0x00ff00 ) ), red );
 
 	} );
 

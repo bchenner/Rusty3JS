@@ -7,6 +7,7 @@ mod rays;
 const LEAF: u32 = 2147483648;
 const NO_HIT: u32 = 4294967295;
 const BINS: usize = 16;
+const LEEWAY: f32 = 1.0000004; // for rounding where a ray enters and leaves a box
 const INFINITE: f32 = f32::from_bits(2139095040);
 
 pub struct RayTree {
@@ -210,9 +211,10 @@ pub fn ray_tree(pos: []f32, index: []u32, rim: f32, flat: f32) RayTree {
 
 fn inverse(d: f32) f32 { if abs_f32(d) > 1e-12 { ret 1.0 / d; } ret 1e12; }
 
-// The closest triangle from t_min to t_max along a ray; the id is NO_HIT and t is infinite when there is none.
-// `nodes` and `starts` are room for the nodes still to visit and for where the ray enters them, 256 each.
-pub fn closest_hit(tree: RayTree, ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32, t_min: f32, t_max: f32, mut nodes: []u32, mut starts: []f32) RayHit {
+// The closest triangle from t_min to t_max along a ray, the first of several at the same distance. With `any` the first
+// one that turns up. The id is NO_HIT and t is infinite when there is none. `nodes` and `starts` are room for the nodes
+// still to visit and for where the ray enters them, 256 each.
+pub fn trace(tree: RayTree, ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32, t_min: f32, t_max: f32, any: bool, mut nodes: []u32, mut starts: []f32) RayHit {
   let mut hit: RayHit = RayHit { t: INFINITE, id: NO_HIT, u: 0.0, v: 0.0 };
   if tree.kids.len == 0 { ret hit; }
   let ix: f32 = inverse(dx); let iy: f32 = inverse(dy); let iz: f32 = inverse(dz);
@@ -233,7 +235,7 @@ pub fn closest_hit(tree: RayTree, ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, d
       let b: usize = 6 * (at as usize);
       let near = tree.boxes[b + nx].sub(ox4).mul(ix4).max(tree.boxes[b + ny].sub(oy4).mul(iy4)).max(tree.boxes[b + nz].sub(oz4).mul(iz4).max(start));
       let far = tree.boxes[b + 3 - nx].sub(ox4).mul(ix4).min(tree.boxes[b + 5 - ny].sub(oy4).mul(iy4)).min(tree.boxes[b + 7 - nz].sub(oz4).mul(iz4));
-      let mut kids: u32 = near.le(far.mul(F32x4::splat(1.0000004)).min(F32x4::splat(best))).bitmask();
+      let mut kids: u32 = near.le(far.min(F32x4::splat(best)).mul(F32x4::splat(LEEWAY))).bitmask();
       if kids != 0 {
         inside = true;
         let k: usize = 4 * (at as usize);
@@ -273,12 +275,19 @@ pub fn closest_hit(tree: RayTree, ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, d
         let qx = sy.mul(e1z).sub(sz.mul(e1y)); let qy = sz.mul(e1x).sub(sx.mul(e1z)); let qz = sx.mul(e1y).sub(sy.mul(e1x));
         let v = inv.mul(dx4.mul(qx).add(dy4.mul(qy)).add(dz4.mul(qz)));
         let t = inv.mul(e2x.mul(qx).add(e2y.mul(qy)).add(e2z.mul(qz)));
-        ok = ok.and(v.ge(low)).and(u.add(v).le(high)).and(t.ge(start)).and(t.lt(F32x4::splat(best)));
+        ok = ok.and(v.ge(low)).and(u.add(v).le(high)).and(t.ge(start)).and(t.le(F32x4::splat(best)));
         if ok.any() {
           let ts = ok.select(t, F32x4::splat(INFINITE));
-          best = ts.hmin();
-          let lane: usize = ts.eq(F32x4::splat(best)).bitmask().trailing_zeros() as usize;
-          hit = RayHit { t: best, id: tree.ids[4 * block + lane], u: u.lane(lane), v: v.lane(lane) };
+          let closer: f32 = ts.hmin();
+          if closer < best || hit.id == NO_HIT { best = closer; hit.id = NO_HIT; }
+          let mut lanes: u32 = ts.eq(F32x4::splat(best)).bitmask();
+          while lanes != 0 {
+            let lane: usize = lanes.trailing_zeros() as usize;
+            lanes = lanes & (lanes - 1);
+            let id: u32 = tree.ids[4 * block + lane];
+            if id < hit.id { hit = RayHit { t: best, id: id, u: u.lane(lane), v: v.lane(lane) }; }
+          }
+          if any { ret hit; }
         }
       }
     }
@@ -286,7 +295,7 @@ pub fn closest_hit(tree: RayTree, ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, d
       open = false;
       while waiting > 0 && !open {
         waiting -= 1;
-        if starts[waiting] <= best { at = nodes[waiting]; open = true; }
+        if starts[waiting] <= best * LEEWAY { at = nodes[waiting]; open = true; }
       }
     }
   }
@@ -499,7 +508,7 @@ pub fn bake_mesh_ao_bent_thickness(
               let mut bx: f32 = 0.0; let mut by: f32 = 0.0; let mut bz: f32 = 0.0;
               for k in 0..rays {
                 let rx: f32 = out_x[k]; let ry: f32 = out_y[k]; let rz: f32 = out_z[k];
-                let hit: RayHit = closest_hit(tree, ox, oy, oz, t.x * rx + b.x * ry + n.x * rz, t.y * rx + b.y * ry + n.y * rz, t.z * rx + b.z * ry + n.z * rz, start, reach, mut nodes, mut starts);
+                let hit: RayHit = trace(tree, ox, oy, oz, t.x * rx + b.x * ry + n.x * rz, t.y * rx + b.y * ry + n.y * rz, t.z * rx + b.z * ry + n.z * rz, start, reach, false, mut nodes, mut starts);
                 if hit.id != NO_HIT {
                   let d: f32 = min_f32(max_f32(hit.t * per_reach, 0.0), 1.0);
                   hidden += 1.0 - d * d;
@@ -519,7 +528,7 @@ pub fn bake_mesh_ao_bent_thickness(
                 let mut depth: f32 = 0.0;
                 for k in 0..in_rays {
                   let rx: f32 = in_x[k]; let ry: f32 = in_y[k]; let rz: f32 = in_z[k];
-                  let hit: RayHit = closest_hit(tree, ix, iy, iz, t.x * rx + b.x * ry - n.x * rz, t.y * rx + b.y * ry - n.y * rz, t.z * rx + b.z * ry - n.z * rz, start, reach, mut nodes, mut starts);
+                  let hit: RayHit = trace(tree, ix, iy, iz, t.x * rx + b.x * ry - n.x * rz, t.y * rx + b.y * ry - n.y * rz, t.z * rx + b.z * ry - n.z * rz, start, reach, false, mut nodes, mut starts);
                   depth += if hit.id != NO_HIT { min_f32(max_f32(hit.t * per_reach, 0.0), 1.0) } else { 1.0 };
                 }
                 let level: u8 = to_byte(depth * in_part);
@@ -566,10 +575,10 @@ pub fn bake_high_to_low_normal(
               covered[i] = 1;
               let n: Axis = s.n;
               // inwards from outside the surface, or else outwards from inside it
-              let mut hit: RayHit = closest_hit(tree, s.x + n.x * cage, s.y + n.y * cage, s.z + n.z * cage, -n.x, -n.y, -n.z, 1e-6, reach, mut nodes, mut starts);
+              let mut hit: RayHit = trace(tree, s.x + n.x * cage, s.y + n.y * cage, s.z + n.z * cage, -n.x, -n.y, -n.z, 1e-6, reach, false, mut nodes, mut starts);
               if hit.id == NO_HIT {
                 let back: f32 = cage * 0.25;
-                hit = closest_hit(tree, s.x - n.x * back, s.y - n.y * back, s.z - n.z * back, n.x, n.y, n.z, 1e-6, reach, mut nodes, mut starts);
+                hit = trace(tree, s.x - n.x * back, s.y - n.y * back, s.z - n.z * back, n.x, n.y, n.z, 1e-6, reach, false, mut nodes, mut starts);
               }
               if hit.id != NO_HIT {
                 count += 1;

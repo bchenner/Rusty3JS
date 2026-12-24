@@ -1,21 +1,19 @@
 //! Multi-bounce 3D Spherical Harmonics Irradiance Probe Baker (DDGI / EEVEE Next style).
 //!
 //! Zero-dependency Rust kernel targeting `wasm32-unknown-unknown` with a flat C ABI over
-//! WASM linear memory. Builds a compact 32-byte-node AABB BVH over world-space triangles,
-//! traces deterministic Fibonacci sphere rays with Möller-Trumbore intersection + direct
-//! light shadow rays, performs 1-to-N diffuse bounce passes via probe-grid feedback, and
+//! WASM linear memory. Traces deterministic Fibonacci sphere rays + direct light shadow rays
+//! against world-space triangles with the ray tree of `smp/rays.smp`, performs 1-to-N diffuse bounce passes via probe-grid feedback, and
 //! projects incoming radiance into pre-convolved L2 Spherical Harmonics (Ramamoorthi &
 //! Hanrahan 2001: A0 = PI, A1 = 2*PI/3, A2 = PI/4) alongside per-probe backface validity.
 
 use std::f32::consts::PI;
 use std::slice;
 
+use crate::smp::rays::{ray_tree, trace, RayTree};
+
 const GOLDEN_ANGLE: f32 = 2.399963229728653; // PI * (3 - sqrt(5))
 const INV_PI: f32 = 1.0 / PI;
 const SH_STRIDE: usize = 28; // 9 RGB coefficients (27 floats) + 1 validity float
-const BVH_LEAF_MAX: usize = 4;
-const BVH_MAX_DEPTH: usize = 48;
-const AABB_PAD: f32 = 1e-5;
 const RAY_EPS: f32 = 1e-3;
 const MAX_CACHED_RAYS: usize = 262_144;
 
@@ -48,51 +46,20 @@ fn v3_cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-#[inline(always)]
-fn v3_min(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])]
-}
-
-#[inline(always)]
-fn v3_max(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])]
-}
-
-#[inline(always)]
-fn safe_inv(d: f32) -> f32 {
-    if d.abs() > 1e-12 {
-        1.0 / d
-    } else if d >= 0.0 {
-        1e20
-    } else {
-        -1e20
-    }
-}
-
-struct Triangle {
-    v0: [f32; 3],
-    e1: [f32; 3],
-    e2: [f32; 3],
+/// What a ray hits: the normal and material of a triangle.
+#[derive(Clone, Copy)]
+struct Surface {
     normal: [f32; 3],
     albedo: [f32; 3],
     emissive: [f32; 3],
-    centroid: [f32; 3],
-    bmin: [f32; 3],
-    bmax: [f32; 3],
 }
 
-#[derive(Clone, Copy)]
-struct BvhNode {
-    bmin: [f32; 3],
-    left_first: u32,
-    bmax: [f32; 3],
-    count: u32,
-}
-
+/// The scene. Triangle `i` of `tree` has the surface `tris[i]`.
 struct Bvh {
-    tris: Vec<Triangle>,
-    indices: Vec<u32>,
-    nodes: Vec<BvhNode>,
+    tris: Vec<Surface>,
+    tree: RayTree,
+    nodes: Vec<u32>,
+    starts: Vec<f32>,
 }
 
 impl Bvh {
@@ -103,6 +70,7 @@ impl Bvh {
         tri_count: usize,
     ) -> Self {
         let mut tris = Vec::with_capacity(tri_count);
+        let mut corners = Vec::with_capacity(tri_count * 9);
 
         for i in 0..tri_count {
             let p = i * 9;
@@ -110,15 +78,11 @@ impl Bvh {
             let v1 = [pos[p + 3], pos[p + 4], pos[p + 5]];
             let v2 = [pos[p + 6], pos[p + 7], pos[p + 8]];
 
-            let e1 = v3_sub(v1, v0);
-            let e2 = v3_sub(v2, v0);
-            let cr = v3_cross(e1, e2);
+            let cr = v3_cross(v3_sub(v1, v0), v3_sub(v2, v0));
             let len_sq = v3_dot(cr, cr);
             if !len_sq.is_finite() || len_sq < 1e-14 {
                 continue;
             }
-            let inv_len = 1.0 / len_sq.sqrt();
-            let normal = v3_mul_s(cr, inv_len);
 
             let c_off = i * 3;
             let albedo = if let Some(c) = colors {
@@ -141,379 +105,40 @@ impl Bvh {
                 [0.0, 0.0, 0.0]
             };
 
-            let centroid = [
-                (v0[0] + v1[0] + v2[0]) * (1.0 / 3.0),
-                (v0[1] + v1[1] + v2[1]) * (1.0 / 3.0),
-                (v0[2] + v1[2] + v2[2]) * (1.0 / 3.0),
-            ];
-            let raw_min = v3_min(v0, v3_min(v1, v2));
-            let raw_max = v3_max(v0, v3_max(v1, v2));
-            let bmin = [
-                raw_min[0] - AABB_PAD,
-                raw_min[1] - AABB_PAD,
-                raw_min[2] - AABB_PAD,
-            ];
-            let bmax = [
-                raw_max[0] + AABB_PAD,
-                raw_max[1] + AABB_PAD,
-                raw_max[2] + AABB_PAD,
-            ];
-
-            tris.push(Triangle {
-                v0,
-                e1,
-                e2,
-                normal,
+            corners.extend_from_slice(&pos[p..p + 9]);
+            tris.push(Surface {
+                normal: v3_mul_s(cr, 1.0 / len_sq.sqrt()),
                 albedo,
                 emissive,
-                centroid,
-                bmin,
-                bmax,
             });
         }
 
-        let valid_count = tris.len();
-        let indices: Vec<u32> = (0..valid_count as u32).collect();
-        let nodes = Vec::with_capacity(valid_count.saturating_mul(2).max(1));
-
-        let mut bvh = Bvh {
+        Bvh {
             tris,
-            indices,
-            nodes,
-        };
-
-        if valid_count > 0 {
-            bvh.nodes.push(BvhNode {
-                bmin: [0.0; 3],
-                left_first: 0,
-                bmax: [0.0; 3],
-                count: valid_count as u32,
-            });
-            bvh.update_bounds(0);
-            bvh.subdivide(0, 0);
-        }
-
-        bvh
-    }
-
-    fn update_bounds(&mut self, node_idx: usize) {
-        let first = self.nodes[node_idx].left_first as usize;
-        let count = self.nodes[node_idx].count as usize;
-        let mut bmin = [f32::INFINITY; 3];
-        let mut bmax = [f32::NEG_INFINITY; 3];
-
-        for i in first..(first + count) {
-            let tri = &self.tris[self.indices[i] as usize];
-            bmin = v3_min(bmin, tri.bmin);
-            bmax = v3_max(bmax, tri.bmax);
-        }
-
-        self.nodes[node_idx].bmin = bmin;
-        self.nodes[node_idx].bmax = bmax;
-    }
-
-    fn subdivide(&mut self, node_idx: usize, depth: usize) {
-        let first = self.nodes[node_idx].left_first as usize;
-        let count = self.nodes[node_idx].count as usize;
-
-        if count <= BVH_LEAF_MAX || depth >= BVH_MAX_DEPTH {
-            return;
-        }
-
-        // Compute centroid bounds for split-axis selection
-        let mut cmin = [f32::INFINITY; 3];
-        let mut cmax = [f32::NEG_INFINITY; 3];
-        for i in first..(first + count) {
-            let c = self.tris[self.indices[i] as usize].centroid;
-            cmin = v3_min(cmin, c);
-            cmax = v3_max(cmax, c);
-        }
-
-        let ext = v3_sub(cmax, cmin);
-        let mut axis = 0usize;
-        if ext[1] > ext[axis] {
-            axis = 1;
-        }
-        if ext[2] > ext[axis] {
-            axis = 2;
-        }
-
-        let mut mid = first + count / 2;
-
-        if ext[axis] > 1e-6 {
-            let split_pos = 0.5 * (cmin[axis] + cmax[axis]);
-            let mut i = first;
-            let mut j = first + count;
-            while i < j {
-                let c = self.tris[self.indices[i] as usize].centroid[axis];
-                if c < split_pos {
-                    i += 1;
-                } else {
-                    j -= 1;
-                    self.indices.swap(i, j);
-                }
-            }
-            if i > first && i < first + count {
-                mid = i;
-            } else {
-                // Skewed geometry fallback: exact median partition along longest axis
-                let tris = &self.tris;
-                let slice = &mut self.indices[first..(first + count)];
-                let local_mid = count / 2;
-                slice.select_nth_unstable_by(local_mid, |&a, &b| {
-                    tris[a as usize].centroid[axis]
-                        .total_cmp(&tris[b as usize].centroid[axis])
-                });
-                mid = first + local_mid;
-            }
-        } else if count <= BVH_LEAF_MAX * 2 {
-            return;
-        }
-
-        let left_count = mid - first;
-        let right_count = first + count - mid;
-        if left_count == 0 || right_count == 0 {
-            return;
-        }
-
-        let left_idx = self.nodes.len();
-        let right_idx = left_idx + 1;
-
-        self.nodes.push(BvhNode {
-            bmin: [0.0; 3],
-            left_first: first as u32,
-            bmax: [0.0; 3],
-            count: left_count as u32,
-        });
-        self.nodes.push(BvhNode {
-            bmin: [0.0; 3],
-            left_first: mid as u32,
-            bmax: [0.0; 3],
-            count: right_count as u32,
-        });
-
-        self.nodes[node_idx].left_first = left_idx as u32;
-        self.nodes[node_idx].count = 0;
-
-        self.update_bounds(left_idx);
-        self.update_bounds(right_idx);
-
-        self.subdivide(left_idx, depth + 1);
-        self.subdivide(right_idx, depth + 1);
-    }
-
-    #[inline(always)]
-    fn intersect_aabb(
-        bmin: [f32; 3],
-        bmax: [f32; 3],
-        origin: [f32; 3],
-        inv_dir: [f32; 3],
-        t_min: f32,
-        t_max: f32,
-    ) -> f32 {
-        let tx1 = (bmin[0] - origin[0]) * inv_dir[0];
-        let tx2 = (bmax[0] - origin[0]) * inv_dir[0];
-        let mut tmin = tx1.min(tx2).max(t_min);
-        let mut tmax = tx1.max(tx2).min(t_max);
-
-        let ty1 = (bmin[1] - origin[1]) * inv_dir[1];
-        let ty2 = (bmax[1] - origin[1]) * inv_dir[1];
-        tmin = tmin.max(ty1.min(ty2));
-        tmax = tmax.min(ty1.max(ty2));
-
-        let tz1 = (bmin[2] - origin[2]) * inv_dir[2];
-        let tz2 = (bmax[2] - origin[2]) * inv_dir[2];
-        tmin = tmin.max(tz1.min(tz2));
-        tmax = tmax.min(tz1.max(tz2));
-
-        if tmax >= tmin {
-            tmin
-        } else {
-            f32::INFINITY
+            tree: ray_tree(&corners, &[], 1e-6, 1e-9),
+            nodes: vec![0; 256],
+            starts: vec![0.0; 256],
         }
     }
 
-    #[inline(always)]
-    fn intersect_tri(
-        tri: &Triangle,
-        origin: [f32; 3],
-        dir: [f32; 3],
-        t_min: f32,
-        t_max: f32,
-    ) -> Option<f32> {
-        let h = v3_cross(dir, tri.e2);
-        let det = v3_dot(tri.e1, h);
-        if det.abs() < 1e-9 {
-            return None;
-        }
-        let inv_det = 1.0 / det;
-        let s = v3_sub(origin, tri.v0);
-        let u = v3_dot(s, h) * inv_det;
-        if u < -1e-6 || u > 1.0 + 1e-6 {
-            return None;
-        }
-        let q = v3_cross(s, tri.e1);
-        let v = v3_dot(dir, q) * inv_det;
-        if v < -1e-6 || u + v > 1.0 + 1e-6 {
-            return None;
-        }
-        let t = v3_dot(tri.e2, q) * inv_det;
-        if t > t_min && t < t_max {
-            Some(t)
-        } else {
+    fn trace(&mut self, o: [f32; 3], d: [f32; 3], t_min: f32, t_max: f32, any: bool) -> Option<(usize, f32)> {
+        let hit = trace(
+            &self.tree, o[0], o[1], o[2], d[0], d[1], d[2], t_min, t_max, any,
+            &mut self.nodes, &mut self.starts,
+        );
+        if hit.id == u32::MAX {
             None
-        }
-    }
-
-    fn trace_closest(&self, origin: [f32; 3], dir: [f32; 3], t_min: f32, t_max: f32) -> Option<(usize, f32)> {
-        if self.nodes.is_empty() {
-            return None;
-        }
-        let inv_dir = [safe_inv(dir[0]), safe_inv(dir[1]), safe_inv(dir[2])];
-        let mut best_t = t_max;
-        let mut best_tri: usize = usize::MAX;
-
-        if !Self::intersect_aabb(self.nodes[0].bmin, self.nodes[0].bmax, origin, inv_dir, t_min, best_t).is_finite() {
-            return None;
-        }
-
-        let mut stack = [0usize; 64];
-        let mut sp = 0usize;
-        let mut node_idx = 0usize;
-
-        loop {
-            let node = self.nodes[node_idx];
-            if node.count > 0 {
-                let first = node.left_first as usize;
-                let end = first + node.count as usize;
-                for i in first..end {
-                    let ti = self.indices[i] as usize;
-                    if let Some(t) = Self::intersect_tri(&self.tris[ti], origin, dir, t_min, best_t) {
-                        best_t = t;
-                        best_tri = ti;
-                    }
-                }
-                if sp == 0 {
-                    break;
-                }
-                sp -= 1;
-                node_idx = stack[sp];
-            } else {
-                let left_idx = node.left_first as usize;
-                let right_idx = left_idx + 1;
-                let dl = Self::intersect_aabb(
-                    self.nodes[left_idx].bmin,
-                    self.nodes[left_idx].bmax,
-                    origin,
-                    inv_dir,
-                    t_min,
-                    best_t,
-                );
-                let dr = Self::intersect_aabb(
-                    self.nodes[right_idx].bmin,
-                    self.nodes[right_idx].bmax,
-                    origin,
-                    inv_dir,
-                    t_min,
-                    best_t,
-                );
-
-                let (near_idx, near_d, far_idx, far_d) = if dl <= dr {
-                    (left_idx, dl, right_idx, dr)
-                } else {
-                    (right_idx, dr, left_idx, dl)
-                };
-
-                if near_d.is_finite() {
-                    if far_d.is_finite() && sp < 64 {
-                        stack[sp] = far_idx;
-                        sp += 1;
-                    }
-                    node_idx = near_idx;
-                } else if sp > 0 {
-                    sp -= 1;
-                    node_idx = stack[sp];
-                } else {
-                    break;
-                }
-            }
-        }
-
-        if best_tri != usize::MAX {
-            Some((best_tri, best_t))
         } else {
-            None
+            Some((hit.id as usize, hit.t))
         }
     }
 
-    fn trace_any(&self, origin: [f32; 3], dir: [f32; 3], t_min: f32, t_max: f32) -> bool {
-        if self.nodes.is_empty() {
-            return false;
-        }
-        let inv_dir = [safe_inv(dir[0]), safe_inv(dir[1]), safe_inv(dir[2])];
+    fn trace_closest(&mut self, origin: [f32; 3], dir: [f32; 3], t_min: f32, t_max: f32) -> Option<(usize, f32)> {
+        self.trace(origin, dir, t_min, t_max, false)
+    }
 
-        if !Self::intersect_aabb(self.nodes[0].bmin, self.nodes[0].bmax, origin, inv_dir, t_min, t_max).is_finite() {
-            return false;
-        }
-
-        let mut stack = [0usize; 64];
-        let mut sp = 0usize;
-        let mut node_idx = 0usize;
-
-        loop {
-            let node = self.nodes[node_idx];
-            if node.count > 0 {
-                let first = node.left_first as usize;
-                let end = first + node.count as usize;
-                for i in first..end {
-                    let ti = self.indices[i] as usize;
-                    if Self::intersect_tri(&self.tris[ti], origin, dir, t_min, t_max).is_some() {
-                        return true;
-                    }
-                }
-                if sp == 0 {
-                    break;
-                }
-                sp -= 1;
-                node_idx = stack[sp];
-            } else {
-                let left_idx = node.left_first as usize;
-                let right_idx = left_idx + 1;
-                let dl = Self::intersect_aabb(
-                    self.nodes[left_idx].bmin,
-                    self.nodes[left_idx].bmax,
-                    origin,
-                    inv_dir,
-                    t_min,
-                    t_max,
-                );
-                let dr = Self::intersect_aabb(
-                    self.nodes[right_idx].bmin,
-                    self.nodes[right_idx].bmax,
-                    origin,
-                    inv_dir,
-                    t_min,
-                    t_max,
-                );
-
-                if dl.is_finite() {
-                    if dr.is_finite() && sp < 64 {
-                        stack[sp] = right_idx;
-                        sp += 1;
-                    }
-                    node_idx = left_idx;
-                } else if dr.is_finite() {
-                    node_idx = right_idx;
-                } else if sp > 0 {
-                    sp -= 1;
-                    node_idx = stack[sp];
-                } else {
-                    break;
-                }
-            }
-        }
-
-        false
+    fn trace_any(&mut self, origin: [f32; 3], dir: [f32; 3], t_min: f32, t_max: f32) -> bool {
+        self.trace(origin, dir, t_min, t_max, true).is_some()
     }
 }
 
@@ -538,7 +163,7 @@ struct CachedRayHit {
 /// Evaluates direct Lambertian + emissive outgoing radiance at a hit surface point.
 #[inline]
 fn shade_direct(
-    bvh: &Bvh,
+    bvh: &mut Bvh,
     hit_pos: [f32; 3],
     normal: [f32; 3],
     albedo: [f32; 3],
@@ -818,7 +443,7 @@ pub extern "C" fn bake_irradiance_probes_sh(
     sh_out.fill(0.0);
 
     // Build scene BVH
-    let bvh = if tri_count > 0 {
+    let mut bvh = if tri_count > 0 {
         let pos = unsafe { slice::from_raw_parts(tri_pos_ptr, tri_count * 9) };
         let colors = if !tri_color_ptr.is_null() {
             Some(unsafe { slice::from_raw_parts(tri_color_ptr, tri_count * 3) })
@@ -832,11 +457,7 @@ pub extern "C" fn bake_irradiance_probes_sh(
         };
         Bvh::build(pos, colors, emissives, tri_count)
     } else {
-        Bvh {
-            tris: Vec::new(),
-            indices: Vec::new(),
-            nodes: Vec::new(),
-        }
+        Bvh::build(&[], None, None, 0)
     };
 
     // Unpack directional lights: [dx, dy, dz, r, g, b]
@@ -927,14 +548,14 @@ pub extern "C" fn bake_irradiance_probes_sh(
                     let dir = ray_dirs[r];
                     let (rad, cached_tri, cached_pos) =
                         if let Some((ti, t)) = bvh.trace_closest(probe_pos, dir, RAY_EPS, f32::INFINITY) {
-                            let tri = &bvh.tris[ti];
+                            let tri = bvh.tris[ti];
                             if v3_dot(dir, tri.normal) > 0.0 {
                                 backface_hits += 1;
                                 ([0.0, 0.0, 0.0], -2i32, [0.0; 3])
                             } else {
                                 let hp = v3_add(probe_pos, v3_mul_s(dir, t));
                                 let direct = shade_direct(
-                                    &bvh,
+                                    &mut bvh,
                                     hp,
                                     tri.normal,
                                     tri.albedo,
@@ -1026,13 +647,13 @@ pub extern "C" fn bake_irradiance_probes_sh(
                                 let rad = if let Some((ti, t)) =
                                     bvh.trace_closest(probe_pos, dir, RAY_EPS, f32::INFINITY)
                                 {
-                                    let tri = &bvh.tris[ti];
+                                    let tri = bvh.tris[ti];
                                     if v3_dot(dir, tri.normal) > 0.0 {
                                         [0.0, 0.0, 0.0]
                                     } else {
                                         let hp = v3_add(probe_pos, v3_mul_s(dir, t));
                                         let direct = shade_direct(
-                                            &bvh,
+                                            &mut bvh,
                                             hp,
                                             tri.normal,
                                             tri.albedo,
