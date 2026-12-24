@@ -1,0 +1,193 @@
+// Soundtracks from lists of notes, and sound as 16-bit numbers, for examples/jsm/offline/AudioTrackMuxer.js.
+mod sound;
+
+const FIELDS: usize = 20; // numbers of a note, see render_notes()
+const RUN: usize = 128; // samples from one exact value of a tone and its envelopes to the next
+
+fn all(v: f32) F32x4 { ret F32x4::splat(v); }
+
+// Sine of angles that are counted in whole turns.
+fn wave(turn: F32x4) F32x4 {
+  let x = turn.sub(turn.add(all(0.5)).floor());
+  let z = x.abs().sub(all(0.25)); let q = z.mul(z);
+  let y = q.mul(all(7.9035364)).sub(all(26.426257)).mul(q).add(all(60.244641)).mul(q).sub(all(85.456817)).mul(q).add(all(64.939394)).mul(q).sub(all(19.739209)).mul(q).add(all(1.0));
+  ret x.lt(all(0.0)).select(y.neg(), y);
+}
+
+// Four values of an envelope that gets `ratio` times as large with each sample.
+fn four(value: f64, ratio: f64) F32x4 {
+  let a: f64 = value * ratio; let b: f64 = a * ratio;
+  ret F32x4::new(value as f32, a as f32, b as f32, (b * ratio) as f32);
+}
+
+fn power(ratio: f64, times: usize) f64 {
+  let mut v: f64 = 1.0;
+  for i in 0..times { v *= ratio; }
+  ret v;
+}
+
+// The numbers from -1 to 1 that _mulberry32( seed ) in AudioTrackMuxer.js gives at four places in its row.
+fn noise(seed: u32, places: U32x4) F32x4 {
+  let a = places.add(U32x4::splat(1)).mul(U32x4::splat(0x6d2b79f5)).add(U32x4::splat(seed));
+  let b = a.xor(a.shr(15)).mul(a.or(U32x4::splat(1)));
+  let c = b.xor(b.shr(7)).mul(b.or(U32x4::splat(61))).add(b).xor(b);
+  ret c.xor(c.shr(14)).xor(U32x4::splat(0x80000000)).to_i32().to_f32().mul(all(1.0 / 2147483648.0));
+}
+
+// Fills `run` with a tone that starts at `from` and makes `per` turns with each sample. Two vectors take turns, as each
+// needs the one before.
+fn tone(mut run: Vec[F32x4], from: F32x4, per: f32, second: f32, third: f32) {
+  let after = from.add(all(4.0 * per)); let quarter = all(0.25); let step = all(8.0 * per);
+  let mut s = wave(from); let mut c = wave(from.add(quarter)); let mut t = wave(after); let mut d = wave(after.add(quarter));
+  let sin8 = wave(step); let cos8 = wave(step.add(quarter));
+  let two = all(2.0 * second); let three = all(3.0 * third + 1.0); let four = all(4.0 * third);
+  for i in 0..run.len / 2 {
+    run[2 * i] = s.mul(c.mul(two).add(three).sub(s.mul(s).mul(four))); run[2 * i + 1] = t.mul(d.mul(two).add(three).sub(t.mul(t).mul(four)));
+    let next = s.mul(cos8).add(c.mul(sin8)); c = c.mul(cos8).sub(s.mul(sin8)); s = next;
+    let then = t.mul(cos8).add(d.mul(sin8)); d = d.mul(cos8).sub(t.mul(sin8)); t = then;
+  }
+}
+
+// The same for a tone whose turns lag behind by `lag`, of which `keep` is left after each four samples.
+fn glide(mut run: Vec[F32x4], from: F32x4, per: f32, lag: F32x4, keep: f32) {
+  let mut turn = from; let mut behind = lag;
+  for i in 0..run.len { run[i] = wave(turn.sub(behind)); turn = turn.add(all(4.0 * per)); behind = behind.mul(all(keep)); }
+}
+
+// The same for noise from the sample `first` of a track on, of the left or the right side, that went `times` through a filter.
+fn hiss(mut run: Vec[F32x4], seed: u32, first: usize, side: u32, times: u32) {
+  // Two numbers were used before the first sample, and there are two for each sample
+  let mut place = U32x4::splat(2 * first as u32 + 2 + side).add(U32x4::new(0, 2, 4, 6));
+  let mut last = noise(seed, place.sub(U32x4::splat(8)));
+  if first == 0 { last = all(0.0); }
+  if first == 1 { last = last.mul(F32x4::new(0.0, 0.0, 0.0, 1.0)); }
+  for i in 0..run.len {
+    let now = noise(seed, place);
+    let before = last.shuffle(now, 3, 4, 5, 6);
+    let one = now.sub(before);
+    run[i] = if times == 1 { one } else { one.sub(before).add(last.shuffle(now, 2, 3, 4, 5)) };
+    last = now; place = place.add(U32x4::splat(8));
+  }
+}
+
+// Adds the first `count` samples of a run to a side of the track.
+fn mix(run: Vec[F32x4], loud: Vec[F32x4], gain: f32, mut to: Vec[f32], at: usize, count: usize) {
+  let g = all(gain);
+  for i in 0..count / 4 { F32x4::load(to, at + 4 * i).add(run[i].mul(loud[i]).mul(g)).store(mut to, at + 4 * i); }
+  for i in (count / 4 * 4)..count { to[at + i] += run[i / 4].mul(loud[i / 4]).lane(i % 4) * gain; }
+}
+
+// Plays notes and then shapes the sum: soft limits, a fade over the last `fade` samples, and a peak of at most 0.95.
+// The numbers of a note:
+//   0 first sample, 1 samples, 2 what sounds: 0 a tone, 1 or 2 noise that went once or twice through a filter that keeps what
+//   changes from sample to sample
+//   3, 4 turns per sample left and right, or which of the two noises to use; 5, 6 the turns at the first sample
+//   7 turns that the tone will gain by a glide, 8 the part of them that is left after each sample
+//   9, 10 loudness of the second and the third harmonic of a tone without a glide; 11, 12 loudness left and right
+//   13 how much of the loudness is missing at first, 14 the part of that which is left after each sample
+//   15 the part of the loudness that is left after each sample
+//   16 how much the loudness sways, slowly, 17 turns of that per sample, 18, 19 its turns at the first sample left and right
+pub fn render_notes(notes: []f64, mut left: []f32, mut right: []f32, mut mono: []f32, seed: u32, fade: u32) u32 {
+  let total: usize = left.len;
+  if right.len != total || mono.len != total || notes.len % FIELDS != 0 || fade as usize > total { ret 0; }
+  let mut l: Vec[f32] = vec_filled(0.0, total + 4); let mut r: Vec[f32] = vec_filled(0.0, total + 4);
+  let one = all(1.0); let none = all(0.0); let lanes = F32x4::new(0.0, 1.0, 2.0, 3.0);
+
+  let mut run: Vec[F32x4] = vec_filled(none, RUN / 4); let mut loud: Vec[F32x4] = vec_filled(none, RUN / 4);
+
+  for n in 0..notes.len / FIELDS {
+    let o: usize = n * FIELDS;
+    let first: usize = notes[o] as usize; let count: usize = notes[o + 1] as usize; let kind: u32 = notes[o + 2] as u32;
+    if first + count > total { ret 0; }
+    let both: bool = notes[o + 3] == notes[o + 4] && notes[o + 5] == notes[o + 6] && notes[o + 18] == notes[o + 19];
+    let glide_keep: f64 = power(notes[o + 8], 4); let dip_keep: f64 = power(notes[o + 14], 4); let loud_keep: f64 = power(notes[o + 15], 4);
+    let glide_run: f64 = power(glide_keep, RUN / 4); let dip_run: f64 = power(dip_keep, RUN / 4); let loud_run: f64 = power(loud_keep, RUN / 4);
+
+    let mut lag: f64 = notes[o + 7]; let mut dip: f64 = notes[o + 13]; let mut whole: f64 = 1.0;
+    let mut start: usize = 0;
+    while start < count {
+      let mut keeps = four(whole, notes[o + 15]); let mut lacks = four(dip, notes[o + 14]);
+      for i in 0..RUN / 4 {
+        loud[i] = keeps.mul(one.sub(lacks));
+        keeps = keeps.mul(all(loud_keep as f32)); lacks = lacks.mul(all(dip_keep as f32));
+      }
+      let part: usize = min_u32(RUN as u32, (count - start) as u32) as usize;
+
+      for side in 0..(if both { 1 } else { 2 }) as usize {
+        let per: f64 = notes[o + 3 + side]; let turn: f64 = notes[o + 5 + side] + per * start as f64;
+        let from = all((turn - floor_f64(turn)) as f32).add(lanes.mul(all(per as f32)));
+        if kind != 0 { hiss(mut run, seed, first + start, per as u32, kind); }
+        else if notes[o + 7] != 0.0 { glide(mut run, from, per as f32, four(lag, notes[o + 8]), glide_keep as f32); }
+        else { tone(mut run, from, per as f32, notes[o + 9] as f32, notes[o + 10] as f32); }
+
+        if notes[o + 16] != 0.0 {
+          // The sway is slow, so it goes straight from here to the next run
+          let here: f64 = notes[o + 18 + side] + notes[o + 17] * start as f64; let there: f64 = here + notes[o + 17] * RUN as f64;
+          let ends = wave(F32x4::new((here - floor_f64(here)) as f32, (there - floor_f64(there)) as f32, 0.0, 0.0)).mul(all(notes[o + 16] as f32)).add(one);
+          let slope: f32 = (ends.lane(1) - ends.lane(0)) / RUN as f32;
+          let mut sway = lanes.mul(all(slope)).add(all(ends.lane(0)));
+          for i in 0..RUN / 4 { run[i] = run[i].mul(sway); sway = sway.add(all(4.0 * slope)); }
+        }
+
+        if side == 0 { mix(run, loud, notes[o + 11] as f32, mut l, first + start, part); }
+        if side == 1 || both { mix(run, loud, notes[o + 12] as f32, mut r, first + start, part); }
+      }
+
+      lag *= glide_run; dip *= dip_run; whole *= loud_run;
+      if dip < 1e-9 { dip = 0.0; } // tiny numbers are slow
+      if lag < 1e-9 { lag = 0.0; }
+      start += RUN;
+    }
+  }
+
+  let mut peak = none; let tail: usize = total - fade as usize;
+  for i in 0..(total + 3) / 4 {
+    let at: usize = 4 * i;
+    let mut k = one;
+    if at + 4 > tail && fade > 0 { k = all((total - 1 - at) as f32).sub(lanes).div(all(fade as f32)).min(one).max(none); }
+    let a = soften(F32x4::load(l, at)).mul(k); let b = soften(F32x4::load(r, at)).mul(k);
+    peak = peak.max(a.abs()).max(b.abs());
+    a.store(mut l, at); b.store(mut r, at);
+  }
+  let top: f32 = peak.hmax();
+  let scale: f32 = if top > 0.95 { 0.95 / top } else { 1.0 };
+  for i in 0..total / 4 {
+    let a = F32x4::load(l, 4 * i).mul(all(scale)); let b = F32x4::load(r, 4 * i).mul(all(scale));
+    a.store(mut left, 4 * i); b.store(mut right, 4 * i); a.add(b).mul(all(0.5)).store(mut mono, 4 * i);
+  }
+  for i in (total / 4 * 4)..total { let a: f32 = l[i] * scale; let b: f32 = r[i] * scale; left[i] = a; right[i] = b; mono[i] = 0.5 * (a + b); }
+  ret 1;
+}
+
+// tanh( 1.15 x ) / tanh( 1.15 )
+fn soften(v: F32x4) F32x4 {
+  let x = v.mul(all(1.15)).min(all(4.97)).max(all(-4.97)); let q = x.mul(x);
+  let above = q.add(all(378.0)).mul(q).add(all(17325.0)).mul(q).add(all(135135.0)).mul(x);
+  let below = q.mul(all(28.0)).add(all(3150.0)).mul(q).add(all(62370.0)).mul(q).add(all(135135.0));
+  ret above.div(below).mul(all(1.2228615));
+}
+
+// Two samples as whole numbers from -32768 to 32767, the way Math.round() does it. What is no number is silent.
+fn whole(v: F64x2) F64x2 {
+  let none = F64x2::splat(0.0);
+  let good = v.sub(v).eq(none).select(v, none);
+  let scale = good.lt(none).select(F64x2::splat(32768.0), F64x2::splat(32767.0));
+  ret good.max(F64x2::splat(-1.0)).min(F64x2::splat(1.0)).mul(scale).add(F64x2::splat(0.5)).floor();
+}
+
+fn four_whole(v: F32x4) I32x4 { ret F32x4::narrow(whole(v.widen_lo()), whole(v.widen_hi())).to_i32(); }
+
+// Samples of two channels in turns, as 16-bit numbers.
+pub fn pcm16(left: []f32, right: []f32, mut out: []i16) u32 {
+  let count: usize = left.len;
+  if right.len != count || out.len != 2 * count { ret 0; }
+  for i in 0..count / 4 {
+    let both = I16x8::narrow(four_whole(F32x4::load(left, 4 * i)), four_whole(F32x4::load(right, 4 * i)));
+    both.shuffle(both, 0, 4, 1, 5, 2, 6, 3, 7).store(mut out, 8 * i);
+  }
+  for i in (count / 4 * 4)..count {
+    let v = four_whole(F32x4::new(left[i], right[i], 0.0, 0.0));
+    out[2 * i] = v.lane(0) as i16; out[2 * i + 1] = v.lane(1) as i16;
+  }
+  ret 1;
+}

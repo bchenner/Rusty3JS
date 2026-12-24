@@ -29,8 +29,8 @@ const KERNEL_NAMES = Object.freeze( [
 	'count_scopes',
 	'measure_light',
 	'spectra',
-	'generate_synth_track_f32',
-	'encode_wav_pcm16_stereo',
+	'render_notes',
+	'pcm16',
 	'spread_points',
 	'terrain',
 	'subdivide',
@@ -551,84 +551,32 @@ function wasmMeasureSpectra( samples, window, starts, edges, loud ) {
 }
 
 /**
- * Rust/WASM accelerated studio soundtrack synthesizer (`CINEMA_PULSE`, `EXPLAINER_BEAT`, `AMBIENT_PAD`).
+ * Plays the notes of a soundtrack (Schrimp, `smp/sound.smp`), for `generateSynthTrack()` in `AudioTrackMuxer.js`.
  *
- * @param {number} numSamples - Output sample count.
- * @param {number} sampleRate - Sample rate in Hz.
- * @param {number} bpm - Tempo in BPM.
- * @param {number} styleId - `0` = `CINEMA_PULSE`, `1` = `EXPLAINER_BEAT`, `2` = `AMBIENT_PAD`.
- * @param {number} seed - Unsigned 32-bit seed.
- * @return {?{ left: Float32Array, right: Float32Array, mono: Float32Array }} Synthesized buffers or `null`.
+ * @param {Float64Array} notes - 20 numbers for each note, explained in `smp/sound.smp`.
+ * @param {number} count - How many samples to make.
+ * @param {number} seed - Unsigned 32-bit seed of the noise.
+ * @param {number} fade - The samples of the fade at the end.
+ * @return {?{ left: Float32Array, right: Float32Array, mono: Float32Array }} The sound, or `null`.
  */
-function wasmGenerateSynthTrack( numSamples, sampleRate, bpm, styleId, seed ) {
+function wasmRenderNotes( notes, count, seed, fade ) {
 
-	const exp = _getExports();
-	if ( ! exp ) return null;
-
-	const planeBytes = numSamples * 4;
-	const ptrL = _alloc( exp, planeBytes );
-	const ptrR = _alloc( exp, planeBytes );
-	const ptrM = _alloc( exp, planeBytes );
-
-	try {
-
-		exp.generate_synth_track_f32( numSamples, sampleRate, bpm, styleId, seed >>> 0, ptrL, ptrR, ptrM );
-		const left = new Float32Array( numSamples );
-		const right = new Float32Array( numSamples );
-		const mono = new Float32Array( numSamples );
-		left.set( new Float32Array( exp.memory.buffer, ptrL, numSamples ) );
-		right.set( new Float32Array( exp.memory.buffer, ptrR, numSamples ) );
-		mono.set( new Float32Array( exp.memory.buffer, ptrM, numSamples ) );
-		return { left, right, mono };
-
-	} finally {
-
-		_dealloc( exp, ptrM, planeBytes );
-		_dealloc( exp, ptrR, planeBytes );
-		_dealloc( exp, ptrL, planeBytes );
-
-	}
+	const [ left, right, mono ] = [ 0, 0, 0 ].map( () => new Float32Array( count ) );
+	return _runInto( _getExports(), 'render_notes', [ notes ], [ left, right, mono ], seed, fade ) === 1 ? { left, right, mono } : null;
 
 }
 
 /**
- * Rust/WASM accelerated stereo f32 -> LE 16-bit PCM byte encoder into a target `Uint8Array` at `byteOffset`.
+ * Writes the samples of two channels in turns as 16-bit numbers (Schrimp, `smp/sound.smp`), for `encodeWavBuffer()`.
  *
  * @param {Float32Array} left - Left channel samples.
  * @param {Float32Array} right - Right channel samples.
- * @param {Uint8Array} targetBytes - Output buffer (e.g. RIFF/WAVE payload).
- * @param {number} byteOffset - Start offset of PCM data chunk (`44`).
- * @return {boolean} `true` if encoded via WASM, `false` to fall back to JS.
+ * @param {Int16Array} out - Receives the numbers.
+ * @return {boolean} Whether the kernel ran.
  */
-function wasmEncodeWavPCM16Stereo( left, right, targetBytes, byteOffset ) {
+function wasmPcm16( left, right, out ) {
 
-	if ( ! ( left instanceof Float32Array ) || ! ( right instanceof Float32Array ) ) return false;
-	const exp = _getExports();
-	if ( ! exp ) return false;
-
-	const numFrames = left.length;
-	const inBytes = numFrames * 4;
-	const outBytes = numFrames * 4;
-
-	const ptrL = _alloc( exp, inBytes );
-	const ptrR = _alloc( exp, inBytes );
-	const ptrOut = _alloc( exp, outBytes );
-
-	try {
-
-		new Float32Array( exp.memory.buffer, ptrL, numFrames ).set( left );
-		new Float32Array( exp.memory.buffer, ptrR, numFrames ).set( right );
-		exp.encode_wav_pcm16_stereo( ptrL, ptrR, numFrames, ptrOut );
-		targetBytes.set( new Uint8Array( exp.memory.buffer, ptrOut, outBytes ), byteOffset );
-		return true;
-
-	} finally {
-
-		_dealloc( exp, ptrOut, outBytes );
-		_dealloc( exp, ptrR, inBytes );
-		_dealloc( exp, ptrL, inBytes );
-
-	}
+	return _runInto( _getExports(), 'pcm16', [ left, right ], [ out ] ) === 1;
 
 }
 
@@ -2987,8 +2935,8 @@ export {
 	wasmCountScopes,
 	wasmMeasureLight,
 	wasmMeasureSpectra,
-	wasmGenerateSynthTrack,
-	wasmEncodeWavPCM16Stereo,
+	wasmRenderNotes,
+	wasmPcm16,
 	wasmPoissonDiskSample2D,
 	wasmGenerateTerrainHeightfield,
 	wasmSubdivideMesh,

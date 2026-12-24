@@ -176,20 +176,14 @@ export declare function wasmMeasureSpectra(
 	loud: boolean
 ): Float32Array | null;
 
-export declare function wasmGenerateSynthTrack(
-	numSamples: number,
-	sampleRate: number,
-	bpm: number,
-	styleId: number,
-	seed: number
+export declare function wasmRenderNotes(
+	notes: Float64Array,
+	count: number,
+	seed: number,
+	fade: number
 ): WasmSynthTrackResult | null;
 
-export declare function wasmEncodeWavPCM16Stereo(
-	left: Float32Array,
-	right: Float32Array,
-	targetBytes: Uint8Array,
-	byteOffset: number
-): boolean;
+export declare function wasmPcm16( left: Float32Array, right: Float32Array, out: Int16Array ): boolean;
 
 export declare function wasmPoissonDiskSample2D(
 	minX: number,
