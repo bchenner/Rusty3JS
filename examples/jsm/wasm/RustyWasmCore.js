@@ -55,7 +55,7 @@ const KERNEL_NAMES = Object.freeze( [
 	'pack_splats',
 	'smart_maps',
 	'step_fluid_smoke_2d',
-	'build_bvh_sah',
+	'sah_tree',
 	'synthesize_micro_pbr',
 	'decompose_image_to_pbr',
 	'weld_vertices_f32',
@@ -1938,7 +1938,8 @@ function wasmStepFluidSmoke2D( state ) {
 }
 
 /**
- * Rust/WASM SIMD128 12-bin Surface Area Heuristic (SAH) binary BVH builder (`pathtrace.rs`).
+ * Builds a tree of boxes around triangles with the surface area heuristic (Schrimp, `smp/bvh.smp`), for
+ * `WebGPUPathTracer.js`.
  *
  * @param {Float32Array} triVerts - Flat world-space triangle vertices (`triCount * 9` floats).
  * @param {number} [triCount] - Number of triangles (defaults to `Math.floor( triVerts.length / 9 )`).
@@ -1947,49 +1948,19 @@ function wasmStepFluidSmoke2D( state ) {
  */
 function wasmBuildBVHSah( triVerts, triCount, maxLeafTris = 4 ) {
 
-	const exp = _getExports();
-	if ( ! exp || typeof exp.build_bvh_sah !== 'function' || ! triVerts ) return null;
+	if ( ! triVerts ) return null;
 
 	const verts = triVerts instanceof Float32Array ? triVerts : new Float32Array( triVerts );
-	const count = triCount !== undefined ? ( triCount >>> 0 ) : Math.floor( verts.length / 9 );
-	if ( count === 0 || verts.length < count * 9 ) return null;
+	const count = triCount !== undefined ? triCount : Math.floor( verts.length / 9 );
+	if ( ! ( count > 0 ) || verts.length < count * 9 ) return null;
 
-	const leafLimit = Math.max( 1, Math.min( 8, Math.floor( maxLeafTris || 4 ) ) ) >>> 0;
-	const maxNodes = Math.max( 1, count * 2 );
+	const nodes = new Uint32Array( count * 16 ), triOrder = new Uint32Array( count );
+	const leaf = Math.max( 1, Math.min( 8, Math.floor( maxLeafTris || 4 ) ) );
+	const nodeCount = _runOnArrays( _getExports(), 'sah_tree', [ verts.subarray( 0, count * 9 ), nodes, triOrder ], [ nodes, triOrder ], leaf );
+	if ( nodeCount === 0 ) return null;
 
-	const vertsBytes = count * 9 * 4;
-	const nodesBytes = maxNodes * 8 * 4;
-	const orderBytes = count * 4;
-
-	const pVerts = _alloc( exp, vertsBytes );
-	const pNodes = _alloc( exp, nodesBytes );
-	const pOrder = _alloc( exp, orderBytes );
-
-	try {
-
-		new Float32Array( exp.memory.buffer, pVerts, count * 9 ).set( verts.subarray( 0, count * 9 ) );
-
-		const nodeCount = exp.build_bvh_sah( pVerts, count, leafLimit, pNodes, pOrder ) >>> 0;
-		if ( nodeCount === 0 || nodeCount > maxNodes ) return null;
-
-		const nodesLen = nodeCount * 8;
-		const outBuf = new ArrayBuffer( nodesLen * 4 );
-		const nodes = new Float32Array( outBuf );
-		const nodesU32 = new Uint32Array( outBuf );
-		nodes.set( new Float32Array( exp.memory.buffer, pNodes, nodesLen ) );
-
-		const triOrder = new Uint32Array( count );
-		triOrder.set( new Uint32Array( exp.memory.buffer, pOrder, count ) );
-
-		return { nodes, nodesU32, triOrder, nodeCount };
-
-	} finally {
-
-		_dealloc( exp, pOrder, orderBytes );
-		_dealloc( exp, pNodes, nodesBytes );
-		_dealloc( exp, pVerts, vertsBytes );
-
-	}
+	const nodesU32 = nodes.slice( 0, nodeCount * 8 );
+	return { nodes: new Float32Array( nodesU32.buffer ), nodesU32, triOrder, nodeCount };
 
 }
 

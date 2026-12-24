@@ -2,8 +2,8 @@
  * Offline WebGPU BVH Monte Carlo Path Tracer (Blender Cycles / Octane grade) for Rusty3JS.
  *
  * Features:
- * - 12-bin Surface Area Heuristic (SAH) binary BVH builder (`buildBVH_SAH`) with optional
- *   Rust/WASM SIMD128 acceleration (`setPathTracerWasmBridge`) and bit-compatible pure-JS fallback.
+ * - Surface Area Heuristic (SAH) binary BVH builder (`buildBVH_SAH`), in WebAssembly
+ *   (`setPathTracerWasmBridge`) or in JavaScript, with the same result.
  * - Complete Three.js scene extraction (`extractSceneForPathTracing`) supporting `Mesh`,
  *   `InstancedMesh`, multi-material groups, smooth barycentric vertex normals, physical
  *   `RectAreaLight` / `DirectionalLight` / `PointLight` / emissive triangles, and 8 world-space
@@ -30,9 +30,8 @@ import {
 } from 'three';
 import * as RustyWasm from '../wasm/RustyWasmCore.js';
 
-const SAH_BINS = 12;
-const BVH_MAX_DEPTH = 48;
-const AABB_PAD = 1e-5;
+const SAH_BINS = 32;
+const SAH_FEW = 8; // so few triangles that it is faster to sort them
 const INTERNAL_NODE_FLAG = 0x80000000;
 const MAX_LIGHTS = 32;
 const MATERIAL_STRIDE_FLOATS = 28; // 7 * vec4<f32> = 112 bytes (includes PBR texture array layers + flags + UV transform)
@@ -251,8 +250,8 @@ const AGX_PATH_TRACER_LOOKS = _deepFreeze( {
 } );
 
 /**
- * Registers an optional Rust/WASM acceleration bridge for 12-bin SAH-BVH construction.
- * Pass `null` to detach and use the pure-JS 12-bin SAH-BVH fallback.
+ * Registers an optional WASM acceleration bridge for SAH-BVH construction.
+ * Pass `null` to detach and use the pure-JS SAH-BVH fallback.
  *
  * The bridge may be either a function `( triVerts, triCount, maxLeafTris ) => { nodes, triOrder, nodeCount } | null`
  * or an object exposing `buildBVHSah( triVerts, triCount, maxLeafTris )` or `build_bvh_sah(...)`.
@@ -266,7 +265,7 @@ function setPathTracerWasmBridge( bridge ) {
 }
 
 /**
- * Returns the currently registered Rust/WASM SAH-BVH bridge, or `null`.
+ * Returns the currently registered WASM SAH-BVH bridge, or `null`.
  *
  * @return {?(Function|Object)} Active WASM bridge or `null`.
  */
@@ -303,27 +302,6 @@ function _clamp( v, min, max ) {
 function _finiteOr( v, fallback = 0.0 ) {
 
 	return Number.isFinite( v ) ? v : fallback;
-
-}
-
-/**
- * Computes half surface area (`dx*dy + dy*dz + dz*dx`) of an AABB.
- *
- * @private
- * @param {number} minX - Min X.
- * @param {number} minY - Min Y.
- * @param {number} minZ - Min Z.
- * @param {number} maxX - Max X.
- * @param {number} maxY - Max Y.
- * @param {number} maxZ - Max Z.
- * @return {number} Half surface area.
- */
-function _halfSurfaceArea( minX, minY, minZ, maxX, maxY, maxZ ) {
-
-	const dx = Math.max( 0.0, maxX - minX );
-	const dy = Math.max( 0.0, maxY - minY );
-	const dz = Math.max( 0.0, maxZ - minZ );
-	return dx * dy + dy * dz + dz * dx;
 
 }
 
@@ -509,16 +487,16 @@ function _toTuple3( value, fallback ) {
 }
 
 /**
- * Builds a flattened 32-byte-node binary Surface Area Heuristic (12-bin SAH) BVH
- * over world-space triangles.
+ * Builds a flattened 32-byte-node binary Surface Area Heuristic (SAH) BVH over world-space triangles, with 32 bins
+ * along each axis (Wald 2007) and an exact search among the last few triangles.
  *
  * Node encoding (8 floats / 32 bytes per node; slots 3 & 7 hold raw `u32` bits):
  * - `[ minX, minY, minZ, leftOrFirst, maxX, maxY, maxZ, rightOrCount ]`
  * - Leaf node: `( rightOrCount & 0x80000000 ) === 0`, `leftOrFirst = firstTriIdx`, `rightOrCount = triCount`
  * - Internal node: `( rightOrCount & 0x80000000 ) !== 0`, `leftOrFirst = leftChildIdx`, `rightOrCount = 0x80000000 | rightChildIdx`
  *
- * Dispatches to the registered Rust/WASM SIMD128 kernel when bridged via
- * {@link setPathTracerWasmBridge}, otherwise executes an identical pure-JS builder.
+ * Runs in WebAssembly (or the bridge registered via {@link setPathTracerWasmBridge}) when available, and otherwise in
+ * JavaScript, which builds the same tree.
  *
  * @param {Float32Array} triVerts - Flat triangle vertices (`triCount * 9` floats: `v0.xyz, v1.xyz, v2.xyz`).
  * @param {number} [triCount] - Number of triangles (defaults to `Math.floor( triVerts.length / 9 )`).
@@ -545,7 +523,7 @@ function buildBVH_SAH( triVerts, triCount, maxLeafTris = 4 ) {
 
 	}
 
-	// Attempt Rust/WASM acceleration if registered (or auto-bound from RustyWasmCore)
+	// Attempt WASM acceleration if registered (or auto-bound from RustyWasmCore)
 	const activeBridge = getPathTracerWasmBridge();
 
 	if ( activeBridge !== null ) {
@@ -597,367 +575,285 @@ function buildBVH_SAH( triVerts, triCount, maxLeafTris = 4 ) {
 
 	}
 
-	// Precompute per-triangle padded bounds and centroids
-	const triMinX = new Float32Array( count );
-	const triMinY = new Float32Array( count );
-	const triMinZ = new Float32Array( count );
-	const triMaxX = new Float32Array( count );
-	const triMaxY = new Float32Array( count );
-	const triMaxZ = new Float32Array( count );
-	const triCenX = new Float32Array( count );
-	const triCenY = new Float32Array( count );
-	const triCenZ = new Float32Array( count );
-
-	for ( let i = 0; i < count; i ++ ) {
-
-		const p = i * 9;
-		const x0 = _finiteOr( verts[ p ] );
-		const y0 = _finiteOr( verts[ p + 1 ] );
-		const z0 = _finiteOr( verts[ p + 2 ] );
-		const x1 = _finiteOr( verts[ p + 3 ] );
-		const y1 = _finiteOr( verts[ p + 4 ] );
-		const z1 = _finiteOr( verts[ p + 5 ] );
-		const x2 = _finiteOr( verts[ p + 6 ] );
-		const y2 = _finiteOr( verts[ p + 7 ] );
-		const z2 = _finiteOr( verts[ p + 8 ] );
-
-		triMinX[ i ] = Math.min( x0, x1, x2 ) - AABB_PAD;
-		triMinY[ i ] = Math.min( y0, y1, y2 ) - AABB_PAD;
-		triMinZ[ i ] = Math.min( z0, z1, z2 ) - AABB_PAD;
-		triMaxX[ i ] = Math.max( x0, x1, x2 ) + AABB_PAD;
-		triMaxY[ i ] = Math.max( y0, y1, y2 ) + AABB_PAD;
-		triMaxZ[ i ] = Math.max( z0, z1, z2 ) + AABB_PAD;
-
-		triCenX[ i ] = ( x0 + x1 + x2 ) * ( 1.0 / 3.0 );
-		triCenY[ i ] = ( y0 + y1 + y2 ) * ( 1.0 / 3.0 );
-		triCenZ[ i ] = ( z0 + z1 + z2 ) * ( 1.0 / 3.0 );
-
-	}
-
-	const triOrder = new Uint32Array( count );
-	for ( let i = 0; i < count; i ++ ) triOrder[ i ] = i;
-
-	const maxNodes = Math.max( 1, count * 2 );
-	const nodeBuf = new ArrayBuffer( maxNodes * 8 * 4 );
-	const nodesF32 = new Float32Array( nodeBuf );
-	const nodesU32 = new Uint32Array( nodeBuf );
-
-	// Reusable SAH bin scratch buffers (zero allocations during recursion)
-	const binCount = new Uint32Array( SAH_BINS );
-	const binMinX = new Float32Array( SAH_BINS );
-	const binMinY = new Float32Array( SAH_BINS );
-	const binMinZ = new Float32Array( SAH_BINS );
-	const binMaxX = new Float32Array( SAH_BINS );
-	const binMaxY = new Float32Array( SAH_BINS );
-	const binMaxZ = new Float32Array( SAH_BINS );
-	const leftArea = new Float32Array( SAH_BINS - 1 );
-	const leftCount = new Uint32Array( SAH_BINS - 1 );
-	const rightArea = new Float32Array( SAH_BINS - 1 );
-	const rightCount = new Uint32Array( SAH_BINS - 1 );
-	const cenAxes = [ triCenX, triCenY, triCenZ ];
-	const axesOrder = [ 0, 1, 2 ];
-
-	function writeBounds( nodeIdx, first, cnt ) {
-
-		let bminX = Infinity;
-		let bminY = Infinity;
-		let bminZ = Infinity;
-		let bmaxX = - Infinity;
-		let bmaxY = - Infinity;
-		let bmaxZ = - Infinity;
-
-		const end = first + cnt;
-		for ( let i = first; i < end; i ++ ) {
-
-			const ti = triOrder[ i ];
-			if ( triMinX[ ti ] < bminX ) bminX = triMinX[ ti ];
-			if ( triMinY[ ti ] < bminY ) bminY = triMinY[ ti ];
-			if ( triMinZ[ ti ] < bminZ ) bminZ = triMinZ[ ti ];
-			if ( triMaxX[ ti ] > bmaxX ) bmaxX = triMaxX[ ti ];
-			if ( triMaxY[ ti ] > bmaxY ) bmaxY = triMaxY[ ti ];
-			if ( triMaxZ[ ti ] > bmaxZ ) bmaxZ = triMaxZ[ ti ];
-
-		}
-
-		const base = nodeIdx * 8;
-		nodesF32[ base ] = Number.isFinite( bminX ) ? bminX : - AABB_PAD;
-		nodesF32[ base + 1 ] = Number.isFinite( bminY ) ? bminY : - AABB_PAD;
-		nodesF32[ base + 2 ] = Number.isFinite( bminZ ) ? bminZ : - AABB_PAD;
-		nodesF32[ base + 4 ] = Number.isFinite( bmaxX ) ? bmaxX : AABB_PAD;
-		nodesF32[ base + 5 ] = Number.isFinite( bmaxY ) ? bmaxY : AABB_PAD;
-		nodesF32[ base + 6 ] = Number.isFinite( bmaxZ ) ? bmaxZ : AABB_PAD;
-
-	}
-
-	let nodeCount = 1;
-	writeBounds( 0, 0, count );
-	nodesU32[ 3 ] = 0;
-	nodesU32[ 7 ] = count;
-
-	function subdivide( nodeIdx, depth ) {
-
-		const base = nodeIdx * 8;
-		const first = nodesU32[ base + 3 ];
-		const cnt = nodesU32[ base + 7 ];
-
-		if ( cnt <= leafLimit || depth >= BVH_MAX_DEPTH || nodeCount + 2 > maxNodes ) {
-
-			return;
-
-		}
-
-		const end = first + cnt;
-
-		// Centroid bounds
-		let cminX = Infinity;
-		let cminY = Infinity;
-		let cminZ = Infinity;
-		let cmaxX = - Infinity;
-		let cmaxY = - Infinity;
-		let cmaxZ = - Infinity;
-
-		for ( let i = first; i < end; i ++ ) {
-
-			const ti = triOrder[ i ];
-			const cx = triCenX[ ti ];
-			const cy = triCenY[ ti ];
-			const cz = triCenZ[ ti ];
-			if ( cx < cminX ) cminX = cx;
-			if ( cy < cminY ) cminY = cy;
-			if ( cz < cminZ ) cminZ = cz;
-			if ( cx > cmaxX ) cmaxX = cx;
-			if ( cy > cmaxY ) cmaxY = cy;
-			if ( cz > cmaxZ ) cmaxZ = cz;
-
-		}
-
-		const cmins = [ cminX, cminY, cminZ ];
-		const exts = [ cmaxX - cminX, cmaxY - cminY, cmaxZ - cminZ ];
-
-		axesOrder[ 0 ] = 0;
-		axesOrder[ 1 ] = 1;
-		axesOrder[ 2 ] = 2;
-		if ( exts[ axesOrder[ 1 ] ] > exts[ axesOrder[ 0 ] ] ) {
-
-			const t = axesOrder[ 0 ];
-			axesOrder[ 0 ] = axesOrder[ 1 ];
-			axesOrder[ 1 ] = t;
-
-		}
-
-		if ( exts[ axesOrder[ 2 ] ] > exts[ axesOrder[ 0 ] ] ) {
-
-			const t = axesOrder[ 0 ];
-			axesOrder[ 0 ] = axesOrder[ 2 ];
-			axesOrder[ 2 ] = t;
-
-		}
-
-		if ( exts[ axesOrder[ 2 ] ] > exts[ axesOrder[ 1 ] ] ) {
-
-			const t = axesOrder[ 1 ];
-			axesOrder[ 1 ] = axesOrder[ 2 ];
-			axesOrder[ 2 ] = t;
-
-		}
-
-		let bestCost = Infinity;
-		let bestAxis = axesOrder[ 0 ];
-		let bestBin = 0;
-		let bestOrigin = 0.0;
-		let bestScale = 0.0;
-
-		for ( let ai = 0; ai < 3; ai ++ ) {
-
-			const axis = axesOrder[ ai ];
-			const span = exts[ axis ];
-			if ( ! Number.isFinite( span ) || span <= 1e-6 ) continue;
-
-			const scale = SAH_BINS / span;
-			const origin = cmins[ axis ];
-			const cenArr = cenAxes[ axis ];
-
-			for ( let b = 0; b < SAH_BINS; b ++ ) {
-
-				binCount[ b ] = 0;
-				binMinX[ b ] = Infinity;
-				binMinY[ b ] = Infinity;
-				binMinZ[ b ] = Infinity;
-				binMaxX[ b ] = - Infinity;
-				binMaxY[ b ] = - Infinity;
-				binMaxZ[ b ] = - Infinity;
-
-			}
-
-			for ( let i = first; i < end; i ++ ) {
-
-				const ti = triOrder[ i ];
-				let b = Math.trunc( ( cenArr[ ti ] - origin ) * scale );
-				if ( b < 0 ) b = 0;
-				else if ( b >= SAH_BINS ) b = SAH_BINS - 1;
-
-				binCount[ b ] ++;
-				if ( triMinX[ ti ] < binMinX[ b ] ) binMinX[ b ] = triMinX[ ti ];
-				if ( triMinY[ ti ] < binMinY[ b ] ) binMinY[ b ] = triMinY[ ti ];
-				if ( triMinZ[ ti ] < binMinZ[ b ] ) binMinZ[ b ] = triMinZ[ ti ];
-				if ( triMaxX[ ti ] > binMaxX[ b ] ) binMaxX[ b ] = triMaxX[ ti ];
-				if ( triMaxY[ ti ] > binMaxY[ b ] ) binMaxY[ b ] = triMaxY[ ti ];
-				if ( triMaxZ[ ti ] > binMaxZ[ b ] ) binMaxZ[ b ] = triMaxZ[ ti ];
-
-			}
-
-			// Prefix sweep left-to-right
-			let lminX = Infinity;
-			let lminY = Infinity;
-			let lminZ = Infinity;
-			let lmaxX = - Infinity;
-			let lmaxY = - Infinity;
-			let lmaxZ = - Infinity;
-			let lcnt = 0;
-
-			for ( let b = 0; b < SAH_BINS - 1; b ++ ) {
-
-				if ( binCount[ b ] > 0 ) {
-
-					lcnt += binCount[ b ];
-					if ( binMinX[ b ] < lminX ) lminX = binMinX[ b ];
-					if ( binMinY[ b ] < lminY ) lminY = binMinY[ b ];
-					if ( binMinZ[ b ] < lminZ ) lminZ = binMinZ[ b ];
-					if ( binMaxX[ b ] > lmaxX ) lmaxX = binMaxX[ b ];
-					if ( binMaxY[ b ] > lmaxY ) lmaxY = binMaxY[ b ];
-					if ( binMaxZ[ b ] > lmaxZ ) lmaxZ = binMaxZ[ b ];
-
-				}
-
-				leftCount[ b ] = lcnt;
-				leftArea[ b ] = lcnt > 0 ? _halfSurfaceArea( lminX, lminY, lminZ, lmaxX, lmaxY, lmaxZ ) : 0.0;
-
-			}
-
-			// Suffix sweep right-to-left
-			let rminX = Infinity;
-			let rminY = Infinity;
-			let rminZ = Infinity;
-			let rmaxX = - Infinity;
-			let rmaxY = - Infinity;
-			let rmaxZ = - Infinity;
-			let rcnt = 0;
-
-			for ( let b = SAH_BINS - 1; b >= 1; b -- ) {
-
-				if ( binCount[ b ] > 0 ) {
-
-					rcnt += binCount[ b ];
-					if ( binMinX[ b ] < rminX ) rminX = binMinX[ b ];
-					if ( binMinY[ b ] < rminY ) rminY = binMinY[ b ];
-					if ( binMinZ[ b ] < rminZ ) rminZ = binMinZ[ b ];
-					if ( binMaxX[ b ] > rmaxX ) rmaxX = binMaxX[ b ];
-					if ( binMaxY[ b ] > rmaxY ) rmaxY = binMaxY[ b ];
-					if ( binMaxZ[ b ] > rmaxZ ) rmaxZ = binMaxZ[ b ];
-
-				}
-
-				rightCount[ b - 1 ] = rcnt;
-				rightArea[ b - 1 ] = rcnt > 0 ? _halfSurfaceArea( rminX, rminY, rminZ, rmaxX, rmaxY, rmaxZ ) : 0.0;
-
-			}
-
-			for ( let split = 0; split < SAH_BINS - 1; split ++ ) {
-
-				const lc = leftCount[ split ];
-				const rc = rightCount[ split ];
-				if ( lc === 0 || rc === 0 ) continue;
-				const cost = leftArea[ split ] * lc + rightArea[ split ] * rc;
-				if ( cost < bestCost ) {
-
-					bestCost = cost;
-					bestAxis = axis;
-					bestBin = split;
-					bestOrigin = origin;
-					bestScale = scale;
-
-				}
-
-			}
-
-		}
-
-		let mid = first + ( cnt >> 1 );
-
-		if ( Number.isFinite( bestCost ) ) {
-
-			const cenArr = cenAxes[ bestAxis ];
-			let i = first;
-			let j = end;
-
-			while ( i < j ) {
-
-				const ti = triOrder[ i ];
-				let b = Math.trunc( ( cenArr[ ti ] - bestOrigin ) * bestScale );
-				if ( b < 0 ) b = 0;
-				else if ( b >= SAH_BINS ) b = SAH_BINS - 1;
-
-				if ( b <= bestBin ) {
-
-					i ++;
-
-				} else {
-
-					j --;
-					const tmp = triOrder[ i ];
-					triOrder[ i ] = triOrder[ j ];
-					triOrder[ j ] = tmp;
-
-				}
-
-			}
-
-			if ( i > first && i < end ) {
-
-				mid = i;
-
-			}
-
-		}
-
-		const leftCnt = mid - first;
-		const rightCnt = end - mid;
-		if ( leftCnt === 0 || rightCnt === 0 ) return;
-
-		const leftIdx = nodeCount;
-		const rightIdx = nodeCount + 1;
-		nodeCount += 2;
-
-		writeBounds( leftIdx, first, leftCnt );
-		nodesU32[ leftIdx * 8 + 3 ] = first;
-		nodesU32[ leftIdx * 8 + 7 ] = leftCnt;
-
-		writeBounds( rightIdx, mid, rightCnt );
-		nodesU32[ rightIdx * 8 + 3 ] = mid;
-		nodesU32[ rightIdx * 8 + 7 ] = rightCnt;
-
-		nodesU32[ base + 3 ] = leftIdx;
-		nodesU32[ base + 7 ] = ( INTERNAL_NODE_FLAG | rightIdx ) >>> 0;
-
-		subdivide( leftIdx, depth + 1 );
-		subdivide( rightIdx, depth + 1 );
-
-	}
-
-	subdivide( 0, 0 );
-
-	// Trim to exact nodeCount
-	const outF32 = new Float32Array( nodeBuf, 0, nodeCount * 8 );
-	const outU32 = new Uint32Array( nodeBuf, 0, nodeCount * 8 );
-
+	const { nodesU32, triOrder } = _buildTree( verts, count, leafLimit );
 	return {
-		nodes: outF32,
-		nodesU32: outU32,
+		nodes: new Float32Array( nodesU32.buffer ),
+		nodesU32,
 		triOrder,
-		nodeCount,
+		nodeCount: nodesU32.length / 8,
 		triCount: count,
 		backend: 'js'
 	};
+
+}
+
+/**
+ * Builds the tree of {@link buildBVH_SAH}. `rust/rusty3js-wasm/smp/bvh.smp` does the same steps in 32-bit floats, so
+ * that both give the same tree.
+ *
+ * @private
+ * @param {Float32Array} verts - Nine numbers for each triangle.
+ * @param {number} n - Number of triangles, at least one.
+ * @param {number} leaf - Maximum triangles per leaf.
+ * @return {{ nodesU32: Uint32Array, triOrder: Uint32Array }} The nodes, and the numbers of the triangles.
+ */
+function _buildTree( verts, n, leaf ) {
+
+	const f = Math.fround, pad = f( 1e-5 );
+	const boxes = new Float32Array( n * 6 ), order = new Uint32Array( n ); // lowest x, y, z and highest x, y, z
+	const nodesU32 = new Uint32Array( n * 16 ), nodes = new Float32Array( nodesU32.buffer );
+
+	// The box of some triangles, and then that of their centres times two
+	const EMPTY = Array.from( { length: 12 }, ( _, i ) => i % 6 < 3 ? Infinity : - Infinity );
+	const empty = () => new Float32Array( EMPTY );
+	const add = ( box, i ) => {
+
+		for ( let k = 0; k < 3; k ++ ) {
+
+			const low = boxes[ i * 6 + k ], high = boxes[ i * 6 + k + 3 ], centre = f( low + high );
+			if ( low < box[ k ] ) box[ k ] = low;
+			if ( high > box[ k + 3 ] ) box[ k + 3 ] = high;
+			if ( centre < box[ k + 6 ] ) box[ k + 6 ] = centre;
+			if ( centre > box[ k + 9 ] ) box[ k + 9 ] = centre;
+
+		}
+
+	};
+
+	const setNode = ( node, box, first, count ) => {
+
+		for ( let k = 0; k < 3; k ++ ) {
+
+			nodes[ node * 8 + k ] = box[ k ];
+			nodes[ node * 8 + k + 4 ] = box[ k + 3 ];
+
+		}
+
+		nodesU32[ node * 8 + 3 ] = first;
+		nodesU32[ node * 8 + 7 ] = count;
+
+	};
+
+	const surface = ( box ) => { // half of it
+
+		const x = f( box[ 3 ] - box[ 0 ] ), y = f( box[ 4 ] - box[ 1 ] ), z = f( box[ 5 ] - box[ 2 ] );
+		return f( f( f( x * y ) + f( y * z ) ) + f( z * x ) );
+
+	};
+
+	const all = empty();
+
+	for ( let i = 0; i < n; i ++ ) {
+
+		for ( let k = 0; k < 3; k ++ ) {
+
+			const a = _finiteOr( verts[ i * 9 + k ] ), b = _finiteOr( verts[ i * 9 + k + 3 ] ), c = _finiteOr( verts[ i * 9 + k + 6 ] );
+			boxes[ i * 6 + k ] = Math.min( a, b, c ) - pad;
+			boxes[ i * 6 + k + 3 ] = Math.max( a, b, c ) + pad;
+
+		}
+
+		order[ i ] = i;
+		add( all, i );
+
+	}
+
+	setNode( 0, all, 0, n );
+	let used = 1;
+
+	const todo = [ { node: 0, depth: 0, box: all } ];
+	const bins = new Float32Array( 3 * SAH_BINS * 6 ), counts = new Uint32Array( 3 * SAH_BINS );
+	const right = new Float32Array( SAH_BINS ), scale = new Float32Array( 3 ), from = new Float32Array( 3 );
+	const lane = Array.from( { length: 3 }, () => new Uint32Array( SAH_FEW ) );
+	const fewBoxes = new Float32Array( SAH_FEW * 6 ), fewOrder = new Uint32Array( SAH_FEW );
+	const binOf = ( i, k ) => Math.min( SAH_BINS - 1, f( f( f( boxes[ i * 6 + k ] + boxes[ i * 6 + k + 3 ] ) - from[ k ] ) * scale[ k ] ) | 0 );
+	const swept = empty();
+
+	const sweepFrom = () => {
+
+		for ( let k = 0; k < 6; k ++ ) swept[ k ] = EMPTY[ k ];
+
+	};
+
+	const sweep = ( from, at ) => {
+
+		for ( let k = 0; k < 3; k ++ ) {
+
+			if ( from[ at + k ] < swept[ k ] ) swept[ k ] = from[ at + k ];
+			if ( from[ at + k + 3 ] > swept[ k + 3 ] ) swept[ k + 3 ] = from[ at + k + 3 ];
+
+		}
+
+	};
+
+	while ( todo.length > 0 ) {
+
+		const { node, depth, box } = todo.pop();
+		const first = nodesU32[ node * 8 + 3 ], count = nodesU32[ node * 8 + 7 ];
+		if ( count <= leaf ) continue;
+
+		// The split with the least surface times triangles on both sides
+		let best = Infinity, axis = 0, split = count >> 1;
+		const l = empty(), r = empty();
+
+		if ( count <= SAH_FEW ) {
+
+			for ( let k = 0; k < 3; k ++ ) {
+
+				const rank = lane[ k ], key = ( i ) => f( boxes[ ( first + i ) * 6 + k ] + boxes[ ( first + i ) * 6 + k + 3 ] );
+
+				for ( let i = 0; i < count; i ++ ) {
+
+					let j = i;
+					for ( ; j > 0 && key( rank[ j - 1 ] ) > key( i ); j -- ) rank[ j ] = rank[ j - 1 ];
+					rank[ j ] = i;
+
+				}
+
+				sweepFrom();
+
+				for ( let i = count - 1; i > 0; i -- ) {
+
+					sweep( boxes, ( first + rank[ i ] ) * 6 );
+					right[ i ] = surface( swept ) * ( count - i );
+
+				}
+
+				sweepFrom();
+
+				for ( let i = 1; i < count; i ++ ) {
+
+					sweep( boxes, ( first + rank[ i - 1 ] ) * 6 );
+					const cost = f( f( surface( swept ) * i ) + right[ i ] );
+					if ( cost < best ) [ best, axis, split ] = [ cost, k, i ];
+
+				}
+
+			}
+
+			for ( let i = 0; i < count * 6; i ++ ) fewBoxes[ i ] = boxes[ first * 6 + i ];
+			for ( let i = 0; i < count; i ++ ) fewOrder[ i ] = order[ first + i ];
+
+			for ( let i = 0; i < count; i ++ ) {
+
+				const from = lane[ axis ][ i ];
+				for ( let k = 0; k < 6; k ++ ) boxes[ ( first + i ) * 6 + k ] = fewBoxes[ from * 6 + k ];
+				order[ first + i ] = fewOrder[ from ];
+				add( i < split ? l : r, first + i );
+
+			}
+
+		} else {
+
+			for ( let k = 0; k < 3; k ++ ) {
+
+				from[ k ] = box[ k + 6 ];
+				scale[ k ] = f( SAH_BINS - f( 0.01 ) ) / Math.max( f( box[ k + 9 ] - box[ k + 6 ] ), f( 1e-30 ) );
+
+			}
+
+			for ( let i = 0; i < bins.length; i ++ ) bins[ i ] = EMPTY[ i % 6 ];
+			counts.fill( 0 );
+
+			for ( let i = first; i < first + count; i ++ ) {
+
+				const o = i * 6, x0 = boxes[ o ], y0 = boxes[ o + 1 ], z0 = boxes[ o + 2 ], x1 = boxes[ o + 3 ], y1 = boxes[ o + 4 ], z1 = boxes[ o + 5 ];
+
+				for ( let k = 0; k < 3; k ++ ) {
+
+					const at = k * SAH_BINS + binOf( i, k ), b = at * 6;
+					counts[ at ] ++;
+					if ( x0 < bins[ b ] ) bins[ b ] = x0;
+					if ( y0 < bins[ b + 1 ] ) bins[ b + 1 ] = y0;
+					if ( z0 < bins[ b + 2 ] ) bins[ b + 2 ] = z0;
+					if ( x1 > bins[ b + 3 ] ) bins[ b + 3 ] = x1;
+					if ( y1 > bins[ b + 4 ] ) bins[ b + 4 ] = y1;
+					if ( z1 > bins[ b + 5 ] ) bins[ b + 5 ] = z1;
+
+				}
+
+			}
+
+			for ( let k = 0; k < 3; k ++ ) {
+
+				const base = k * SAH_BINS;
+				let some = 0;
+				sweepFrom();
+
+				for ( let i = SAH_BINS - 1; i > 0; i -- ) {
+
+					sweep( bins, ( base + i ) * 6 );
+					some += counts[ base + i ];
+					right[ i ] = some === 0 ? 0 : surface( swept ) * some;
+
+				}
+
+				some = 0;
+				sweepFrom();
+
+				for ( let i = 1; i < SAH_BINS; i ++ ) {
+
+					sweep( bins, ( base + i - 1 ) * 6 );
+					some += counts[ base + i - 1 ];
+					if ( some === 0 || some === count ) continue;
+					const cost = f( f( surface( swept ) * some ) + right[ i ] );
+					if ( cost < best ) [ best, axis, split ] = [ cost, k, i ];
+
+				}
+
+			}
+
+			if ( best < Infinity && depth < 24 ) {
+
+				let i = first, j = first + count;
+
+				while ( i < j ) {
+
+					if ( binOf( i, axis ) < split ) {
+
+						add( l, i ++ );
+
+					} else {
+
+						add( r, i );
+						j --;
+
+						for ( let k = 0; k < 6; k ++ ) {
+
+							const value = boxes[ i * 6 + k ];
+							boxes[ i * 6 + k ] = boxes[ j * 6 + k ];
+							boxes[ j * 6 + k ] = value;
+
+						}
+
+						[ order[ i ], order[ j ] ] = [ order[ j ], order[ i ] ];
+
+					}
+
+				}
+
+				split = i - first;
+
+			} else {
+
+				// In half when there is no such split, or when there were very many already
+				split = count >> 1;
+				for ( let i = 0; i < count; i ++ ) add( i < split ? l : r, first + i );
+
+			}
+
+		}
+
+		setNode( used, l, first, split );
+		setNode( used + 1, r, first + split, count - split );
+		nodesU32[ node * 8 + 3 ] = used;
+		nodesU32[ node * 8 + 7 ] = INTERNAL_NODE_FLAG | ( used + 1 );
+		todo.push( { node: used + 1, depth: depth + 1, box: r }, { node: used, depth: depth + 1, box: l } );
+		used += 2;
+
+	}
+
+	return { nodesU32: nodesU32.slice( 0, used * 8 ), triOrder: order };
 
 }
 
@@ -1589,7 +1485,7 @@ function buildEnvMapImportanceData( envTexture, options = {} ) {
  * Extracts world-space triangle geometry, smooth vertex normals, UVs, PBR materials + real 2D
  * image texture arrays (`map`, `normalMap`, `roughnessMap`, `aoMap`, `metalnessMap`), negative-fill
  * `LightBlocker` flags, physical lights (`RectAreaLight`, `DirectionalLight`, `PointLight`, bright
- * emissive meshes), and builds a cache-contiguous 12-bin SAH-BVH ready for WebGPU path tracing.
+ * emissive meshes), and builds a cache-contiguous SAH-BVH ready for WebGPU path tracing.
  *
  * @param {Object} scene - Three.js `Scene` or `Object3D` root.
  * @param {Object} [options={}] - Extraction options.
@@ -2253,7 +2149,7 @@ function extractSceneForPathTracing( scene, options = {} ) {
 	const triCount = rawMatIndices.length;
 	const rawTriVertsF32 = new Float32Array( rawVerts );
 
-	// Build 12-bin SAH-BVH
+	// Build SAH-BVH
 	const bvh = buildBVH_SAH( rawTriVertsF32, triCount, maxLeafTris );
 
 	// Pack triangles in cache-contiguous BVH leaf order!

@@ -8,7 +8,6 @@
 mod audio;
 mod baking;
 mod music;
-mod pathtrace;
 mod probes;
 mod procedural;
 mod smp;
@@ -18,7 +17,6 @@ use std::alloc::{alloc, dealloc, Layout};
 pub use audio::*;
 pub use baking::*;
 pub use music::*;
-pub use pathtrace::*;
 pub use probes::*;
 pub use procedural::*;
 
