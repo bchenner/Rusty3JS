@@ -5,7 +5,7 @@
  * autocorrelation tempo estimation, Ellis (2007) Dynamic Programming beat-grid tracking,
  * bar downbeat voting, and rhythm-elastic chorus drop / energy section segmentation.
  *
- * Accelerated via Rust/WASM (`rust/rusty3js-wasm/src/music.rs`) with numerically equivalent
+ * The frequencies come from a WASM kernel (`rust/rusty3js-wasm/smp/spectra.smp`) with a numerically equivalent
  * pure-JS fallback. 100% browser + Node compatible (zero DOM/Node imports).
  *
  * @module BeatGridAnalyzer
