@@ -3,7 +3,7 @@
  * and formant speech synthesizer for Node and browser animation pipelines.
  *
  * Converts WAV/PCM voiceover audio directly into a ready-to-use {@link LipSyncTrack}
- * via Hann-windowed radix-2 FFT spectral band extraction, formant-ratio viseme
+ * via Hann-windowed FFT spectral band extraction, formant-ratio viseme
  * classification, and minimum-hold temporal smoothing — with zero manual phoneme alignment.
  *
  * @module AudioLipSyncAnalyzer
@@ -11,17 +11,15 @@
 
 import { LipSyncTrack, wordToVisemes } from './LipSync.js';
 import { parseWavBuffer } from '../fx/AudioReactiveDriver.js';
+import { hannWindow, measureSpectra } from '../fx/AudioSpectra.js';
 
 const _TWO_PI = Math.PI * 2;
 
 // Spectral band definitions (Hz) for formant-based viseme classification
 const _BAND_LOW_MIN = 150;
 const _BAND_LOW_MAX = 450;
-const _BAND_MID_LOW_MIN = 450;
 const _BAND_MID_LOW_MAX = 1100;
-const _BAND_MID_HIGH_MIN = 1100;
 const _BAND_MID_HIGH_MAX = 2800;
-const _BAND_HIGH_MIN = 2800;
 const _BAND_HIGH_MAX = 7000;
 
 // Formant synthesis profiles per Oculus / Preston Blair viseme code:
@@ -77,80 +75,6 @@ function _nextPowerOfTwo( n ) {
 	}
 
 	return p;
-
-}
-
-/**
- * In-place iterative Cooley-Tukey radix-2 complex FFT.
- * `re.length` and `im.length` must match and be a power of 2.
- *
- * @private
- * @param {Float64Array} re - Real components (modified in-place).
- * @param {Float64Array} im - Imaginary components (modified in-place).
- */
-function _fftRadix2( re, im ) {
-
-	const n = re.length;
-
-	for ( let i = 1, j = 0; i < n; i ++ ) {
-
-		let bit = n >> 1;
-
-		for ( ; j & bit; bit >>= 1 ) {
-
-			j ^= bit;
-
-		}
-
-		j ^= bit;
-
-		if ( i < j ) {
-
-			const tr = re[ i ];
-			re[ i ] = re[ j ];
-			re[ j ] = tr;
-
-			const ti = im[ i ];
-			im[ i ] = im[ j ];
-			im[ j ] = ti;
-
-		}
-
-	}
-
-	for ( let len = 2; len <= n; len <<= 1 ) {
-
-		const halfLen = len >> 1;
-		const ang = - _TWO_PI / len;
-		const wLenRe = Math.cos( ang );
-		const wLenIm = Math.sin( ang );
-
-		for ( let i = 0; i < n; i += len ) {
-
-			let wRe = 1;
-			let wIm = 0;
-
-			for ( let j = 0; j < halfLen; j ++ ) {
-
-				const uRe = re[ i + j ];
-				const uIm = im[ i + j ];
-				const vRe = re[ i + j + halfLen ] * wRe - im[ i + j + halfLen ] * wIm;
-				const vIm = re[ i + j + halfLen ] * wIm + im[ i + j + halfLen ] * wRe;
-
-				re[ i + j ] = uRe + vRe;
-				im[ i + j ] = uIm + vIm;
-				re[ i + j + halfLen ] = uRe - vRe;
-				im[ i + j + halfLen ] = uIm - vIm;
-
-				const nextWRe = wRe * wLenRe - wIm * wLenIm;
-				wIm = wRe * wLenIm + wIm * wLenRe;
-				wRe = nextWRe;
-
-			}
-
-		}
-
-	}
 
 }
 
@@ -571,46 +495,31 @@ function analyzeVoiceoverToLipSync( input, options = {} ) {
 	const halfN = fftSize >> 1;
 	const binHz = sampleRate / fftSize;
 
-	// Periodic Hann window of length `windowSamples`
-	const hann = new Float64Array( windowSamples );
+	// The window is followed by silence up to the length of the transform
+	const window = new Float32Array( fftSize );
+	window.set( hannWindow( windowSamples ) );
 
-	for ( let n = 0; n < windowSamples; n ++ ) {
-
-		hann[ n ] = 0.5 * ( 1 - Math.cos( ( _TWO_PI * n ) / windowSamples ) );
-
-	}
-
-	// Precompute sample-rate-invariant gentle high-frequency tilt weights to balance glottal rolloff
-	const binTiltSq = new Float64Array( halfN + 1 );
-
-	for ( let k = 1; k <= halfN; k ++ ) {
-
-		const freq = k * binHz;
-		const ratio = freq / 1800;
-		binTiltSq[ k ] = 1 + ratio * ratio;
-
-	}
-
-	// Disjoint spectral band bin bounds
+	// Bands without gaps or overlaps, with more weight for high frequencies because voices have less of them
 	const lowMinBin = Math.max( 1, Math.ceil( _BAND_LOW_MIN / binHz ) );
 	const lowMaxBin = Math.min( halfN, Math.floor( _BAND_LOW_MAX / binHz ) );
-	const midLowMinBin = Math.max( lowMaxBin + 1, Math.ceil( _BAND_MID_LOW_MIN / binHz ) );
 	const midLowMaxBin = Math.min( halfN, Math.floor( _BAND_MID_LOW_MAX / binHz ) );
-	const midHighMinBin = Math.max( midLowMaxBin + 1, Math.ceil( _BAND_MID_HIGH_MIN / binHz ) );
 	const midHighMaxBin = Math.min( halfN, Math.floor( _BAND_MID_HIGH_MAX / binHz ) );
-	const highMinBin = Math.max( midHighMaxBin + 1, Math.ceil( _BAND_HIGH_MIN / binHz ) );
 	const highMaxBin = Math.min( halfN, Math.floor( _BAND_HIGH_MAX / binHz ) );
 
 	const frameCount = Math.max( 1, Math.ceil( numSamples / hopSamples ) );
 	const halfWin = windowSamples >> 1;
 
-	const rawVisemes = new Array( frameCount );
+	const rawVisemes = new Array( frameCount ).fill( 'sil' );
 	const frameEnergies = new Float32Array( frameCount );
 	const frameStarts = new Float64Array( frameCount );
 	const frameEnds = new Float64Array( frameCount );
+	const loudness = new Float64Array( frameCount ), crossingRates = new Float64Array( frameCount );
+	const voiced = [], starts = [];
 
-	const re = new Float64Array( fftSize );
-	const im = new Float64Array( fftSize );
+	// The sum is not finite when one of the samples is not
+	let sum = 0;
+	for ( let i = 0; i < numSamples; i ++ ) sum += samples[ i ];
+	if ( ! Number.isFinite( sum ) ) samples = samples.map( ( v ) => Number.isFinite( v ) ? v : 0 );
 
 	for ( let f = 0; f < frameCount; f ++ ) {
 
@@ -622,107 +531,53 @@ function analyzeVoiceoverToLipSync( input, options = {} ) {
 		frameStarts[ f ] = startSample / sampleRate;
 		frameEnds[ f ] = endSample / sampleRate;
 
-		let sumSq = 0;
-		let validCount = 0;
-		let crossings = 0;
-		let hasPrev = false;
-		let prevSample = 0;
+		const from = Math.max( 0, winStart ), to = Math.min( numSamples, winStart + windowSamples );
+		let sumSq = 0, crossings = 0, negative = samples[ from ] < 0;
 
-		for ( let n = 0; n < windowSamples; n ++ ) {
+		for ( let i = from; i < to; i ++ ) {
 
-			const idx = winStart + n;
+			const v = samples[ i ];
+			sumSq += v * v;
 
-			if ( idx >= 0 && idx < numSamples ) {
+			if ( v < 0 !== negative ) {
 
-				const raw = samples[ idx ];
-				const s = Number.isFinite( raw ) ? raw : 0;
-				sumSq += s * s;
-				validCount ++;
-
-				if ( hasPrev ) {
-
-					if ( ( prevSample >= 0 && s < 0 ) || ( prevSample < 0 && s >= 0 ) ) {
-
-						crossings ++;
-
-					}
-
-				}
-
-				prevSample = s;
-				hasPrev = true;
-				re[ n ] = s * hann[ n ];
-
-			} else {
-
-				re[ n ] = 0;
+				crossings ++;
+				negative = ! negative;
 
 			}
 
-			im[ n ] = 0;
-
 		}
 
-		for ( let n = windowSamples; n < fftSize; n ++ ) {
-
-			re[ n ] = 0;
-			im[ n ] = 0;
-
-		}
-
-		const rms = validCount > 0 ? Math.sqrt( sumSq / validCount ) : 0;
-		const zcr = validCount > 1 ? crossings / ( validCount - 1 ) : 0;
+		const rms = to > from ? Math.sqrt( sumSq / ( to - from ) ) : 0;
 		frameEnergies[ f ] = _clamp( rms * intensityScale, 0, 1 );
+		loudness[ f ] = rms;
+		crossingRates[ f ] = to - from > 1 ? crossings / ( to - from - 1 ) : 0;
 
-		if ( rms < silenceThreshold ) {
+		if ( rms >= silenceThreshold ) {
 
-			rawVisemes[ f ] = 'sil';
-			continue;
+			voiced.push( f );
+			starts.push( winStart );
 
 		}
 
-		_fftRadix2( re, im );
+	}
 
-		let lowPow = 0;
-		let midLowPow = 0;
-		let midHighPow = 0;
-		let highPow = 0;
+	const bins = Uint32Array.from( { length: Math.max( 0, highMaxBin - lowMinBin + 2 ) }, ( _, i ) => lowMinBin + i );
+	const { values, stride } = measureSpectra( samples, window, Int32Array.from( starts ), bins );
+
+	for ( let i = 0; i < voiced.length; i ++ ) {
+
+		const f = voiced[ i ], power = [ 0, 0, 0, 0 ];
 
 		for ( let k = lowMinBin; k <= highMaxBin; k ++ ) {
 
-			const rk = re[ k ];
-			const ik = im[ k ];
-			const magSq = ( rk * rk + ik * ik ) * binTiltSq[ k ];
-
-			if ( k <= lowMaxBin ) {
-
-				lowPow += magSq;
-
-			} else if ( k >= midLowMinBin && k <= midLowMaxBin ) {
-
-				midLowPow += magSq;
-
-			} else if ( k >= midHighMinBin && k <= midHighMaxBin ) {
-
-				midHighPow += magSq;
-
-			} else if ( k >= highMinBin ) {
-
-				highPow += magSq;
-
-			}
+			const ratio = k * binHz / 1800, band = k <= lowMaxBin ? 0 : k <= midLowMaxBin ? 1 : k <= midHighMaxBin ? 2 : 3;
+			power[ band ] += values[ i * stride + 2 + k - lowMinBin ] * ( 1 + ratio * ratio );
 
 		}
 
-		rawVisemes[ f ] = classifyFormantViseme(
-			Math.sqrt( lowPow ),
-			Math.sqrt( midLowPow ),
-			Math.sqrt( midHighPow ),
-			Math.sqrt( highPow ),
-			zcr,
-			rms,
-			silenceThreshold
-		);
+		const [ low, midLow, midHigh, high ] = power.map( Math.sqrt );
+		rawVisemes[ f ] = classifyFormantViseme( low, midLow, midHigh, high, crossingRates[ f ], loudness[ f ], silenceThreshold );
 
 	}
 

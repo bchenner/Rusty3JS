@@ -5,6 +5,7 @@ import { initRustyWasm, setRustyWasmEnabled, wasmMeasureSpectra } from '../../ex
 import { hannWindow, measureSpectra } from '../../examples/jsm/fx/AudioSpectra.js';
 import { analyzePCMToEnvelope } from '../../examples/jsm/fx/AudioReactiveDriver.js';
 import { analyzeBeatGrid } from '../../examples/jsm/fx/BeatGridAnalyzer.js';
+import { analyzeVoiceoverToLipSync, synthesizeFormantSpeech } from '../../examples/jsm/animation/AudioLipSyncAnalyzer.js';
 
 /**
  * @param {number} count - How many samples.
@@ -127,6 +128,26 @@ describe( 'spectrum kernel', () => {
 		const samples = sound( 60000 );
 		assert.deepEqual( analyzePCMToEnvelope( Array.from( samples ), 44100 ).frames, analyzePCMToEnvelope( samples, 44100 ).frames );
 		assert.deepEqual( analyzeBeatGrid( samples, 44100, { fftSize: 1000 } ).beats, analyzeBeatGrid( samples, 44100, { fftSize: 1024 } ).beats );
+
+	} );
+
+	it( 'finds the same mouth shapes in a voice with and without the kernel, and takes broken samples as silence', () => {
+
+		const { samples, sampleRate } = synthesizeFormantSpeech( 'some people see the moon as a face above the fields' );
+		const broken = samples.slice(), silent = samples.slice();
+		broken.fill( NaN, 9000, 12000 );
+		silent.fill( 0, 9000, 12000 );
+		const [ wasm, js, a, b ] = [[ samples, true ], [ samples, false ], [ broken, true ], [ silent, true ]].map( ( [ voice, enabled ] ) => {
+
+			setRustyWasmEnabled( enabled );
+			return analyzeVoiceoverToLipSync( voice, { sampleRate } ).keyframes;
+
+		} );
+		setRustyWasmEnabled( true );
+
+		assert.ok( new Set( wasm.map( ( k ) => k.viseme ) ).size > 4 );
+		assert.deepEqual( wasm, js );
+		assert.deepEqual( a, b );
 
 	} );
 
