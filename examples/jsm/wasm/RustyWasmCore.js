@@ -44,7 +44,7 @@ const KERNEL_NAMES = Object.freeze( [
 	'sdf_mesh_surface_nets',
 	'bake_mesh_ao_bent_thickness',
 	'bake_high_to_low_normal',
-	'generate_seamless_pbr_maps',
+	'seamless_maps',
 	'analyze_beat_grid_f32',
 	'track_points',
 	'subject_matte',
@@ -1376,62 +1376,27 @@ function wasmBakeHighToLowNormal( lowPos, lowNorm, lowUv, lowIdx, hiPos, hiNorm,
 }
 
 /**
- * Rust/WASM seamless tileable 2D PBR map generator (`baking.rs`).
+ * Makes the maps of a surface that repeats without a seam (Schrimp, `smp/tiles.smp`), for
+ * `generateSeamlessPBRTextureSet()` in `MeshTextureBaker.js`.
  *
- * @param {number} width - Texture width.
- * @param {number} height - Texture height.
- * @param {number} presetId - Preset index (`0..5`).
+ * @param {number} width - Width of the maps.
+ * @param {number} height - Height of the maps.
+ * @param {number} presetId - The `id` of the preset, from 0 to 5.
  * @param {number} seed - Unsigned 32-bit seed.
- * @param {number} scale - Tile period scale.
- * @param {number} normalStrength - Sobel normal strength.
- * @param {number} baseR - Linear/sRGB base R in `[0, 1]`.
- * @param {number} baseG - Base G in `[0, 1]`.
- * @param {number} baseB - Base B in `[0, 1]`.
- * @return {?{ albedoRGBA: Uint8Array, normalRGBA: Uint8Array, roughRGBA: Uint8Array, aoRGBA: Uint8Array }} Seamless buffers or `null`.
+ * @param {number} scale - How often the largest features repeat, from 2 to 64.
+ * @param {number} normalStrength - How deep the normals make the surface look.
+ * @param {number} baseR - Red of the material, from 0 to 1.
+ * @param {number} baseG - Its green.
+ * @param {number} baseB - Its blue.
+ * @return {?{ albedoRGBA: Uint8Array, normalRGBA: Uint8Array, roughRGBA: Uint8Array, aoRGBA: Uint8Array }} The maps, or `null`.
  */
 function wasmGenerateSeamlessPBRMaps( width, height, presetId, seed, scale, normalStrength, baseR, baseG, baseB ) {
 
-	const exp = _getExports();
-	if ( ! exp || typeof exp.generate_seamless_pbr_maps !== 'function' ) return null;
-
-	const totalPx = ( width | 0 ) * ( height | 0 );
-	if ( totalPx <= 0 ) return null;
-	const rgbaBytes = totalPx * 4;
-
-	const pAlbedo = _alloc( exp, rgbaBytes );
-	const pNormal = _alloc( exp, rgbaBytes );
-	const pRough = _alloc( exp, rgbaBytes );
-	const pAo = _alloc( exp, rgbaBytes );
-
-	try {
-
-		const written = exp.generate_seamless_pbr_maps(
-			width | 0, height | 0, presetId >>> 0, seed >>> 0,
-			scale, normalStrength, baseR, baseG, baseB,
-			pAlbedo, pNormal, pRough, pAo
-		);
-
-		if ( written !== totalPx ) return null;
-
-		const memBuf = exp.memory.buffer;
-		const albedoRGBA = new Uint8Array( rgbaBytes );
-		const normalRGBA = new Uint8Array( rgbaBytes );
-		const roughRGBA = new Uint8Array( rgbaBytes );
-		const aoRGBA = new Uint8Array( rgbaBytes );
-		albedoRGBA.set( new Uint8Array( memBuf, pAlbedo, rgbaBytes ) );
-		normalRGBA.set( new Uint8Array( memBuf, pNormal, rgbaBytes ) );
-		roughRGBA.set( new Uint8Array( memBuf, pRough, rgbaBytes ) );
-		aoRGBA.set( new Uint8Array( memBuf, pAo, rgbaBytes ) );
-		return { albedoRGBA, normalRGBA, roughRGBA, aoRGBA };
-
-	} finally {
-
-		_dealloc( exp, pAo, rgbaBytes );
-		_dealloc( exp, pRough, rgbaBytes );
-		_dealloc( exp, pNormal, rgbaBytes );
-		_dealloc( exp, pAlbedo, rgbaBytes );
-
-	}
+	const maps = Array.from( { length: 4 }, () => new Uint32Array( width * height ) );
+	const period = Math.min( 64, Math.max( 2, Math.round( scale ) ) );
+	if ( _runInto( _getExports(), 'seamless_maps', [], maps, width, height, presetId, period, seed, normalStrength, baseR, baseG, baseB ) !== 1 ) return null;
+	const [ albedoRGBA, normalRGBA, roughRGBA, aoRGBA ] = maps.map( ( map ) => new Uint8Array( map.buffer ) );
+	return { albedoRGBA, normalRGBA, roughRGBA, aoRGBA };
 
 }
 

@@ -6,7 +6,6 @@
 //! near-native speed with zero `wasm-bindgen` runtime overhead.
 
 mod audio;
-mod baking;
 mod music;
 mod probes;
 mod smp;
@@ -14,7 +13,6 @@ mod smp;
 use std::alloc::{alloc, dealloc, Layout};
 
 pub use audio::*;
-pub use baking::*;
 pub use music::*;
 pub use probes::*;
 
