@@ -22,11 +22,10 @@ let _initPromise = null;
 const _linkOrders = new WeakMap(); // see _orderLinks()
 
 const KERNEL_NAMES = Object.freeze( [
-	'compute_mse_u8',
-	'compute_mae_u8',
-	'compute_ssim_u8',
-	'compute_diff_heatmap_u8',
-	'detect_blank_u8',
+	'compare_frames',
+	'structural_similarity',
+	'difference_map',
+	'measure_brightness',
 	'analyze_color_scopes_u8',
 	'analyze_lighting_u8',
 	'analyze_pcm_envelope_f32',
@@ -368,80 +367,41 @@ function _isU8Buffer( buf ) {
 }
 
 /**
- * Rust/WASM accelerated MSE over u8 RGBA buffers. Returns `null` when fallback is required.
+ * The bytes of an array, or `null` if it has other numbers or not enough of them.
  *
- * @param {Uint8Array|Uint8ClampedArray} rgbaA - First RGBA buffer.
- * @param {Uint8Array|Uint8ClampedArray} rgbaB - Second RGBA buffer.
- * @param {boolean} [includeAlpha=false] - Whether to include alpha channel.
- * @return {?number} Exact MSE or `null`.
+ * @private
+ * @param {any} buf - Candidate pixel buffer.
+ * @param {number} length - How many bytes to take.
+ * @return {?Uint8Array} A view of the bytes.
  */
-function wasmComputeMSE( rgbaA, rgbaB, includeAlpha = false ) {
+function _asBytes( buf, length ) {
 
-	if ( ! _isU8Buffer( rgbaA ) || ! _isU8Buffer( rgbaB ) ) return null;
-	const exp = _getExports();
-	if ( ! exp ) return null;
-
-	const len = rgbaA.length;
-	const ptrA = _alloc( exp, len );
-	const ptrB = _alloc( exp, len );
-
-	try {
-
-		const mem = new Uint8Array( exp.memory.buffer );
-		mem.set( rgbaA, ptrA );
-		mem.set( rgbaB, ptrB );
-		return exp.compute_mse_u8( ptrA, ptrB, len, includeAlpha ? 1 : 0 );
-
-	} finally {
-
-		_dealloc( exp, ptrB, len );
-		_dealloc( exp, ptrA, len );
-
-	}
+	return _isU8Buffer( buf ) && buf.length >= length ? new Uint8Array( buf.buffer, buf.byteOffset, length ) : null;
 
 }
 
 /**
- * Rust/WASM accelerated MAE, maxAbsDiff, and changedPixels over u8 RGBA buffers.
+ * Compares the colours of two frames of bytes (Schrimp, `smp/metrics.smp`), for `FrameQualityMetrics.js`.
  *
  * @param {Uint8Array|Uint8ClampedArray} rgbaA - First RGBA buffer.
  * @param {Uint8Array|Uint8ClampedArray} rgbaB - Second RGBA buffer.
- * @param {number} threshold - Per-pixel threshold.
- * @param {boolean} [includeAlpha=false] - Whether to include alpha channel.
- * @return {?{ mae: number, maxAbsDiff: number, changedPixels: number }} Result or `null`.
+ * @param {number} [threshold=2] - How much a pixel may differ in each colour without being a changed one.
+ * @param {boolean} [includeAlpha=false] - Whether to compare alpha as well.
+ * @return {?{ squares: number, sum: number, maxAbsDiff: number, changedPixels: number }} The sums of the squared and of
+ * the absolute differences, the largest one and the number of changed pixels, or `null` when JavaScript must do it.
  */
-function wasmComputeMAE( rgbaA, rgbaB, threshold = 2, includeAlpha = false ) {
+function wasmCompareFrames( rgbaA, rgbaB, threshold = 2, includeAlpha = false ) {
 
-	if ( ! _isU8Buffer( rgbaA ) || ! _isU8Buffer( rgbaB ) ) return null;
-	const exp = _getExports();
-	if ( ! exp ) return null;
-
-	const len = rgbaA.length;
-	const ptrA = _alloc( exp, len );
-	const ptrB = _alloc( exp, len );
-	const ptrOut = _alloc( exp, 24 );
-
-	try {
-
-		const mem = new Uint8Array( exp.memory.buffer );
-		mem.set( rgbaA, ptrA );
-		mem.set( rgbaB, ptrB );
-		exp.compute_mae_u8( ptrA, ptrB, len, threshold, includeAlpha ? 1 : 0, ptrOut );
-		const out = new Float64Array( exp.memory.buffer, ptrOut, 3 );
-		return { mae: out[ 0 ], maxAbsDiff: out[ 1 ], changedPixels: out[ 2 ] };
-
-	} finally {
-
-		_dealloc( exp, ptrOut, 24 );
-		_dealloc( exp, ptrB, len );
-		_dealloc( exp, ptrA, len );
-
-	}
+	const a = _asBytes( rgbaA, rgbaA.length ), b = _asBytes( rgbaB, rgbaA.length ), out = new Float64Array( 4 );
+	if ( a === null || b === null ) return null;
+	if ( _runOnArrays( _getExports(), 'compare_frames', [ a, b, out ], [ out ], Math.min( 255, Math.floor( threshold ) ), includeAlpha ? 1 : 0 ) !== 1 ) return null;
+	return { squares: out[ 0 ], sum: out[ 1 ], maxAbsDiff: out[ 2 ], changedPixels: out[ 3 ] };
 
 }
 
 /**
- * Rust/WASM accelerated exact Wang et al. windowed Rec.709 SSIM over u8 RGBA buffers.
+ * Structural similarity of the brightness (Rec. 709) of two frames of bytes, after Wang et al. (Schrimp,
+ * `smp/metrics.smp`), for `FrameQualityMetrics.js`.
  *
  * @param {Uint8Array|Uint8ClampedArray} rgbaA - First RGBA buffer.
  * @param {Uint8Array|Uint8ClampedArray} rgbaB - Second RGBA buffer.
@@ -456,78 +416,34 @@ function wasmComputeMAE( rgbaA, rgbaB, threshold = 2, includeAlpha = false ) {
  */
 function wasmComputeSSIM( rgbaA, rgbaB, width, height, windowSize, stride, k1, k2, dynamicRange ) {
 
-	if ( ! _isU8Buffer( rgbaA ) || ! _isU8Buffer( rgbaB ) ) return null;
-	const exp = _getExports();
-	if ( ! exp ) return null;
-
-	const len = width * height * 4;
-	const ptrA = _alloc( exp, len );
-	const ptrB = _alloc( exp, len );
-	const ptrOut = _alloc( exp, 24 );
-
-	try {
-
-		const mem = new Uint8Array( exp.memory.buffer );
-		mem.set( rgbaA.length === len ? rgbaA : rgbaA.subarray( 0, len ), ptrA );
-		mem.set( rgbaB.length === len ? rgbaB : rgbaB.subarray( 0, len ), ptrB );
-		exp.compute_ssim_u8( ptrA, ptrB, width, height, windowSize, stride, k1, k2, dynamicRange, ptrOut );
-		const out = new Float64Array( exp.memory.buffer, ptrOut, 3 );
-		return { ssim: out[ 0 ], minBlockSSIM: out[ 1 ], blocksEvaluated: out[ 2 ] };
-
-	} finally {
-
-		_dealloc( exp, ptrOut, 24 );
-		_dealloc( exp, ptrB, len );
-		_dealloc( exp, ptrA, len );
-
-	}
+	const a = _asBytes( rgbaA, width * height * 4 ), b = _asBytes( rgbaB, width * height * 4 ), out = new Float64Array( 3 );
+	if ( a === null || b === null ) return null;
+	if ( _runOnArrays( _getExports(), 'structural_similarity', [ a, b, out ], [ out ], width, height, windowSize, stride, ( k1 * dynamicRange ) ** 2, ( k2 * dynamicRange ) ** 2 ) !== 1 ) return null;
+	return { ssim: out[ 0 ], minBlockSSIM: out[ 1 ], blocksEvaluated: out[ 2 ] };
 
 }
 
 /**
- * Rust/WASM accelerated amplified RGBA visual diff heatmap for u8 RGBA buffers.
+ * Shows the largest difference of each pixel of two frames of bytes as a colour (Schrimp, `smp/metrics.smp`), for
+ * `FrameQualityMetrics.js`.
  *
  * @param {Uint8Array|Uint8ClampedArray} rgbaA - First RGBA buffer.
  * @param {Uint8Array|Uint8ClampedArray} rgbaB - Second RGBA buffer.
- * @param {number} width - Frame width.
- * @param {number} height - Frame height.
- * @param {number} [gain=6.0] - Amplification factor.
+ * @param {Uint8ClampedArray} colours - RGBA colours for the differences from 0 to 255.
  * @return {?Uint8ClampedArray} Heatmap RGBA buffer or `null`.
  */
-function wasmComputeDiffHeatmap( rgbaA, rgbaB, width, height, gain = 6.0 ) {
+function wasmComputeDiffHeatmap( rgbaA, rgbaB, colours ) {
 
-	if ( ! _isU8Buffer( rgbaA ) || ! _isU8Buffer( rgbaB ) ) return null;
-	const exp = _getExports();
-	if ( ! exp ) return null;
-
-	const pixelCount = width * height;
-	const len = pixelCount * 4;
-	const ptrA = _alloc( exp, len );
-	const ptrB = _alloc( exp, len );
-	const ptrOut = _alloc( exp, len );
-
-	try {
-
-		const mem = new Uint8Array( exp.memory.buffer );
-		mem.set( rgbaA.length === len ? rgbaA : rgbaA.subarray( 0, len ), ptrA );
-		mem.set( rgbaB.length === len ? rgbaB : rgbaB.subarray( 0, len ), ptrB );
-		exp.compute_diff_heatmap_u8( ptrA, ptrB, ptrOut, pixelCount, gain );
-		const out = new Uint8ClampedArray( len );
-		out.set( new Uint8Array( exp.memory.buffer, ptrOut, len ) );
-		return out;
-
-	} finally {
-
-		_dealloc( exp, ptrOut, len );
-		_dealloc( exp, ptrB, len );
-		_dealloc( exp, ptrA, len );
-
-	}
+	const a = _asBytes( rgbaA, rgbaA.length ), b = _asBytes( rgbaB, rgbaA.length );
+	if ( a === null || b === null ) return null;
+	const out = new Uint32Array( a.length / 4 );
+	return _runOnArrays( _getExports(), 'difference_map', [ a, b, out, new Uint32Array( colours.buffer, colours.byteOffset, 256 ) ], [ out ] ) === 1 ? new Uint8ClampedArray( out.buffer ) : null;
 
 }
 
 /**
- * Rust/WASM accelerated Rec.709 mean/std luminance calculation for blank frame detection.
+ * Mean and standard deviation of the brightness (Rec. 709, from 0 to 1) of a frame of bytes (Schrimp,
+ * `smp/metrics.smp`), for `FrameQualityMetrics.js`.
  *
  * @param {Uint8Array|Uint8ClampedArray} rgba - RGBA buffer.
  * @param {number} width - Frame width.
@@ -537,28 +453,11 @@ function wasmComputeDiffHeatmap( rgbaA, rgbaB, width, height, gain = 6.0 ) {
  */
 function wasmDetectBlank( rgba, width, height, stride = 1 ) {
 
-	if ( ! _isU8Buffer( rgba ) ) return null;
-	const exp = _getExports();
-	if ( ! exp ) return null;
-
-	const len = width * height * 4;
-	const ptrIn = _alloc( exp, len );
-	const ptrOut = _alloc( exp, 24 );
-
-	try {
-
-		const mem = new Uint8Array( exp.memory.buffer );
-		mem.set( rgba.length === len ? rgba : rgba.subarray( 0, len ), ptrIn );
-		exp.detect_blank_u8( ptrIn, width, height, stride, ptrOut );
-		const out = new Float64Array( exp.memory.buffer, ptrOut, 3 );
-		return { meanLuma: out[ 0 ], stdLuma: out[ 1 ], finiteCount: out[ 2 ] };
-
-	} finally {
-
-		_dealloc( exp, ptrOut, 24 );
-		_dealloc( exp, ptrIn, len );
-
-	}
+	const frame = _asBytes( rgba, width * height * 4 ), out = new Float64Array( 4 );
+	if ( frame === null || _runOnArrays( _getExports(), 'measure_brightness', [ frame, out ], [ out ], width, height, stride ) !== 1 ) return null;
+	const [ first, sum, squares, finiteCount ] = out;
+	const mean = sum / finiteCount; // of the differences from the first pixel, in units of the kernel
+	return { meanLuma: ( first + mean ) / 2550000, stdLuma: Math.sqrt( Math.max( 0, squares / finiteCount - mean * mean ) ) / 2550000, finiteCount };
 
 }
 
@@ -3504,10 +3403,9 @@ function _runChart( name, positions, triangles, uv, run ) {
  */
 function _runOnArrays( exp, name, arrays, results, ...settings ) {
 
-	const length = arrays.reduce( ( sum, array ) => sum + array.length, 0 );
-	if ( ! exp || typeof exp[ name ] !== 'function' || length === 0 || length > MAX_KERNEL_FLOATS ) return 0;
-
 	const bytes = arrays.reduce( ( sum, array ) => sum + ( array.byteLength + 7 & ~ 7 ), 0 );
+	if ( ! exp || typeof exp[ name ] !== 'function' || bytes === 0 || bytes > MAX_KERNEL_FLOATS * 8 ) return 0;
+
 	const ptr = _alloc( exp, bytes );
 	const starts = [];
 	let next = ptr;
@@ -3593,8 +3491,7 @@ export {
 	isRustyWasmReady,
 	setRustyWasmEnabled,
 	getRustyWasmInfo,
-	wasmComputeMSE,
-	wasmComputeMAE,
+	wasmCompareFrames,
 	wasmComputeSSIM,
 	wasmComputeDiffHeatmap,
 	wasmDetectBlank,

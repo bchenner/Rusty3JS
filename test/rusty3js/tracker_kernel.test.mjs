@@ -79,6 +79,23 @@ describe( 'Tracker kernels', () => {
 
 	} );
 
+	it( 'has room for the sums of a large bright background', () => {
+
+		const w = 2560, h = 1440, frame = new Uint8Array( w * h * 4 );
+
+		for ( let i = 0; i < w * h; i ++ ) {
+
+			const x = i % w, y = ( i - x ) / w;
+			frame.fill( y > 500 && x > 900 && x < 1500 ? 200 : ( i % 5 ? 255 : 100 ), i * 4, i * 4 + 4 );
+
+		}
+
+		const kernel = extractSubjectMatte( frame, null, w, h ), js = extractSubjectMatte( frame, null, w, h, { useWasm: false } );
+		assert.equal( kernel.backend, 'wasm' );
+		assert.ok( kernel.matteRGBA.every( ( v, i ) => Math.abs( v - js.matteRGBA[ i ] ) <= 1 ) );
+
+	} );
+
 	it( 'finds the movement of the camera, not that of the person', () => {
 
 		for ( const [ w, h, dx, dy ] of [[ 256, 144, 3, - 2 ], [ 161, 91, - 1.5, 0.75 ], [ 320, 180, 4, - 3 ]] ) {

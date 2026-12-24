@@ -20,10 +20,8 @@ import path from 'node:path';
 
 import { probeMedia } from '../examples/jsm/offline/AudioTrackMuxer.js';
 import {
+	compareFrames,
 	computeDiffHeatmapRGBA,
-	computeMAE,
-	computeMSE,
-	computePSNR,
 	computeSSIM,
 	evaluateShotQA
 } from '../examples/jsm/offline/FrameQualityMetrics.js';
@@ -670,10 +668,8 @@ function runCompare( imageAPath, imageBPath ) {
 	const rgbaA = decodeRawRGBAFrame( absA, width, height );
 	const rgbaB = decodeRawRGBAFrame( absB, width, height );
 
-	const mse = computeMSE( rgbaA, rgbaB );
-	const psnr = computePSNR( rgbaA, rgbaB );
+	const { mse, psnr, mae, maxAbsDiff, changedPixelFraction, changedPixels, pixelCount } = compareFrames( rgbaA, rgbaB );
 	const ssimRes = computeSSIM( rgbaA, rgbaB, width, height );
-	const maeRes = computeMAE( rgbaA, rgbaB );
 	const identical = mse === 0;
 
 	let resolvedDiffPath = null;
@@ -715,11 +711,11 @@ function runCompare( imageAPath, imageBPath ) {
 		ssim: ssimRes.ssim,
 		minBlockSSIM: ssimRes.minBlockSSIM,
 		blocksEvaluated: ssimRes.blocksEvaluated,
-		mae: maeRes.mae,
-		maxAbsDiff: maeRes.maxAbsDiff,
-		changedPixelFraction: maeRes.changedPixelFraction,
-		changedPixels: maeRes.changedPixels,
-		pixelCount: maeRes.pixelCount,
+		mae,
+		maxAbsDiff,
+		changedPixelFraction,
+		changedPixels,
+		pixelCount,
 		diffPath: resolvedDiffPath,
 		thresholds: {
 			minPsnr,
@@ -742,7 +738,7 @@ function runCompare( imageAPath, imageBPath ) {
 		console.log( `  B:       ${ absB }` );
 		console.log( `  PSNR:    ${ psnrLabel } (min ${ minPsnr } dB)` );
 		console.log( `  SSIM:    ${ ssimRes.ssim.toFixed( 5 ) } (min block ${ ssimRes.minBlockSSIM.toFixed( 5 ) }, min ${ minSsim })` );
-		console.log( `  MAE:     ${ maeRes.mae.toFixed( 3 ) } / 255 | maxDiff=${ maeRes.maxAbsDiff } | changed=${ ( maeRes.changedPixelFraction * 100 ).toFixed( 2 ) }%` );
+		console.log( `  MAE:     ${ mae.toFixed( 3 ) } / 255 | maxDiff=${ maxAbsDiff } | changed=${ ( changedPixelFraction * 100 ).toFixed( 2 ) }%` );
 
 		if ( resolvedDiffPath ) {
 

@@ -11,8 +11,7 @@
 
 import { analyzeColorScopes } from '../cine/ColorGradingScopes.js';
 import {
-	wasmComputeMSE,
-	wasmComputeMAE,
+	wasmCompareFrames,
 	wasmComputeSSIM,
 	wasmComputeDiffHeatmap,
 	wasmDetectBlank
@@ -154,8 +153,106 @@ function _writeHeatmapColor( t, out, offset ) {
 }
 
 /**
+ * Computes in one pass how much the RGB (or RGBA) channels of two equal-length RGBA pixel buffers differ: Mean Squared
+ * Error (MSE), Peak Signal-to-Noise Ratio in decibels (`10 * log10( maxValue^2 / mse )`), Mean Absolute Error (MAE),
+ * maximum absolute channel delta, and the pixels whose channel difference exceeds `threshold`.
+ *
+ * @param {(Uint8Array|Uint8ClampedArray|Float32Array|Array<number>)} rgbaA - First RGBA pixel buffer.
+ * @param {(Uint8Array|Uint8ClampedArray|Float32Array|Array<number>)} rgbaB - Second RGBA pixel buffer.
+ * @param {Object} [options={}] - Comparison settings.
+ * @param {number} [options.threshold=2] - Per-pixel max channel delta threshold for counting changed pixels.
+ * @param {boolean} [options.includeAlpha=false] - Whether to include the alpha channel.
+ * @param {number} [options.maxValue] - Peak channel value (defaults to `255` for 8-bit buffers or `1.0` for float buffers).
+ * @return {{
+ *   mse: number,
+ *   psnr: number,
+ *   mae: number,
+ *   maxAbsDiff: number,
+ *   changedPixelFraction: number,
+ *   changedPixels: number,
+ *   pixelCount: number
+ * }} The differences. For identical frames `mse` is `0` and `psnr` is `Infinity`.
+ */
+function compareFrames( rgbaA, rgbaB, options = {} ) {
+
+	return _compareFrames( rgbaA, rgbaB, options, 'compareFrames' );
+
+}
+
+function _compareFrames( rgbaA, rgbaB, options, caller ) {
+
+	_validateMatchingRGBA( rgbaA, rgbaB, caller );
+
+	const opts = options || {};
+	const threshold = opts.threshold !== undefined ? opts.threshold : 2;
+	const includeAlpha = Boolean( opts.includeAlpha );
+	const defaultMax = _isFloatBuffer( rgbaA ) && _isFloatBuffer( rgbaB ) ? 1.0 : 255;
+	const maxValue = opts.maxValue !== undefined ? opts.maxValue : defaultMax;
+
+	if ( typeof threshold !== 'number' || ! Number.isFinite( threshold ) || threshold < 0 ) {
+
+		throw new RangeError( `FrameQualityMetrics.${ caller }: threshold must be a non-negative finite number (received ${ threshold }).` );
+
+	}
+
+	if ( typeof maxValue !== 'number' || ! Number.isFinite( maxValue ) || maxValue <= 0 ) {
+
+		throw new RangeError( `FrameQualityMetrics.${ caller }: maxValue must be a positive finite number (received ${ maxValue }).` );
+
+	}
+
+	const pixelCount = rgbaA.length / 4;
+	const samples = pixelCount * ( includeAlpha ? 4 : 3 );
+	const { squares, sum, maxAbsDiff, changedPixels } = wasmCompareFrames( rgbaA, rgbaB, threshold, includeAlpha ) || _addDifferences( rgbaA, rgbaB, threshold, includeAlpha );
+	const mse = squares / samples;
+
+	return {
+		mse,
+		psnr: mse === 0 ? Infinity : ( Number.isFinite( mse ) ? 10 * Math.log10( ( maxValue * maxValue ) / mse ) : NaN ),
+		mae: sum / samples,
+		maxAbsDiff,
+		changedPixelFraction: changedPixels / pixelCount,
+		changedPixels,
+		pixelCount
+	};
+
+}
+
+function _addDifferences( rgbaA, rgbaB, threshold, includeAlpha ) {
+
+	let squares = 0, sum = 0, maxAbsDiff = 0, changedPixels = 0;
+
+	for ( let i = 0; i < rgbaA.length; i += 4 ) {
+
+		const dr = Math.abs( rgbaA[ i ] - rgbaB[ i ] );
+		const dg = Math.abs( rgbaA[ i + 1 ] - rgbaB[ i + 1 ] );
+		const db = Math.abs( rgbaA[ i + 2 ] - rgbaB[ i + 2 ] );
+
+		let pixelMax = dr > dg ? ( dr > db ? dr : db ) : ( dg > db ? dg : db );
+		sum += dr + dg + db;
+		squares += dr * dr + dg * dg + db * db;
+
+		if ( includeAlpha ) {
+
+			const da = Math.abs( rgbaA[ i + 3 ] - rgbaB[ i + 3 ] );
+			sum += da;
+			squares += da * da;
+			if ( da > pixelMax ) pixelMax = da;
+
+		}
+
+		if ( pixelMax > maxAbsDiff ) maxAbsDiff = pixelMax;
+		if ( pixelMax > threshold ) changedPixels ++;
+
+	}
+
+	return { squares, sum, maxAbsDiff, changedPixels };
+
+}
+
+/**
  * Computes the exact Mean Squared Error (MSE) across RGB (or RGBA) channels between two
- * equal-length RGBA pixel buffers.
+ * equal-length RGBA pixel buffers. For several numbers at once see {@link compareFrames}.
  *
  * @param {(Uint8Array|Uint8ClampedArray|Float32Array|Array<number>)} rgbaA - First RGBA pixel buffer.
  * @param {(Uint8Array|Uint8ClampedArray|Float32Array|Array<number>)} rgbaB - Second RGBA pixel buffer.
@@ -165,41 +262,7 @@ function _writeHeatmapColor( t, out, offset ) {
  */
 function computeMSE( rgbaA, rgbaB, options = {} ) {
 
-	_validateMatchingRGBA( rgbaA, rgbaB, 'computeMSE' );
-
-	const opts = options || {};
-	const includeAlpha = Boolean( opts.includeAlpha );
-	const wasmMse = wasmComputeMSE( rgbaA, rgbaB, includeAlpha );
-	if ( wasmMse !== null ) return wasmMse;
-
-	const len = rgbaA.length;
-
-	let sumSq = 0;
-
-	if ( includeAlpha ) {
-
-		for ( let i = 0; i < len; i ++ ) {
-
-			const d = rgbaA[ i ] - rgbaB[ i ];
-			sumSq += d * d;
-
-		}
-
-		return sumSq / len;
-
-	}
-
-	for ( let i = 0; i < len; i += 4 ) {
-
-		const dr = rgbaA[ i ] - rgbaB[ i ];
-		const dg = rgbaA[ i + 1 ] - rgbaB[ i + 1 ];
-		const db = rgbaA[ i + 2 ] - rgbaB[ i + 2 ];
-		sumSq += dr * dr + dg * dg + db * db;
-
-	}
-
-	const sampleCount = ( len / 4 ) * 3;
-	return sumSq / sampleCount;
+	return _compareFrames( rgbaA, rgbaB, options, 'computeMSE' ).mse;
 
 }
 
@@ -216,22 +279,7 @@ function computeMSE( rgbaA, rgbaB, options = {} ) {
  */
 function computePSNR( rgbaA, rgbaB, options = {} ) {
 
-	const opts = options || {};
-	const mse = computeMSE( rgbaA, rgbaB, opts );
-
-	const defaultMax = _isFloatBuffer( rgbaA ) && _isFloatBuffer( rgbaB ) ? 1.0 : 255;
-	const maxValue = opts.maxValue !== undefined ? opts.maxValue : defaultMax;
-
-	if ( typeof maxValue !== 'number' || ! Number.isFinite( maxValue ) || maxValue <= 0 ) {
-
-		throw new RangeError( `FrameQualityMetrics.computePSNR: maxValue must be a positive finite number (received ${ maxValue }).` );
-
-	}
-
-	if ( mse === 0 ) return Infinity;
-	if ( ! Number.isFinite( mse ) ) return NaN;
-
-	return 10 * Math.log10( ( maxValue * maxValue ) / mse );
+	return _compareFrames( rgbaA, rgbaB, options, 'computePSNR' ).psnr;
 
 }
 
@@ -254,68 +302,8 @@ function computePSNR( rgbaA, rgbaB, options = {} ) {
  */
 function computeMAE( rgbaA, rgbaB, options = {} ) {
 
-	_validateMatchingRGBA( rgbaA, rgbaB, 'computeMAE' );
-
-	const opts = options || {};
-	const threshold = opts.threshold !== undefined ? opts.threshold : 2;
-	const includeAlpha = Boolean( opts.includeAlpha );
-
-	if ( typeof threshold !== 'number' || ! Number.isFinite( threshold ) || threshold < 0 ) {
-
-		throw new RangeError( `FrameQualityMetrics.computeMAE: threshold must be a non-negative finite number (received ${ threshold }).` );
-
-	}
-
-	const len = rgbaA.length;
-	const pixelCount = len / 4;
-	const channels = includeAlpha ? 4 : 3;
-
-	const wasmMae = wasmComputeMAE( rgbaA, rgbaB, threshold, includeAlpha );
-	if ( wasmMae !== null ) {
-
-		return {
-			mae: wasmMae.mae,
-			maxAbsDiff: wasmMae.maxAbsDiff,
-			changedPixelFraction: wasmMae.changedPixels / pixelCount,
-			changedPixels: wasmMae.changedPixels,
-			pixelCount
-		};
-
-	}
-
-	let sumAbs = 0;
-	let maxAbsDiff = 0;
-	let changedPixels = 0;
-
-	for ( let i = 0; i < len; i += 4 ) {
-
-		const dr = Math.abs( rgbaA[ i ] - rgbaB[ i ] );
-		const dg = Math.abs( rgbaA[ i + 1 ] - rgbaB[ i + 1 ] );
-		const db = Math.abs( rgbaA[ i + 2 ] - rgbaB[ i + 2 ] );
-
-		let pixelMax = dr > dg ? ( dr > db ? dr : db ) : ( dg > db ? dg : db );
-		sumAbs += dr + dg + db;
-
-		if ( includeAlpha ) {
-
-			const da = Math.abs( rgbaA[ i + 3 ] - rgbaB[ i + 3 ] );
-			sumAbs += da;
-			if ( da > pixelMax ) pixelMax = da;
-
-		}
-
-		if ( pixelMax > maxAbsDiff ) maxAbsDiff = pixelMax;
-		if ( pixelMax > threshold ) changedPixels ++;
-
-	}
-
-	return {
-		mae: sumAbs / ( pixelCount * channels ),
-		maxAbsDiff,
-		changedPixelFraction: changedPixels / pixelCount,
-		changedPixels,
-		pixelCount
-	};
+	const { mae, maxAbsDiff, changedPixelFraction, changedPixels, pixelCount } = _compareFrames( rgbaA, rgbaB, options, 'computeMAE' );
+	return { mae, maxAbsDiff, changedPixelFraction, changedPixels, pixelCount };
 
 }
 
@@ -567,7 +555,9 @@ function computeDiffHeatmapRGBA( rgbaA, rgbaB, width, height, { gain = 6.0 } = {
 
 	}
 
-	const wasmHeatmap = wasmComputeDiffHeatmap( rgbaA, rgbaB, width, height, gain );
+	const colours = new Uint8ClampedArray( 1024 );
+	for ( let d = 0; d < 256; d ++ ) _writeHeatmapColor( d * ( 1.0 / 255.0 ) * gain, colours, d * 4 );
+	const wasmHeatmap = wasmComputeDiffHeatmap( rgbaA, rgbaB, colours );
 	if ( wasmHeatmap !== null ) return wasmHeatmap;
 
 	const pixelCount = width * height;
@@ -836,10 +826,8 @@ function evaluateShotQA( rgba, width, height, options = {} ) {
 
 	if ( referenceRGBA !== null ) {
 
-		const mse = computeMSE( rgba, referenceRGBA );
-		const psnr = computePSNR( rgba, referenceRGBA );
+		const { mse, psnr, mae, maxAbsDiff, changedPixelFraction } = compareFrames( rgba, referenceRGBA );
 		const ssimRes = computeSSIM( rgba, referenceRGBA, width, height, { stride: ssimStride } );
-		const maeRes = computeMAE( rgba, referenceRGBA );
 
 		comparison = {
 			mse,
@@ -847,9 +835,9 @@ function evaluateShotQA( rgba, width, height, options = {} ) {
 			ssim: ssimRes.ssim,
 			minBlockSSIM: ssimRes.minBlockSSIM,
 			blocksEvaluated: ssimRes.blocksEvaluated,
-			mae: maeRes.mae,
-			maxAbsDiff: maeRes.maxAbsDiff,
-			changedPixelFraction: maeRes.changedPixelFraction
+			mae,
+			maxAbsDiff,
+			changedPixelFraction
 		};
 
 		if ( Number.isNaN( psnr ) || psnr < minPSNR ) {
@@ -888,6 +876,7 @@ function evaluateShotQA( rgba, width, height, options = {} ) {
 }
 
 export {
+	compareFrames,
 	computeMSE,
 	computePSNR,
 	computeSSIM,

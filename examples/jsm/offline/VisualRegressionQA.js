@@ -14,9 +14,7 @@
  */
 
 import {
-	computeMSE,
-	computePSNR,
-	computeMAE,
+	compareFrames,
 	computeSSIM,
 	detectBlankOrCorruptFrame,
 	computeDiffHeatmapRGBA
@@ -136,7 +134,7 @@ function _extractFrame( frame, label ) {
  * @param {number} [options.maxChangedPercent=8.0] - Maximum passing percentage of changed pixels.
  * @param {number} [options.minLightingScore=45] - Minimum passing candidate lighting score (`0..100`).
  * @param {boolean} [options.allowBlank=false] - Whether blank/flat candidate frames are permitted.
- * @param {number} [options.maeThreshold=2] - Per-pixel delta threshold forwarded to `computeMAE`.
+ * @param {number} [options.maeThreshold=2] - Per-pixel delta threshold forwarded to `compareFrames`.
  * @param {number} [options.ssimWindowSize=8] - Window size forwarded to `computeSSIM`.
  * @param {number} [options.ssimStride=4] - Window stride forwarded to `computeSSIM`.
  * @param {number} [options.heatmapGain=6.0] - Amplification gain forwarded to `computeDiffHeatmapRGBA`.
@@ -196,9 +194,7 @@ export function compareFrameRegression( baselineFrame, candidateFrame, options =
 	const width = base.width;
 	const height = base.height;
 
-	const mse = computeMSE( base.rgba, cand.rgba, { includeAlpha } );
-	const psnr = computePSNR( base.rgba, cand.rgba, { includeAlpha } );
-	const maeRes = computeMAE( base.rgba, cand.rgba, { threshold: maeThreshold, includeAlpha } );
+	const { mse, psnr, mae, maxAbsDiff, changedPixelFraction } = compareFrames( base.rgba, cand.rgba, { threshold: maeThreshold, includeAlpha } );
 	const ssimRes = computeSSIM( base.rgba, cand.rgba, width, height, { windowSize: ssimWindowSize, stride: ssimStride } );
 	const blankCheck = detectBlankOrCorruptFrame( cand.rgba, width, height );
 
@@ -215,8 +211,7 @@ export function compareFrameRegression( baselineFrame, candidateFrame, options =
 		? computeDiffHeatmapRGBA( base.rgba, cand.rgba, width, height, { gain: heatmapGain } )
 		: null;
 
-	const mae = maeRes.mae;
-	const changedPercent = maeRes.changedPixelFraction * 100.0;
+	const changedPercent = changedPixelFraction * 100.0;
 	const ssim = ssimRes.ssim;
 	const lightingScore = candLight.score;
 	const rawLightDelta = candLight.score - baseLight.score;
@@ -304,7 +299,7 @@ export function compareFrameRegression( baselineFrame, candidateFrame, options =
 		ssim,
 		minBlockSSIM: ssimRes.minBlockSSIM,
 		mae,
-		maxAbsDiff: maeRes.maxAbsDiff,
+		maxAbsDiff,
 		changedPercent,
 		lightingScore,
 		baselineLightingScore: baseLight.score,

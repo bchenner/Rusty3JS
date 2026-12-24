@@ -1,0 +1,192 @@
+mod metrics;
+
+// How much two frames differ, and how bright a frame is, for examples/jsm/offline/FrameQualityMetrics.js. Frames are
+// bytes: red, green, blue and alpha of each pixel. Brightness is a whole number here, 10000 times that of Rec. 709.
+
+fn sixteen(xs: []u8, at: usize) U8x16 {
+  if at + 16 <= xs.len { ret U8x16::load(xs, at); }
+  let mut v = U8x16::splat(0);
+  for i in at..xs.len { v = v.with_lane(i - at, xs[i]); }
+  ret v;
+}
+
+fn apart(a: U8x16, b: U8x16) U8x16 { ret a.sat_sub(b).or(b.sat_sub(a)); }
+
+// ---- Differences ----
+
+// Fills `out` with the sums of the squared and of the absolute differences, the largest one, and how many pixels
+// differ by more than `threshold` in any colour.
+pub fn compare_frames(a: []u8, b: []u8, mut out: []f64, threshold: u32, alpha: u32) u32 {
+  if a.len != b.len || a.len % 4 != 0 || out.len != 4 || threshold > 255 { ret 0; }
+  let counted: U8x16 = U32x4::splat(if alpha != 0 { 4294967295 } else { 16777215 }).to_bytes();
+  let allowed = U8x16::splat(threshold as u8); let ones = I16x8::splat(1); let zero = U32x4::splat(0);
+  let mut most = U8x16::splat(0);
+  let mut squares: f64 = 0.0; let mut sum: f64 = 0.0; let mut same: f64 = 0.0;
+  let mut at: usize = 0;
+  while at < a.len {
+    // So few that the sum of the lanes fits
+    let end: usize = if at + 16384 < a.len { at + 16384 } else { a.len };
+    let mut some_squares = I32x4::splat(0); let mut some = I32x4::splat(0); let mut some_same = I32x4::splat(0);
+    while at < end {
+      let d = apart(sixteen(a, at), sixteen(b, at)).and(counted);
+      let low = d.widen_lo(); let high = d.widen_hi();
+      some_squares = some_squares.add(low.dot(low)).add(high.dot(high));
+      some = some.add(low.add(high).dot(ones));
+      some_same = some_same.add(U32x4::from_bytes(d.sat_sub(allowed)).eq(zero).select(I32x4::splat(1), I32x4::splat(0)));
+      most = most.max(d);
+      at += 16;
+    }
+    squares += some_squares.hsum() as f64; sum += some.hsum() as f64; same += some_same.hsum() as f64;
+  }
+  out[0] = squares; out[1] = sum; out[2] = most.hmax() as f64;
+  out[3] = ((a.len + 15) / 16 * 4) as f64 - same;
+  ret 1;
+}
+
+fn gap(a: u8, b: u8) u32 { ret if a > b { (a - b) as u32 } else { (b - a) as u32 }; }
+
+// Shows the largest difference of each pixel in one of 256 colours.
+pub fn difference_map(a: []u8, b: []u8, mut out: []u32, colours: []u32) u32 {
+  if a.len != b.len || a.len != 4 * out.len || colours.len != 256 { ret 0; }
+  for i in 0..out.len {
+    let most: u32 = max_u32(gap(a[4 * i], b[4 * i]), max_u32(gap(a[4 * i + 1], b[4 * i + 1]), gap(a[4 * i + 2], b[4 * i + 2])));
+    out[i] = colours[most as usize];
+  }
+  ret 1;
+}
+
+// ---- Brightness ----
+
+fn brightness(p: U8x16) I32x4 {
+  let weights = I16x8::new(2126, 7152, 722, 0, 2126, 7152, 722, 0);
+  let low = p.widen_lo().dot(weights); let high = p.widen_hi().dot(weights);
+  ret low.shuffle(high, 0, 2, 4, 6).add(low.shuffle(high, 1, 3, 5, 7));
+}
+
+fn brightness_at(frame: []u8, pixel: usize) i32 { ret 2126 * frame[4 * pixel] as i32 + 7152 * frame[4 * pixel + 1] as i32 + 722 * frame[4 * pixel + 2] as i32; }
+
+// Fills `out` with the brightness of the first pixel, the sums of how much that of the others differs from it and of
+// the squares, and the number of pixels.
+pub fn measure_brightness(frame: []u8, mut out: []f64, w: u32, h: u32, stride: u32) u32 {
+  let w: usize = w as usize; let h: usize = h as usize; let stride: usize = stride as usize;
+  if w == 0 || h == 0 || stride == 0 || frame.len != 4 * w * h || out.len != 4 { ret 0; }
+  let first: i32 = brightness_at(frame, 0);
+  let mut sum: f64 = 0.0; let mut squares: f64 = 0.0; let mut count: usize = 0;
+  if stride == 1 {
+    let mut sums = F64x2::splat(0.0); let mut both = F64x2::splat(0.0);
+    for i in 0..w * h / 4 {
+      let d = brightness(U8x16::load(frame, 16 * i)).sub(I32x4::splat(first)).to_f32();
+      let low = d.widen_lo(); let high = d.widen_hi();
+      sums = sums.add(low.add(high)); both = both.add(low.mul(low).add(high.mul(high)));
+    }
+    sum = sums.hsum(); squares = both.hsum();
+    count = w * h / 4 * 4;
+    for i in count..w * h { let d: f64 = (brightness_at(frame, i) - first) as f64; sum += d; squares += d * d; }
+    count = w * h;
+  } else {
+    let mut y: usize = 0;
+    while y < h {
+      let mut x: usize = 0;
+      while x < w { let d: f64 = (brightness_at(frame, y * w + x) - first) as f64; sum += d; squares += d * d; count += 1; x += stride; }
+      y += stride;
+    }
+  }
+  out[0] = first as f64; out[1] = sum; out[2] = squares; out[3] = count as f64;
+  ret 1;
+}
+
+// ---- Structural similarity ----
+
+// Sums over a part of both frames: of the brightness in each, of the squares, and of the products.
+struct Sums { of: F64x2, squares: F64x2, products: f64 }
+
+fn no_sums() Sums { ret Sums { of: F64x2::splat(0.0), squares: F64x2::splat(0.0), products: 0.0 }; }
+
+fn plus(a: Sums, b: Sums) Sums { ret Sums { of: a.of.add(b.of), squares: a.squares.add(b.squares), products: a.products + b.products }; }
+
+// The sums of a window. The squares of the differences from its first pixel are small, so f32 is enough for them.
+// `rest` keeps the pixels that belong to the window among the last four of a row.
+fn window_sums(a: []u8, b: []u8, w: usize, x: usize, y: usize, across: usize, down: usize, rest: I32x4) Sums {
+  let first_a: i32 = brightness_at(a, y * w + x); let first_b: i32 = brightness_at(b, y * w + x);
+  let mut sum_a = I32x4::splat(0); let mut sum_b = I32x4::splat(0);
+  let mut aa = F32x4::splat(0.0); let mut bb = F32x4::splat(0.0); let mut ab = F32x4::splat(0.0);
+  for j in y..y + down {
+    let mut i: usize = 0;
+    while i < across {
+      let at: usize = 4 * (j * w + x + i);
+      let mut p = brightness(sixteen(a, at)).sub(I32x4::splat(first_a)); let mut q = brightness(sixteen(b, at)).sub(I32x4::splat(first_b));
+      if i + 4 > across { p = p.and(rest); q = q.and(rest); }
+      sum_a = sum_a.add(p); sum_b = sum_b.add(q);
+      let s = p.to_f32(); let t = q.to_f32();
+      aa = aa.add(s.mul(s)); bb = bb.add(t.mul(t)); ab = ab.add(s.mul(t));
+      i += 4;
+    }
+  }
+  let n: f64 = (across * down) as f64;
+  let first = F64x2::new(first_a as f64, first_b as f64); let more = F64x2::new(sum_a.hsum() as f64, sum_b.hsum() as f64);
+  let all = first.mul(F64x2::splat(n)).add(more);
+  ret Sums {
+    of: all,
+    squares: F64x2::new(aa.hsum() as f64, bb.hsum() as f64).add(first.mul(all.add(more))),
+    products: ab.hsum() as f64 + first.mul(more.swizzle(1, 0)).hsum() + n * first.lane(0) * first.lane(1)
+  };
+}
+
+fn similarity(s: Sums, n: f64, c1: f64, c2: f64) f64 {
+  let part: f64 = 1.0 / n; let spread: f64 = 1.0 / max_f64(n - 1.0, 1.0);
+  let mean = s.of.mul(F64x2::splat(part));
+  let variance = s.squares.sub(s.of.mul(mean)).max(F64x2::splat(0.0)).mul(F64x2::splat(spread));
+  let together: f64 = (s.products - s.of.lane(0) * mean.lane(1)) * spread;
+  let over: f64 = (2.0 * mean.lane(0) * mean.lane(1) + c1) * (2.0 * together + c2);
+  let under: f64 = (mean.mul(mean).hsum() + c1) * (variance.hsum() + c2);
+  if over == under { ret 1.0; }
+  if under == 0.0 { ret 0.0; }
+  ret max_f64(-1.0, min_f64(1.0, over / under));
+}
+
+// Where windows start: every `stride` pixels, and at the end.
+fn starts(size: usize, window: usize, stride: usize) Vec[usize] {
+  let mut found: Vec[usize] = vec_new();
+  let mut at: usize = 0;
+  while at + window <= size { found.push(at); at += stride; }
+  if found[found.len - 1] + window < size { found.push(size - window); }
+  ret found;
+}
+
+// The index of Wang et al., "Image Quality Assessment: From Error Visibility to Structural Similarity" (2004): fills
+// `out` with the mean of all windows, the lowest one, and their number.
+pub fn structural_similarity(a: []u8, b: []u8, mut out: []f64, w: u32, h: u32, window: u32, stride: u32, c1: f64, c2: f64) u32 {
+  let across: usize = min_u32(window, w) as usize; let down: usize = min_u32(window, h) as usize;
+  let w: usize = w as usize; let h: usize = h as usize;
+  if across == 0 || down == 0 || stride == 0 || a.len != 4 * w * h || b.len != a.len || out.len != 3 { ret 0; }
+  if across * down > 800 { ret 0; } // the sums of a window would not fit
+  let columns = starts(w, across, stride as usize); let rows = starts(h, down, stride as usize);
+  let c1: f64 = c1 * 100000000.0; let c2: f64 = c2 * 100000000.0;
+  let n: f64 = (across * down) as f64;
+  let rest = I32x4::new(0, 1, 2, 3).lt(I32x4::splat((across % 4) as i32)).select(I32x4::splat(-1), I32x4::splat(0));
+  let usual: bool = window == 8 && stride == 4 && across == 8 && down == 8; // a window is 2 x 2 cells
+  let cells: usize = if usual { w / 4 } else { 0 };
+  let mut last: Vec[Sums] = vec_new(); let mut next: Vec[Sums] = vec_new(); // the cells of two rows
+  for i in 0..cells { last.push(no_sums()); next.push(window_sums(a, b, w, 4 * i, 0, 4, 4, rest)); }
+  let mut total: f64 = 0.0; let mut least: f64 = 1.0;
+  for j in 0..rows.len {
+    let y: usize = rows[j];
+    let whole: bool = usual && y % 4 == 0;
+    if whole { for i in 0..cells { last[i] = plus(next[i], no_sums()); next[i] = window_sums(a, b, w, 4 * i, y + 4, 4, 4, rest); } }
+    let mut before: Sums = if whole { plus(last[0], next[0]) } else { no_sums() };
+    for i in 0..columns.len {
+      let x: usize = columns[i];
+      let mut one: f64 = 0.0;
+      if whole && x % 4 == 0 {
+        let here: Sums = plus(last[i + 1], next[i + 1]);
+        one = similarity(plus(before, here), n, c1, c2);
+        before = here;
+      } else { one = similarity(window_sums(a, b, w, x, y, across, down, rest), n, c1, c2); }
+      total += one;
+      least = min_f64(least, one);
+    }
+  }
+  let count: f64 = (columns.len * rows.len) as f64;
+  out[0] = total / count; out[1] = least; out[2] = count;
+  ret 1;
+}

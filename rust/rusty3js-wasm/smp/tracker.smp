@@ -24,7 +24,7 @@ fn colours(p: U32x4) Colours { ret Colours { r: byte(p), g: byte(p.shr(8)), b: b
 
 // ---- Matte ----
 
-// The sum of a colour and of its square, for each colour.
+// The sum of a colour and of its square, for each colour. For one row at most: more would not fit.
 fn add_colours(frame: []u32, from: usize, to: usize, mut sums: Vec[f64]) {
   for channel in 0..3 {
     let mut sum = U32x4::splat(0); let mut squares = U32x4::splat(0);
@@ -44,7 +44,7 @@ fn add_colours(frame: []u32, from: usize, to: usize, mut sums: Vec[f64]) {
 fn background(frame: []u32, w: usize, h: usize) Vec[f32] {
   let side: usize = max_u32(w as u32 / 10, 2) as usize; let top: usize = max_u32(h as u32 / 10, 2) as usize;
   let mut sums: Vec[f64] = vec_filled(0.0, 6);
-  add_colours(frame, 0, top * w, mut sums);
+  for y in 0..top { add_colours(frame, y * w, (y + 1) * w, mut sums); }
   for y in top..h {
     add_colours(frame, y * w, y * w + side, mut sums);
     add_colours(frame, y * w + w - side, y * w + w, mut sums);

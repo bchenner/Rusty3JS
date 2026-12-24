@@ -15,12 +15,6 @@ export interface RustyWasmInfo {
 	readonly kernels: ReadonlyArray<string>;
 }
 
-export interface WasmMAEResult {
-	mae: number;
-	maxAbsDiff: number;
-	changedPixels: number;
-}
-
 export interface WasmSSIMResult {
 	ssim: number;
 	minBlockSSIM: number;
@@ -152,18 +146,12 @@ export declare function setRustyWasmEnabled( enabled: boolean ): void;
 
 export declare function getRustyWasmInfo(): RustyWasmInfo;
 
-export declare function wasmComputeMSE(
-	rgbaA: RGBAByteBuffer,
-	rgbaB: RGBAByteBuffer,
-	includeAlpha?: boolean
-): number | null;
-
-export declare function wasmComputeMAE(
+export declare function wasmCompareFrames(
 	rgbaA: RGBAByteBuffer,
 	rgbaB: RGBAByteBuffer,
 	threshold?: number,
 	includeAlpha?: boolean
-): WasmMAEResult | null;
+): { squares: number; sum: number; maxAbsDiff: number; changedPixels: number } | null;
 
 export declare function wasmComputeSSIM(
 	rgbaA: RGBAByteBuffer,
@@ -180,9 +168,7 @@ export declare function wasmComputeSSIM(
 export declare function wasmComputeDiffHeatmap(
 	rgbaA: RGBAByteBuffer,
 	rgbaB: RGBAByteBuffer,
-	width: number,
-	height: number,
-	gain?: number
+	colours: Uint8ClampedArray
 ): Uint8ClampedArray | null;
 
 export declare function wasmDetectBlank(

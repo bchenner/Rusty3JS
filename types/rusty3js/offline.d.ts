@@ -1225,9 +1225,10 @@ export interface ShotQAReport {
 	failures: string[];
 }
 
-export declare function computeMSE( rgbaA: FrameRGBABuffer, rgbaB: FrameRGBABuffer, options?: { isLinear?: boolean; maxValue?: number } ): number;
-export declare function computePSNR( rgbaA: FrameRGBABuffer, rgbaB: FrameRGBABuffer, options?: { isLinear?: boolean; maxValue?: number } ): number;
-export declare function computeMAE( rgbaA: FrameRGBABuffer, rgbaB: FrameRGBABuffer, options?: { threshold?: number; isLinear?: boolean } ): MAEResult;
+export declare function compareFrames( rgbaA: FrameRGBABuffer, rgbaB: FrameRGBABuffer, options?: { threshold?: number; includeAlpha?: boolean; maxValue?: number } ): MAEResult & { mse: number; psnr: number };
+export declare function computeMSE( rgbaA: FrameRGBABuffer, rgbaB: FrameRGBABuffer, options?: { includeAlpha?: boolean } ): number;
+export declare function computePSNR( rgbaA: FrameRGBABuffer, rgbaB: FrameRGBABuffer, options?: { includeAlpha?: boolean; maxValue?: number } ): number;
+export declare function computeMAE( rgbaA: FrameRGBABuffer, rgbaB: FrameRGBABuffer, options?: { threshold?: number; includeAlpha?: boolean } ): MAEResult;
 export declare function computeSSIM( rgbaA: FrameRGBABuffer, rgbaB: FrameRGBABuffer, width: number, height: number, options?: { windowSize?: number; stride?: number } ): SSIMResult;
 export declare function computeDiffHeatmapRGBA( rgbaA: FrameRGBABuffer, rgbaB: FrameRGBABuffer, width: number, height: number, options?: { gain?: number } ): Uint8ClampedArray;
 export declare function detectBlankOrCorruptFrame( rgba: FrameRGBABuffer, width: number, height: number, options?: { blackThreshold?: number; whiteThreshold?: number; flatStdThreshold?: number; stride?: number; isLinear?: boolean } ): BlankFrameCheckResult;
