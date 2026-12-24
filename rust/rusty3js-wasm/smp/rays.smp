@@ -605,3 +605,198 @@ pub fn bake_high_to_low_normal(
   if count > 0 { spread(mut out, covered, width, height, min_u32(dilation, 32)); }
   ret count;
 }
+
+// --- Light probes for examples/jsm/cine/IrradianceProbeVolume.js ---
+
+const MOST_KEPT: usize = 3000000; // rays whose hit is kept for the next bounce, 36 bytes each
+
+fn all(v: f32) F32x4 { ret F32x4::splat(v); }
+fn dot(a: F32x4, b: F32x4) f32 { let m = a.mul(b); ret m.lane(0) + m.lane(1) + m.lane(2); }
+fn cross(a: F32x4, b: F32x4) F32x4 { ret a.swizzle(1, 2, 0, 3).mul(b.swizzle(2, 0, 1, 3)).sub(a.swizzle(2, 0, 1, 3).mul(b.swizzle(1, 2, 0, 3))); }
+
+fn normal_of(pos: []f32, t: usize) F32x4 {
+  let a = point(pos, 3 * t);
+  let c = cross(point(pos, 3 * t + 1).sub(a), point(pos, 3 * t + 2).sub(a));
+  ret c.mul(all(1.0 / sqrt_f32(dot(c, c))));
+}
+
+fn look(tree: RayTree, from: F32x4, to: F32x4, reach: f32, any: bool, mut nodes: Vec[u32], mut starts: Vec[f32]) RayHit {
+  ret trace(tree, from.lane(0), from.lane(1), from.lane(2), to.lane(0), to.lane(1), to.lane(2), 0.001, reach, any, mut nodes, mut starts);
+}
+
+// The light that arrives straight from the lights. `suns` has a direction and a colour for each, `lamps` a place, with
+// how far the light reaches or 0 as the fourth number, and a colour.
+fn straight_light(tree: RayTree, place: F32x4, normal: F32x4, suns: Vec[F32x4], lamps: Vec[F32x4], mut nodes: Vec[u32], mut starts: Vec[f32]) F32x4 {
+  let from = place.add(normal.mul(all(0.001)));
+  let mut sum = all(0.0);
+  for i in 0..suns.len / 2 {
+    let slant: f32 = dot(normal, suns[2 * i]);
+    if slant > 0.0 && look(tree, from, suns[2 * i], INFINITE, true, mut nodes, mut starts).id == NO_HIT { sum = sum.add(suns[2 * i + 1].mul(all(slant))); }
+  }
+  for i in 0..lamps.len / 2 {
+    let way = lamps[2 * i].sub(place); let reach: f32 = lamps[2 * i].lane(3);
+    let square: f32 = dot(way, way);
+    if square < 1e-10 { cont; }
+    let far: f32 = sqrt_f32(square);
+    if reach > 0.0 && far >= reach { cont; }
+    let to = way.mul(all(1.0 / far));
+    let slant: f32 = dot(normal, to);
+    if slant <= 0.0 { cont; }
+    if far - 0.002 > 0.001 && look(tree, from, to, far - 0.002, true, mut nodes, mut starts).id != NO_HIT { cont; }
+    let mut part: f32 = 1.0 / max_f32(square, 0.01);
+    if reach > 0.0 {
+      let share: f32 = far / reach; let q: f32 = share * share;
+      let fade: f32 = max_f32(0.0, 1.0 - q * q);
+      part = part * (fade * fade);
+    }
+    sum = sum.add(lamps[2 * i + 1].mul(all(part * slant)));
+  }
+  ret sum;
+}
+
+// The probes around a place light a surface there. `fields` has ten vectors for each probe: nine coefficients and how
+// far the probe can be trusted. `low` and `per` turn a place into probes, `last` is the last probe on each axis.
+struct Grid { low: F32x4, per: F32x4, last: F32x4, nx: usize, ny: usize }
+
+fn light_of_probes(fields: Vec[F32x4], g: Grid, place: F32x4, n: F32x4) F32x4 {
+  let at = place.sub(g.low).mul(g.per).sub(all(0.5)).max(all(0.0)).min(g.last);
+  let cell = at.floor();
+  let share = at.sub(cell);
+  let next = cell.add(all(1.0)).min(g.last).to_i32(); let first = cell.to_i32();
+  let nx: f32 = n.lane(0); let ny: f32 = n.lane(1); let nz: f32 = n.lane(2);
+  let xy = all(nx * ny); let yz = all(ny * nz); let zz = all(3.0 * nz * nz - 1.0); let xz = all(nx * nz); let xx = all(nx * nx - ny * ny);
+  let x4 = all(nx); let y4 = all(ny); let z4 = all(nz);
+  let mut sum = all(0.0); let mut whole: f32 = 0.0;
+  for k in 0..8 {
+    let wx: f32 = if (k & 1) == 0 { 1.0 - share.lane(0) } else { share.lane(0) };
+    let wy: f32 = if (k & 2) == 0 { 1.0 - share.lane(1) } else { share.lane(1) };
+    let wz: f32 = if (k & 4) == 0 { 1.0 - share.lane(2) } else { share.lane(2) };
+    let part: f32 = wx * (wy * wz);
+    if part <= 0.0 { cont; }
+    let x: usize = (if (k & 1) == 0 { first.lane(0) } else { next.lane(0) }) as usize;
+    let y: usize = (if (k & 2) == 0 { first.lane(1) } else { next.lane(1) }) as usize;
+    let z: usize = (if (k & 4) == 0 { first.lane(2) } else { next.lane(2) }) as usize;
+    let p: usize = 10 * (x + g.nx * (y + g.ny * z));
+    let weight: f32 = part * max_f32(fields[p + 9].lane(0), 0.0001);
+    whole += weight;
+    let light = fields[p].add(fields[p + 1].mul(y4)).add(fields[p + 2].mul(z4)).add(fields[p + 3].mul(x4)).add(fields[p + 4].mul(xy))
+      .add(fields[p + 5].mul(yz)).add(fields[p + 6].mul(zz)).add(fields[p + 7].mul(xz)).add(fields[p + 8].mul(xx));
+    sum = sum.add(light.max(all(0.0)).mul(all(weight)));
+  }
+  if whole <= 0.00000001 { ret all(0.0); }
+  ret sum.mul(all(1.0 / whole)).max(all(0.0));
+}
+
+// Finds the light at each probe of a grid as nine coefficients of red, green and blue, and how far the probe can be
+// trusted: not at all inside of a wall. `suns` has six numbers for each light, direction and colour, `lamps` seven, place,
+// colour and reach. `sky` is the colour above and below. Each bounce lights the surfaces with the probes of the one before.
+pub fn bake_probes(pos: []f32, albedo: []f32, glow: []f32, suns: []f32, lamps: []f32, sky: []f32, mut out: []f32, low_x: f32, low_y: f32, low_z: f32, high_x: f32, high_y: f32, high_z: f32, nx: u32, ny: u32, nz: u32, rays: u32, bounces: u32) u32 {
+  let probes: usize = nx as usize * ny as usize * nz as usize; let count: usize = rays as usize; let triangles: usize = pos.len / 9;
+  if probes == 0 || count == 0 || out.len != 28 * probes || albedo.len != 3 * triangles || glow.len != 3 * triangles || sky.len != 6 { ret 0; }
+
+  // Triangles without a surface are left out: `kept` has the corners of the others if there are any
+  let mut bad: usize = 0;
+  let mut kept: Vec[u32] = vec_new();
+  for pass in 0..2 {
+    if pass == 1 && bad == 0 { cont; }
+    for t in 0..triangles {
+      let a = point(pos, 3 * t);
+      let c = cross(point(pos, 3 * t + 1).sub(a), point(pos, 3 * t + 2).sub(a));
+      let size: f32 = dot(c, c);
+      let good: bool = size >= 1e-14 && size < INFINITE;
+      if pass == 0 { if !good { bad += 1; } } else if good { for k in 0..3 { kept.push(3 * t as u32 + k as u32); } }
+    }
+  }
+  let none: bool = bad == triangles;
+  let tree = if none { ray_tree([0.0], kept, 1e-6, 1e-9) } else { ray_tree(pos, kept, 1e-6, 1e-9) };
+  let mut nodes: Vec[u32] = vec_filled(0, 256); let mut starts: Vec[f32] = vec_filled(0.0, 256);
+
+  let mut sun: Vec[F32x4] = vec_new(); let mut lamp: Vec[F32x4] = vec_new();
+  for i in 0..suns.len / 6 {
+    let to = point(suns, 2 * i); let size: f32 = dot(to, to);
+    if size > 1e-12 { sun.push(to.mul(all(1.0 / sqrt_f32(size)))); sun.push(point(suns, 2 * i + 1).max(all(0.0))); }
+  }
+  for i in 0..lamps.len / 7 {
+    let o: usize = 7 * i;
+    lamp.push(F32x4::new(lamps[o], lamps[o + 1], lamps[o + 2], max_f32(lamps[o + 6], 0.0)));
+    lamp.push(F32x4::new(lamps[o + 3], lamps[o + 4], lamps[o + 5], 0.0).max(all(0.0)));
+  }
+  let above = point(sky, 0).max(all(0.0)); let under = point(sky, 1).max(all(0.0));
+
+  let counts = F32x4::new(nx as f32, ny as f32, nz as f32, 1.0);
+  let low = F32x4::new(low_x, low_y, low_z, 0.0);
+  let span = F32x4::new(high_x, high_y, high_z, 0.0).sub(low).max(all(0.0001));
+  let cell = span.div(counts);
+  let grid = Grid { low: low, per: all(1.0).div(span).mul(counts), last: counts.sub(all(1.0)), nx: nx as usize, ny: ny as usize };
+  let lift = all(max_f32(0.02, min_f32(min_f32(cell.lane(0), cell.lane(1)), cell.lane(2)) * 0.25));
+
+  // Rays in all directions, and how much each counts for the nine coefficients (Ramamoorthi and Hanrahan 2001)
+  let pi: f32 = 3.1415927; let per: f32 = 1.0 / rays as f32;
+  let mut ways: Vec[F32x4] = vec_new(); let mut weights: Vec[F32x4] = vec_new();
+  for i in 0..count {
+    let y: f32 = 1.0 - (2.0 * i as f32 + 1.0) * per;
+    let r: f32 = sqrt_f32(max_f32(0.0, 1.0 - y * y)); let turn: f32 = 2.3999631 * i as f32;
+    let x: f32 = cos_f32(turn) * r; let z: f32 = sin_f32(turn) * r;
+    ways.push(F32x4::new(x, y, z, 0.0));
+    let k1: f32 = 2.0 * pi * per; let k2: f32 = 15.0 * pi * 0.25 * per; let k3: f32 = 5.0 * pi * 0.0625 * per; let k4: f32 = 15.0 * pi * 0.0625 * per;
+    let v = [pi * per, k1 * y, k1 * z, k1 * x, k2 * (x * y), k2 * (y * z), k3 * (3.0 * z * z - 1.0), k2 * (x * z), k4 * (x * x - y * y)];
+    for k in 0..9 { weights.push(all(v[k])); }
+  }
+
+  // What each ray hit: the triangle, or none for the sky and the back of a surface, the place and the light from there
+  let keep: bool = bounces > 1 && probes * count <= MOST_KEPT;
+  let mut hit_of: Vec[u32] = vec_new(); let mut place_of: Vec[F32x4] = vec_new(); let mut light_of: Vec[F32x4] = vec_new();
+  let mut fields: Vec[F32x4] = vec_filled(all(0.0), 10 * probes); let mut before: Vec[F32x4] = vec_filled(all(0.0), 10 * probes);
+  let shine = all(0.31830987);
+
+  for bounce in 0..max_u32(1, bounces) {
+    if bounce > 0 && none { break; }
+    if bounce > 0 { for i in 0..fields.len { before[i] = fields[i]; } }
+    for p in 0..probes {
+      let at = low.add(F32x4::new((p % nx as usize) as f32, (p / nx as usize % ny as usize) as f32, (p / (nx as usize * ny as usize)) as f32, 0.0).add(all(0.5)).mul(cell));
+      let mut s0 = all(0.0); let mut s1 = s0; let mut s2 = s0; let mut s3 = s0; let mut s4 = s0; let mut s5 = s0; let mut s6 = s0; let mut s7 = s0; let mut s8 = s0;
+      let mut behind: u32 = 0;
+      for r in 0..count {
+        let mut t: u32 = NO_HIT; let mut place = at; let mut light = all(0.0);
+        if keep && bounce > 0 {
+          let i: usize = p * count + r;
+          t = hit_of[i]; place = place_of[i]; light = light_of[i];
+        } else {
+          let to = ways[r];
+          let hit: RayHit = look(tree, at, to, INFINITE, false, mut nodes, mut starts);
+          if hit.id == NO_HIT {
+            light = under.add(above.sub(under).mul(all(max_f32(0.0, min_f32(1.0, to.lane(1) * 0.5 + 0.5)))));
+          } else {
+            let id: usize = if kept.len == 0 { hit.id as usize } else { (kept[3 * hit.id as usize] / 3) as usize };
+            let normal = normal_of(pos, id);
+            if dot(to, normal) > 0.0 { behind += 1; } else {
+              t = id as u32;
+              place = at.add(to.mul(all(hit.t)));
+              light = point(glow, id).max(all(0.0)).add(point(albedo, id).max(all(0.0)).min(all(0.98)).mul(shine).mul(straight_light(tree, place, normal, sun, lamp, mut nodes, mut starts)));
+            }
+          }
+          if keep { hit_of.push(t); place_of.push(place); light_of.push(light); }
+        }
+        if bounce > 0 && t != NO_HIT {
+          let normal = normal_of(pos, t as usize);
+          light = light.add(point(albedo, t as usize).max(all(0.0)).min(all(0.98)).mul(shine).mul(light_of_probes(before, grid, place.add(normal.mul(lift)), normal)));
+        }
+        let k: usize = 9 * r;
+        s0 = s0.add(light.mul(weights[k])); s1 = s1.add(light.mul(weights[k + 1])); s2 = s2.add(light.mul(weights[k + 2]));
+        s3 = s3.add(light.mul(weights[k + 3])); s4 = s4.add(light.mul(weights[k + 4])); s5 = s5.add(light.mul(weights[k + 5]));
+        s6 = s6.add(light.mul(weights[k + 6])); s7 = s7.add(light.mul(weights[k + 7])); s8 = s8.add(light.mul(weights[k + 8]));
+      }
+      let f: usize = 10 * p;
+      fields[f] = s0; fields[f + 1] = s1; fields[f + 2] = s2; fields[f + 3] = s3; fields[f + 4] = s4; fields[f + 5] = s5; fields[f + 6] = s6; fields[f + 7] = s7; fields[f + 8] = s8;
+      if bounce == 0 {
+        let share: f32 = behind as f32 * per;
+        fields[f + 9] = all(max_f32(0.0, min_f32(1.0, 1.0 - (share - 0.15) / 0.35)));
+      }
+    }
+  }
+  for p in 0..probes {
+    for k in 0..9 { let v = fields[10 * p + k]; let o: usize = 28 * p + 3 * k; out[o] = v.lane(0); out[o + 1] = v.lane(1); out[o + 2] = v.lane(2); }
+    out[28 * p + 27] = fields[10 * p + 9].lane(0);
+  }
+  ret 1;
+}

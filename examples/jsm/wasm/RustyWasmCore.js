@@ -39,7 +39,7 @@ const KERNEL_NAMES = Object.freeze( [
 	'smooth_normals',
 	'xpbd_step_cloth',
 	'xpbd_step_rigid_bodies',
-	'bake_irradiance_probes_sh',
+	'bake_probes',
 	'sdf_sample_grid',
 	'sdf_mesh_surface_nets',
 	'bake_mesh_ao_bent_thickness',
@@ -954,91 +954,26 @@ function wasmXpbdStepRigidBodies( state, exp = _getExports() ) {
 }
 
 /**
- * Rust/WASM accelerated 3D multi-bounce Spherical Harmonics irradiance probe baker (`probes.rs`).
+ * Finds the light at each probe of a grid (Schrimp, `smp/rays.smp`), for `IrradianceProbeVolume.js`.
  *
- * @param {Object} params - Extracted scene geometry, lights, bounds, resolution, rays, and bounces.
- * @return {?Float32Array} Flat `nx * ny * nz * 28` SH + validity float buffer, or `null`.
+ * @param {Object} params - Triangles, lights, bounds, probes along x, y and z, rays of each probe, and bounces.
+ * @return {?Float32Array} 28 numbers for each probe: nine coefficients of red, green and blue, and how far the probe can
+ * be trusted. `null` when the kernel did not run.
  */
 function wasmBakeIrradianceProbesSH( params ) {
 
-	const exp = _getExports();
-	if ( ! exp || typeof exp.bake_irradiance_probes_sh !== 'function' ) return null;
+	const { nx, ny, nz } = params, triangles = params.triCount;
+	if ( ! ( nx > 0 && ny > 0 && nz > 0 ) ) return null;
 
-	const triCount = params.triCount | 0;
-	const dirCount = params.dirCount | 0;
-	const pointCount = params.pointCount | 0;
-	const nx = params.nx | 0;
-	const ny = params.ny | 0;
-	const nz = params.nz | 0;
-	const probeCount = nx * ny * nz;
-	if ( probeCount <= 0 ) return null;
+	const out = new Float32Array( nx * ny * nz * 28 );
 
-	const triPosBytes = triCount * 9 * 4;
-	const triColBytes = triCount * 3 * 4;
-	const dirBytes = dirCount * 6 * 4;
-	const ptBytes = pointCount * 7 * 4;
-	const skyBytes = 3 * 4;
-	const outLen = probeCount * 28;
-	const outBytes = outLen * 4;
-
-	const pTriPos = triCount > 0 ? _alloc( exp, triPosBytes ) : 0;
-	const pTriCol = triCount > 0 ? _alloc( exp, triColBytes ) : 0;
-	const pTriEm = triCount > 0 ? _alloc( exp, triColBytes ) : 0;
-	const pDir = dirCount > 0 ? _alloc( exp, dirBytes ) : 0;
-	const pPt = pointCount > 0 ? _alloc( exp, ptBytes ) : 0;
-	const pSkyTop = _alloc( exp, skyBytes );
-	const pSkyBot = _alloc( exp, skyBytes );
-	const pOut = _alloc( exp, outBytes );
-
-	try {
-
-		const buf = exp.memory.buffer;
-
-		if ( triCount > 0 ) {
-
-			new Float32Array( buf, pTriPos, triCount * 9 ).set( params.triPositions.subarray( 0, triCount * 9 ) );
-			new Float32Array( buf, pTriCol, triCount * 3 ).set( params.triColors.subarray( 0, triCount * 3 ) );
-			new Float32Array( buf, pTriEm, triCount * 3 ).set( params.triEmissives.subarray( 0, triCount * 3 ) );
-
-		}
-
-		if ( dirCount > 0 ) new Float32Array( buf, pDir, dirCount * 6 ).set( params.dirLights.subarray( 0, dirCount * 6 ) );
-		if ( pointCount > 0 ) new Float32Array( buf, pPt, pointCount * 7 ).set( params.pointLights.subarray( 0, pointCount * 7 ) );
-
-		new Float32Array( buf, pSkyTop, 3 ).set( params.skyTop );
-		new Float32Array( buf, pSkyBot, 3 ).set( params.skyBottom );
-
-		const bakedCount = exp.bake_irradiance_probes_sh(
-			pTriPos, pTriCol, pTriEm, triCount,
-			pDir, dirCount,
-			pPt, pointCount,
-			pSkyTop, pSkyBot,
-			params.minX, params.minY, params.minZ,
-			params.maxX, params.maxY, params.maxZ,
-			nx, ny, nz,
-			params.raysPerProbe | 0,
-			params.bounces >>> 0,
-			pOut
-		);
-
-		if ( bakedCount !== probeCount ) return null;
-
-		const result = new Float32Array( outLen );
-		result.set( new Float32Array( exp.memory.buffer, pOut, outLen ) );
-		return result;
-
-	} finally {
-
-		_dealloc( exp, pOut, outBytes );
-		_dealloc( exp, pSkyBot, skyBytes );
-		_dealloc( exp, pSkyTop, skyBytes );
-		if ( pPt ) _dealloc( exp, pPt, ptBytes );
-		if ( pDir ) _dealloc( exp, pDir, dirBytes );
-		if ( pTriEm ) _dealloc( exp, pTriEm, triColBytes );
-		if ( pTriCol ) _dealloc( exp, pTriCol, triColBytes );
-		if ( pTriPos ) _dealloc( exp, pTriPos, triPosBytes );
-
-	}
+	return _runInto( _getExports(), 'bake_probes', [
+		params.triPositions.subarray( 0, triangles * 9 ), params.triColors.subarray( 0, triangles * 3 ), params.triEmissives.subarray( 0, triangles * 3 ),
+		params.dirLights.subarray( 0, params.dirCount * 6 ), params.pointLights.subarray( 0, params.pointCount * 7 ),
+		Float32Array.of( ...params.skyTop, ...params.skyBottom )
+	], [ out ],
+	params.minX, params.minY, params.minZ, params.maxX, params.maxY, params.maxZ,
+	nx, ny, nz, params.raysPerProbe, params.bounces ) === 1 ? out : null;
 
 }
 

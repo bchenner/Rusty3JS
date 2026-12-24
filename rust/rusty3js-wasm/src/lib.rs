@@ -7,14 +7,12 @@
 
 mod audio;
 mod music;
-mod probes;
 mod smp;
 
 use std::alloc::{alloc, dealloc, Layout};
 
 pub use audio::*;
 pub use music::*;
-pub use probes::*;
 
 /// ABI version returned to JavaScript bridge for compatibility checks.
 #[no_mangle]

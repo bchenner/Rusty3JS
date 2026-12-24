@@ -42,7 +42,7 @@ const BVH_MAX_DEPTH = 48;
 const AABB_PAD = 1e-5;
 const RAY_EPS = 1e-3;
 const DOUBLE_SIDE_OFFSET = 1e-4;
-const MAX_CACHED_RAYS = 262144;
+const MAX_CACHED_RAYS = 3000000;
 const HALF_FLOAT_MAX = 65504.0;
 
 let _wasmBridge = _DEFAULT_PROBES_WASM_BRIDGE;
@@ -305,7 +305,7 @@ function _extractMaterialRadiometry( mat, outAlbedo, outEmissive ) {
 /**
  * Extracts world-space triangles, linear diffuse albedos, linear emissives, analytic lights,
  * and sky hemisphere colors from any Three.js `Scene` into flat typed arrays suitable for
- * both the Rust/WASM kernel (`probes.rs`) and the pure-JS BVH fallback baker.
+ * both the WASM kernel (`smp/rays.smp`) and the pure-JS BVH fallback baker.
  *
  * @param {Object3D} scene - Three.js `Scene` or root `Object3D`.
  * @param {Object} [options={}] - Extraction options.
@@ -705,7 +705,7 @@ function extractSceneForProbeBake( scene, options = {} ) {
 
 /**
  * Compact Structure-of-Arrays (SoA) AABB BVH for pure-JS fallback ray tracing.
- * Mirrors `rust/rusty3js-wasm/src/probes.rs` algorithmically for exact parity.
+ * Mirrors `bake_probes()` in `rust/rusty3js-wasm/smp/rays.smp`.
  *
  * @private
  */
@@ -1292,7 +1292,7 @@ function _sampleSHGrid(
 }
 
 /**
- * Pure-JS BVH multi-bounce 3D Irradiance Probe Baker matching `rust/rusty3js-wasm/src/probes.rs`.
+ * Pure-JS BVH multi-bounce 3D Irradiance Probe Baker matching `bake_probes()` in `rust/rusty3js-wasm/smp/rays.smp`.
  *
  * @param {Object} params - Flat bake descriptor (matching the Rust/WASM bridge payload).
  * @return {Float32Array} Flat SH output buffer of length `nx * ny * nz * 28`.
