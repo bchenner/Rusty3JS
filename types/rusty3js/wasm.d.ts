@@ -27,44 +27,40 @@ export interface WasmBlankResult {
 	finiteCount: number;
 }
 
-export interface WasmColorScopesParams {
+export interface WasmScopeSettings {
 	stride: number;
-	isLinear: boolean;
 	bins: number;
-	wfCols: number;
-	wfRows: number;
-	pCols: number;
-	pRows: number;
-	vecSize: number;
-}
-
-export interface WasmLightingParams {
-	stride: number;
+	columns: number;
+	waveBins: number;
+	paradeColumns: number;
+	size: number;
+	shown: Float32Array;
+	light: Float32Array;
 	isLinear: boolean;
-	subjectMask: RGBAByteBuffer | null;
-	normalRGBA: RGBAByteBuffer | null;
-	kx: number;
-	ky: number;
-	kz: number;
-	useHemispheres: boolean;
 }
 
-export interface WasmLightingResult {
-	totalSamples: number;
-	subjectCount: number;
-	bgCount: number;
-	litHemiCount: number;
-	shadowHemiCount: number;
-	clippedCount: number;
-	crushedCount: number;
-	keyToFillRatio: number;
-	subjectMedianLinear: number;
-	bgMedianLinear: number;
-	shadowFloorLuma: number;
-	highlightP99Luma: number;
-	p25Linear: number;
-	p75Linear: number;
-	warmCoolContrast: number;
+export interface WasmScopeCounts {
+	bytes: Uint32Array;
+	parade: Uint32Array;
+	waves: Uint32Array;
+	ranges: Float32Array;
+	levels: Uint32Array;
+	cells: Uint32Array;
+	stops: Uint32Array;
+	sums: Float64Array;
+}
+
+export interface WasmLightSettings {
+	stride: number;
+	mask: RGBAByteBuffer | null;
+	normals: RGBAByteBuffer | null;
+	direction: readonly [ number, number, number ];
+	light: Float64Array;
+	shown: Float64Array;
+	plain: Float64Array;
+	clip: number;
+	bins: Uint32Array;
+	reds: Float64Array;
 }
 
 export interface WasmPCMEnvelopeParams {
@@ -178,19 +174,19 @@ export declare function wasmDetectBlank(
 	stride?: number
 ): WasmBlankResult | null;
 
-export declare function wasmAnalyzeColorScopes(
+export declare function wasmCountScopes(
 	rgba: RGBAByteBuffer,
 	width: number,
 	height: number,
-	params: WasmColorScopesParams
-): Record<string, unknown> | null;
+	settings: WasmScopeSettings
+): WasmScopeCounts | null;
 
-export declare function wasmAnalyzeLighting(
+export declare function wasmMeasureLight(
 	rgba: RGBAByteBuffer,
 	width: number,
 	height: number,
-	params: WasmLightingParams
-): WasmLightingResult | null;
+	settings: WasmLightSettings
+): Float64Array | null;
 
 export declare function wasmAnalyzePCMEnvelope(
 	samples: Float32Array,

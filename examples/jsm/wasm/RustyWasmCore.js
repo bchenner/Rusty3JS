@@ -26,8 +26,8 @@ const KERNEL_NAMES = Object.freeze( [
 	'structural_similarity',
 	'difference_map',
 	'measure_brightness',
-	'analyze_color_scopes_u8',
-	'analyze_lighting_u8',
+	'count_scopes',
+	'measure_light',
 	'analyze_pcm_envelope_f32',
 	'generate_synth_track_f32',
 	'encode_wav_pcm16_stereo',
@@ -462,255 +462,72 @@ function wasmDetectBlank( rgba, width, height, stride = 1 ) {
 }
 
 /**
- * Converts a packed `[min, median, max, ...]` Float32Array slice into JS `{ min, median, max }` objects.
- *
- * @private
- * @param {Float32Array} packed - Packed column statistics.
- * @param {number} cols - Column count.
- * @param {number} [colOffset=0] - Starting float offset in `packed`.
- * @return {Array<{ min: number, median: number, max: number }>} Column stats array.
- */
-function _unpackColumnStats( packed, cols, colOffset = 0 ) {
-
-	const arr = new Array( cols );
-
-	for ( let c = 0; c < cols; c ++ ) {
-
-		const o = colOffset + c * 3;
-		arr[ c ] = { min: packed[ o ], median: packed[ o + 1 ], max: packed[ o + 2 ] };
-
-	}
-
-	return arr;
-
-}
-
-/**
- * Rust/WASM fused single-pass ColorGradingScopes evaluator for u8 RGBA buffers.
+ * Counts how the colours of a frame of bytes are spread, for `ColorGradingScopes.js` (Schrimp, `smp/scopes.smp`).
  *
  * @param {Uint8Array|Uint8ClampedArray} rgba - RGBA pixel buffer.
  * @param {number} width - Frame width.
  * @param {number} height - Frame height.
- * @param {Object} params - Scope dimensions `{ stride, isLinear, bins, wfCols, wfRows, pCols, pRows, vecSize }`.
- * @return {?Object} Complete `analyzeColorScopes` payload or `null`.
+ * @param {Object} settings - What to count.
+ * @param {number} settings.stride - Every how many pixels to take one, in rows and in columns.
+ * @param {number} settings.bins - Number of brightness steps for the whole frame.
+ * @param {number} settings.columns - Columns of the waveform.
+ * @param {number} settings.waveBins - Number of brightness steps for each of them.
+ * @param {number} settings.paradeColumns - Columns of the parade.
+ * @param {number} settings.size - Width and height of the vectorscope.
+ * @param {Float32Array} settings.shown - How bright each byte is on the screen, from 0 to 255.
+ * @param {Float32Array} settings.light - How much light it gives as red, as green and as blue: together at most 1.
+ * @param {boolean} settings.isLinear - Whether `shown` is other than the bytes themselves.
+ * @return {?{ bytes: Uint32Array, parade: Uint32Array, waves: Uint32Array, ranges: Float32Array, levels: Uint32Array, cells: Uint32Array, stops: Uint32Array, sums: Float64Array }}
+ * The counts: 256 for each colour, the same for each column of the parade, `waveBins` for each column of the waveform
+ * and its lowest and highest brightness (up to 255), `bins` for the frame, `size * size` for blue-yellow and red-green, and 512
+ * for the logarithm of the light. `sums` are the sum and the maximum of the chroma (at most 127.5), the numbers of clipped,
+ * crushed, warm and skin-like pixels, and the least and the most light. `null` when JavaScript must do it.
  */
-function wasmAnalyzeColorScopes( rgba, width, height, params ) {
+function wasmCountScopes( rgba, width, height, { stride, bins, columns, waveBins, paradeColumns, size, shown, light, isLinear } ) {
 
 	if ( ! _isU8Buffer( rgba ) ) return null;
-	const exp = _getExports();
-	if ( ! exp ) return null;
 
-	const { stride, isLinear, bins, wfCols, wfRows, pCols, pRows, vecSize } = params;
-	const len = width * height * 4;
-	const histBytes = bins * 4 * 4;
-	const wfGridBytes = wfRows * wfCols * 4;
-	const wfStatsBytes = wfCols * 3 * 4;
-	const pGridBytes = 3 * pRows * pCols * 4;
-	const pStatsBytes = 3 * pCols * 3 * 4;
-	const vecGridBytes = vecSize * vecSize * 4;
-	const scalarBytes = 10 * 8;
+	const frame = _asPixels( rgba, width * height );
+	const bytes = new Uint32Array( 768 ), parade = new Uint32Array( 768 * paradeColumns ), waves = new Uint32Array( waveBins * columns ), ranges = new Float32Array( 2 * columns );
+	const levels = new Uint32Array( bins ), cells = new Uint32Array( size * size ), stops = new Uint32Array( 512 ), sums = new Float64Array( 8 );
+	const results = [ bytes, parade, waves, ranges, levels, cells, stops, sums ];
 
-	const ptrRgba = _alloc( exp, len );
-	const ptrHist = _alloc( exp, histBytes );
-	const ptrWfGrid = _alloc( exp, wfGridBytes );
-	const ptrWfStats = _alloc( exp, wfStatsBytes );
-	const ptrPGrid = _alloc( exp, pGridBytes );
-	const ptrPStats = _alloc( exp, pStatsBytes );
-	const ptrVecGrid = _alloc( exp, vecGridBytes );
-	const ptrScalars = _alloc( exp, scalarBytes );
-
-	try {
-
-		new Uint8Array( exp.memory.buffer ).set( rgba.length === len ? rgba : rgba.subarray( 0, len ), ptrRgba );
-
-		exp.analyze_color_scopes_u8(
-			ptrRgba, width, height, stride, isLinear ? 1 : 0,
-			bins, wfCols, wfRows, pCols, pRows, vecSize,
-			ptrHist, ptrWfGrid, ptrWfStats, ptrPGrid, ptrPStats, ptrVecGrid, ptrScalars
-		);
-
-		const buf = exp.memory.buffer;
-		const histAll = new Float32Array( buf, ptrHist, bins * 4 );
-		const rHist = new Float32Array( bins );
-		const gHist = new Float32Array( bins );
-		const bHist = new Float32Array( bins );
-		const lumaHist = new Float32Array( bins );
-		rHist.set( histAll.subarray( 0, bins ) );
-		gHist.set( histAll.subarray( bins, bins * 2 ) );
-		bHist.set( histAll.subarray( bins * 2, bins * 3 ) );
-		lumaHist.set( histAll.subarray( bins * 3, bins * 4 ) );
-
-		const wfGrid = new Float32Array( wfRows * wfCols );
-		wfGrid.set( new Float32Array( buf, ptrWfGrid, wfRows * wfCols ) );
-		const wfStats = _unpackColumnStats( new Float32Array( buf, ptrWfStats, wfCols * 3 ), wfCols, 0 );
-
-		const pPlane = pRows * pCols;
-		const pAll = new Float32Array( buf, ptrPGrid, pPlane * 3 );
-		const pGridR = new Float32Array( pPlane );
-		const pGridG = new Float32Array( pPlane );
-		const pGridB = new Float32Array( pPlane );
-		pGridR.set( pAll.subarray( 0, pPlane ) );
-		pGridG.set( pAll.subarray( pPlane, pPlane * 2 ) );
-		pGridB.set( pAll.subarray( pPlane * 2, pPlane * 3 ) );
-
-		const pStatAll = new Float32Array( buf, ptrPStats, pCols * 9 );
-		const pStatsR = _unpackColumnStats( pStatAll, pCols, 0 );
-		const pStatsG = _unpackColumnStats( pStatAll, pCols, pCols * 3 );
-		const pStatsB = _unpackColumnStats( pStatAll, pCols, pCols * 6 );
-
-		const vecGrid = new Float32Array( vecSize * vecSize );
-		vecGrid.set( new Float32Array( buf, ptrVecGrid, vecSize * vecSize ) );
-
-		const s = new Float64Array( buf, ptrScalars, 10 );
-
-		const histogram = {
-			bins,
-			sampleCount: s[ 0 ],
-			r: rHist,
-			g: gHist,
-			b: bHist,
-			luma: lumaHist,
-			clippedHighFraction: s[ 1 ],
-			crushedLowFraction: s[ 2 ],
-			contrastRatio: s[ 3 ],
-			dynamicRangeStops: s[ 4 ]
-		};
-
-		const waveform = {
-			columns: wfCols,
-			rows: wfRows,
-			grid: wfGrid,
-			columnStats: wfStats
-		};
-
-		const rgbParade = {
-			columns: pCols,
-			rows: pRows,
-			r: { columns: pCols, rows: pRows, grid: pGridR, columnStats: pStatsR },
-			g: { columns: pCols, rows: pRows, grid: pGridG, columnStats: pStatsG },
-			b: { columns: pCols, rows: pRows, grid: pGridB, columnStats: pStatsB }
-		};
-
-		const vectorscope = {
-			size: vecSize,
-			grid: vecGrid,
-			meanSaturation: s[ 5 ],
-			maxSaturation: s[ 6 ],
-			skinToneLineAlignment: s[ 7 ],
-			warmChromaCount: s[ 8 ],
-			sampleCount: s[ 9 ],
-			iLineAngleDeg: 123.0
-		};
-
-		return {
-			width,
-			height,
-			isLinear: Boolean( isLinear ),
-			histogram,
-			waveform,
-			rgbParade,
-			vectorscope,
-			summary: {
-				clippedHighFraction: histogram.clippedHighFraction,
-				crushedLowFraction: histogram.crushedLowFraction,
-				contrastRatio: histogram.contrastRatio,
-				dynamicRangeStops: histogram.dynamicRangeStops,
-				meanSaturation: vectorscope.meanSaturation,
-				maxSaturation: vectorscope.maxSaturation,
-				skinToneLineAlignment: vectorscope.skinToneLineAlignment
-			}
-		};
-
-	} finally {
-
-		_dealloc( exp, ptrScalars, scalarBytes );
-		_dealloc( exp, ptrVecGrid, vecGridBytes );
-		_dealloc( exp, ptrPStats, pStatsBytes );
-		_dealloc( exp, ptrPGrid, pGridBytes );
-		_dealloc( exp, ptrWfStats, wfStatsBytes );
-		_dealloc( exp, ptrWfGrid, wfGridBytes );
-		_dealloc( exp, ptrHist, histBytes );
-		_dealloc( exp, ptrRgba, len );
-
-	}
+	if ( _runOnArrays( _getExports(), 'count_scopes', [ frame, shown, light, ...results ], results, width, height, stride, size, isLinear ? 1 : 0 ) !== 1 ) return null;
+	return { bytes, parade, waves, ranges, levels, cells, stops, sums };
 
 }
 
 /**
- * Rust/WASM O(N)-Quickselect photometric lighting analyzer for u8 RGBA buffers.
+ * Measures the light of a frame of bytes, for `LightingMetrics.js` (Schrimp, `smp/lighting.smp`).
  *
  * @param {Uint8Array|Uint8ClampedArray} rgba - RGBA buffer.
  * @param {number} width - Frame width.
  * @param {number} height - Frame height.
- * @param {Object} params - `{ stride, isLinear, subjectMask, normalRGBA, kx, ky, kz, useHemispheres }`.
- * @return {?Object} Photometric quantile summary or `null`.
+ * @param {Object} settings - What to measure.
+ * @param {number} settings.stride - Every how many pixels to take one, in rows and in columns.
+ * @param {?Uint8Array} settings.mask - One byte for each pixel, not 0 for the subject; `null` for the middle.
+ * @param {?Uint8Array} settings.normals - RGBA normals to split the subject into its lit and its shaded part, or `null`.
+ * @param {Array<number>} settings.direction - Where the light comes from, of length 1.
+ * @param {Float64Array} settings.light - How much linear light each byte gives as red, as green and as blue.
+ * @param {Float64Array} settings.shown - The same for the brightness on the screen.
+ * @param {Float64Array} settings.plain - How bright each byte is on the screen.
+ * @param {number} settings.clip - The lowest byte that counts as clipped.
+ * @param {Uint32Array} settings.bins - Gets the number of pixels for 1024 steps of brightness.
+ * @param {Float64Array} settings.reds - Gets how much more red than blue they are.
+ * @return {?Float64Array} The numbers of pixels: all, subject, background, lit, shaded, clipped and crushed; the median
+ * of the light of the lit and of the shaded part; its 85th, 20th and 50th percentile for the subject and the 50th for
+ * the background; the 5th and the 99th of the brightness of all; the 25th and the 75th of their light. `null` when
+ * JavaScript must do it.
  */
-function wasmAnalyzeLighting( rgba, width, height, params ) {
+function wasmMeasureLight( rgba, width, height, { stride, mask, normals, direction, light, shown, plain, clip, bins, reds } ) {
 
-	if ( ! _isU8Buffer( rgba ) ) return null;
-	if ( params.subjectMask !== null && ! _isU8Buffer( params.subjectMask ) ) return null;
-	if ( params.useHemispheres && ! _isU8Buffer( params.normalRGBA ) ) return null;
+	const count = width * height;
+	if ( ! _isU8Buffer( rgba ) || ( mask !== null && ! _isU8Buffer( mask ) ) || ( normals !== null && ! _isU8Buffer( normals ) ) ) return null;
 
-	const exp = _getExports();
-	if ( ! exp ) return null;
+	const out = new Float64Array( 17 );
+	const arrays = [ _asPixels( rgba, count ), mask === null ? new Uint8Array( 0 ) : _asBytes( mask, count ), normals === null ? new Uint32Array( 0 ) : _asPixels( normals, count ), light, shown, plain, bins, reds, out ];
 
-	const pixelCount = width * height;
-	const rgbaLen = pixelCount * 4;
-	const ptrRgba = _alloc( exp, rgbaLen );
-	const ptrMask = params.subjectMask !== null ? _alloc( exp, pixelCount ) : 0;
-	const ptrNorm = params.useHemispheres ? _alloc( exp, rgbaLen ) : 0;
-	const ptrOut = _alloc( exp, 15 * 8 );
-
-	try {
-
-		const mem = new Uint8Array( exp.memory.buffer );
-		mem.set( rgba.length === rgbaLen ? rgba : rgba.subarray( 0, rgbaLen ), ptrRgba );
-
-		if ( ptrMask !== 0 ) {
-
-			mem.set( params.subjectMask.length === pixelCount ? params.subjectMask : params.subjectMask.subarray( 0, pixelCount ), ptrMask );
-
-		}
-
-		if ( ptrNorm !== 0 ) {
-
-			mem.set( params.normalRGBA.length === rgbaLen ? params.normalRGBA : params.normalRGBA.subarray( 0, rgbaLen ), ptrNorm );
-
-		}
-
-		exp.analyze_lighting_u8(
-			ptrRgba, width, height, params.stride, params.isLinear ? 1 : 0,
-			ptrMask, ptrNorm, params.kx, params.ky, params.kz, params.useHemispheres ? 1 : 0,
-			ptrOut
-		);
-
-		const o = new Float64Array( exp.memory.buffer, ptrOut, 15 );
-		return {
-			totalSamples: o[ 0 ],
-			subjectCount: o[ 1 ],
-			bgCount: o[ 2 ],
-			litHemiCount: o[ 3 ],
-			shadowHemiCount: o[ 4 ],
-			clippedCount: o[ 5 ],
-			crushedCount: o[ 6 ],
-			keyToFillRatio: o[ 7 ],
-			subjectMedianLinear: o[ 8 ],
-			bgMedianLinear: o[ 9 ],
-			shadowFloorLuma: o[ 10 ],
-			highlightP99Luma: o[ 11 ],
-			p25Linear: o[ 12 ],
-			p75Linear: o[ 13 ],
-			warmCoolContrast: o[ 14 ]
-		};
-
-	} finally {
-
-		_dealloc( exp, ptrOut, 15 * 8 );
-		if ( ptrNorm !== 0 ) _dealloc( exp, ptrNorm, rgbaLen );
-		if ( ptrMask !== 0 ) _dealloc( exp, ptrMask, pixelCount );
-		_dealloc( exp, ptrRgba, rgbaLen );
-
-	}
+	return _runOnArrays( _getExports(), 'measure_light', arrays, [ bins, reds, out ], width, height, stride, clip, ...direction ) === 1 ? out : null;
 
 }
 
@@ -3495,8 +3312,8 @@ export {
 	wasmComputeSSIM,
 	wasmComputeDiffHeatmap,
 	wasmDetectBlank,
-	wasmAnalyzeColorScopes,
-	wasmAnalyzeLighting,
+	wasmCountScopes,
+	wasmMeasureLight,
 	wasmAnalyzePCMEnvelope,
 	wasmGenerateSynthTrack,
 	wasmEncodeWavPCM16Stereo,

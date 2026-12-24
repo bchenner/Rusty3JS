@@ -1,0 +1,111 @@
+mod lighting;
+
+// Measures the light of a frame for examples/jsm/cine/LightingMetrics.js.
+
+// Values are counted by the first bits of their f32, 256 bins for each power of two from 2^-16 on.
+fn bin_of(x: f32) usize { ret min_u32(max_u32(x.to_bits() / 32768, 28416) - 28416, 4096) as usize; }
+
+// Reorders numbers so that the one at `rank` is where it would be if they were sorted, with none smaller after it.
+fn sort_out(mut xs: Vec[f32], rank: usize) f32 {
+  let mut from: usize = 0; let mut to: usize = xs.len;
+  while from + 1 < to {
+    let pivot: f32 = xs[(from + to) / 2];
+    let mut i: usize = from; let mut end: usize = to;
+    while i < end {
+      while xs[i] < pivot { i += 1; }
+      while xs[end - 1] > pivot { end -= 1; }
+      if i < end { let x: f32 = xs[i]; xs[i] = xs[end - 1]; xs[end - 1] = x; i += 1; end -= 1; }
+    }
+    if rank < end { to = end; } else if rank >= i { from = i; } else { break; }
+  }
+  ret xs[rank];
+}
+
+// The values below which the parts `parts` of the first `n` values are, between two of them if need be. Only values
+// from the bins where they are get looked at closely.
+fn quantiles(values: Vec[f32], n: usize, parts: []f64, mut found: []f64, first: usize) {
+  if n == 0 { ret; }
+  let mut counts: Vec[u32] = vec_filled(0, 4098);
+  for i in 0..n { let bin: usize = bin_of(values[i]); counts[bin] = counts[bin].wrapping_add(1); }
+  let mut wanted: Vec[u32] = vec_filled(0, 4098);
+  for k in 0..parts.len {
+    let rank: usize = (parts[k] * (n - 1) as f64) as usize;
+    let mut bin: usize = 0; let mut to: usize = 0; // where the values up to this bin end
+    while to <= rank { to += counts[bin] as usize; bin += 1; }
+    wanted[bin - 1] = 1;
+    if rank + 1 < n { while to <= rank + 1 { to += counts[bin] as usize; bin += 1; } wanted[bin - 1] = 1; }
+  }
+  let mut some: Vec[f32] = vec_new();
+  for i in 0..n { let x: f32 = values[i]; if wanted[bin_of(x)] != 0 { some.push(x); } }
+  for k in 0..parts.len {
+    let at: f64 = parts[k] * (n - 1) as f64; let mut rank: usize = at as usize; let rest: f64 = at - rank as f64;
+    let mut bin: usize = 0; let mut to: usize = 0; let mut left_out: usize = 0;
+    while to <= rank { to += counts[bin] as usize; if wanted[bin] == 0 { left_out += counts[bin] as usize; } bin += 1; }
+    rank -= left_out;
+    let value: f32 = sort_out(mut some, rank);
+    found[first + k] = value as f64;
+    if rest > 0.0 {
+      let mut next: f32 = some[rank + 1];
+      for j in rank + 1..some.len { next = min_f32(next, some[j]); }
+      found[first + k] = value as f64 + (next as f64 - value as f64) * rest;
+    }
+  }
+}
+
+// `light` and `shown` say how much each byte adds to the linear light and to the brightness on the screen as red, as
+// green and as blue; `plain` is how bright it is itself. The subject is where `mask` is not 0 or, without a mask, the
+// middle, and the background all else or the edge. With `normals` it is split in what looks to the light at (kx, ky,
+// kz) and what looks away. `bins` and `reds` get the number of pixels for 1024 steps of brightness and how much more
+// red than blue they are. `out`: the pixels of the frame, subject, background, lit and shaded part, clipped and dark
+// ones; the medians of the lit and shaded part; 85, 20 and 50 % of the subject; 50 % of the background; 5 and 99 % of
+// the brightness; 25 and 75 % of the light.
+pub fn measure_light(frame: []u32, mask: []u8, normals: []u32, light: []f64, shown: []f64, plain: []f64, mut bins: []u32, mut reds: []f64, mut out: []f64, w: u32, h: u32, stride: u32, clip: u32, kx: f64, ky: f64, kz: f64) u32 {
+  let pixels: usize = w as usize * h as usize; let wide: usize = w as usize; let high: usize = h as usize; let stride: usize = stride as usize;
+  if pixels == 0 || stride == 0 || frame.len != pixels || (mask.len > 0 && mask.len != pixels) || (normals.len > 0 && normals.len != pixels) || light.len != 768 || shown.len != 768 || plain.len != 256 || bins.len != 1024 || reds.len != 1024 || out.len != 17 { ret 0; }
+  let most: usize = (wide + stride - 1) / stride * ((high + stride - 1) / stride);
+  let mut lights: Vec[f32] = vec_filled(0.0, most); let mut levels: Vec[f32] = vec_filled(0.0, most);
+  let mut subject: Vec[f32] = vec_filled(0.0, most); let mut around: Vec[f32] = vec_filled(0.0, most);
+  let mut lit: Vec[f32] = vec_new(); let mut shaded: Vec[f32] = vec_new();
+  let mut n: usize = 0; let mut inner: usize = 0; let mut outer: usize = 0;
+  let left: usize = (w as f64 * 0.3) as usize; let right: usize = max_u32(ceil_f64(w as f64 * 0.7) as u32, left as u32 + 1) as usize;
+  let top: usize = (h as f64 * 0.3) as usize; let bottom: usize = max_u32(ceil_f64(h as f64 * 0.7) as u32, top as u32 + 1) as usize;
+  let side: usize = max_u32((w as f64 * 0.2) as u32, 1) as usize; let edge: usize = max_u32((h as f64 * 0.2) as u32, 1) as usize;
+  let mut clipped: u32 = 0; let mut dark: u32 = 0;
+  let mut y: usize = 0;
+  while y < high {
+    let middle: bool = y >= top && y < bottom; let outside: bool = y < edge || y + edge >= high;
+    let mut x: usize = 0;
+    while x < wide {
+      let at: usize = y * wide + x;
+      let p: u32 = frame[at]; let r: usize = (p & 255) as usize; let g: usize = (p / 256 & 255) as usize; let b: usize = (p / 65536 & 255) as usize;
+      let l: f32 = (light[r] + light[256 + g] + light[512 + b]) as f32; let level: f64 = shown[r] + shown[256 + g] + shown[512 + b];
+      lights[n] = l; levels[n] = level as f32; n += 1;
+      if max_u32(r as u32, max_u32(g as u32, b as u32)) >= clip { clipped += 1; }
+      if level <= 0.015 { dark += 1; }
+      let bin: usize = min_u32((level * 1023.0 + 0.5) as u32, 1023) as usize;
+      bins[bin] = bins[bin].wrapping_add(1); reds[bin] += plain[r] - plain[b];
+      let inside: bool = if mask.len > 0 { mask[at] != 0 } else { middle && x >= left && x < right };
+      if inside {
+        subject[inner] = l; inner += 1;
+        if normals.len > 0 {
+          let n: u32 = normals[at];
+          let nx: f64 = (n & 255) as f64 / 255.0 * 2.0 - 1.0; let ny: f64 = (n / 256 & 255) as f64 / 255.0 * 2.0 - 1.0; let nz: f64 = (n / 65536 & 255) as f64 / 255.0 * 2.0 - 1.0;
+          let size: f64 = sqrt_f64(nx * nx + ny * ny + nz * nz);
+          if size > 0.0001 {
+            let towards: f64 = (nx * kx + ny * ky + nz * kz) / size;
+            if towards > 0.25 { lit.push(l); } else if towards < -0.05 { shaded.push(l); }
+          }
+        }
+      } else if mask.len > 0 || outside || x < side || x + side >= wide { around[outer] = l; outer += 1; }
+      x += stride;
+    }
+    y += stride;
+  }
+  out[0] = n as f64; out[1] = inner as f64; out[2] = outer as f64; out[3] = lit.len as f64; out[4] = shaded.len as f64;
+  out[5] = clipped as f64; out[6] = dark as f64;
+  quantiles(lit, lit.len, [0.5], mut out, 7); quantiles(shaded, shaded.len, [0.5], mut out, 8);
+  quantiles(levels, n, [0.05, 0.99], mut out, 13); quantiles(lights, n, [0.25, 0.75], mut out, 15);
+  if inner > 0 { quantiles(subject, inner, [0.85, 0.2, 0.5], mut out, 9); } else { quantiles(lights, n, [0.85, 0.2, 0.5], mut out, 9); }
+  if outer > 0 { quantiles(around, outer, [0.5], mut out, 12); } else { quantiles(lights, n, [0.5], mut out, 12); }
+  ret 1;
+}

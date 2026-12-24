@@ -9,7 +9,7 @@
  * @module ColorGradingScopes
  */
 
-import { wasmAnalyzeColorScopes } from '../wasm/RustyWasmCore.js';
+import { wasmCountScopes } from '../wasm/RustyWasmCore.js';
 
 const REC709_R = 0.2126;
 const REC709_G = 0.7152;
@@ -27,6 +27,7 @@ const LOG_HIST_BINS = 512;
 const LOG_HIST_MIN = Math.log2( MIN_LINEAR_LUMA ); // ~ -13.2877
 const LOG_HIST_MAX = 10.0;
 const LOG_HIST_SPAN = LOG_HIST_MAX - LOG_HIST_MIN;
+const FINE_BINS = 128;
 
 let _srgbToLinearLUT = null;
 
@@ -42,6 +43,20 @@ let _srgbToLinearLUT = null;
 function _clamp( value, min, max ) {
 
 	return value < min ? min : ( value > max ? max : value );
+
+}
+
+/**
+ * The step of `count` equal ones from 0 to 1 in which a value is. The value may be a hair too low because of rounding.
+ *
+ * @private
+ * @param {number} value - The value.
+ * @param {number} count - Number of steps.
+ * @return {number} From 0 to `count - 1`.
+ */
+function _stepOf( value, count ) {
+
+	return _clamp( Math.floor( ( value + 1e-12 ) * count ), 0, count - 1 );
 
 }
 
@@ -300,6 +315,66 @@ function _histogramQuantile( counts, total, q, minVal, span ) {
 }
 
 /**
+ * Makes the result of {@link computeHistogram} from counts.
+ *
+ * @private
+ * @param {Float32Array} rHist - Counts for red; becomes the normalized histogram, like the next three.
+ * @param {Float32Array} gHist - Counts for green.
+ * @param {Float32Array} bHist - Counts for blue.
+ * @param {Float32Array} lumaHist - Counts for luma.
+ * @param {Uint32Array} logLumaCounts - Counts for the logarithm of linear luma.
+ * @param {number} sampleCount - Number of pixels.
+ * @param {number} clippedCount - Clipped ones.
+ * @param {number} crushedCount - Crushed ones.
+ * @param {number} minLinLuma - Lowest linear luma.
+ * @param {number} maxLinLuma - Highest linear luma.
+ * @return {Object} The result.
+ */
+function _finalizeHistogram( rHist, gHist, bHist, lumaHist, logLumaCounts, sampleCount, clippedCount, crushedCount, minLinLuma, maxLinLuma ) {
+
+	const bins = rHist.length;
+	const invSamples = sampleCount > 0 ? 1.0 / sampleCount : 0;
+
+	for ( let i = 0; i < bins; i ++ ) {
+
+		rHist[ i ] *= invSamples;
+		gHist[ i ] *= invSamples;
+		bHist[ i ] *= invSamples;
+		lumaHist[ i ] *= invSamples;
+
+	}
+
+	let contrastRatio = 1.0;
+	let dynamicRangeStops = 0.0;
+
+	if ( sampleCount > 0 && maxLinLuma - minLinLuma > 1e-7 ) {
+
+		const logP01 = _histogramQuantile( logLumaCounts, sampleCount, 0.01, LOG_HIST_MIN, LOG_HIST_SPAN );
+		const logP99 = _histogramQuantile( logLumaCounts, sampleCount, 0.99, LOG_HIST_MIN, LOG_HIST_SPAN );
+		const p01 = Math.max( Math.pow( 2, logP01 ), MIN_LINEAR_LUMA );
+		const p99 = Math.max( Math.pow( 2, logP99 ), p01 );
+
+		contrastRatio = p99 / p01;
+		dynamicRangeStops = Math.log2( contrastRatio );
+
+	}
+
+	return {
+		bins,
+		sampleCount,
+		r: rHist,
+		g: gHist,
+		b: bHist,
+		luma: lumaHist,
+		clippedHighFraction: sampleCount > 0 ? clippedCount / sampleCount : 0,
+		crushedLowFraction: sampleCount > 0 ? crushedCount / sampleCount : 0,
+		contrastRatio,
+		dynamicRangeStops
+	};
+
+}
+
+/**
  * Computes normalized RGB + Rec.709 luma histograms along with highlight clipping,
  * shadow crushing, linear contrast ratio, and photographic dynamic range in stops.
  *
@@ -354,7 +429,6 @@ function computeHistogram( rgba, width, height, options = {} ) {
 	let minLinLuma = Infinity;
 	let maxLinLuma = - Infinity;
 
-	const maxBinIdx = bins - 1;
 	const maxLogBinIdx = LOG_HIST_BINS - 1;
 
 	for ( let y = 0; y < height; y += stride ) {
@@ -368,10 +442,10 @@ function computeHistogram( rgba, width, height, options = {} ) {
 			const lumaDisp = REC709_R * px.rDisp + REC709_G * px.gDisp + REC709_B * px.bDisp;
 			const lumaLin = REC709_R * px.rLin + REC709_G * px.gLin + REC709_B * px.bLin;
 
-			const ri = Math.min( maxBinIdx, Math.floor( px.rDisp * bins ) );
-			const gi = Math.min( maxBinIdx, Math.floor( px.gDisp * bins ) );
-			const bi = Math.min( maxBinIdx, Math.floor( px.bDisp * bins ) );
-			const yi = Math.min( maxBinIdx, Math.floor( _clamp( lumaDisp, 0, 1 ) * bins ) );
+			const ri = _stepOf( px.rDisp, bins );
+			const gi = _stepOf( px.gDisp, bins );
+			const bi = _stepOf( px.bDisp, bins );
+			const yi = _stepOf( lumaDisp, bins );
 
 			rHist[ ri ] += 1;
 			gHist[ gi ] += 1;
@@ -396,44 +470,7 @@ function computeHistogram( rgba, width, height, options = {} ) {
 
 	}
 
-	const invSamples = sampleCount > 0 ? 1.0 / sampleCount : 0;
-
-	for ( let i = 0; i < bins; i ++ ) {
-
-		rHist[ i ] *= invSamples;
-		gHist[ i ] *= invSamples;
-		bHist[ i ] *= invSamples;
-		lumaHist[ i ] *= invSamples;
-
-	}
-
-	let contrastRatio = 1.0;
-	let dynamicRangeStops = 0.0;
-
-	if ( sampleCount > 0 && maxLinLuma - minLinLuma > 1e-7 ) {
-
-		const logP01 = _histogramQuantile( logLumaCounts, sampleCount, 0.01, LOG_HIST_MIN, LOG_HIST_SPAN );
-		const logP99 = _histogramQuantile( logLumaCounts, sampleCount, 0.99, LOG_HIST_MIN, LOG_HIST_SPAN );
-		const p01 = Math.max( Math.pow( 2, logP01 ), MIN_LINEAR_LUMA );
-		const p99 = Math.max( Math.pow( 2, logP99 ), p01 );
-
-		contrastRatio = p99 / p01;
-		dynamicRangeStops = Math.log2( contrastRatio );
-
-	}
-
-	return {
-		bins,
-		sampleCount,
-		r: rHist,
-		g: gHist,
-		b: bHist,
-		luma: lumaHist,
-		clippedHighFraction: sampleCount > 0 ? clippedCount / sampleCount : 0,
-		crushedLowFraction: sampleCount > 0 ? crushedCount / sampleCount : 0,
-		contrastRatio,
-		dynamicRangeStops
-	};
+	return _finalizeHistogram( rHist, gHist, bHist, lumaHist, logLumaCounts, sampleCount, clippedCount, crushedCount, minLinLuma, maxLinLuma );
 
 }
 
@@ -443,8 +480,7 @@ function computeHistogram( rgba, width, height, options = {} ) {
  *
  * @private
  * @param {Uint32Array} gridCounts - Raw `(rows * columns)` counts.
- * @param {Uint32Array} fineCounts - Raw `(columns * fineBins)` counts for accurate medians.
- * @param {number} fineBins - Fine bin count per column.
+ * @param {Uint32Array} fineCounts - Raw `(columns * FINE_BINS)` counts for accurate medians.
  * @param {Uint32Array} colTotals - Total samples per column.
  * @param {Float32Array} colMin - Minimum value per column.
  * @param {Float32Array} colMax - Maximum value per column.
@@ -452,7 +488,7 @@ function computeHistogram( rgba, width, height, options = {} ) {
  * @param {number} rows - Row count.
  * @return {{ columns: number, rows: number, grid: Float32Array, columnStats: Array<{ min: number, median: number, max: number }> }} Finalized waveform object.
  */
-function _finalizeWaveformChannel( gridCounts, fineCounts, fineBins, colTotals, colMin, colMax, columns, rows ) {
+function _finalizeWaveformChannel( gridCounts, fineCounts, colTotals, colMin, colMax, columns, rows ) {
 
 	const grid = new Float32Array( rows * columns );
 	const columnStats = new Array( columns );
@@ -500,7 +536,7 @@ function _finalizeWaveformChannel( gridCounts, fineCounts, fineBins, colTotals, 
 
 		} else {
 
-			const fineSlice = fineCounts.subarray( c * fineBins, ( c + 1 ) * fineBins );
+			const fineSlice = fineCounts.subarray( c * FINE_BINS, ( c + 1 ) * FINE_BINS );
 			median = _clamp( _histogramQuantile( fineSlice, total, 0.5, 0.0, 1.0 ), cMin, cMax );
 
 		}
@@ -557,9 +593,8 @@ function computeWaveform( rgba, width, height, options = {} ) {
 
 	}
 
-	const fineBins = 128;
 	const gridCounts = new Uint32Array( rows * columns );
-	const fineCounts = new Uint32Array( columns * fineBins );
+	const fineCounts = new Uint32Array( columns * FINE_BINS );
 	const colTotals = new Uint32Array( columns );
 	const colMin = new Float32Array( columns ).fill( Infinity );
 	const colMax = new Float32Array( columns ).fill( - Infinity );
@@ -570,9 +605,7 @@ function computeWaveform( rgba, width, height, options = {} ) {
 
 	// Cap horizontal step so no waveform column is skipped when columns approaches width
 	const stepX = Math.max( 1, Math.min( stride, Math.floor( width / columns ) || 1 ) );
-	const maxRowIdx = rows - 1;
 	const maxColIdx = columns - 1;
-	const maxFineIdx = fineBins - 1;
 
 	for ( let y = 0; y < height; y += stride ) {
 
@@ -584,11 +617,11 @@ function computeWaveform( rgba, width, height, options = {} ) {
 
 			const luma = _clamp( REC709_R * px.rDisp + REC709_G * px.gDisp + REC709_B * px.bDisp, 0, 1 );
 			const col = Math.min( maxColIdx, Math.floor( ( x / width ) * columns ) );
-			const row = Math.min( maxRowIdx, Math.floor( luma * rows ) );
-			const fine = Math.min( maxFineIdx, Math.floor( luma * fineBins ) );
+			const row = _stepOf( luma, rows );
+			const fine = _stepOf( luma, FINE_BINS );
 
 			gridCounts[ row * columns + col ] ++;
-			fineCounts[ col * fineBins + fine ] ++;
+			fineCounts[ col * FINE_BINS + fine ] ++;
 			colTotals[ col ] ++;
 
 			if ( luma < colMin[ col ] ) colMin[ col ] = luma;
@@ -598,7 +631,7 @@ function computeWaveform( rgba, width, height, options = {} ) {
 
 	}
 
-	return _finalizeWaveformChannel( gridCounts, fineCounts, fineBins, colTotals, colMin, colMax, columns, rows );
+	return _finalizeWaveformChannel( gridCounts, fineCounts, colTotals, colMin, colMax, columns, rows );
 
 }
 
@@ -637,13 +670,12 @@ function computeRGBParade( rgba, width, height, options = {} ) {
 
 	}
 
-	const fineBins = 128;
 	const gridR = new Uint32Array( rows * columns );
 	const gridG = new Uint32Array( rows * columns );
 	const gridB = new Uint32Array( rows * columns );
-	const fineR = new Uint32Array( columns * fineBins );
-	const fineG = new Uint32Array( columns * fineBins );
-	const fineB = new Uint32Array( columns * fineBins );
+	const fineR = new Uint32Array( columns * FINE_BINS );
+	const fineG = new Uint32Array( columns * FINE_BINS );
+	const fineB = new Uint32Array( columns * FINE_BINS );
 
 	const colTotals = new Uint32Array( columns );
 	const minR = new Float32Array( columns ).fill( Infinity );
@@ -658,9 +690,7 @@ function computeRGBParade( rgba, width, height, options = {} ) {
 	const px = { rDisp: 0, gDisp: 0, bDisp: 0, rLin: 0, gLin: 0, bLin: 0 };
 
 	const stepX = Math.max( 1, Math.min( stride, Math.floor( width / columns ) || 1 ) );
-	const maxRowIdx = rows - 1;
 	const maxColIdx = columns - 1;
-	const maxFineIdx = fineBins - 1;
 
 	for ( let y = 0; y < height; y += stride ) {
 
@@ -675,13 +705,13 @@ function computeRGBParade( rgba, width, height, options = {} ) {
 			const gVal = px.gDisp;
 			const bVal = px.bDisp;
 
-			gridR[ Math.min( maxRowIdx, Math.floor( rVal * rows ) ) * columns + col ] ++;
-			gridG[ Math.min( maxRowIdx, Math.floor( gVal * rows ) ) * columns + col ] ++;
-			gridB[ Math.min( maxRowIdx, Math.floor( bVal * rows ) ) * columns + col ] ++;
+			gridR[ _stepOf( rVal, rows ) * columns + col ] ++;
+			gridG[ _stepOf( gVal, rows ) * columns + col ] ++;
+			gridB[ _stepOf( bVal, rows ) * columns + col ] ++;
 
-			fineR[ col * fineBins + Math.min( maxFineIdx, Math.floor( rVal * fineBins ) ) ] ++;
-			fineG[ col * fineBins + Math.min( maxFineIdx, Math.floor( gVal * fineBins ) ) ] ++;
-			fineB[ col * fineBins + Math.min( maxFineIdx, Math.floor( bVal * fineBins ) ) ] ++;
+			fineR[ col * FINE_BINS + _stepOf( rVal, FINE_BINS ) ] ++;
+			fineG[ col * FINE_BINS + _stepOf( gVal, FINE_BINS ) ] ++;
+			fineB[ col * FINE_BINS + _stepOf( bVal, FINE_BINS ) ] ++;
 
 			colTotals[ col ] ++;
 
@@ -699,9 +729,54 @@ function computeRGBParade( rgba, width, height, options = {} ) {
 	return {
 		columns,
 		rows,
-		r: _finalizeWaveformChannel( gridR, fineR, fineBins, colTotals, minR, maxR, columns, rows ),
-		g: _finalizeWaveformChannel( gridG, fineG, fineBins, colTotals, minG, maxG, columns, rows ),
-		b: _finalizeWaveformChannel( gridB, fineB, fineBins, colTotals, minB, maxB, columns, rows )
+		r: _finalizeWaveformChannel( gridR, fineR, colTotals, minR, maxR, columns, rows ),
+		g: _finalizeWaveformChannel( gridG, fineG, colTotals, minG, maxG, columns, rows ),
+		b: _finalizeWaveformChannel( gridB, fineB, colTotals, minB, maxB, columns, rows )
+	};
+
+}
+
+/**
+ * Makes the result of {@link computeVectorscope} from counts.
+ *
+ * @private
+ * @param {Uint32Array} rawGrid - Counts for each cell.
+ * @param {number} size - Width and height of the grid.
+ * @param {number} sampleCount - Number of pixels.
+ * @param {number} satSum - Sum of their saturation.
+ * @param {number} maxSaturation - Highest saturation.
+ * @param {number} warmChromaCount - Number of warm pixels.
+ * @param {number} skinAlignedCount - Those of them near the skin-tone line.
+ * @return {Object} The result.
+ */
+function _finalizeVectorscope( rawGrid, size, sampleCount, satSum, maxSaturation, warmChromaCount, skinAlignedCount ) {
+
+	let peakCell = 0;
+	for ( const count of rawGrid ) if ( count > peakCell ) peakCell = count;
+
+	const grid = new Float32Array( size * size );
+
+	if ( peakCell > 0 ) {
+
+		const invPeak = 1.0 / peakCell;
+
+		for ( let i = 0; i < grid.length; i ++ ) {
+
+			grid[ i ] = rawGrid[ i ] * invPeak;
+
+		}
+
+	}
+
+	return {
+		size,
+		grid,
+		meanSaturation: sampleCount > 0 ? satSum / sampleCount : 0,
+		maxSaturation,
+		skinToneLineAlignment: warmChromaCount > 0 ? skinAlignedCount / warmChromaCount : 0,
+		warmChromaCount,
+		sampleCount,
+		iLineAngleDeg: SKIN_TONE_I_LINE_DEG
 	};
 
 }
@@ -754,9 +829,6 @@ function computeVectorscope( rgba, width, height, options = {} ) {
 	let maxSaturation = 0;
 	let warmChromaCount = 0;
 	let skinAlignedCount = 0;
-	let peakCell = 0;
-
-	const maxIdx = size - 1;
 
 	for ( let y = 0; y < height; y += stride ) {
 
@@ -777,12 +849,9 @@ function computeVectorscope( rgba, width, height, options = {} ) {
 			if ( sat > maxSaturation ) maxSaturation = sat;
 
 			// Plot onto Cb (X) x Cr (Y) grid: row 0 = -0.5 bottom, row size-1 = +0.5 top
-			const gx = Math.min( maxIdx, Math.max( 0, Math.floor( ( cb + 0.5 ) * size ) ) );
-			const gy = Math.min( maxIdx, Math.max( 0, Math.floor( ( cr + 0.5 ) * size ) ) );
-			const cellIdx = gy * size + gx;
-			const nextVal = rawGrid[ cellIdx ] + 1;
-			rawGrid[ cellIdx ] = nextVal;
-			if ( nextVal > peakCell ) peakCell = nextVal;
+			const gx = _stepOf( cb + 0.5, size );
+			const gy = _stepOf( cr + 0.5, size );
+			rawGrid[ gy * size + gx ] ++;
 
 			// Mid-luma warm chroma pixels evaluated against Rec.709 skin-tone I-line (123 deg ± 18 deg)
 			if ( luma >= 0.15 && luma <= 0.85 && chroma >= 0.03 && cr > 0 && cb <= 0.05 ) {
@@ -804,29 +873,113 @@ function computeVectorscope( rgba, width, height, options = {} ) {
 
 	}
 
-	const grid = new Float32Array( size * size );
+	return _finalizeVectorscope( rawGrid, size, sampleCount, satSum, maxSaturation, warmChromaCount, skinAlignedCount );
 
-	if ( peakCell > 0 ) {
+}
 
-		const invPeak = 1.0 / peakCell;
+/**
+ * Makes a waveform from how often each of `steps` levels occurs in each column.
+ *
+ * @private
+ * @param {Uint32Array} counts - `steps` counts for each column.
+ * @param {number} steps - Number of levels.
+ * @param {function(number,number):number} levelOf - The step that a level belongs to, of a number of them.
+ * @param {function(number,number,number):Array<number>} rangeOf - Lowest and highest value of a column, given its number and its lowest and highest level.
+ * @param {number} columns - Column count.
+ * @param {number} rows - Row count.
+ * @param {number} [offset=0] - Where the counts of the first column start.
+ * @param {number} [distance=steps] - From one column to the next.
+ * @return {Object} The waveform.
+ */
+function _waveformOfCounts( counts, steps, levelOf, rangeOf, columns, rows, offset = 0, distance = steps ) {
 
-		for ( let i = 0; i < grid.length; i ++ ) {
+	const gridCounts = new Uint32Array( rows * columns ), fineCounts = new Uint32Array( columns * FINE_BINS );
+	const colTotals = new Uint32Array( columns ), colMin = new Float32Array( columns ), colMax = new Float32Array( columns );
+	const rowOf = new Uint32Array( steps ), fineOf = new Uint32Array( steps );
 
-			grid[ i ] = rawGrid[ i ] * invPeak;
+	for ( let i = 0; i < steps; i ++ ) {
 
-		}
+		rowOf[ i ] = levelOf( i, rows );
+		fineOf[ i ] = levelOf( i, FINE_BINS );
 
 	}
 
+	for ( let c = 0; c < columns; c ++ ) {
+
+		let lowest = - 1, highest = 0;
+
+		for ( let i = 0; i < steps; i ++ ) {
+
+			const count = counts[ offset + c * distance + i ];
+			if ( count === 0 ) continue;
+
+			gridCounts[ rowOf[ i ] * columns + c ] += count;
+			fineCounts[ c * FINE_BINS + fineOf[ i ] ] += count;
+			colTotals[ c ] += count;
+			if ( lowest < 0 ) lowest = i;
+			highest = i;
+
+		}
+
+		if ( lowest >= 0 ) [ colMin[ c ], colMax[ c ] ] = rangeOf( c, lowest, highest );
+
+	}
+
+	return _finalizeWaveformChannel( gridCounts, fineCounts, colTotals, colMin, colMax, columns, rows );
+
+}
+
+/**
+ * Computes all four scopes of a frame of bytes with the Schrimp kernel.
+ *
+ * @private
+ * @param {(Uint8Array|Uint8ClampedArray)} rgba - RGBA pixel buffer.
+ * @param {number} width - Frame width in pixels.
+ * @param {number} height - Frame height in pixels.
+ * @param {Object} settings - `{ stride, isLinear, bins, wfCols, wfRows, pCols, pRows, vecSize }`.
+ * @return {?{ histogram: Object, waveform: Object, rgbParade: Object, vectorscope: Object }} The scopes, or `null` when JavaScript must compute them.
+ */
+function _countedScopes( rgba, width, height, { stride, isLinear, bins, wfCols, wfRows, pCols, pRows, vecSize } ) {
+
+	const shown = new Float64Array( 256 ), light = new Float32Array( 768 );
+
+	for ( let i = 0; i < 256; i ++ ) {
+
+		shown[ i ] = isLinear ? _linearToSRGB( i / 255 ) : i / 255;
+		const linear = isLinear ? i / 255 : _srgbToLinear( i / 255 );
+		light[ i ] = REC709_R * linear;
+		light[ 256 + i ] = REC709_G * linear;
+		light[ 512 + i ] = REC709_B * linear;
+
+	}
+
+	// So many that both a row and one of the fine bins are some of them
+	let waveBins = FINE_BINS;
+	while ( waveBins % wfRows !== 0 ) waveBins += FINE_BINS;
+
+	const counts = wasmCountScopes( rgba, width, height, { stride, bins, columns: wfCols, waveBins, paradeColumns: pCols, size: vecSize, shown: new Float32Array( shown.map( ( v ) => v * 255 ) ), light, isLinear } );
+	if ( counts === null ) return null;
+
+	const { bytes, parade, waves, ranges, levels, cells, stops } = counts;
+	const [ chromaSum, maxChroma, clipped, crushed, warm, skin, minLight, maxLight ] = counts.sums;
+	const sampleCount = Math.ceil( width / stride ) * Math.ceil( height / stride );
+
+	const channels = [ 0, 256, 512 ].map( ( first ) => {
+
+		const histogram = new Float32Array( bins );
+		for ( let i = 0; i < 256; i ++ ) histogram[ _stepOf( shown[ i ], bins ) ] += bytes[ first + i ];
+		const waveform = _waveformOfCounts( parade, 256, ( i, count ) => _stepOf( shown[ i ], count ), ( c, low, high ) => [ shown[ low ], shown[ high ] ], pCols, pRows, first, 768 );
+		return { histogram, waveform };
+
+	} );
+
+	const [ r, g, b ] = channels;
+
 	return {
-		size,
-		grid,
-		meanSaturation: sampleCount > 0 ? satSum / sampleCount : 0,
-		maxSaturation,
-		skinToneLineAlignment: warmChromaCount > 0 ? skinAlignedCount / warmChromaCount : 0,
-		warmChromaCount,
-		sampleCount,
-		iLineAngleDeg: SKIN_TONE_I_LINE_DEG
+		histogram: _finalizeHistogram( r.histogram, g.histogram, b.histogram, new Float32Array( levels ), stops, sampleCount, clipped, crushed, minLight, maxLight ),
+		waveform: _waveformOfCounts( waves, waveBins, ( i, count ) => Math.floor( i / ( waveBins / count ) ), ( c ) => [ Math.min( 1, ranges[ 2 * c ] / 255 ), Math.min( 1, ranges[ 2 * c + 1 ] / 255 ) ], wfCols, wfRows ),
+		rgbParade: { columns: pCols, rows: pRows, r: r.waveform, g: g.waveform, b: b.waveform },
+		vectorscope: _finalizeVectorscope( cells, vecSize, sampleCount, chromaSum / 127.5, maxChroma / 127.5, warm, skin )
 	};
 
 }
@@ -878,56 +1031,21 @@ function analyzeColorScopes( rgba, width, height, options = {} ) {
 	const pRows = opts.paradeRows !== undefined ? opts.paradeRows : 32;
 	const vecSize = opts.vectorscopeSize !== undefined ? opts.vectorscopeSize : ( opts.size !== undefined ? opts.size : 48 );
 
-	if (
-		Number.isInteger( width ) && width > 0 &&
+	const valid = Number.isInteger( width ) && width > 0 &&
 		Number.isInteger( height ) && height > 0 &&
 		Number.isInteger( stride ) && stride >= 1 &&
 		rgba && typeof rgba.length === 'number' && rgba.length >= width * height * 4 &&
 		Number.isInteger( bins ) && bins >= 2 &&
 		Number.isInteger( wfCols ) && wfCols >= 1 && Number.isInteger( wfRows ) && wfRows >= 2 &&
 		Number.isInteger( pCols ) && pCols >= 1 && Number.isInteger( pRows ) && pRows >= 2 &&
-		Number.isInteger( vecSize ) && vecSize >= 8
-	) {
+		Number.isInteger( vecSize ) && vecSize >= 8;
 
-		const wasmResult = wasmAnalyzeColorScopes( rgba, width, height, {
-			stride,
-			isLinear,
-			bins,
-			wfCols,
-			wfRows,
-			pCols,
-			pRows,
-			vecSize
-		} );
-		if ( wasmResult !== null ) return wasmResult;
-
-	}
-
-	const histogram = computeHistogram( rgba, width, height, {
-		bins,
-		stride,
-		isLinear
-	} );
-
-	const waveform = computeWaveform( rgba, width, height, {
-		columns: wfCols,
-		rows: wfRows,
-		stride,
-		isLinear
-	} );
-
-	const rgbParade = computeRGBParade( rgba, width, height, {
-		columns: pCols,
-		rows: pRows,
-		stride,
-		isLinear
-	} );
-
-	const vectorscope = computeVectorscope( rgba, width, height, {
-		size: vecSize,
-		stride,
-		isLinear
-	} );
+	const { histogram, waveform, rgbParade, vectorscope } = ( valid && _countedScopes( rgba, width, height, { stride, isLinear, bins, wfCols, wfRows, pCols, pRows, vecSize } ) ) || {
+		histogram: computeHistogram( rgba, width, height, { bins, stride, isLinear } ),
+		waveform: computeWaveform( rgba, width, height, { columns: wfCols, rows: wfRows, stride, isLinear } ),
+		rgbParade: computeRGBParade( rgba, width, height, { columns: pCols, rows: pRows, stride, isLinear } ),
+		vectorscope: computeVectorscope( rgba, width, height, { size: vecSize, stride, isLinear } )
+	};
 
 	return {
 		width,
