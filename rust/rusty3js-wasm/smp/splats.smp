@@ -1,0 +1,163 @@
+mod splats;
+
+// What a cloud of Gaussian splats needs for each frame, for examples/jsm/scene/GaussianSplatCloud.js, which has the same
+// code in JavaScript.
+
+fn along(x: F32x4, y: F32x4, z: F32x4, cx: f32, cy: f32, cz: f32, fx: f32, fy: f32, fz: f32) F32x4 {
+  let a = x.sub(F32x4::splat(cx)).mul(F32x4::splat(fx));
+  let b = y.sub(F32x4::splat(cy)).mul(F32x4::splat(fy));
+  let c = z.sub(F32x4::splat(cz)).mul(F32x4::splat(fz));
+  ret a.add(b).add(c);
+}
+
+// Writes the numbers of the points to `order`, the farthest one along the direction f from c first.
+pub fn sort_by_depth(points: []f32, mut order: []u32, cx: f32, cy: f32, cz: f32, fx: f32, fy: f32, fz: f32) u32 {
+  let n: usize = order.len;
+  if n == 0 || points.len != 3 * n { ret 0; }
+  let mut depths: Vec[f32] = vec_filled(0.0, n + 3);
+  let mut low = F32x4::splat(f32::from_bits(2139095040)); // infinity
+  let mut high = low.neg();
+  let mut i: usize = 0;
+  while i + 4 <= n {
+    let p = F32x4::load(points, 3 * i); let q = F32x4::load(points, 3 * i + 4); let r = F32x4::load(points, 3 * i + 8);
+    let x = p.shuffle(q, 0, 3, 6, 6).shuffle(r, 0, 1, 2, 5);
+    let y = p.shuffle(q, 1, 4, 7, 7).shuffle(r, 0, 1, 2, 6);
+    let z = p.shuffle(q, 2, 5, 5, 5).shuffle(r, 0, 1, 4, 7);
+    let d = along(x, y, z, cx, cy, cz, fx, fy, fz);
+    low = d.min(low); high = d.max(high);
+    d.store(mut depths, i);
+    i += 4;
+  }
+  let mut nearest: f32 = low.hmin(); let mut farthest: f32 = high.hmax();
+  while i < n {
+    let d: f32 = (points[3 * i] - cx) * fx + (points[3 * i + 1] - cy) * fy + (points[3 * i + 2] - cz) * fz;
+    depths[i] = d;
+    if d < nearest { nearest = d; }
+    if d > farthest { farthest = d; }
+    i += 1;
+  }
+
+  // The depths as numbers of 22 bits, sorted by their lower and then by their higher half
+  let span: f32 = farthest - nearest;
+  let scale: f32 = if span > 0.0 { 4194303.0 / span } else { 0.0 };
+  let mut keys: Vec[u32] = vec_filled(0, n + 3);
+  let mut lows: Vec[u32] = vec_filled(0, 2048);
+  let mut highs: Vec[u32] = vec_filled(0, 2048);
+  i = 0;
+  while i < n {
+    let k = F32x4::splat(farthest).sub(F32x4::load(depths, i)).mul(F32x4::splat(scale)).to_i32().min(I32x4::splat(4194303));
+    k.to_u32().store(mut keys, i);
+    i += 4;
+  }
+  for j in 0..n {
+    let k: u32 = keys[j];
+    lows[(k & 2047) as usize] += 1;
+    highs[(shr_u32(k, 11) & 2047) as usize] += 1;
+  }
+  let mut a: u32 = 0; let mut b: u32 = 0;
+  for j in 0..2048 {
+    let x: u32 = lows[j]; lows[j] = a; a += x;
+    let y: u32 = highs[j]; highs[j] = b; b += y;
+  }
+  let mut halfway: Vec[u64] = vec_filled(0, n); // the higher half of the depth, and the number of the point
+  for j in 0..n {
+    let k: u32 = keys[j];
+    let slot: usize = (k & 2047) as usize;
+    let to: u32 = lows[slot];
+    lows[slot] = to + 1;
+    halfway[to as usize] = shl_u64(shr_u32(k, 11) as u64, 32) | (j as u64);
+  }
+  for j in 0..n {
+    let e: u64 = halfway[j];
+    let slot: usize = (shr_u64(e, 32) & 2047) as usize;
+    let to: u32 = highs[slot];
+    highs[slot] = to + 1;
+    order[to as usize] = (e & 4294967295) as u32;
+  }
+  ret 1;
+}
+
+struct Four { a: F32x4, b: F32x4, c: F32x4, d: F32x4 }
+
+// Swaps rows and columns.
+fn turn(a: F32x4, b: F32x4, c: F32x4, d: F32x4) Four {
+  let p = a.shuffle(b, 0, 4, 1, 5); let q = c.shuffle(d, 0, 4, 1, 5);
+  let r = a.shuffle(b, 2, 6, 3, 7); let s = c.shuffle(d, 2, 6, 3, 7);
+  ret Four { a: p.shuffle(q, 0, 1, 4, 5), b: p.shuffle(q, 2, 3, 6, 7), c: r.shuffle(s, 0, 1, 4, 5), d: r.shuffle(s, 2, 3, 6, 7) };
+}
+
+fn all(v: f64) F32x4 { ret F32x4::splat(v as f32); }
+fn dot(a: F32x4, b: F32x4, c: F32x4, x: F32x4, y: F32x4, z: F32x4) F32x4 { ret a.mul(x).add(b.mul(y)).add(c.mul(z)); }
+
+// Writes a matrix and a colour for each splat of `order`: the ellipse that its ellipsoid is for the camera.
+// A splat has sixteen numbers: the three half axes of the ellipsoid, its centre, its colour and its opacity.
+// `view` has the axes of the camera to the right, up and backwards, and then the factors for size and opacity, the
+// lowest opacity to show and the largest size. The results need room for a multiple of four splats.
+pub fn pack_splats(splats: []f32, order: []u32, view: []f64, mut matrices: []f32, mut colours: []f32) u32 {
+  let n: usize = order.len;
+  let room: usize = (n + 3) / 4 * 4;
+  if view.len != 13 || matrices.len < 16 * room || colours.len < 3 * room { ret 0; }
+
+  // Collecting the splats in a loop of its own lets the processor wait for many of them at once
+  let none = all(0.0); let one = all(1.0);
+  let mut found: Vec[F32x4] = vec_filled(none, 4 * room);
+  for j in 0..n {
+    let at: usize = 16 * (order[j] as usize);
+    found[4 * j] = F32x4::load(splats, at); found[4 * j + 1] = F32x4::load(splats, at + 4);
+    found[4 * j + 2] = F32x4::load(splats, at + 8); found[4 * j + 3] = F32x4::load(splats, at + 12);
+  }
+
+  let rx = all(view[0]); let ry = all(view[1]); let rz = all(view[2]);
+  let ux = all(view[3]); let uy = all(view[4]); let uz = all(view[5]);
+  let back = F32x4::new(view[6] as f32, view[7] as f32, view[8] as f32, 0.0);
+  let size = all(view[9]); let opacity = all(view[10]); let lowest = all(view[11]); let largest = all(view[12]);
+  let tiny = all(0.000001); let less = all(0.35); let more = all(0.65);
+  let mut i: usize = 0;
+  while i < room {
+    let k: usize = 4 * i;
+    let a = turn(found[k], found[k + 4], found[k + 8], found[k + 12]); // the first axis, and x of the second one
+    let b = turn(found[k + 1], found[k + 5], found[k + 9], found[k + 13]); // y and z of it, x and y of the third one
+    let c = turn(found[k + 2], found[k + 6], found[k + 10], found[k + 14]); // z of it, and the centre
+    let shown = turn(found[k + 3], found[k + 7], found[k + 11], found[k + 15]).d.mul(opacity).max(none).min(one);
+
+    // The half axes as seen from the camera, and the ellipse that they make
+    let r0 = dot(a.a, a.b, a.c, rx, ry, rz); let r1 = dot(a.d, b.a, b.b, rx, ry, rz); let r2 = dot(b.c, b.d, c.a, rx, ry, rz);
+    let u0 = dot(a.a, a.b, a.c, ux, uy, uz); let u1 = dot(a.d, b.a, b.b, ux, uy, uz); let u2 = dot(b.c, b.d, c.a, ux, uy, uz);
+    let right = dot(r0, r1, r2, r0, r1, r2); let up = dot(u0, u1, u2, u0, u1, u2); let shared = dot(r0, r1, r2, u0, u1, u2);
+    let half = right.sub(up).mul(all(0.5));
+    let apart = half.mul(half).add(shared.mul(shared)).sqrt();
+    let longer = right.add(up).mul(all(0.5)).add(apart).max(tiny); // the square of the longer half axis
+    let s0 = r1.mul(u2).sub(r2.mul(u1)); let s1 = r2.mul(u0).sub(r0.mul(u2)); let s2 = r0.mul(u1).sub(r1.mul(u0));
+    let shorter = dot(s0, s1, s2, s0, s1, s2).div(longer).max(tiny);
+
+    // The longer one goes along (apart + |half|, shared), or the other way round if the ellipse is higher than wide
+    let long = apart.add(half.abs()).max(all(0.000000000001));
+    let scale = one.div(long.mul(long).add(shared.mul(shared)).sqrt());
+    let sign = shared.ge(none).select(scale, scale.neg());
+    let wide = half.ge(none);
+    let cosine = wide.select(long.mul(scale), shared.mul(sign)); let sine = wide.select(shared.mul(scale), long.mul(sign));
+
+    let grow = shown.lt(lowest).select(none, size.mul(less.add(more.mul(shown.sqrt()))));
+    let major = longer.sqrt().mul(grow).min(largest); let minor = shorter.sqrt().mul(grow).min(largest);
+    let p = cosine.mul(major); let q = sine.mul(major);
+    let r = sine.mul(minor).neg(); let s = cosine.mul(minor);
+    let x = turn(rx.mul(p).add(ux.mul(q)), ry.mul(p).add(uy.mul(q)), rz.mul(p).add(uz.mul(q)), none);
+    let y = turn(rx.mul(r).add(ux.mul(s)), ry.mul(r).add(uy.mul(s)), rz.mul(r).add(uz.mul(s)), none);
+    let m: usize = 16 * i;
+    x.a.store(mut matrices, m); x.b.store(mut matrices, m + 16); x.c.store(mut matrices, m + 32); x.d.store(mut matrices, m + 48);
+    y.a.store(mut matrices, m + 4); y.b.store(mut matrices, m + 20); y.c.store(mut matrices, m + 36); y.d.store(mut matrices, m + 52);
+    for j in 0..4 {
+      back.store(mut matrices, m + 16 * j + 8);
+      found[k + 4 * j + 2].shuffle(one, 1, 2, 3, 4).store(mut matrices, m + 16 * j + 12);
+    }
+
+    let dim = less.add(more.mul(shown));
+    let c0 = found[k + 3].mul(dim.swizzle(0, 0, 0, 0)); let c1 = found[k + 7].mul(dim.swizzle(1, 1, 1, 1));
+    let c2 = found[k + 11].mul(dim.swizzle(2, 2, 2, 2)); let c3 = found[k + 15].mul(dim.swizzle(3, 3, 3, 3));
+    c0.shuffle(c1, 0, 1, 2, 4).store(mut colours, 3 * i);
+    c1.shuffle(c2, 1, 2, 4, 5).store(mut colours, 3 * i + 4);
+    c2.shuffle(c3, 2, 4, 5, 6).store(mut colours, 3 * i + 8);
+    i += 4;
+  }
+  ret 1;
+}

@@ -8,10 +8,10 @@
  *   headers with SH-DC to RGB conversion, sigmoid opacity, exponential scale, and unit quaternion normalization.
  * - **Procedural 3DGS Dioramas (`createProceduralSplatScene`):** Zero-download artistic splat scenes
  *   (`NEON_GARDEN`, `CRYSTAL_CAVERN`, `GOLDEN_ARCH`) for instant testing and showcases.
- * - **O(N) Depth Sorter (`sortSplatsByDepth`):** Dispatches to Rust/WASM (`RustyWasm.wasmSortSplatsByDepth`)
- *   when available, with an exact O(N) 16-bit 2-pass Radix Sort pure-JS fallback.
- * - **Zero-Allocation Renderer (`GaussianSplatCloud`):** Projects each 3D rotated Gaussian ellipsoid
- *   onto the camera plane via analytical 2x2 covariance eigendecomposition with zero per-frame allocations.
+ * - **O(N) Depth Sorter (`sortSplatsByDepth`):** A 22-bit radix sort in WebAssembly
+ *   (`RustyWasm.wasmSortSplatsByDepth`), or the same one in JavaScript.
+ * - **Renderer (`GaussianSplatCloud`):** Projects each 3D rotated Gaussian ellipsoid onto the camera plane via
+ *   analytical 2x2 covariance eigendecomposition, also in WebAssembly when available.
  *
  * @module GaussianSplatCloud
  */
@@ -51,11 +51,12 @@ const _camLocalUp = new Vector3();
 const _scratchColor = new Color();
 const _scratchMin = new Vector3();
 const _scratchMax = new Vector3();
+const _view = new Float64Array( 16 ); // see _packSplats(), and then the position of the camera
 
 let _splatSortBridgeOverride = undefined;
 
 /**
- * Sets or clears a custom Rust/WASM bridge for back-to-front splat depth sorting (`null` forces pure JS).
+ * Sets or clears a custom WASM bridge for back-to-front splat depth sorting (`null` forces pure JS).
  *
  * @param {?Function} fn - Bridge `( positions, count, camX, camY, camZ, fwdX, fwdY, fwdZ ) => Uint32Array|null`, or `null`.
  */
@@ -992,24 +993,25 @@ function _unpackVec3( v, dx, dy, dz ) {
 /**
  * Sorts `count` 3D Gaussian splats back-to-front (descending depth along `cameraForward`).
  *
- * Dispatches to Rust/WASM (`RustyWasm.wasmSortSplatsByDepth` or bridge registered via
- * {@link setSplatSortWasmBridge}) when available, falling back to an exact O(N) 16-bit
- * 2-pass LSD Radix Sort in pure JavaScript.
+ * Uses WebAssembly (`RustyWasm.wasmSortSplatsByDepth` or the bridge registered via {@link setSplatSortWasmBridge})
+ * when available. Otherwise the same radix sort runs in JavaScript: two passes of 11 bits, so that depths which differ
+ * by more than a four-millionth of their range are in order.
  *
  * @param {Float32Array} positions - Packed `[ x0, y0, z0, ... ]` splat centers.
  * @param {number} count - Number of splats to sort.
  * @param {(Vector3|Array<number>)} cameraPos - Camera position in splat space.
  * @param {(Vector3|Array<number>)} cameraForward - Camera forward view direction in splat space.
  * @param {Object} [options={}] - Sorting options.
- * @param {boolean} [options.useWasm=true] - Allow Rust/WASM acceleration when available.
- * @param {?Object} [options.scratch=null] - Optional preallocated typed-array scratch pool for zero-allocation hot loops.
+ * @param {boolean} [options.useWasm=true] - Allow WASM acceleration when available.
+ * @param {?Object} [options.scratch=null] - Arrays to use again, at least as long as `count`: `order` (`Uint32Array`),
+ * and for JavaScript also `depths` (`Float32Array`), `keys` and `tmpOrder` (`Uint32Array`).
  * @return {{ order: Uint32Array, backend: string }} Back-to-front sorted splat index permutation and backend identifier.
  */
 export function sortSplatsByDepth( positions, count, cameraPos, cameraForward, options = {} ) {
 
 	const n = Math.max( 0, Math.min( count | 0, positions ? Math.floor( positions.length / 3 ) : 0 ) );
 	const opts = options || {};
-	const scratch = opts.scratch || null;
+	const scratch = opts.scratch || {};
 
 	if ( n === 0 ) {
 
@@ -1017,15 +1019,15 @@ export function sortSplatsByDepth( positions, count, cameraPos, cameraForward, o
 
 	}
 
-	const [ camX, camY, camZ ] = _unpackVec3( cameraPos, 0, 0, 10 );
-	const [ fwdX, fwdY, fwdZ ] = _unpackVec3( cameraForward, 0, 0, - 1 );
+	const [ camX, camY, camZ ] = _unpackVec3( cameraPos, 0, 0, 10 ).map( Math.fround );
+	const [ fwdX, fwdY, fwdZ ] = _unpackVec3( cameraForward, 0, 0, - 1 ).map( Math.fround );
 
 	const allowWasm = opts.useWasm !== false;
 	const bridge = allowWasm ? getSplatSortWasmBridge() : null;
 
 	if ( bridge ) {
 
-		const wasmRes = bridge( positions, n, camX, camY, camZ, fwdX, fwdY, fwdZ );
+		const wasmRes = bridge( positions, n, camX, camY, camZ, fwdX, fwdY, fwdZ, scratch.order );
 
 		if ( wasmRes ) {
 
@@ -1046,97 +1048,56 @@ export function sortSplatsByDepth( positions, count, cameraPos, cameraForward, o
 
 	}
 
-	// Pure-JS O(N) 16-bit 2-pass LSD Radix Sort (descending camera depth = back-to-front)
-	const depths = ( scratch && scratch.depths && scratch.depths.length >= n ) ? scratch.depths : new Float32Array( n );
-	const keys = ( scratch && scratch.keys && scratch.keys.length >= n ) ? scratch.keys : new Uint16Array( n );
-	const counts = ( scratch && scratch.counts && scratch.counts.length >= 256 ) ? scratch.counts : new Uint32Array( 256 );
-	const tmpOrder = ( scratch && scratch.tmpOrder && scratch.tmpOrder.length >= n ) ? scratch.tmpOrder : new Uint32Array( n );
-	const order = ( scratch && scratch.order && scratch.order.length >= n ) ? scratch.order : new Uint32Array( n );
+	const usable = ( array, Type ) => array instanceof Type && array.length >= n ? array : new Type( n );
+	const depths = usable( scratch.depths, Float32Array );
+	const keys = usable( scratch.keys, Uint32Array );
+	const tmpOrder = usable( scratch.tmpOrder, Uint32Array );
+	const order = usable( scratch.order, Uint32Array );
+	const f = Math.fround;
 
-	let minD = Infinity;
-	let maxD = - Infinity;
+	let nearest = Infinity;
+	let farthest = - Infinity;
 
 	for ( let i = 0; i < n; i ++ ) {
 
-		const i3 = i * 3;
-		const d = ( positions[ i3 ] - camX ) * fwdX
-			+ ( positions[ i3 + 1 ] - camY ) * fwdY
-			+ ( positions[ i3 + 2 ] - camZ ) * fwdZ;
+		const x = f( f( positions[ i * 3 ] - camX ) * fwdX );
+		const y = f( f( positions[ i * 3 + 1 ] - camY ) * fwdY );
+		const z = f( f( positions[ i * 3 + 2 ] - camZ ) * fwdZ );
+		const d = f( f( x + y ) + z );
 		depths[ i ] = d;
-		if ( d < minD ) minD = d;
-		if ( d > maxD ) maxD = d;
+		if ( d < nearest ) nearest = d;
+		if ( d > farthest ) farthest = d;
 
 	}
 
-	const span = maxD - minD;
-
-	if ( ! Number.isFinite( span ) || span <= 1e-12 ) {
-
-		for ( let i = 0; i < n; i ++ ) order[ i ] = i;
-		return { order: order.length === n ? order : order.subarray( 0, n ), backend: 'js' };
-
-	}
-
-	// Invert depth to unsigned 16-bit key so larger depth (farther) gets smaller key -> sorted first!
-	const invSpan = 65535.0 / span;
+	const span = f( farthest - nearest );
+	const scale = span > 0 ? f( 4194303 / span ) : 0;
+	const lows = new Uint32Array( 2048 ), highs = new Uint32Array( 2048 );
 
 	for ( let i = 0; i < n; i ++ ) {
 
-		const raw = ( ( maxD - depths[ i ] ) * invSpan + 0.5 ) | 0;
-		keys[ i ] = raw < 0 ? 0 : ( raw > 65535 ? 65535 : raw );
+		const key = Math.min( f( f( farthest - depths[ i ] ) * scale ), 4194303 ) | 0; // the farthest one has the lowest key
+		keys[ i ] = key;
+		lows[ key & 2047 ] ++;
+		highs[ key >>> 11 ] ++;
 
 	}
 
-	// Pass 1: Low 8 bits (radix 256)
-	counts.fill( 0 );
+	for ( let i = 0, low = 0, high = 0; i < 2048; i ++ ) {
+
+		low += lows[ i ];
+		lows[ i ] = low - lows[ i ];
+		high += highs[ i ];
+		highs[ i ] = high - highs[ i ];
+
+	}
+
+	for ( let i = 0; i < n; i ++ ) tmpOrder[ lows[ keys[ i ] & 2047 ] ++ ] = i;
 
 	for ( let i = 0; i < n; i ++ ) {
 
-		counts[ keys[ i ] & 0xFF ] ++;
-
-	}
-
-	let acc = 0;
-
-	for ( let b = 0; b < 256; b ++ ) {
-
-		const c = counts[ b ];
-		counts[ b ] = acc;
-		acc += c;
-
-	}
-
-	for ( let i = 0; i < n; i ++ ) {
-
-		const bucket = keys[ i ] & 0xFF;
-		tmpOrder[ counts[ bucket ] ++ ] = i;
-
-	}
-
-	// Pass 2: High 8 bits (radix 256)
-	counts.fill( 0 );
-
-	for ( let i = 0; i < n; i ++ ) {
-
-		counts[ ( keys[ tmpOrder[ i ] ] >>> 8 ) & 0xFF ] ++;
-
-	}
-
-	acc = 0;
-
-	for ( let b = 0; b < 256; b ++ ) {
-
-		const c = counts[ b ];
-		counts[ b ] = acc;
-		acc += c;
-
-	}
-
-	for ( let i = 0; i < n; i ++ ) {
-
-		const idx = tmpOrder[ i ];
-		const bucket = ( keys[ idx ] >>> 8 ) & 0xFF;
-		order[ counts[ bucket ] ++ ] = idx;
+		const index = tmpOrder[ i ];
+		order[ highs[ keys[ index ] >>> 11 ] ++ ] = index;
 
 	}
 
@@ -1144,6 +1105,124 @@ export function sortSplatsByDepth( positions, count, cameraPos, cameraForward, o
 		order: order.length === n ? order : order.subarray( 0, n ),
 		backend: 'js'
 	};
+
+}
+
+/**
+ * Brings the numbers of each splat together: the three half axes of its ellipsoid, its centre, its colour and its
+ * opacity.
+ *
+ * @private
+ * @param {Object} data - `{ count, positions, scales, colors, opacities, rotations }`.
+ * @return {Float32Array} Sixteen numbers for each splat.
+ */
+function _collectSplats( { count, positions, scales, colors, opacities, rotations } ) {
+
+	const splats = new Float32Array( count * 16 );
+
+	for ( let i = 0; i < count; i ++ ) {
+
+		const sx = scales[ i * 3 ], sy = scales[ i * 3 + 1 ], sz = scales[ i * 3 + 2 ];
+		const x = rotations[ i * 4 ], y = rotations[ i * 4 + 1 ], z = rotations[ i * 4 + 2 ], w = rotations[ i * 4 + 3 ];
+		const o = i * 16;
+
+		splats[ o ] = ( 1 - 2 * ( y * y + z * z ) ) * sx;
+		splats[ o + 1 ] = 2 * ( x * y + w * z ) * sx;
+		splats[ o + 2 ] = 2 * ( x * z - w * y ) * sx;
+		splats[ o + 3 ] = 2 * ( x * y - w * z ) * sy;
+		splats[ o + 4 ] = ( 1 - 2 * ( x * x + z * z ) ) * sy;
+		splats[ o + 5 ] = 2 * ( y * z + w * x ) * sy;
+		splats[ o + 6 ] = 2 * ( x * z + w * y ) * sz;
+		splats[ o + 7 ] = 2 * ( y * z - w * x ) * sz;
+		splats[ o + 8 ] = ( 1 - 2 * ( x * x + y * y ) ) * sz;
+
+		for ( let k = 0; k < 3; k ++ ) {
+
+			splats[ o + 9 + k ] = positions[ i * 3 + k ];
+			splats[ o + 12 + k ] = colors[ i * 3 + k ];
+
+		}
+
+		splats[ o + 15 ] = opacities[ i ];
+
+	}
+
+	return splats;
+
+}
+
+/**
+ * Writes a matrix and a colour for each splat: the ellipse that its ellipsoid is for the camera. Has the same formulas
+ * as `rust/rusty3js-wasm/smp/splats.smp`.
+ *
+ * @private
+ * @param {Float32Array} splats - Sixteen numbers for each splat, see {@link _collectSplats}.
+ * @param {Uint32Array} order - The numbers of the splats in the order to draw them.
+ * @param {ArrayLike<number>} view - The axes of the camera to the right, up and backwards, and then the factors for size
+ * and opacity, the lowest opacity to show and the largest size.
+ * @param {Float32Array} matrices - Receives sixteen numbers for each splat.
+ * @param {Float32Array} colours - Receives three numbers for each splat.
+ */
+function _packSplats( splats, order, view, matrices, colours ) {
+
+	const [ rx, ry, rz, ux, uy, uz, bx, by, bz, size, opacity, lowest, largest ] = view;
+
+	for ( let i = 0; i < order.length; i ++ ) {
+
+		const a = order[ i ] * 16, m = i * 16;
+
+		// The half axes as seen from the camera, and the ellipse that they make
+		const r0 = splats[ a ] * rx + splats[ a + 1 ] * ry + splats[ a + 2 ] * rz;
+		const r1 = splats[ a + 3 ] * rx + splats[ a + 4 ] * ry + splats[ a + 5 ] * rz;
+		const r2 = splats[ a + 6 ] * rx + splats[ a + 7 ] * ry + splats[ a + 8 ] * rz;
+		const u0 = splats[ a ] * ux + splats[ a + 1 ] * uy + splats[ a + 2 ] * uz;
+		const u1 = splats[ a + 3 ] * ux + splats[ a + 4 ] * uy + splats[ a + 5 ] * uz;
+		const u2 = splats[ a + 6 ] * ux + splats[ a + 7 ] * uy + splats[ a + 8 ] * uz;
+		const right = r0 * r0 + r1 * r1 + r2 * r2;
+		const up = u0 * u0 + u1 * u1 + u2 * u2;
+		const shared = r0 * u0 + r1 * u1 + r2 * u2;
+		const half = ( right - up ) * 0.5;
+		const apart = Math.sqrt( half * half + shared * shared );
+		const longer = Math.max( 1e-6, ( right + up ) * 0.5 + apart ); // the square of the longer half axis
+		const s0 = r1 * u2 - r2 * u1, s1 = r2 * u0 - r0 * u2, s2 = r0 * u1 - r1 * u0;
+		const shorter = Math.max( 1e-6, ( s0 * s0 + s1 * s1 + s2 * s2 ) / longer );
+
+		// The longer one goes along (apart + |half|, shared), or the other way round if the ellipse is higher than wide
+		const long = Math.max( 1e-12, apart + Math.abs( half ) );
+		const scale = 1 / Math.sqrt( long * long + shared * shared );
+		const sign = shared >= 0 ? scale : - scale;
+		const cosine = half >= 0 ? long * scale : shared * sign;
+		const sine = half >= 0 ? shared * scale : long * sign;
+
+		const shown = _clamp( splats[ a + 15 ] * opacity, 0, 1 );
+		const grow = shown < lowest ? 0 : size * ( 0.35 + 0.65 * Math.sqrt( shown ) );
+		const major = Math.min( largest, Math.sqrt( longer ) * grow );
+		const minor = Math.min( largest, Math.sqrt( shorter ) * grow );
+		const p = cosine * major, q = sine * major, r = - sine * minor, s = cosine * minor;
+
+		matrices[ m ] = rx * p + ux * q;
+		matrices[ m + 1 ] = ry * p + uy * q;
+		matrices[ m + 2 ] = rz * p + uz * q;
+		matrices[ m + 3 ] = 0;
+		matrices[ m + 4 ] = rx * r + ux * s;
+		matrices[ m + 5 ] = ry * r + uy * s;
+		matrices[ m + 6 ] = rz * r + uz * s;
+		matrices[ m + 7 ] = 0;
+		matrices[ m + 8 ] = bx;
+		matrices[ m + 9 ] = by;
+		matrices[ m + 10 ] = bz;
+		matrices[ m + 11 ] = 0;
+		matrices[ m + 12 ] = splats[ a + 9 ];
+		matrices[ m + 13 ] = splats[ a + 10 ];
+		matrices[ m + 14 ] = splats[ a + 11 ];
+		matrices[ m + 15 ] = 1;
+
+		const dim = 0.35 + 0.65 * shown;
+		colours[ i * 3 ] = splats[ a + 12 ] * dim;
+		colours[ i * 3 + 1 ] = splats[ a + 13 ] * dim;
+		colours[ i * 3 + 2 ] = splats[ a + 14 ] * dim;
+
+	}
 
 }
 
@@ -1199,7 +1278,7 @@ function _createGaussianSpriteTexture() {
  *
  * Renders all splats through a single `InstancedMesh` of camera-facing anisotropic Gaussian
  * billboards with soft radial falloff (`exp( -r^2 * 3.8 )`), per-instance RGB colors, and
- * zero-allocation back-to-front depth sorting in {@link GaussianSplatCloud#updateForCamera}.
+ * back-to-front depth sorting in {@link GaussianSplatCloud#updateForCamera}.
  *
  * @augments Group
  */
@@ -1217,7 +1296,7 @@ export class GaussianSplatCloud extends Group {
 	 * @param {number} [options.alphaTest=0.005] - Alpha test threshold for transparent falloff.
 	 * @param {boolean} [options.depthWrite=false] - Material depthWrite setting.
 	 * @param {boolean} [options.additive=false] - Use additive blending for glowing volumetric splats.
-	 * @param {boolean} [options.useWasm=true] - Allow Rust/WASM acceleration for depth sorting.
+	 * @param {boolean} [options.useWasm=true] - Allow WASM acceleration.
 	 * @param {number} [options.turntableSpeed=0.0] - Optional deterministic Y-axis rotation speed (rad/sec) in `evaluate( timeSeconds )`.
 	 */
 	constructor( splatData = null, options = {} ) {
@@ -1251,6 +1330,9 @@ export class GaussianSplatCloud extends Group {
 		this._count = 0;
 		this._localBounds = new Box3();
 		this._sortScratch = null;
+		this._splats = null; // the numbers of all splats, for JavaScript
+		this._wasmSplats = null; // the same in WASM memory
+		this._lastView = new Float64Array( 16 ).fill( NaN );
 		this._lastSortBackend = 'js';
 
 		if ( splatData ) {
@@ -1287,6 +1369,7 @@ export class GaussianSplatCloud extends Group {
 
 	/**
 	 * Replaces the active Gaussian splat buffers and rebuilds the `InstancedMesh` & reusable sort scratch pool.
+	 * Call it again after changing numbers in the buffers.
 	 *
 	 * @param {Object} data - `{ count, positions, scales, colors, opacities, rotations }`.
 	 * @return {GaussianSplatCloud} This cloud for chaining.
@@ -1325,6 +1408,7 @@ export class GaussianSplatCloud extends Group {
 
 		this._splatData = { count, positions, scales, colors, opacities, rotations };
 		this._count = count;
+		this._forgetSplats();
 
 		// Recompute local bounding box
 		this._localBounds.makeEmpty();
@@ -1361,12 +1445,11 @@ export class GaussianSplatCloud extends Group {
 		}
 
 		// Rebuild reusable sort scratch arrays only when capacity increases
-		if ( ! this._sortScratch || this._sortScratch.depths.length < count ) {
+		if ( ! this._sortScratch || this._sortScratch.order.length < count ) {
 
 			this._sortScratch = {
 				depths: new Float32Array( count ),
-				keys: new Uint16Array( count ),
-				counts: new Uint32Array( 256 ),
+				keys: new Uint32Array( count ),
 				tmpOrder: new Uint32Array( count ),
 				order: new Uint32Array( count )
 			};
@@ -1411,8 +1494,22 @@ export class GaussianSplatCloud extends Group {
 	}
 
 	/**
+	 * Drops what was computed from the splat buffers.
+	 *
+	 * @private
+	 */
+	_forgetSplats() {
+
+		if ( this._wasmSplats ) this._wasmSplats.dispose();
+		this._wasmSplats = null;
+		this._splats = null;
+		this._lastView.fill( NaN );
+
+	}
+
+	/**
 	 * Packs back-to-front sorted splat transforms & colors directly into the `InstancedMesh`
-	 * buffers via analytical 3D-to-2D Gaussian ellipsoid projection with zero heap allocations.
+	 * buffers via analytical 3D-to-2D Gaussian ellipsoid projection. Does nothing when nothing has changed.
 	 *
 	 * @private
 	 * @param {Vector3} localPos - Camera position in cloud local space.
@@ -1431,180 +1528,54 @@ export class GaussianSplatCloud extends Group {
 
 		}
 
-		const { positions, scales, colors, opacities, rotations } = this._splatData;
-		const sortRes = sortSplatsByDepth( positions, count, localPos, localFwd, {
+		localRight.toArray( _view, 0 );
+		localUp.toArray( _view, 3 );
+		_view[ 6 ] = - localFwd.x;
+		_view[ 7 ] = - localFwd.y;
+		_view[ 8 ] = - localFwd.z;
+		_view[ 9 ] = this.splatScale;
+		_view[ 10 ] = this.opacityScale;
+		_view[ 11 ] = this.minOpacity;
+		_view[ 12 ] = this.maxSplatSize;
+		localPos.toArray( _view, 13 );
+
+		if ( _view.every( ( value, i ) => value === this._lastView[ i ] ) ) return { count, backend: this._lastSortBackend };
+
+		const { order, backend } = sortSplatsByDepth( this._splatData.positions, count, localPos, localFwd, {
 			useWasm: this.useWasm,
 			scratch: this._sortScratch
 		} );
-		const order = sortRes.order;
-		this._lastSortBackend = sortRes.backend;
 
-		const rx = localRight.x;
-		const ry = localRight.y;
-		const rz = localRight.z;
-		const ux = localUp.x;
-		const uy = localUp.y;
-		const uz = localUp.z;
-		const nx = - localFwd.x;
-		const ny = - localFwd.y;
-		const nz = - localFwd.z;
+		const { instanceMatrix, instanceColor } = this._mesh;
+		const view = _view.subarray( 0, 13 );
+		let packed = false;
 
-		const splatScale = this.splatScale;
-		const opScale = this.opacityScale;
-		const minOp = this.minOpacity;
-		const maxSize = this.maxSplatSize;
-		const matArr = this._mesh.instanceMatrix.array;
-		const colArr = this._mesh.instanceColor ? this._mesh.instanceColor.array : null;
+		if ( this.useWasm ) {
 
-		for ( let i = 0; i < count; i ++ ) {
-
-			const idx = order[ i ];
-			const i3 = idx * 3;
-			const i4 = idx * 4;
-			const mOff = i * 16;
-
-			const px = positions[ i3 ];
-			const py = positions[ i3 + 1 ];
-			const pz = positions[ i3 + 2 ];
-
-			const op = _clamp( opacities[ idx ] * opScale, 0.0, 1.0 );
-
-			if ( op < minOp ) {
-
-				// Degenerate zero-scale billboard for culled splats
-				matArr[ mOff ] = 0;
-				matArr[ mOff + 1 ] = 0;
-				matArr[ mOff + 2 ] = 0;
-				matArr[ mOff + 3 ] = 0;
-				matArr[ mOff + 4 ] = 0;
-				matArr[ mOff + 5 ] = 0;
-				matArr[ mOff + 6 ] = 0;
-				matArr[ mOff + 7 ] = 0;
-				matArr[ mOff + 8 ] = 0;
-				matArr[ mOff + 9 ] = 0;
-				matArr[ mOff + 10 ] = 0;
-				matArr[ mOff + 11 ] = 0;
-				matArr[ mOff + 12 ] = px;
-				matArr[ mOff + 13 ] = py;
-				matArr[ mOff + 14 ] = pz;
-				matArr[ mOff + 15 ] = 1;
-
-			} else {
-
-				const sx = scales[ i3 ];
-				const sy = scales[ i3 + 1 ];
-				const sz = scales[ i3 + 2 ];
-
-				// Rotate 3D ellipsoid principal axes by unit quaternion (qx, qy, qz, qw)
-				const qx = rotations[ i4 ];
-				const qy = rotations[ i4 + 1 ];
-				const qz = rotations[ i4 + 2 ];
-				const qw = rotations[ i4 + 3 ];
-
-				const xx = qx * qx;
-				const yy = qy * qy;
-				const zz = qz * qz;
-				const xy = qx * qy;
-				const xz = qx * qz;
-				const yz = qy * qz;
-				const wx = qw * qx;
-				const wy = qw * qy;
-				const wz = qw * qz;
-
-				// Scaled rotation columns e0, e1, e2
-				const e0x = ( 1.0 - 2.0 * ( yy + zz ) ) * sx;
-				const e0y = 2.0 * ( xy + wz ) * sx;
-				const e0z = 2.0 * ( xz - wy ) * sx;
-
-				const e1x = 2.0 * ( xy - wz ) * sy;
-				const e1y = ( 1.0 - 2.0 * ( xx + zz ) ) * sy;
-				const e1z = 2.0 * ( yz + wx ) * sy;
-
-				const e2x = 2.0 * ( xz + wy ) * sz;
-				const e2y = 2.0 * ( yz - wx ) * sz;
-				const e2z = ( 1.0 - 2.0 * ( xx + yy ) ) * sz;
-
-				// Project ellipsoid columns onto camera plane (localRight, localUp) -> 2x2 covariance
-				const r0 = e0x * rx + e0y * ry + e0z * rz;
-				const r1 = e1x * rx + e1y * ry + e1z * rz;
-				const r2 = e2x * rx + e2y * ry + e2z * rz;
-
-				const u0 = e0x * ux + e0y * uy + e0z * uz;
-				const u1 = e1x * ux + e1y * uy + e1z * uz;
-				const u2 = e2x * ux + e2y * uy + e2z * uz;
-
-				const covAA = r0 * r0 + r1 * r1 + r2 * r2;
-				const covCC = u0 * u0 + u1 * u1 + u2 * u2;
-				const covAB = r0 * u0 + r1 * u1 + r2 * u2;
-
-				const mid = 0.5 * ( covAA + covCC );
-				const halfDiff = 0.5 * ( covAA - covCC );
-				const radTerm = Math.sqrt( Math.max( 0.0, halfDiff * halfDiff + covAB * covAB ) );
-				const major = Math.sqrt( Math.max( 1e-6, mid + radTerm ) );
-				const minor = Math.sqrt( Math.max( 1e-6, mid - radTerm ) );
-				const angle = 0.5 * Math.atan2( 2.0 * covAB, covAA - covCC );
-
-				const opRadiusMod = 0.35 + 0.65 * Math.sqrt( op );
-				const scaleMajor = Math.min( maxSize, major * splatScale * opRadiusMod );
-				const scaleMinor = Math.min( maxSize, minor * splatScale * opRadiusMod );
-
-				const cosA = Math.cos( angle );
-				const sinA = Math.sin( angle );
-
-				// Oriented billboard X & Y columns in cloud local space
-				matArr[ mOff ] = ( rx * cosA + ux * sinA ) * scaleMajor;
-				matArr[ mOff + 1 ] = ( ry * cosA + uy * sinA ) * scaleMajor;
-				matArr[ mOff + 2 ] = ( rz * cosA + uz * sinA ) * scaleMajor;
-				matArr[ mOff + 3 ] = 0;
-
-				matArr[ mOff + 4 ] = ( - rx * sinA + ux * cosA ) * scaleMinor;
-				matArr[ mOff + 5 ] = ( - ry * sinA + uy * cosA ) * scaleMinor;
-				matArr[ mOff + 6 ] = ( - rz * sinA + uz * cosA ) * scaleMinor;
-				matArr[ mOff + 7 ] = 0;
-
-				matArr[ mOff + 8 ] = nx;
-				matArr[ mOff + 9 ] = ny;
-				matArr[ mOff + 10 ] = nz;
-				matArr[ mOff + 11 ] = 0;
-
-				matArr[ mOff + 12 ] = px;
-				matArr[ mOff + 13 ] = py;
-				matArr[ mOff + 14 ] = pz;
-				matArr[ mOff + 15 ] = 1;
-
-			}
-
-			// Write per-instance RGB color directly (zero allocations)
-			const rCol = colors[ i3 ] * ( 0.35 + 0.65 * op );
-			const gCol = colors[ i3 + 1 ] * ( 0.35 + 0.65 * op );
-			const bCol = colors[ i3 + 2 ] * ( 0.35 + 0.65 * op );
-
-			if ( colArr ) {
-
-				const cOff = i * 3;
-				colArr[ cOff ] = rCol;
-				colArr[ cOff + 1 ] = gCol;
-				colArr[ cOff + 2 ] = bCol;
-
-			} else {
-
-				_scratchColor.setRGB( rCol, gCol, bCol );
-				this._mesh.setColorAt( i, _scratchColor );
-
-			}
+			if ( ! this._wasmSplats ) this._wasmSplats = RustyWasm.wasmLoadSplats( this._splats || _collectSplats( this._splatData ) );
+			packed = this._wasmSplats !== null && this._wasmSplats.pack( order, view, instanceMatrix.array, instanceColor.array );
 
 		}
 
-		this._mesh.instanceMatrix.needsUpdate = true;
-		if ( this._mesh.instanceColor ) this._mesh.instanceColor.needsUpdate = true;
+		if ( ! packed ) {
 
-		return { count, backend: sortRes.backend };
+			if ( ! this._splats ) this._splats = _collectSplats( this._splatData );
+			_packSplats( this._splats, order, view, instanceMatrix.array, instanceColor.array );
+
+		}
+
+		instanceMatrix.needsUpdate = true;
+		instanceColor.needsUpdate = true;
+		this._lastView.set( _view );
+		this._lastSortBackend = backend;
+
+		return { count, backend };
 
 	}
 
 	/**
 	 * Re-sorts all Gaussian splats back-to-front relative to `camera` and repacks camera-facing
-	 * oriented ellipsoid billboards with zero per-frame allocations.
+	 * oriented ellipsoid billboards.
 	 *
 	 * @param {Camera} camera - Active Three.js camera.
 	 * @return {{ count: number, backend: string }} Sort count and backend (`'wasm'` or `'js'`).
@@ -1718,6 +1689,7 @@ export class GaussianSplatCloud extends Group {
 
 		}
 
+		this._forgetSplats();
 		this._splatData = null;
 		this._sortScratch = null;
 		this._count = 0;

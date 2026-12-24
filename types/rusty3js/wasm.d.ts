@@ -554,8 +554,16 @@ export declare function wasmSortSplatsByDepth(
 	camZ: number,
 	fwdX: number,
 	fwdY: number,
-	fwdZ: number
+	fwdZ: number,
+	order?: Uint32Array | null
 ): Uint32Array | null;
+
+export interface WasmSplats {
+	pack( order: Uint32Array, view: ArrayLike<number>, matrices: Float32Array, colours: Float32Array ): boolean;
+	dispose(): void;
+}
+
+export declare function wasmLoadSplats( splats: Float32Array ): WasmSplats | null;
 
 export interface WasmSmartMaterialResult {
 	albedoRGBA: Uint8Array;

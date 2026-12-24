@@ -2998,7 +2998,8 @@ export type SplatSortWasmBridgeFn = (
 	camZ: number,
 	fwdX: number,
 	fwdY: number,
-	fwdZ: number
+	fwdZ: number,
+	order?: Uint32Array
 ) => Uint32Array | null;
 
 export declare function setSplatSortWasmBridge( fn: SplatSortWasmBridgeFn | null ): void;
@@ -3030,15 +3031,22 @@ export declare function sortSplatsByDepth(
 	count: number,
 	cameraPos: Vector3Like | readonly [ number, number, number ],
 	cameraForward: Vector3Like | readonly [ number, number, number ],
-	options?: { useWasm?: boolean }
+	options?: {
+		useWasm?: boolean;
+		scratch?: { order?: Uint32Array; depths?: Float32Array; keys?: Uint32Array; tmpOrder?: Uint32Array } | null;
+	}
 ): { order: Uint32Array; backend: 'wasm' | 'js' | string };
 
 export interface GaussianSplatCloudOptions {
 	splatScale?: number;
-	opacityMultiplier?: number;
-	alphaCutoff?: number;
-	sortThresholdDeg?: number;
+	opacityScale?: number;
+	minOpacity?: number;
+	maxSplatSize?: number;
+	alphaTest?: number;
+	depthWrite?: boolean;
+	additive?: boolean;
 	useWasm?: boolean;
+	turntableSpeed?: number;
 }
 
 export declare class GaussianSplatCloud implements GroupLike {
@@ -3055,16 +3063,19 @@ export declare class GaussianSplatCloud implements GroupLike {
 	parent: Object3DLike | null;
 	children: Object3DLike[];
 	userData: Record<string, unknown>;
-	splatCount: number;
+	readonly count: number;
 	splatScale: number;
-	opacityMultiplier: number;
-	lastSortBackend: string;
-	instancedMesh: InstancedMeshLike | null;
+	opacityScale: number;
+	minOpacity: number;
+	maxSplatSize: number;
+	useWasm: boolean;
+	turntableSpeed: number;
+	readonly instancedMesh: InstancedMeshLike | null;
 
 	constructor( splatData?: GaussianSplatData | null, options?: GaussianSplatCloudOptions );
 
 	setSplatData( data: GaussianSplatData ): this;
-	updateForCamera( camera: CameraLike ): this;
+	updateForCamera( camera: CameraLike ): { count: number; backend: 'wasm' | 'js' | string };
 	evaluate( timeSeconds: number, camera?: CameraLike | null ): this;
 	getBounds( target?: Box3Like ): Box3Like;
 	dispose(): void;

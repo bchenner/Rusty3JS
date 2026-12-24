@@ -51,7 +51,8 @@ const KERNEL_NAMES = Object.freeze( [
 	'fracture_box',
 	'colour_stats',
 	'match_colours',
-	'sort_splats_by_depth',
+	'sort_by_depth',
+	'pack_splats',
 	'bake_smart_material_maps',
 	'step_fluid_smoke_2d',
 	'build_bvh_sah',
@@ -324,7 +325,7 @@ function getRustyWasmInfo() {
 function _alloc( exp, byteLength ) {
 
 	const size = Math.max( 8, byteLength );
-	const ptr = exp.wasm_alloc( size );
+	const ptr = exp.wasm_alloc( size ) >>> 0; // above 2 GB it comes as a negative number
 
 	if ( ! ptr ) {
 
@@ -1769,44 +1770,120 @@ function wasmMatchFrameColor( srcRGBA, targetStats6, width, height, strength = 0
 }
 
 /**
- * Rust/WASM accelerated O(N) 16-bit radix depth sort for 3D Gaussian splats (`vfx.rs`).
+ * Sorts points by their depth, the farthest one first (Schrimp, `smp/splats.smp`), for `GaussianSplatCloud.js`.
  *
- * @param {Float32Array} positions - Flat `[x0, y0, z0, ...]` splat positions.
- * @param {number} count - Splat count.
- * @param {number} camX - Camera world X.
- * @param {number} camY - Camera world Y.
- * @param {number} camZ - Camera world Z.
- * @param {number} fwdX - Camera forward unit X.
- * @param {number} fwdY - Camera forward unit Y.
- * @param {number} fwdZ - Camera forward unit Z.
- * @return {?Uint32Array} Back-to-front sorted splat indices or `null`.
+ * @param {Float32Array} positions - Flat `[ x0, y0, z0, ... ]` positions.
+ * @param {number} count - Number of points.
+ * @param {number} camX - Camera X.
+ * @param {number} camY - Camera Y.
+ * @param {number} camZ - Camera Z.
+ * @param {number} fwdX - X of the view direction.
+ * @param {number} fwdY - Y of the view direction.
+ * @param {number} fwdZ - Z of the view direction.
+ * @param {?Uint32Array} [order=null] - Receives the numbers of the points; without it there is a new array.
+ * @return {?Uint32Array} The numbers of the points, or `null` when JavaScript must sort them.
  */
-function wasmSortSplatsByDepth( positions, count, camX, camY, camZ, fwdX, fwdY, fwdZ ) {
+function wasmSortSplatsByDepth( positions, count, camX, camY, camZ, fwdX, fwdY, fwdZ, order = null ) {
+
+	if ( ! ( count > 0 ) || ! positions || positions.length < count * 3 ) return null;
+
+	const points = positions instanceof Float32Array ? positions.subarray( 0, count * 3 ) : Float32Array.from( positions ).subarray( 0, count * 3 );
+	const sorted = order && order.length >= count ? order.subarray( 0, count ) : new Uint32Array( count );
+	return _runOnArrays( _getExports(), 'sort_by_depth', [ points, sorted ], [ sorted ], camX, camY, camZ, fwdX, fwdY, fwdZ ) === 1 ? sorted : null;
+
+}
+
+const SPLATS_AT_ONCE = 2048; // their matrices stay in the cache until JavaScript has copied them
+
+const _forgottenSplats = /*@__PURE__*/ new FinalizationRegistry( ( { exp, ptr, bytes } ) => _dealloc( exp, ptr, bytes ) );
+
+/**
+ * The splats of a cloud in WASM memory, where they stay from frame to frame (Schrimp, `smp/splats.smp`), for
+ * `GaussianSplatCloud.js`. Made by {@link wasmLoadSplats}.
+ */
+class WasmSplats {
+
+	/**
+	 * Copies the splats into WASM memory.
+	 *
+	 * @param {Object} exp - The exports of the WASM module.
+	 * @param {Float32Array} splats - Sixteen numbers for each splat.
+	 */
+	constructor( exp, splats ) {
+
+		const bytes = splats.byteLength + SPLATS_AT_ONCE * 80 + 13 * 8 + 64;
+		this.memory = { exp, ptr: _alloc( exp, bytes ), bytes };
+		this.length = splats.length;
+		this.start = Math.ceil( this.memory.ptr / 64 ) * 64; // so that each splat is in one line of the cache
+		new Float32Array( exp.memory.buffer, this.start, this.length ).set( splats );
+		_forgottenSplats.register( this, this.memory, this );
+
+	}
+
+	/**
+	 * Computes the matrices and colours of the splats for a camera.
+	 *
+	 * @param {Uint32Array} order - The numbers of the splats in the order to draw them.
+	 * @param {ArrayLike<number>} view - Thirteen numbers, see `pack_splats` in `smp/splats.smp`.
+	 * @param {Float32Array} matrices - Receives sixteen numbers for each splat.
+	 * @param {Float32Array} colours - Receives three numbers for each splat.
+	 * @return {boolean} Whether the kernel ran.
+	 */
+	pack( order, view, matrices, colours ) {
+
+		const { exp, ptr } = this.memory;
+		if ( ptr === 0 || _getExports() !== exp ) return false;
+
+		const ptrView = this.start + this.length * 4, ptrOrder = ptrView + 13 * 8;
+		const ptrMatrices = ptrOrder + SPLATS_AT_ONCE * 4, ptrColours = ptrMatrices + SPLATS_AT_ONCE * 64;
+		new Float64Array( exp.memory.buffer, ptrView, 13 ).set( view );
+
+		for ( let i = 0; i < order.length; i += SPLATS_AT_ONCE ) {
+
+			const part = order.subarray( i, i + SPLATS_AT_ONCE ), count = part.length;
+			new Uint32Array( exp.memory.buffer, ptrOrder, count ).set( part );
+			if ( exp.pack_splats( this.start, this.length, ptrOrder, count, ptrView, 13, ptrMatrices, SPLATS_AT_ONCE * 16, ptrColours, SPLATS_AT_ONCE * 3 ) !== 1 ) return false;
+			matrices.set( new Float32Array( exp.memory.buffer, ptrMatrices, count * 16 ), i * 16 );
+			colours.set( new Float32Array( exp.memory.buffer, ptrColours, count * 3 ), i * 3 );
+
+		}
+
+		return true;
+
+	}
+
+	/**
+	 * Frees the memory. It is also freed some time after the last reference to this object is gone.
+	 */
+	dispose() {
+
+		_forgottenSplats.unregister( this );
+		_dealloc( this.memory.exp, this.memory.ptr, this.memory.bytes );
+		this.memory.ptr = 0;
+
+	}
+
+}
+
+/**
+ * Copies the splats of a cloud into WASM memory.
+ *
+ * @param {Float32Array} splats - Sixteen numbers for each splat: the three half axes of its ellipsoid, its centre, its
+ * colour and its opacity.
+ * @return {?WasmSplats} The copy, or `null` when JavaScript must do the work.
+ */
+function wasmLoadSplats( splats ) {
 
 	const exp = _getExports();
-	if ( ! exp || typeof exp.sort_splats_by_depth !== 'function' ) return null;
-
-	const n = count >>> 0;
-	if ( n === 0 || ! positions || positions.length < n * 3 ) return null;
-
-	const posBytes = n * 3 * 4;
-	const outBytes = n * 4;
-	const pPos = _alloc( exp, posBytes );
-	const pOut = _alloc( exp, outBytes );
+	if ( ! exp || typeof exp.pack_splats !== 'function' || splats.length === 0 || splats.length > MAX_KERNEL_FLOATS * 4 ) return null;
 
 	try {
 
-		new Float32Array( exp.memory.buffer, pPos, n * 3 ).set( positions.subarray ? positions.subarray( 0, n * 3 ) : positions );
-		exp.sort_splats_by_depth( pPos, n, camX, camY, camZ, fwdX, fwdY, fwdZ, pOut );
+		return new WasmSplats( exp, splats );
 
-		const order = new Uint32Array( n );
-		order.set( new Uint32Array( exp.memory.buffer, pOut, n ) );
-		return order;
+	} catch ( error ) {
 
-	} finally {
-
-		_dealloc( exp, pOut, outBytes );
-		_dealloc( exp, pPos, posBytes );
+		return null; // no room for them
 
 	}
 
@@ -3296,6 +3373,7 @@ export {
 	wasmColorStats,
 	wasmMatchFrameColor,
 	wasmSortSplatsByDepth,
+	wasmLoadSplats,
 	wasmBakeSmartMaterialMaps,
 	wasmStepFluidSmoke2D,
 	wasmBuildBVHSah,
