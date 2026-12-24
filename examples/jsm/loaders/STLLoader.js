@@ -8,6 +8,7 @@ import {
 	Vector3,
 	SRGBColorSpace
 } from 'three';
+import { wasmParseFacets } from '../wasm/RustyWasmCore.js';
 
 /**
  * A loader for the STL format, as created by Solidworks and other CAD programs.
@@ -285,9 +286,24 @@ class STLLoader extends Loader {
 		function parseASCII( data ) {
 
 			const geometry = new BufferGeometry();
+			const patternName = /solid\s(.+)/;
+			const parsed = wasmParseFacets( data );
+
+			if ( parsed !== null ) {
+
+				if ( parsed.solids.length > 0 ) geometry.userData.groupNames = parsed.solids.map( ( { text } ) => patternName.exec( text )?.[ 1 ] ?? '' );
+				parsed.solids.forEach( ( { start, count }, i ) => geometry.addGroup( start, count, i ) );
+				geometry.setAttribute( 'position', new Float32BufferAttribute( parsed.position, 3 ) );
+				geometry.setAttribute( 'normal', new Float32BufferAttribute( parsed.normal, 3 ) );
+
+				return geometry;
+
+			}
+
+			data = ensureString( data );
+
 			const patternSolid = /solid([\s\S]*?)endsolid/g;
 			const patternFace = /facet([\s\S]*?)endfacet/g;
-			const patternName = /solid\s(.+)/;
 			let faceCounter = 0;
 
 			const patternFloat = /[\s]+([+-]?(?:\d*)(?:\.\d*)?(?:[eE][+-]?\d+)?)/.source;
@@ -414,7 +430,7 @@ class STLLoader extends Loader {
 
 		const binData = ensureBinary( data );
 
-		return isBinary( binData ) ? parseBinary( binData ) : parseASCII( ensureString( data ) );
+		return isBinary( binData ) ? parseBinary( binData ) : parseASCII( data );
 
 	}
 

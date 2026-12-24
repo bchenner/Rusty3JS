@@ -80,6 +80,7 @@ const KERNEL_NAMES = Object.freeze( [
 	'obj_parse',
 	'parse_numbers',
 	'parse_triples',
+	'parse_facets',
 	'convex_hull',
 	'is_solid',
 	'fill_solid',
@@ -2474,10 +2475,18 @@ function wasmFillSolid( meshes, boundsMin, voxelSize, gridSize, target ) {
  *
  * @private
  * @param {Object} exp - WASM exports.
- * @param {string} text - The text.
+ * @param {string|ArrayBuffer} text - The text, or its bytes.
  * @return {{ ptr: number, size: number, written: number }} The buffer, its size and the length of the text in it.
  */
 function _writeText( exp, text ) {
+
+	if ( typeof text !== 'string' ) {
+
+		const size = text.byteLength, ptr = _alloc( exp, size );
+		new Uint8Array( exp.memory.buffer, ptr, size ).set( new Uint8Array( text ) );
+		return { ptr, size, written: size };
+
+	}
 
 	// ASCII needs one byte per character, other characters at most three
 	const encoder = new TextEncoder();
@@ -2592,6 +2601,76 @@ function wasmParseTriples( text ) {
 		if ( result === 0 ) return null;
 
 		return new Float64Array( exp.memory.buffer, ptr + 8, new Uint32Array( exp.memory.buffer, ptr, 2 )[ 1 ] ).slice();
+
+	} finally {
+
+		_dealloc( exp, ptr, bytes );
+		_dealloc( exp, ptrText, size );
+
+	}
+
+}
+
+/**
+ * Reads an ASCII STL file (Schrimp, `smp/obj.smp`), for `STLLoader.js`.
+ *
+ * @param {string|ArrayBuffer} data - The file.
+ * @return {?{ position: Float32Array, normal: Float32Array, solids: Array<{ text: string, start: number, count: number }> }}
+ * Three vertices for each facet with its normal, and for each solid its first two lines, at most to its end, first vertex and vertices. `null`
+ * when a facet does not have one normal and three vertices, or when the kernel cannot run.
+ */
+function wasmParseFacets( data ) {
+
+	const exp = _getExports(), length = typeof data === 'string' ? data.length : data.byteLength;
+	if ( ! exp || typeof exp.parse_facets !== 'function' || length === 0 || length > 1 << 28 ) return null;
+
+	const { ptr: ptrText, size, written } = _writeText( exp, data );
+
+	// A facet has at least 84 characters. There is room for 4096 solids and for one unusual number per facet
+	const facetsMost = Math.floor( written / 84 ) + 100, floats = 9 * facetsMost, bytes = 24 + 4 * 8192 + 8 * facetsMost + 8 * floats;
+	let ptr = 0;
+
+	try {
+
+		ptr = _alloc( exp, bytes );
+		const ptrSolids = ptr + 24, ptrOdd = ptrSolids + 4 * 8192, ptrPosition = ptrOdd + 8 * facetsMost, ptrNormal = ptrPosition + 4 * floats;
+		new Uint32Array( exp.memory.buffer, ptr, 5 ).fill( 0 );
+
+		let result;
+		do result = exp.parse_facets( ptrText, written, ptr, 5, ptrSolids, 8192, ptrOdd, 2 * facetsMost, ptrPosition, floats, ptrNormal, floats ); while ( result === 2 );
+		if ( result === 0 ) return null;
+
+		const { buffer } = exp.memory, [ , facets, count, odds ] = new Uint32Array( buffer, ptr, 4 );
+		const position = new Float32Array( buffer, ptrPosition, 9 * facets ).slice(), normal = new Float32Array( buffer, ptrNormal, 9 * facets ).slice();
+		const characters = new Uint8Array( buffer, ptrText, written ), odd = new Uint32Array( buffer, ptrOdd, 2 * odds );
+
+		for ( let i = 0; i < odds; i ++ ) {
+
+			let number = '';
+			for ( let at = odd[ 2 * i ]; characters[ at ] > 32; at ++ ) number += String.fromCharCode( characters[ at ] );
+
+			const value = parseFloat( number ), facet = Math.floor( odd[ 2 * i + 1 ] / 12 ), k = odd[ 2 * i + 1 ] % 12;
+			if ( k < 3 ) normal[ 9 * facet + k ] = normal[ 9 * facet + 3 + k ] = normal[ 9 * facet + 6 + k ] = value;
+			else position[ 9 * facet + k - 3 ] = value;
+
+		}
+
+		const firstLines = ( start ) => {
+
+			const end = characters.indexOf( 10, characters.indexOf( 10, start ) + 1 );
+			const lines = new TextDecoder().decode( characters.subarray( start, end > start ? end : written ) ), last = lines.indexOf( 'endsolid' );
+			return last < 0 ? lines : lines.slice( 0, last + 8 );
+
+		};
+
+		const places = new Uint32Array( buffer, ptrSolids, 2 * count );
+		const solids = Array.from( { length: count }, ( _, i ) => ( {
+			text: firstLines( places[ 2 * i ] ),
+			start: 3 * places[ 2 * i + 1 ],
+			count: 3 * ( ( i + 1 < count ? places[ 2 * i + 3 ] : facets ) - places[ 2 * i + 1 ] )
+		} ) );
+
+		return { position, normal, solids };
 
 	} finally {
 
@@ -3091,6 +3170,7 @@ export {
 	wasmParseOBJ,
 	wasmParseNumbers,
 	wasmParseTriples,
+	wasmParseFacets,
 	wasmBuildVoxelMesh,
 	wasmConvexHull,
 	wasmGroupPoints,

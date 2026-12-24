@@ -361,6 +361,9 @@ export declare function wasmWeldPoints(
 export declare function wasmParseNumbers( text: string, commas?: boolean, integers?: boolean, columns?: number ): Float64Array | null;
 
 export declare function wasmParseTriples( text: string ): Float64Array | null;
+export declare function wasmParseFacets(
+	data: string | ArrayBuffer
+): { position: Float32Array; normal: Float32Array; solids: Array<{ text: string; start: number; count: number }> } | null;
 
 export declare function wasmParseOBJ( text: string ): {
 	vertices: Float64Array;

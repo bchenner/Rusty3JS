@@ -453,3 +453,117 @@ pub fn parse_triples(text: []u8, mut state: []u32, mut out: []f64) u32 {
   state[1] = count as u32;
   ret 1;
 }
+
+// A word of up to 8 characters as one number, first character highest, or 0 for longer ones and the end of the text.
+struct Word { code: u64, next: usize }
+
+const SOLID: u64 = 495790614884;
+const FACET: u64 = 439720568180;
+const NORMAL: u64 = 121424940196204;
+const OUTER: u64 = 478711932274;
+const LOOP: u64 = 1819242352;
+const VERTEX: u64 = 130178084005240;
+const ENDLOOP: u64 = 28550350242803568;
+const ENDFACET: u64 = 7308889636152239476;
+const ENDSOLID: u64 = 7308889692222286180;
+
+fn word(text: []u8, at: usize) Word {
+  let from: usize = skip(text, at, text.len);
+  let mut code: u64 = 0; let mut i: usize = from;
+  while i < text.len && !blank(text[i]) && i - from < 8 { code = code * 256 + text[i] as u64; i += 1; }
+  ret Word { code: if i < text.len && !blank(text[i]) { 0 } else { code }, next: i };
+}
+
+// Whether these five characters are here.
+fn five(text: []u8, at: usize, code: u64) bool {
+  if at + 5 > text.len { ret false; }
+  let mut here: u64 = 0;
+  for i in 0..5 { here = here * 256 + text[at + i] as u64; }
+  ret here == code;
+}
+
+// Whether the word at `at` is a decimal number, however long.
+fn decimal(text: []u8, at: usize) bool {
+  let mut i: usize = at; let mut digits: usize = 0;
+  if i < text.len && (text[i] == 45 || text[i] == 43) { i += 1; }
+  while i < text.len && text[i] >= 48 && text[i] <= 57 { i += 1; digits += 1; }
+  if i < text.len && text[i] == 46 { i += 1; }
+  while i < text.len && text[i] >= 48 && text[i] <= 57 { i += 1; digits += 1; }
+  if digits == 0 { ret false; }
+  if i < text.len && (text[i] == 101 || text[i] == 69) {
+    i += 1; digits = 0;
+    if i < text.len && (text[i] == 45 || text[i] == 43) { i += 1; }
+    while i < text.len && text[i] >= 48 && text[i] <= 57 { i += 1; digits += 1; }
+    if digits == 0 { ret false; }
+  }
+  ret i < text.len && blank(text[i]);
+}
+
+// Reads an STL file for examples/jsm/loaders/STLLoader.js, if all of its facets have one normal and three vertices. Each
+// facet fills 9 numbers of `position` and of `normal`. `solids` gets the place of each solid in the text and its first facet.
+// `odd` gets the place in the text of each number that JavaScript has to read, and 12 times the facet plus which of its
+// numbers it is. `state` holds the next character, the facets, solids and odd numbers so far, and whether a solid is open.
+// Returns 1 at the end, 2 to be called again (see parse_numbers()), and 0 when JavaScript has to read the whole file.
+pub fn parse_facets(text: []u8, mut state: []u32, mut solids: []u32, mut odd: []u32, mut position: []f32, mut normal: []f32) u32 {
+  let mut tens: Vec[f64] = vec_filled(1.0, 28);
+  let mut fives: Vec[u64] = vec_filled(1, 28);
+  powers(mut tens, mut fives);
+  let mut at: usize = state[0] as usize; let mut facets: usize = state[1] as usize; let mut count: usize = state[2] as usize;
+  let mut odds: usize = state[3] as usize; let mut open: bool = state[4] == 1;
+  let pause: usize = facets + 512;
+
+  while facets < pause {
+    if !open {
+      while at < text.len && !five(text, at, SOLID) { at += 1; }
+      if at == text.len { state[1] = facets as u32; state[2] = count as u32; state[3] = odds as u32; ret 1; }
+      if 2 * count + 2 > solids.len { ret 0; }
+      solids[2 * count] = at as u32; solids[2 * count + 1] = facets as u32; count += 1; open = true;
+      at += 5;
+      // The name is the rest of the line
+      while at < text.len && text[at] != 10 && text[at] != 13 {
+        if five(text, at, FACET) || five(text, at, SOLID) { ret 0; }
+        at += 1;
+      }
+      cont;
+    }
+
+    let first: Word = word(text, at);
+    at = first.next;
+    if first.code == ENDSOLID { open = false; cont; }
+    if first.code == 0 && at == text.len && solids[2 * count - 1] as usize == facets {
+      // The name after the last `endsolid` can have this word in it
+      state[1] = facets as u32; state[2] = count as u32 - 1; state[3] = odds as u32;
+      ret 1;
+    }
+    let o: usize = 9 * facets;
+    if first.code != FACET || o + 9 > position.len || o + 9 > normal.len { ret 0; }
+
+    for row in 0..4 {
+      if row == 1 {
+        let outer: Word = word(text, at); let loops: Word = word(text, outer.next);
+        if outer.code != OUTER || loops.code != LOOP { ret 0; }
+        at = loops.next;
+      }
+      let name: Word = word(text, at);
+      if name.code != (if row == 0 { NORMAL } else { VERTEX }) { ret 0; }
+      at = name.next;
+      for k in 0..3 {
+        at = skip(text, at, text.len);
+        let v: Num = number(text, at, text.len, tens, fives);
+        if !v.ok {
+          if !decimal(text, at) || 2 * odds + 2 > odd.len { ret 0; }
+          odd[2 * odds] = at as u32; odd[2 * odds + 1] = (12 * facets + 3 * row + k) as u32; odds += 1;
+        }
+        if row == 0 { for i in 0..3 { normal[o + 3 * i + k] = v.value as f32; } } else { position[o + 3 * (row - 1) + k] = v.value as f32; }
+        at = if v.ok { v.next } else { word_end(text, at, text.len) };
+      }
+    }
+
+    let end: Word = word(text, at); let last: Word = word(text, end.next);
+    if end.code != ENDLOOP || last.code != ENDFACET { ret 0; }
+    at = last.next; facets += 1;
+  }
+
+  state[0] = at as u32; state[1] = facets as u32; state[2] = count as u32; state[3] = odds as u32; state[4] = if open { 1 } else { 0 };
+  ret 2;
+}
