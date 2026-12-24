@@ -869,6 +869,8 @@ export interface RenderManifestResult {
 
 export declare function findChromeExecutable( override?: string ): string;
 export declare function launchHeadlessChrome( options?: LaunchChromeOptions ): Promise<HeadlessChromeClient>;
+/** Removes a folder whose files may still be in use for a moment. Returns whether it is gone. */
+export declare function removeFolder( folder: string, tries?: number ): boolean;
 export declare function startRenderServer( options: RenderServerOptions ): Promise<RenderServerHandle>;
 export declare function renderVideo( options: RenderVideoOptions ): Promise<RenderVideoResult>;
 export declare function renderStills( options: RenderStillsOptions ): Promise<string[]>;

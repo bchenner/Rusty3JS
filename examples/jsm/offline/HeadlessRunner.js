@@ -37,6 +37,34 @@ const MIME_TYPES = {
 };
 
 /**
+ * Removes a folder whose files may still be in use for a moment, such as the profile of a browser that was just killed.
+ * The `maxRetries` option of `rmSync()` does not wait on Windows: it gives up at once.
+ *
+ * @param {string} folder - The folder to remove.
+ * @param {number} [tries=20] - How often to try, with 100 ms between two tries.
+ * @return {boolean} Whether the folder is gone.
+ */
+function removeFolder( folder, tries = 20 ) {
+
+	for ( let i = 0; i < tries; i ++ ) {
+
+		// blocks on purpose: this also runs while the process exits
+		if ( i > 0 ) Atomics.wait( new Int32Array( new SharedArrayBuffer( 4 ) ), 0, 0, 100 );
+
+		try {
+
+			rmSync( folder, { recursive: true, force: true } );
+			return true;
+
+		} catch {}
+
+	}
+
+	return false;
+
+}
+
+/**
  * Resolves a Chrome/Chromium executable path across Windows, macOS, and Linux.
  *
  * @param {string} [override] - Explicit executable path.
@@ -144,11 +172,7 @@ async function launchHeadlessChrome( options = {} ) {
 
 		} catch {}
 
-		try {
-
-			rmSync( profile, { recursive: true, force: true } );
-
-		} catch {}
+		removeFolder( profile );
 
 	};
 
@@ -882,6 +906,7 @@ async function renderManifest( options = {} ) {
 export {
 	findChromeExecutable,
 	launchHeadlessChrome,
+	removeFolder,
 	startRenderServer,
 	renderVideo,
 	renderStills,
