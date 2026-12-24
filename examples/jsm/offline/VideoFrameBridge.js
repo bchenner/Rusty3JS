@@ -16,6 +16,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import {
 	CameraMotionTrack,
@@ -23,6 +24,8 @@ import {
 	extractSubjectMatte,
 	trackFrameMotion
 } from '../scene/VideoMotionTracker.js';
+
+const MATTE_BATCH = 256; // mattes that are encoded together
 
 /**
  * Probes any video or audio file via `ffprobe` and returns structured media metadata.
@@ -276,9 +279,63 @@ export function createVideoClipServer( clipMap, options = {} ) {
 }
 
 /**
- * Decodes an existing video clip into a compact raw RGBA stream via FFmpeg and runs
+ * Decodes a video and calls a function for each frame. The frames go through a temporary file and are read one by one,
+ * so that long videos need no more memory than short ones.
+ *
+ * @private
+ * @param {string} ffmpeg - Path to the ffmpeg binary.
+ * @param {Array<string>} args - Options for ffmpeg, with the input and the size of the frames.
+ * @param {number} frameBytes - The bytes of an RGBA frame.
+ * @param {Function} onFrame - Called with the pixels of a frame, those of the frame before (`null` for the first one) and
+ * its number. The arrays are used again for the next frames.
+ * @return {number} The number of frames.
+ */
+function _forEachFrame( ffmpeg, args, frameBytes, onFrame ) {
+
+	const dir = fs.mkdtempSync( path.join( os.tmpdir(), 'rusty3js-frames-' ) );
+
+	try {
+
+		const rawPath = path.join( dir, 'frames.raw' );
+		const res = spawnSync( ffmpeg, [ ...args, '-f', 'rawvideo', '-pix_fmt', 'rgba', rawPath ], { encoding: 'utf8' } );
+		if ( res.status !== 0 ) throw new Error( res.stderr || res.error?.message || 'ffmpeg error' );
+
+		const file = fs.openSync( rawPath, 'r' );
+
+		try {
+
+			const frameCount = Math.floor( fs.fstatSync( file ).size / frameBytes );
+			let current = new Uint8Array( frameBytes );
+			let previous = new Uint8Array( frameBytes );
+
+			for ( let i = 0; i < frameCount; i ++ ) {
+
+				[ current, previous ] = [ previous, current ];
+				fs.readSync( file, current, 0, frameBytes, i * frameBytes );
+				onFrame( current, i > 0 ? previous : null, i );
+
+			}
+
+			return frameCount;
+
+		} finally {
+
+			fs.closeSync( file );
+
+		}
+
+	} finally {
+
+		fs.rmSync( dir, { recursive: true, force: true } );
+
+	}
+
+}
+
+/**
+ * Decodes an existing video clip into small raw RGBA frames via FFmpeg and runs
  * Rust/WASM Pyramidal Lucas-Kanade optical-flow + RANSAC camera motion tracking across
- * every frame pair in one fast pass (zero temporary frame files!).
+ * every frame pair in one fast pass.
  *
  * @param {string} inputPath - Path to existing `.mp4` / `.mov` / `.webm` video.
  * @param {Object} [options={}] - `{ fps = 30, trackWidth = 256, trackHeight = 144, maxFeatures = 96, maxSeconds = null, smoothing = 0.45, ffmpegPath = 'ffmpeg' }`.
@@ -301,34 +358,26 @@ export function trackVideoFileCamera( inputPath, options = {} ) {
 
 	}
 
-	args.push(
-		'-vf', `fps=${ fps },scale=${ w }:${ h }:flags=bilinear`,
-		'-f', 'rawvideo',
-		'-pix_fmt', 'rgba',
-		'pipe:1'
-	);
+	args.push( '-vf', `fps=${ fps },scale=${ w }:${ h }:flags=bilinear` );
 
-	const res = spawnSync( ffmpeg, args, { maxBuffer: 512 * 1024 * 1024 } );
-
-	if ( res.status !== 0 ) {
-
-		throw new Error( `VideoFrameBridge.trackVideoFileCamera failed for "${ inputPath }": ${ res.stderr ? res.stderr.toString( 'utf8' ) : ( res.error?.message || 'ffmpeg error' ) }` );
-
-	}
-
-	const raw = res.stdout;
-	const frameBytes = w * h * 4;
-	const frameCount = Math.floor( raw.length / frameBytes );
 	const deltas = [];
 	let backend = 'js';
 
-	for ( let i = 1; i < frameCount; i ++ ) {
+	try {
 
-		const prev = new Uint8Array( raw.buffer, raw.byteOffset + ( i - 1 ) * frameBytes, frameBytes );
-		const curr = new Uint8Array( raw.buffer, raw.byteOffset + i * frameBytes, frameBytes );
-		const d = trackFrameMotion( prev, curr, w, h, { maxFeatures, useWasm: opts.useWasm !== false } );
-		backend = d.backend;
-		deltas.push( d );
+		_forEachFrame( ffmpeg, args, w * h * 4, ( curr, prev ) => {
+
+			if ( prev === null ) return;
+
+			const d = trackFrameMotion( prev, curr, w, h, { maxFeatures, useWasm: opts.useWasm !== false } );
+			backend = d.backend;
+			deltas.push( d );
+
+		} );
+
+	} catch ( err ) {
+
+		throw new Error( `VideoFrameBridge.trackVideoFileCamera failed for "${ inputPath }": ${ err.message }`, { cause: err } );
 
 	}
 
@@ -422,46 +471,48 @@ export function extractVideoSubjectMattes( inputPath, outDir, options = {} ) {
 
 	}
 
-	decArgs.push( '-vf', `fps=${ fps },scale=${ w }:${ h }:flags=bilinear`, '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1' );
-	const dec = spawnSync( ffmpeg, decArgs, { maxBuffer: 512 * 1024 * 1024 } );
+	decArgs.push( '-vf', `fps=${ fps },scale=${ w }:${ h }:flags=bilinear` );
 
-	if ( dec.status !== 0 ) {
-
-		throw new Error( `VideoFrameBridge.extractVideoSubjectMattes decode failed: ${ dec.stderr ? dec.stderr.toString( 'utf8' ) : 'ffmpeg error' }` );
-
-	}
-
-	const raw = dec.stdout;
 	const frameBytes = w * h * 4;
-	const frameCount = Math.floor( raw.length / frameBytes );
-	const allMattes = Buffer.allocUnsafe( frameCount * frameBytes );
+	const batch = Buffer.allocUnsafe( MATTE_BATCH * frameBytes );
 	let backend = 'js';
 
-	for ( let i = 0; i < frameCount; i ++ ) {
+	// Encodes the mattes in the batch to numbered PNGs in one fast FFmpeg invocation
+	const encode = ( first, count ) => {
 
-		const curr = new Uint8Array( raw.buffer, raw.byteOffset + i * frameBytes, frameBytes );
-		const prev = i > 0 ? new Uint8Array( raw.buffer, raw.byteOffset + ( i - 1 ) * frameBytes, frameBytes ) : null;
-		const res = extractSubjectMatte( curr, prev, w, h, { sensitivity, useWasm: opts.useWasm !== false } );
-		backend = res.backend;
-		allMattes.set( res.matteRGBA, i * frameBytes );
+		const enc = spawnSync( ffmpeg, [
+			'-y', '-v', 'error',
+			'-f', 'rawvideo',
+			'-pix_fmt', 'rgba',
+			'-s', `${ w }x${ h }`,
+			'-r', String( fps ),
+			'-i', 'pipe:0',
+			'-start_number', String( first ),
+			path.join( outDir, '%06d.png' )
+		], { input: batch.subarray( 0, count * frameBytes ), encoding: 'utf8' } );
 
-	}
+		if ( enc.status !== 0 ) throw new Error( enc.stderr || enc.error?.message || 'ffmpeg error' );
 
-	// Encode the entire matte sequence to numbered PNGs in one fast FFmpeg invocation
-	const enc = spawnSync( ffmpeg, [
-		'-y', '-v', 'error',
-		'-f', 'rawvideo',
-		'-pix_fmt', 'rgba',
-		'-s', `${ w }x${ h }`,
-		'-r', String( fps ),
-		'-i', 'pipe:0',
-		'-start_number', '0',
-		path.join( outDir, '%06d.png' )
-	], { input: allMattes, maxBuffer: 64 * 1024 * 1024 } );
+	};
 
-	if ( enc.status !== 0 ) {
+	let frameCount;
 
-		throw new Error( `VideoFrameBridge.extractVideoSubjectMattes encode failed: ${ enc.stderr ? enc.stderr.toString( 'utf8' ) : 'ffmpeg error' }` );
+	try {
+
+		frameCount = _forEachFrame( ffmpeg, decArgs, frameBytes, ( curr, prev, i ) => {
+
+			const res = extractSubjectMatte( curr, prev, w, h, { sensitivity, useWasm: opts.useWasm !== false } );
+			backend = res.backend;
+			batch.set( res.matteRGBA, ( i % MATTE_BATCH ) * frameBytes );
+			if ( i % MATTE_BATCH === MATTE_BATCH - 1 ) encode( i + 1 - MATTE_BATCH, MATTE_BATCH );
+
+		} );
+
+		if ( frameCount % MATTE_BATCH > 0 ) encode( frameCount - frameCount % MATTE_BATCH, frameCount % MATTE_BATCH );
+
+	} catch ( err ) {
+
+		throw new Error( `VideoFrameBridge.extractVideoSubjectMattes failed for "${ inputPath }": ${ err.message }`, { cause: err } );
 
 	}
 
