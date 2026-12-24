@@ -1,0 +1,324 @@
+mod tangents;
+
+// MikkTSpace tangents for examples/jsm/libs/mikktspace.module.js. The steps and the rounding to f32 are those of the
+// JavaScript version, so the results are the same to the last bit.
+
+const NONE: u32 = 4294967295;
+const ANY: u32 = 4;   // a triangle without a direction in the texture: it may join any group
+const RIGHT: u32 = 8; // a triangle whose texture is not mirrored
+const TINY: f32 = 0.000000000000000000000000000000000000011754943508222875;
+
+fn has(flags: u32, flag: u32) bool { ret (flags & flag) != 0; }
+
+fn f4(x: f32) F32x4 { ret F32x4::splat(x); }
+
+fn three(xs: []f32, i: usize) F32x4 {
+  if 3 * i + 4 <= xs.len { ret F32x4::load(xs, 3 * i).with_lane(3, 0.0); }
+  ret F32x4::new(xs[3 * i], xs[3 * i + 1], xs[3 * i + 2], 0.0);
+}
+
+struct Rows { x: F32x4, y: F32x4, z: F32x4 }
+
+// The x of four points, then y, then z.
+fn rows(a: F32x4, b: F32x4, c: F32x4, d: F32x4) Rows {
+  let ab = a.shuffle(b, 0, 4, 1, 5); let cd = c.shuffle(d, 0, 4, 1, 5);
+  ret Rows { x: ab.shuffle(cd, 0, 1, 4, 5), y: ab.shuffle(cd, 2, 3, 6, 7), z: a.shuffle(b, 2, 6, 3, 7).shuffle(c.shuffle(d, 2, 6, 3, 7), 0, 1, 4, 5) };
+}
+
+fn dots(ax: F32x4, ay: F32x4, az: F32x4, bx: F32x4, by: F32x4, bz: F32x4) F32x4 { ret ax.mul(bx).add(ay.mul(by)).add(az.mul(bz)); }
+
+// ---- Vertices with the same position, normal and texture coordinate
+
+// + 0.0 gives 0 and -0 the same bits
+fn bits(x: f32) u64 { ret (x + 0.0).to_bits() as u64; }
+
+fn mix(h: u64, a: f32, b: f32) u64 {
+  let m: u64 = (h ^ bits(a) ^ bits(b).wrapping_shl(32)).wrapping_mul(7046029254386353131);
+  ret m ^ m.wrapping_shr(29);
+}
+
+fn same_vertex(position: []f32, normal: []f32, uv: []f32, a: usize, b: usize) bool {
+  ret position[3 * a] == position[3 * b] && position[3 * a + 1] == position[3 * b + 1] && position[3 * a + 2] == position[3 * b + 2]
+    && normal[3 * a] == normal[3 * b] && normal[3 * a + 1] == normal[3 * b + 1] && normal[3 * a + 2] == normal[3 * b + 2]
+    && uv[2 * a] == uv[2 * b] && uv[2 * a + 1] == uv[2 * b + 1];
+}
+
+// Gives vertices that are the same one number, and lists the first vertex of each number.
+fn weld(position: []f32, normal: []f32, uv: []f32, mut firsts: Vec[u32]) Vec[u32] {
+  let mut size: usize = 1024;
+  let mut table: Vec[u64] = vec_filled(0, size); // the hash, then the number + 1
+  let mut numbers: Vec[u32] = vec_new();
+  for v in 0..(uv.len / 2) {
+    let mut h: u64 = mix(1, position[3 * v], position[3 * v + 1]);
+    h = mix(h, position[3 * v + 2], normal[3 * v]);
+    h = mix(h, normal[3 * v + 1], normal[3 * v + 2]);
+    h = mix(h, uv[2 * v], uv[2 * v + 1]);
+    let hash: u64 = h.wrapping_shr(32);
+    let mut slot: usize = (hash as usize) & (size - 1);
+    let mut open: bool = true;
+    while open {
+      let entry: u64 = table[slot];
+      let number: usize = (entry & 4294967295) as usize;
+      if entry == 0 {
+        firsts.push(v as u32);
+        numbers.push((firsts.len - 1) as u32);
+        table[slot] = hash.wrapping_shl(32) | (firsts.len as u64);
+        open = false;
+      } else if entry.wrapping_shr(32) == hash && same_vertex(position, normal, uv, v, firsts[number - 1] as usize) {
+        numbers.push((number - 1) as u32);
+        open = false;
+      } else {
+        slot = (slot + 1) & (size - 1);
+      }
+    }
+    if 2 * firsts.len > size {
+      let old: Vec[u64] = table;
+      size *= 4;
+      table = vec_filled(0, size);
+      for i in 0..old.len {
+        if old[i] != 0 {
+          let mut free: usize = (old[i].wrapping_shr(32) as usize) & (size - 1);
+          while table[free] != 0 { free = (free + 1) & (size - 1); }
+          table[free] = old[i];
+        }
+      }
+    }
+  }
+  ret numbers;
+}
+
+// ---- Triangles
+
+fn same_place(position: []f32, a: usize, b: usize) bool {
+  ret position[3 * a] == position[3 * b] && position[3 * a + 1] == position[3 * b + 1] && position[3 * a + 2] == position[3 * b + 2];
+}
+
+fn unit_or_zero(v: F32x4, length: f32, sign: f32) F32x4 { ret if length > TINY { v.mul(f4(sign / length)) } else { f4(0.0) }; }
+
+// The directions in which u and v grow, two for each triangle.
+fn directions(corners: Vec[u32], places: Vec[F32x4], firsts: Vec[u32], uv: []f32, mut flags: Vec[u32]) Vec[F32x4] {
+  let mut sides: Vec[F32x4] = vec_new();
+  for f in 0..(corners.len / 3) {
+    let a: usize = corners[3 * f] as usize; let b: usize = corners[3 * f + 1] as usize; let c: usize = corners[3 * f + 2] as usize;
+    let ta: usize = 2 * (firsts[a] as usize); let tb: usize = 2 * (firsts[b] as usize); let tc: usize = 2 * (firsts[c] as usize);
+    let x1: f32 = uv[tb] - uv[ta]; let y1: f32 = uv[tb + 1] - uv[ta + 1];
+    let x2: f32 = uv[tc] - uv[ta]; let y2: f32 = uv[tc + 1] - uv[ta + 1];
+    let d1 = places[b].sub(places[a]); let d2 = places[c].sub(places[a]);
+    let area: f32 = x1 * y2 - y1 * x2;
+    let size: f32 = abs_f32(area);
+    let mut flag: u32 = if area > 0.0 { ANY + RIGHT } else { ANY };
+    let mut s = f4(0.0); let mut t = f4(0.0);
+    if size > TINY {
+      let sign: f32 = if area > 0.0 { 1.0 } else { -1.0 };
+      s = d1.mul(f4(y2)).sub(d2.mul(f4(y1)));
+      t = d1.mul(f4(-x2)).add(d2.mul(f4(x1)));
+      let long_s: f32 = sqrt_f32(s.mul(s).hsum()); let long_t: f32 = sqrt_f32(t.mul(t).hsum());
+      s = unit_or_zero(s, long_s, sign); t = unit_or_zero(t, long_t, sign);
+      if long_s / size > TINY && long_t / size > TINY { flag -= ANY; }
+    }
+    flags.push(flag);
+    sides.push(s); sides.push(t);
+  }
+  ret sides;
+}
+
+fn after(corner: usize) usize { ret if corner % 3 == 2 { corner - 2 } else { corner + 1 }; }
+
+fn before(corner: usize) usize { ret if corner % 3 == 0 { corner + 2 } else { corner - 1 }; }
+
+// The triangle on the other side of the edge that starts at each corner: the first one that has the edge in the other
+// direction and no neighbor there yet.
+fn neighbors(corners: Vec[u32], vertices: usize) Vec[u32] {
+  let mut starts: Vec[u32] = vec_filled(0, vertices + 1); // corners of vertex v: around[starts[v]..starts[v + 1]]
+  for c in 0..corners.len { starts[corners[c] as usize] += 1; }
+  let mut sum: u32 = 0;
+  for v in 0..(vertices + 1) { sum += starts[v]; starts[v] = sum; }
+  let mut around: Vec[u32] = vec_filled(0, corners.len);
+  for i in 0..corners.len {
+    let c: usize = corners.len - 1 - i;
+    let v: usize = corners[c] as usize;
+    starts[v] -= 1;
+    around[starts[v] as usize] = c as u32;
+  }
+  let mut others: Vec[u32] = vec_filled(NONE, corners.len);
+  for e in 0..corners.len {
+    if others[e] == NONE {
+      let a: usize = corners[e] as usize; let b: usize = corners[after(e)] as usize;
+      // The edge starts at a corner of b and ends at one of a. Look at the vertex with fewer corners.
+      let at_a: bool = starts[a + 1] - starts[a] < starts[b + 1] - starts[b];
+      let v: usize = if at_a { a } else { b }; let w: usize = if at_a { b } else { a };
+      let mut i: usize = starts[v] as usize;
+      let end: usize = starts[v + 1] as usize;
+      while i < end {
+        let c: usize = around[i] as usize;
+        let start: usize = if at_a { before(c) } else { c };
+        let far: usize = if at_a { start } else { after(c) };
+        if corners[far] as usize == w && others[start] == NONE {
+          others[e] = (start / 3) as u32;
+          others[start] = (e / 3) as u32;
+          i = end;
+        }
+        i += 1;
+      }
+    }
+  }
+  ret others;
+}
+
+// ---- Groups of triangles around a vertex
+
+struct Group { corners: Vec[u32], any: Vec[bool], angles: Vec[f32], x: Vec[F32x4], y: Vec[F32x4], z: Vec[F32x4] }
+
+fn collect(seed: usize, corners: Vec[u32], others: Vec[u32], mut flags: Vec[u32], mut done: Vec[bool], mut stack: Vec[u32], mut members: Vec[u32]) {
+  let vertex: u32 = corners[seed];
+  let side: u32 = flags[seed / 3] & RIGHT;
+  members.clear();
+  stack.push((seed / 3) as u32);
+  while stack.len > 0 {
+    let f: usize = stack[stack.len - 1] as usize;
+    stack.truncate(stack.len - 1);
+    let mut corner: usize = 3 * f;
+    if corners[corner] != vertex { corner += 1; if corners[corner] != vertex { corner += 1; } }
+    if !done[corner] {
+      // The first group that reaches a triangle without a direction decides how it is turned.
+      if has(flags[f], ANY) && !done[3 * f] && !done[3 * f + 1] && !done[3 * f + 2] { flags[f] = ANY | side; }
+      if (flags[f] & RIGHT) == side {
+        done[corner] = true;
+        // Usually it belongs at the end of the list, which is in order.
+        let mut at: usize = members.len;
+        members.push(corner as u32);
+        while at > 0 && members[at - 1] > corner as u32 { members[at] = members[at - 1]; at -= 1; }
+        members[at] = corner as u32;
+        let right: u32 = others[before(corner)]; let left: u32 = others[corner];
+        if right != NONE { stack.push(right); }
+        if left != NONE { stack.push(left); }
+      }
+    }
+  }
+}
+
+// The first of four points.
+fn first(x: F32x4, y: F32x4, z: F32x4) F32x4 { ret x.shuffle(y, 0, 4, 0, 4).shuffle(z.with_lane(3, 0.0), 0, 1, 4, 7); }
+
+// Projects the directions of each triangle on the plane of the normal, and measures the angle of its corner there.
+// Returns the sum of the directions in which u grows, each times its angle.
+fn measure(mut g: Group, n: F32x4, corners: Vec[u32], flags: Vec[u32], sides: Vec[F32x4], places: Vec[F32x4]) F32x4 {
+  g.any.clear(); g.angles.clear(); g.x.clear(); g.y.clear(); g.z.clear();
+  let nx = n.swizzle(0, 0, 0, 0); let ny = n.swizzle(1, 1, 1, 1); let nz = n.swizzle(2, 2, 2, 2);
+  let tiny = f4(TINY); let one = f4(1.0);
+  let mut sum = f4(0.0);
+  let here = places[corners[g.corners[0] as usize] as usize];
+  for i in 0..g.corners.len {
+    let corner: usize = g.corners[i] as usize;
+    let f: usize = corner / 3;
+    let r = rows(sides[2 * f], sides[2 * f + 1], places[corners[before(corner)] as usize].sub(here), places[corners[after(corner)] as usize].sub(here));
+    let d = dots(r.x, r.y, r.z, nx, ny, nz);
+    let x = r.x.sub(d.mul(nx)); let y = r.y.sub(d.mul(ny)); let z = r.z.sub(d.mul(nz));
+    let some = x.abs().gt(tiny).or(y.abs().gt(tiny)).or(z.abs().gt(tiny));
+    let k = one.div(dots(x, y, z, x, y, z).sqrt());
+    let ux = some.select(x.mul(k), x); let uy = some.select(y.mul(k), y); let uz = some.select(z.mul(k), z);
+    let any: bool = has(flags[f], ANY);
+    let mut angle: f32 = 0.0;
+    if !any {
+      let mut cos: f32 = dots(ux, uy, uz, ux.swizzle(3, 3, 3, 3), uy.swizzle(3, 3, 3, 3), uz.swizzle(3, 3, 3, 3)).lane(2);
+      if cos > 1.0 { cos = 1.0; }
+      if cos < -1.0 { cos = -1.0; }
+      angle = (cos as f64).acos() as f32;
+      sum = sum.add(first(ux, uy, uz).mul(f4(angle)));
+    }
+    g.any.push(any); g.angles.push(angle); g.x.push(ux); g.y.push(uy); g.z.push(uz);
+  }
+  ret sum;
+}
+
+// Whether u or v grow in opposite directions in two triangles.
+fn opposed(g: Group, i: usize, j: usize) bool {
+  if g.any[i] || g.any[j] { ret false; }
+  let d = dots(g.x[i], g.y[i], g.z[i], g.x[j], g.y[j], g.z[j]);
+  ret !(d.lane(0) > -1.0 && d.lane(1) > -1.0);
+}
+
+fn some_opposed(g: Group) bool {
+  // Usually all directions are within 89 degrees of those of the first triangle, so no two are opposed.
+  let mut close: bool = true;
+  for i in 0..g.corners.len {
+    let d = dots(g.x[0], g.y[0], g.z[0], g.x[i], g.y[i], g.z[i]);
+    close = close && (g.any[i] || (d.lane(0) > 0.02 && d.lane(1) > 0.02));
+  }
+  if close && !g.any[0] { ret false; }
+  for i in 0..g.corners.len {
+    for j in (i + 1)..g.corners.len { if opposed(g, i, j) { ret true; } }
+  }
+  ret false;
+}
+
+// The sum only for the triangles that are not opposed to triangle i.
+fn part(g: Group, i: usize) F32x4 {
+  let mut sum = f4(0.0);
+  for j in 0..g.corners.len {
+    if !g.any[j] && (i == j || !opposed(g, i, j)) { sum = sum.add(first(g.x[j], g.y[j], g.z[j]).mul(f4(g.angles[j]))); }
+  }
+  ret sum;
+}
+
+fn finish(sum: F32x4, hand: f32) F32x4 {
+  let unit = if sum.abs().gt(f4(TINY)).any() { sum.mul(f4(1.0 / sqrt_f32(sum.mul(sum).hsum()))) } else { sum };
+  ret unit.with_lane(3, hand);
+}
+
+pub fn tangents(position: []f32, normal: []f32, uv: []f32, mut out: []f32) i32 {
+  let count: usize = uv.len / 2;
+  if position.len != 3 * count || normal.len != 3 * count || out.len != 4 * count || count % 3 != 0 { ret 0; }
+  for v in 0..count { F32x4::new(1.0, 0.0, 0.0, -1.0).store(mut out, 4 * v); }
+  let mut firsts: Vec[u32] = vec_new();
+  let numbers = weld(position, normal, uv, mut firsts);
+  let mut places: Vec[F32x4] = vec_new();
+  for i in 0..firsts.len { places.push(three(position, firsts[i] as usize)); }
+  // Triangles with two corners at the same place are left out at first.
+  let mut corners: Vec[u32] = vec_new(); let mut triangles: Vec[u32] = vec_new(); let mut empty: Vec[u32] = vec_new();
+  for f in 0..(count / 3) {
+    let v: usize = 3 * f;
+    if same_place(position, v, v + 1) || same_place(position, v, v + 2) || same_place(position, v + 1, v + 2) {
+      empty.push(f as u32);
+    } else {
+      triangles.push(f as u32);
+      corners.push(numbers[v]); corners.push(numbers[v + 1]); corners.push(numbers[v + 2]);
+    }
+  }
+  let mut flags: Vec[u32] = vec_new();
+  let sides = directions(corners, places, firsts, uv, mut flags);
+  let others = neighbors(corners, firsts.len);
+  let mut done: Vec[bool] = vec_filled(false, corners.len);
+  let mut stack: Vec[u32] = vec_new();
+  let mut g: Group = Group { corners: vec_new(), any: vec_new(), angles: vec_new(), x: vec_new(), y: vec_new(), z: vec_new() };
+  for seed in 0..corners.len {
+    if !done[seed] && !has(flags[seed / 3], ANY) {
+      let hand: f32 = if has(flags[seed / 3], RIGHT) { 1.0 } else { -1.0 };
+      collect(seed, corners, others, mut flags, mut done, mut stack, mut g.corners);
+      let sum = measure(mut g, three(normal, firsts[corners[seed] as usize] as usize), corners, flags, sides, places);
+      let split: bool = some_opposed(g);
+      let whole = finish(sum, hand);
+      for i in 0..g.corners.len {
+        let tangent = if split && !g.any[i] { finish(part(g, i), hand) } else { whole };
+        let corner: usize = g.corners[i] as usize;
+        tangent.store(mut out, 4 * (3 * (triangles[corner / 3] as usize) + corner % 3));
+      }
+    }
+  }
+  // Now they get the tangents of the first corner with the same vertex.
+  if empty.len > 0 {
+    let mut found: Vec[u32] = vec_filled(NONE, firsts.len);
+    for c in 0..corners.len {
+      let v: usize = corners[c] as usize;
+      if found[v] == NONE { found[v] = triangles[c / 3] * 3 + ((c % 3) as u32); }
+    }
+    for i in 0..empty.len {
+      for k in 0..3 {
+        let v: usize = 3 * (empty[i] as usize) + k;
+        let from: u32 = found[numbers[v] as usize];
+        if from != NONE { let tangent = F32x4::load(out, 4 * (from as usize)); tangent.store(mut out, 4 * v); }
+      }
+    }
+  }
+  ret 1;
+}

@@ -85,6 +85,7 @@ const KERNEL_NAMES = Object.freeze( [
 	'is_solid',
 	'fill_solid',
 	'lattice_deform',
+	'tangents',
 	'point_normals',
 	'turn_normals',
 	'group_links',
@@ -3112,6 +3113,21 @@ function wasmTurnNormals( positions, firsts, triangles, points, before, restNorm
 
 }
 
+/**
+ * MikkTSpace tangents (Schrimp, `smp/tangents.smp`) for `libs/mikktspace.module.js`.
+ *
+ * @param {Float32Array} position - Positions of the corners of all triangles.
+ * @param {Float32Array} normal - Their normals.
+ * @param {Float32Array} uv - Their texture coordinates.
+ * @return {?Float32Array} Direction and handedness of each corner, or `null` when the JavaScript version must run.
+ */
+function wasmTangents( position, normal, uv ) {
+
+	const tangents = new Float32Array( uv.length * 2 );
+	return _runInto( _getExports(), 'tangents', [ position, normal, uv ], [ tangents ] ) === 1 ? tangents : null;
+
+}
+
 export {
 	KERNEL_NAMES,
 	initRustyWasm,
@@ -3178,6 +3194,7 @@ export {
 	wasmIsSolid,
 	wasmFillSolid,
 	wasmLatticeDeform,
+	wasmTangents,
 	wasmPointNormals,
 	wasmTurnNormals
 };

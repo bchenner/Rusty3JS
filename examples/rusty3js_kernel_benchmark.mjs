@@ -268,6 +268,7 @@ const TASKS = [
 
 	[ 'three.js addons', '50k triangles, `mergeVertices`', 'utils/BufferGeometryUtils', ( m ) => m.mergeVertices( looseKnot() ) ],
 	[ 'three.js addons', '50k triangles, `toCreasedNormals`', 'utils/BufferGeometryUtils', ( m ) => m.toCreasedNormals( knot(), 0.4 ) ],
+	[ 'three.js addons', '50k triangles, `generateTangents` of MikkTSpace', 'libs/mikktspace.module', ( m ) => m.generateTangents( looseKnot().attributes.position.array, looseKnot().attributes.normal.array, looseKnot().attributes.uv.array ) ],
 	[ 'three.js addons', '50k triangles, `EdgeSplitModifier`', 'modifiers/EdgeSplitModifier', ( m ) => new m.EdgeSplitModifier().modify( knot(), 0.3 ) ],
 	[ 'three.js addons', '25k points, `ConvexHull`', 'math/ConvexHull', ( m ) => new m.ConvexHull().setFromPoints( hullPoints() ) ],
 	[ 'three.js addons', '50k faces, `OBJLoader`', 'loaders/OBJLoader', ( m ) => new m.OBJLoader().parse( objText() ) ],

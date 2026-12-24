@@ -622,6 +622,12 @@ export declare function wasmLatticeDeform(
 	amount: number
 ): boolean;
 
+export declare function wasmTangents(
+	position: Float32Array,
+	normal: Float32Array,
+	uv: Float32Array
+): Float32Array | null;
+
 export declare function wasmPointNormals(
 	positions: Float32Array,
 	firsts: Uint32Array,
