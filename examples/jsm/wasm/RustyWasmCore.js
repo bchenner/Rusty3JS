@@ -54,6 +54,8 @@ const KERNEL_NAMES = Object.freeze( [
 	'pack_splats',
 	'smart_maps',
 	'step_fluid_smoke_2d',
+	'place_triangles',
+	'square_picture',
 	'sah_tree',
 	'synthesize_micro_pbr',
 	'decompose_image_to_pbr',
@@ -1535,6 +1537,40 @@ function wasmBakeSmartMaterialMaps( width, height, aoRGBA, curvRGBA, params21, s
 }
 
 /**
+ * Places the triangles of the meshes of a scene in world space (Schrimp, `smp/scene.smp`), for `SceneTriangles.js`.
+ *
+ * @param {Array<TypedArray>} inputs - The meshes, their numbers and their indices.
+ * @param {Array<TypedArray>} outputs - Receive the points, normals, texture coordinates, areas, corners and ends.
+ * @return {?number} The number of triangles, or `null` when JavaScript must place them.
+ */
+function wasmPlaceTriangles( inputs, outputs ) {
+
+	const answer = _runInto( _getExports(), 'place_triangles', inputs, outputs );
+	return answer > 0 ? answer - 1 : null;
+
+}
+
+/**
+ * Scales an RGBA picture to a square with the four nearest pixels (Schrimp, `smp/scene.smp`), for `WebGPUPathTracer.js`.
+ *
+ * @param {Uint8Array|Uint8ClampedArray} rgba - The picture.
+ * @param {number} width - Its width.
+ * @param {number} height - Its height.
+ * @param {number} size - The width and height of the result.
+ * @param {boolean} [flipY=false] - Whether to turn it upside down.
+ * @return {?Uint8Array} The square picture, or `null` when JavaScript must scale it.
+ */
+function wasmSquarePicture( rgba, width, height, size, flipY = false ) {
+
+	if ( ! rgba || rgba.length !== width * height * 4 ) return null;
+
+	const square = new Uint32Array( size * size );
+	const answer = _runInto( _getExports(), 'square_picture', [ _asPixels( rgba, width * height ) ], [ square ], width, height, flipY ? 1 : 0 );
+	return answer === 1 ? new Uint8Array( square.buffer ) : null;
+
+}
+
+/**
  * Jos Stam's stable fluids with vorticity confinement in 2D (Schrimp, `smp/smoke.smp`).
  *
  * Updates `u`, `v`, `dens`, and `temp` `Float32Array` grids in place.
@@ -1575,7 +1611,7 @@ function wasmBuildBVHSah( triVerts, triCount, maxLeafTris = 4 ) {
 
 	const nodes = new Uint32Array( count * 16 ), triOrder = new Uint32Array( count );
 	const leaf = Math.max( 1, Math.min( 8, Math.floor( maxLeafTris || 4 ) ) );
-	const nodeCount = _runOnArrays( _getExports(), 'sah_tree', [ verts.subarray( 0, count * 9 ), nodes, triOrder ], [ nodes, triOrder ], leaf );
+	const nodeCount = _runInto( _getExports(), 'sah_tree', [ verts.subarray( 0, count * 9 ) ], [ nodes, triOrder ], leaf );
 	if ( nodeCount === 0 ) return null;
 
 	const nodesU32 = nodes.slice( 0, nodeCount * 8 );
@@ -2960,6 +2996,8 @@ export {
 	wasmLoadSplats,
 	wasmBakeSmartMaterialMaps,
 	wasmStepFluidSmoke2D,
+	wasmPlaceTriangles,
+	wasmSquarePicture,
 	wasmBuildBVHSah,
 	wasmSynthesizeMicroPBR,
 	wasmDecomposeImageToPBR,

@@ -29,6 +29,8 @@ import {
 	Vector3
 } from 'three';
 import { wasmBakeIrradianceProbesSH } from '../wasm/RustyWasmCore.js';
+import { SceneTriangles, forEachInstance } from './SceneTriangles.js';
+import { readTextureColors, triangleTextureColor } from './TexturePixels.js';
 
 const _DEFAULT_PROBES_WASM_BRIDGE = Object.freeze( {
 	bakeIrradianceProbesSH: wasmBakeIrradianceProbesSH
@@ -52,12 +54,7 @@ const _v0 = new Vector3();
 const _v1 = new Vector3();
 const _v2 = new Vector3();
 const _v3 = new Vector3();
-const _e1 = new Vector3();
-const _e2 = new Vector3();
-const _nTmp = new Vector3();
 const _pTmp = new Vector3();
-const _mWorld = new Matrix4();
-const _mInst = new Matrix4();
 const _cTmp = new Color();
 const _boxTmp = new Box3();
 const _bvhStack = new Int32Array( 64 );
@@ -303,6 +300,72 @@ function _extractMaterialRadiometry( mat, outAlbedo, outEmissive ) {
 }
 
 /**
+ * Gives the triangles of a part of a mesh their colour and light: those of the material, times the vertex colours and
+ * the textures.
+ *
+ * @private
+ * @param {{ geometry: BufferGeometry, material: ?Material, albedo: Array<number>, emissive: Array<number> }} part - The part.
+ * @param {Uint32Array} corners - The first corner of each triangle in its geometry.
+ * @param {number} from - The first triangle of the part.
+ * @param {number} to - The end of the part.
+ * @param {Float32Array} colors - Receives the colours.
+ * @param {Float32Array} emissives - Receives the light.
+ */
+function _colorTriangles( { geometry, material, albedo, emissive }, corners, from, to, colors, emissives ) {
+
+	const { attributes, index } = geometry;
+	const vertexColors = material && material.vertexColors === true && attributes.color ? attributes.color : null;
+	const albedoOf = _textureOnTriangles( material && material.map, attributes );
+	const emissiveOf = emissive.some( ( light ) => light > 0 ) ? _textureOnTriangles( material && material.emissiveMap, attributes ) : null;
+	const vertices = [ 0, 0, 0 ];
+
+	for ( let t = from; t < to; t ++ ) {
+
+		if ( vertexColors || albedoOf || emissiveOf ) {
+
+			for ( let i = 0; i < 3; i ++ ) vertices[ i ] = index ? index.getX( corners[ t ] + i ) : corners[ t ] + i;
+
+		}
+
+		const paint = albedoOf ? albedoOf( vertices ) : null;
+		const glow = emissiveOf ? emissiveOf( vertices ) : null;
+
+		for ( let c = 0; c < 3; c ++ ) {
+
+			let color = albedo[ c ];
+			if ( vertexColors ) color *= ( vertexColors.getComponent( vertices[ 0 ], c ) + vertexColors.getComponent( vertices[ 1 ], c ) + vertexColors.getComponent( vertices[ 2 ], c ) ) / 3;
+			if ( paint ) color *= paint[ c ];
+
+			colors[ t * 3 + c ] = _clamp( color, 0.0, 0.98 );
+			emissives[ t * 3 + c ] = glow ? emissive[ c ] * glow[ c ] : emissive[ c ];
+
+		}
+
+	}
+
+}
+
+/**
+ * Prepares the colours of a texture on the triangles of a geometry.
+ *
+ * @private
+ * @param {?Texture} texture - The texture.
+ * @param {Object} attributes - The attributes of the geometry.
+ * @return {?function(Array<number>): Array<number>} Gives the average colour on a triangle from its vertices. `null`
+ * without a texture, texture coordinates or readable pixels.
+ */
+function _textureOnTriangles( texture, attributes ) {
+
+	const uv = texture ? attributes[ texture.channel > 0 ? `uv${ texture.channel }` : 'uv' ] : null;
+	const colors = uv ? readTextureColors( texture ) : null;
+	if ( colors === null ) return null;
+
+	if ( texture.matrixAutoUpdate === true ) texture.updateMatrix();
+	return ( vertices ) => triangleTextureColor( texture, colors, vertices.flatMap( ( v ) => [ uv.getX( v ), uv.getY( v ) ] ) );
+
+}
+
+/**
  * Extracts world-space triangles, linear diffuse albedos, linear emissives, analytic lights,
  * and sky hemisphere colors from any Three.js `Scene` into flat typed arrays suitable for
  * both the WASM kernel (`smp/rays.smp`) and the pure-JS BVH fallback baker.
@@ -324,9 +387,9 @@ function extractSceneForProbeBake( scene, options = {} ) {
 
 	}
 
-	const rawPos = [];
-	const rawCol = [];
-	const rawEmi = [];
+	const triangles = new SceneTriangles();
+	const parts = []; // the mesh, material and colours of each part that `triangles` has
+	const panels = []; // points and colours of the triangles of area lights
 	const dirLightList = [];
 	const pointLightList = [];
 
@@ -336,14 +399,6 @@ function extractSceneForProbeBake( scene, options = {} ) {
 
 	const matAlbedo = new Float32Array( 3 );
 	const matEmissive = new Float32Array( 3 );
-
-	const pushTri = ( ax, ay, az, bx, by, bz, cx, cy, cz, ar, ag, ab, er, eg, eb ) => {
-
-		rawPos.push( ax, ay, az, bx, by, bz, cx, cy, cz );
-		rawCol.push( ar, ag, ab );
-		rawEmi.push( er, eg, eb );
-
-	};
 
 	const processObject = ( obj ) => {
 
@@ -460,8 +515,7 @@ function extractSceneForProbeBake( scene, options = {} ) {
 				const eb = obj.color.b * intensity;
 
 				// Winding (v0, v2, v1) and (v0, v3, v2) produces normal along local -Z
-				pushTri( _v0.x, _v0.y, _v0.z, _v2.x, _v2.y, _v2.z, _v1.x, _v1.y, _v1.z, 0, 0, 0, er, eg, eb );
-				pushTri( _v0.x, _v0.y, _v0.z, _v3.x, _v3.y, _v3.z, _v2.x, _v2.y, _v2.z, 0, 0, 0, er, eg, eb );
+				panels.push( { points: [ _v0, _v2, _v1, _v0, _v3, _v2 ].flatMap( ( v ) => v.toArray() ), emissive: [ er, eg, eb ] } );
 
 				// Also approximate direct wall illumination from the area light with a slightly front-offset point light
 				_pTmp.set( 0, 0, - 0.05 ).applyMatrix4( obj.matrixWorld );
@@ -481,130 +535,51 @@ function extractSceneForProbeBake( scene, options = {} ) {
 		// Meshes (including InstancedMesh)
 		if ( obj.isMesh === true && obj.geometry && obj.geometry.attributes && obj.geometry.attributes.position ) {
 
-			const geo = obj.geometry;
-			const posAttr = geo.attributes.position;
-			const colAttr = geo.attributes.color || null;
-			const indexAttr = geo.index || null;
 			const materials = Array.isArray( obj.material ) ? obj.material : [ obj.material ];
-			const groups = ( geo.groups && geo.groups.length > 0 )
-				? geo.groups
-				: [ { start: 0, count: indexAttr ? indexAttr.count : posAttr.count, materialIndex: 0 } ];
+			const groups = Array.isArray( obj.material ) && obj.geometry.groups && obj.geometry.groups.length > 0
+				? obj.geometry.groups
+				: [ { start: 0, count: Infinity, materialIndex: 0 } ];
 
-			const isInstanced = obj.isInstancedMesh === true;
-			const instanceCount = isInstanced ? obj.count : 1;
+			forEachInstance( obj, ( matrix, inst ) => {
 
-			for ( let inst = 0; inst < instanceCount; inst ++ ) {
+				if ( obj.isInstancedMesh === true && obj.instanceColor ) obj.getColorAt( inst, _cTmp );
+				else _cTmp.setRGB( 1, 1, 1 );
 
-				let instR = 1.0, instG = 1.0, instB = 1.0;
+				const detFlipped = matrix.determinant() < 0;
 
-				if ( isInstanced ) {
+				for ( const grp of groups ) {
 
-					obj.getMatrixAt( inst, _mInst );
-					_mWorld.multiplyMatrices( obj.matrixWorld, _mInst );
-
-					if ( obj.instanceColor ) {
-
-						obj.getColorAt( inst, _cTmp );
-						instR = _cTmp.r;
-						instG = _cTmp.g;
-						instB = _cTmp.b;
-
-					}
-
-				} else {
-
-					_mWorld.copy( obj.matrixWorld );
-
-				}
-
-				const detFlipped = _mWorld.determinant() < 0;
-
-				for ( let g = 0; g < groups.length; g ++ ) {
-
-					const grp = groups[ g ];
 					const mat = materials[ grp.materialIndex ] || materials[ 0 ];
 
 					if ( mat && mat.visible === false ) continue;
 					if ( mat && mat.transparent === true && typeof mat.opacity === 'number' && mat.opacity < 0.25 ) continue;
 
 					_extractMaterialRadiometry( mat, matAlbedo, matEmissive );
-					const baseAr = _clamp( matAlbedo[ 0 ] * instR, 0.0, 0.98 );
-					const baseAg = _clamp( matAlbedo[ 1 ] * instG, 0.0, 0.98 );
-					const baseAb = _clamp( matAlbedo[ 2 ] * instB, 0.0, 0.98 );
-					const baseEr = matEmissive[ 0 ];
-					const baseEg = matEmissive[ 1 ];
-					const baseEb = matEmissive[ 2 ];
 
-					const useVertexColors = Boolean( colAttr && mat && mat.vertexColors === true );
+					const part = {
+						geometry: obj.geometry,
+						material: mat,
+						albedo: [ matAlbedo[ 0 ] * _cTmp.r, matAlbedo[ 1 ] * _cTmp.g, matAlbedo[ 2 ] * _cTmp.b ],
+						emissive: [ ...matEmissive ]
+					};
 					const side = mat ? mat.side : 0;
 					const flipWinding = ( side === BackSide ) !== detFlipped;
-					const isDoubleSide = side === DoubleSide;
+					const end = grp.start + grp.count;
 
-					const maxIdx = indexAttr ? indexAttr.count : posAttr.count;
-					const start = Math.max( 0, grp.start );
-					const end = Math.min( maxIdx, start + grp.count );
+					triangles.add( obj, matrix, grp.start, end, flipWinding );
+					parts.push( part );
 
-					for ( let i = start; i + 2 < end; i += 3 ) {
+					// DoubleSide thin surfaces: a back copy, 0.1 mm away, so that rays from either side hit a front face
+					if ( side === DoubleSide ) {
 
-						const i0 = indexAttr ? indexAttr.getX( i ) : i;
-						const i1 = indexAttr ? indexAttr.getX( i + 1 ) : i + 1;
-						const i2 = indexAttr ? indexAttr.getX( i + 2 ) : i + 2;
-
-						_v0.fromBufferAttribute( posAttr, i0 ).applyMatrix4( _mWorld );
-						_v1.fromBufferAttribute( posAttr, i1 ).applyMatrix4( _mWorld );
-						_v2.fromBufferAttribute( posAttr, i2 ).applyMatrix4( _mWorld );
-
-						let ar = baseAr, ag = baseAg, ab = baseAb;
-
-						if ( useVertexColors ) {
-
-							const vr = ( colAttr.getX( i0 ) + colAttr.getX( i1 ) + colAttr.getX( i2 ) ) / 3.0;
-							const vg = ( colAttr.getY( i0 ) + colAttr.getY( i1 ) + colAttr.getY( i2 ) ) / 3.0;
-							const vb = ( colAttr.getZ( i0 ) + colAttr.getZ( i1 ) + colAttr.getZ( i2 ) ) / 3.0;
-							ar = _clamp( ar * vr, 0.0, 0.98 );
-							ag = _clamp( ag * vg, 0.0, 0.98 );
-							ab = _clamp( ab * vb, 0.0, 0.98 );
-
-						}
-
-						// Canonical front winding
-						const a = _v0;
-						const b = flipWinding ? _v2 : _v1;
-						const c = flipWinding ? _v1 : _v2;
-
-						pushTri( a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, ar, ag, ab, baseEr, baseEg, baseEb );
-
-						// DoubleSide thin surfaces: emit a 0.1 mm offset back copy so rays from either side hit a front face
-						if ( isDoubleSide ) {
-
-							_e1.subVectors( b, a );
-							_e2.subVectors( c, a );
-							_nTmp.crossVectors( _e1, _e2 );
-							const nLen = _nTmp.length();
-
-							if ( nLen > 1e-7 ) {
-
-								const s = - DOUBLE_SIDE_OFFSET / nLen;
-								const ox = _nTmp.x * s;
-								const oy = _nTmp.y * s;
-								const oz = _nTmp.z * s;
-								pushTri(
-									a.x + ox, a.y + oy, a.z + oz,
-									c.x + ox, c.y + oy, c.z + oz,
-									b.x + ox, b.y + oy, b.z + oz,
-									ar, ag, ab,
-									baseEr, baseEg, baseEb
-								);
-
-							}
-
-						}
+						triangles.add( obj, matrix, grp.start, end, ! flipWinding, DOUBLE_SIDE_OFFSET );
+						parts.push( part );
 
 					}
 
 				}
 
-			}
+			} );
 
 		}
 
@@ -646,47 +621,52 @@ function extractSceneForProbeBake( scene, options = {} ) {
 
 	}
 
+	const placed = triangles.build();
+	const allCount = placed.count + panels.length * 2;
+	const colors = new Float32Array( allCount * 3 );
+	const emissives = new Float32Array( allCount * 3 );
+	let positions = placed.points;
+
+	parts.forEach( ( part, i ) => _colorTriangles( part, placed.corners, i > 0 ? placed.ends[ i - 1 ] : 0, placed.ends[ i ], colors, emissives ) );
+
+	if ( panels.length > 0 ) {
+
+		positions = new Float32Array( allCount * 9 );
+		positions.set( placed.points );
+
+		panels.forEach( ( { points, emissive }, i ) => {
+
+			positions.set( points, placed.points.length + i * 18 );
+			for ( let t = 0; t < 2; t ++ ) emissives.set( emissive, ( placed.count + i * 2 + t ) * 3 );
+
+		} );
+
+	}
+
 	// Respect maxTriangles cap via deterministic uniform stride subsampling if needed
-	const rawTriCount = rawPos.length / 9;
-	let triCount = rawTriCount;
-	let triPositions;
-	let triColors;
-	let triEmissives;
+	const triCount = Math.min( allCount, maxTriangles );
 
-	if ( rawTriCount > maxTriangles ) {
+	const some = ( numbers, size ) => {
 
-		triCount = maxTriangles;
-		triPositions = new Float32Array( triCount * 9 );
-		triColors = new Float32Array( triCount * 3 );
-		triEmissives = new Float32Array( triCount * 3 );
-		const step = rawTriCount / triCount;
+		if ( triCount === allCount ) return numbers;
+
+		const kept = new Float32Array( triCount * size );
+		const step = allCount / triCount;
 
 		for ( let i = 0; i < triCount; i ++ ) {
 
-			const srcIdx = Math.min( rawTriCount - 1, Math.floor( i * step ) );
-			const sp = srcIdx * 9;
-			const dp = i * 9;
-
-			for ( let k = 0; k < 9; k ++ ) triPositions[ dp + k ] = rawPos[ sp + k ];
-
-			const sc = srcIdx * 3;
-			const dc = i * 3;
-			triColors[ dc ] = rawCol[ sc ];
-			triColors[ dc + 1 ] = rawCol[ sc + 1 ];
-			triColors[ dc + 2 ] = rawCol[ sc + 2 ];
-			triEmissives[ dc ] = rawEmi[ sc ];
-			triEmissives[ dc + 1 ] = rawEmi[ sc + 1 ];
-			triEmissives[ dc + 2 ] = rawEmi[ sc + 2 ];
+			const source = Math.min( allCount - 1, Math.floor( i * step ) ) * size;
+			for ( let k = 0; k < size; k ++ ) kept[ i * size + k ] = numbers[ source + k ];
 
 		}
 
-	} else {
+		return kept;
 
-		triPositions = new Float32Array( rawPos );
-		triColors = new Float32Array( rawCol );
-		triEmissives = new Float32Array( rawEmi );
+	};
 
-	}
+	const triPositions = some( positions, 9 );
+	const triColors = some( colors, 3 );
+	const triEmissives = some( emissives, 3 );
 
 	return {
 		triPositions,

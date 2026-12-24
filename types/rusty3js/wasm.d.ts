@@ -543,6 +543,19 @@ export interface WasmFluidSmokeState {
 
 export declare function wasmStepFluidSmoke2D( state: WasmFluidSmokeState ): boolean;
 
+export declare function wasmPlaceTriangles(
+	inputs: Array<Float64Array | Float32Array | Uint32Array>,
+	outputs: Array<Float32Array | Uint32Array>
+): number | null;
+
+export declare function wasmSquarePicture(
+	rgba: Uint8Array | Uint8ClampedArray,
+	width: number,
+	height: number,
+	size: number,
+	flipY?: boolean
+): Uint8Array | null;
+
 export interface WasmBVHSahResult {
 	nodes: Float32Array;
 	nodesU32: Uint32Array;

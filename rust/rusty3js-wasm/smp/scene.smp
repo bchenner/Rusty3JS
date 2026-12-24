@@ -1,0 +1,160 @@
+mod scene;
+
+// Triangles of the meshes of a scene in world space, for examples/jsm/cine/SceneTriangles.js. Calculates in f64 and in
+// the order of the JavaScript version, so the results are the same to the last bit.
+
+const FIELDS: usize = 30; // numbers per draw, see `add()` in SceneTriangles.js
+
+// x and y, then z.
+struct Wide { xy: F64x2, z: F64x2 }
+
+fn wide(p: F32x4) Wide { ret Wide { xy: p.widen_lo(), z: p.widen_hi() }; }
+
+fn plus(a: Wide, b: Wide) Wide { ret Wide { xy: a.xy.add(b.xy), z: a.z.add(b.z) }; }
+
+fn minus(a: Wide, b: Wide) Wide { ret Wide { xy: a.xy.sub(b.xy), z: a.z.sub(b.z) }; }
+
+fn times(a: Wide, k: f64) Wide { let s = F64x2::splat(k); ret Wide { xy: a.xy.mul(s), z: a.z.mul(s) }; }
+
+fn narrow(a: Wide) F32x4 { ret F32x4::narrow(a.xy, a.z); }
+
+fn cross(a: Wide, b: Wide) Wide {
+  let p = a.xy.mul(b.xy.swizzle(1, 0));
+  ret Wide {
+    xy: a.xy.shuffle(a.z, 1, 2).mul(b.z.shuffle(b.xy, 0, 2)).sub(a.z.shuffle(a.xy, 0, 2).mul(b.xy.shuffle(b.z, 1, 2))),
+    z: p.sub(p.swizzle(1, 0))
+  };
+}
+
+fn dot(a: Wide, b: Wide) f64 { ret a.xy.mul(b.xy).hsum() + a.z.lane(0) * b.z.lane(0); }
+
+fn column(draws: []f64, at: usize) Wide { ret Wide { xy: F64x2::new(draws[at], draws[at + 1]), z: F64x2::splat(draws[at + 2]) }; }
+
+// The columns of a matrix times x, y and z.
+fn turned(a: Wide, b: Wide, c: Wide, p: F32x4) Wide {
+  let xy = p.widen_lo(); let x = xy.swizzle(0, 0); let y = xy.swizzle(1, 1); let z = p.widen_hi().swizzle(0, 0);
+  ret Wide { xy: a.xy.mul(x).add(b.xy.mul(y)).add(c.xy.mul(z)), z: a.z.mul(x).add(b.z.mul(y)).add(c.z.mul(z)) };
+}
+
+// A normal of length 1 on the side of the face.
+fn beside(n: Wide, face: Wide) Wide {
+  let squared: f64 = dot(n, n);
+  if !(squared > 1e-10) { ret times(face, 1.0); }
+  let k: f64 = 1.0 / sqrt_f64(squared);
+  ret times(n, if dot(n, face) * k < 0.0 { -k } else { k });
+}
+
+fn write_point(mut xs: []f32, at: usize, p: F32x4) {
+  if at + 4 <= xs.len { p.store(mut xs, at); } else { xs[at] = p.lane(0); xs[at + 1] = p.lane(1); xs[at + 2] = p.lane(2); }
+}
+
+// `data` holds the points, normals and texture places of all shapes and 2 more numbers. `normals`, `uvs` and `areas` can
+// be empty. `corners` gets the first corner of each triangle in its shape and `ends` the number of triangles up to and
+// with each draw. Triangles without an area are left out. Gives 1 more than the number of triangles.
+pub fn place_triangles(
+  draws: []f64, data: []f32, indices: []u32,
+  mut points: []f32, mut normals: []f32, mut uvs: []f32, mut areas: []f32, mut corners: []u32, mut ends: []u32
+) u32 {
+  if draws.len != FIELDS * ends.len || points.len != 9 * corners.len { ret 0; }
+  if (normals.len > 0 && normals.len != points.len) || (uvs.len > 0 && uvs.len != 6 * corners.len) || (areas.len > 0 && areas.len != corners.len) { ret 0; }
+  let zero = F32x4::splat(0.0);
+  let mut count: usize = 0;
+  for d in 0..ends.len {
+    let o: usize = FIELDS * d;
+    let a = column(draws, o); let b = column(draws, o + 3); let c = column(draws, o + 6); let move_by = column(draws, o + 9);
+    let na = column(draws, o + 12); let nb = column(draws, o + 15); let nc = column(draws, o + 18);
+    let first_point: usize = draws[o + 21] as usize; let many: usize = draws[o + 22] as usize;
+    let has_normals: bool = draws[o + 23] >= 0.0 && normals.len > 0; let first_normal: usize = max_f64(draws[o + 23], 0.0) as usize;
+    let has_uvs: bool = draws[o + 24] >= 0.0 && uvs.len > 0; let first_uv: usize = max_f64(draws[o + 24], 0.0) as usize;
+    let has_index: bool = draws[o + 25] >= 0.0; let first_index: usize = max_f64(draws[o + 25], 0.0) as usize;
+    let first_corner: usize = draws[o + 26] as usize; let triangles: usize = draws[o + 27] as usize;
+    let second: usize = if draws[o + 28] != 0.0 { 2 } else { 1 }; let third: usize = 3 - second;
+    let push: f64 = draws[o + 29];
+    for t in 0..triangles {
+      let corner: usize = first_corner + 3 * t;
+      let mut i: usize = corner; let mut j: usize = corner + second; let mut k: usize = corner + third;
+      if has_index { i = indices[first_index + i] as usize; j = indices[first_index + j] as usize; k = indices[first_index + k] as usize; }
+      if i >= many || j >= many || k >= many { cont; }
+      let mut p = plus(turned(a, b, c, F32x4::load(data, first_point + 3 * i)), move_by);
+      let mut q = plus(turned(a, b, c, F32x4::load(data, first_point + 3 * j)), move_by);
+      let mut r = plus(turned(a, b, c, F32x4::load(data, first_point + 3 * k)), move_by);
+      let across = cross(minus(q, p), minus(r, p));
+      let length: f64 = sqrt_f64(dot(across, across));
+      if !(length >= 1e-10 && length < f64::INFINITY) { cont; }
+      let face = times(across, 1.0 / length);
+      if push != 0.0 { let by = times(face, push); p = plus(p, by); q = plus(q, by); r = plus(r, by); }
+      let at: usize = 9 * count;
+      write_point(mut points, at, narrow(p)); write_point(mut points, at + 3, narrow(q)); write_point(mut points, at + 6, narrow(r));
+      if normals.len > 0 {
+        if has_normals {
+          write_point(mut normals, at, narrow(beside(turned(na, nb, nc, F32x4::load(data, first_normal + 3 * i)), face)));
+          write_point(mut normals, at + 3, narrow(beside(turned(na, nb, nc, F32x4::load(data, first_normal + 3 * j)), face)));
+          write_point(mut normals, at + 6, narrow(beside(turned(na, nb, nc, F32x4::load(data, first_normal + 3 * k)), face)));
+        } else {
+          let n = narrow(face);
+          write_point(mut normals, at, n); write_point(mut normals, at + 3, n); write_point(mut normals, at + 6, n);
+        }
+      }
+      if uvs.len > 0 {
+        let u: usize = 6 * count;
+        let mut near = zero; let mut far = zero;
+        if has_uvs {
+          let l: usize = first_uv + 2 * i; let m: usize = first_uv + 2 * j; let n: usize = first_uv + 2 * k;
+          near = F32x4::new(data[l], data[l + 1], data[m], data[m + 1]); far = F32x4::new(data[n], data[n + 1], 0.0, 0.0);
+          near = near.sub(near).eq(zero).select(near, zero); far = far.sub(far).eq(zero).select(far, zero);
+        }
+        near.store(mut uvs, u); uvs[u + 4] = far.lane(0); uvs[u + 5] = far.lane(1);
+      }
+      if areas.len > 0 { areas[count] = (0.5 * length) as f32; }
+      corners[count] = corner as u32;
+      count += 1;
+    }
+    ends[d] = count as u32;
+  }
+  ret 1 + count as u32;
+}
+
+// ---- Textures ----
+
+fn bytes(a: u32, b: u32, c: u32, d: u32) U8x16 { ret U32x4::new(a, b, c, d).to_bytes(); }
+
+fn mix(a: F32x4, b: F32x4, share: F32x4) F32x4 { ret a.add(b.sub(a).mul(share)); }
+
+// Where the middle of a pixel of the result is in the source: a row or column, and how far it is to the next one.
+fn place_of(i: usize, size: u32, source: u32, flip: bool) f64 {
+  let at: f64 = (i as f64 + 0.5) / size as f64;
+  ret (if flip { 1.0 - at } else { at }) * source as f64 - 0.5;
+}
+
+fn whole(at: f64) usize { ret max_f64(floor_f64(at), 0.0) as usize; }
+
+fn rest(at: f64) F32x4 { ret F32x4::splat(max_f64(at - floor_f64(max_f64(at, 0.0)), 0.0) as f32); }
+
+// Scales a picture of `w` by `h` pixels to a square, with the four nearest pixels.
+pub fn square_picture(pixels: []u32, mut out: []u32, w: u32, h: u32, flip: u32) u32 {
+  let size: u32 = round_f64(sqrt_f64(out.len as f64)) as u32;
+  if w == 0 || h == 0 || size == 0 || w > 32768 || h > 32768 || size > 8192 || pixels.len != (w * h) as usize || out.len != (size * size) as usize { ret 0; }
+  let wide: usize = w as usize; let n: usize = size as usize; let half = F32x4::splat(0.5);
+  let mut left: Vec[u32] = vec_filled(0, n); let mut right: Vec[u32] = vec_filled(0, n);
+  let mut shares: Vec[F32x4] = vec_filled(half, n);
+  for x in 0..n {
+    let at: f64 = place_of(x, size, w, false);
+    left[x] = whole(at) as u32; right[x] = min_u32(left[x] + 1, w - 1); shares[x] = rest(at);
+  }
+  for y in 0..n {
+    let at: f64 = place_of(y, size, h, flip != 0);
+    let row: usize = whole(at); let share = rest(at);
+    let up: usize = row * wide; let down: usize = min_u32(row as u32 + 1, h - 1) as usize * wide;
+    for x in 0..n {
+      let l: usize = left[x] as usize; let r: usize = right[x] as usize;
+      let four = bytes(pixels[up + l], pixels[up + r], pixels[down + l], pixels[down + r]); let above = four.widen_lo(); let below = four.widen_hi();
+      let colour = mix(
+        mix(above.widen_lo().to_f32(), above.widen_hi().to_f32(), shares[x]),
+        mix(below.widen_lo().to_f32(), below.widen_hi().to_f32(), shares[x]), share
+      ).add(half).to_i32();
+      let small = I16x8::narrow(colour, colour);
+      out[y * n + x] = U32x4::from_bytes(U8x16::narrow(small, small)).lane(0);
+    }
+  }
+  ret 1;
+}

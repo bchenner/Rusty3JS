@@ -4,8 +4,9 @@
  * Features:
  * - Surface Area Heuristic (SAH) binary BVH builder (`buildBVH_SAH`), in WebAssembly
  *   (`setPathTracerWasmBridge`) or in JavaScript, with the same result.
- * - Complete Three.js scene extraction (`extractSceneForPathTracing`) supporting `Mesh`,
- *   `InstancedMesh`, multi-material groups, smooth barycentric vertex normals, physical
+ * - Complete Three.js scene extraction (`extractSceneForPathTracing`) supporting `Mesh`, `SkinnedMesh`
+ *   and morph targets in their current pose, `InstancedMesh`, multi-material groups, smooth
+ *   barycentric vertex normals, physical
  *   `RectAreaLight` / `DirectionalLight` / `PointLight` / emissive triangles, and 8 world-space
  *   procedural micro-detail materials (`TRAVERTINE_ASHLAR`, `BOARD_CONCRETE`, `BRUSHED_METAL`,
  *   `DARK_WALNUT`, `HAMMERED_BRONZE`, `CARBON_TWILL`, `CHECKER_MARBLE`, `STANDARD`).
@@ -24,10 +25,10 @@
 
 import {
 	Color,
-	Matrix3,
-	Matrix4,
 	Vector3
 } from 'three';
+import { SceneTriangles, forEachInstance } from './SceneTriangles.js';
+import { float16ToFloat32, readTexturePixels } from './TexturePixels.js';
 import * as RustyWasm from '../wasm/RustyWasmCore.js';
 
 const SAH_BINS = 32;
@@ -63,22 +64,11 @@ const _AGX_MAX_EV = 4.026069;
 const _AGX_INV_EV_SPAN = 1.0 / ( _AGX_MAX_EV - _AGX_MIN_EV );
 
 // Module-scoped scratch objects to avoid hot-path allocations
-const _v0 = new Vector3();
-const _v1 = new Vector3();
-const _v2 = new Vector3();
-const _n0 = new Vector3();
-const _n1 = new Vector3();
-const _n2 = new Vector3();
-const _e1 = new Vector3();
-const _e2 = new Vector3();
 const _fn = new Vector3();
 const _pTmp = new Vector3();
 const _uTmp = new Vector3();
 const _vTmp = new Vector3();
 const _dTmp = new Vector3();
-const _mWorld = new Matrix4();
-const _mInst = new Matrix4();
-const _mNormal = new Matrix3();
 const _cTmp = new Color();
 const _bvhStack = new Int32Array( 64 );
 
@@ -1115,171 +1105,6 @@ function _float32ToFloat16( value ) {
 }
 
 /**
- * Decodes an IEEE-754 binary16 (float16) `u16` value into a JS number.
- *
- * @private
- * @param {number} h - Unsigned 16-bit half-float bits.
- * @return {number} Decoded float32 value.
- */
-function _float16ToFloat32( h ) {
-
-	const sign = ( h & 0x8000 ) ? - 1.0 : 1.0;
-	const exp = ( h >>> 10 ) & 0x1f;
-	const frac = h & 0x3ff;
-
-	if ( exp === 0 ) {
-
-		return sign * Math.pow( 2, - 14 ) * ( frac / 1024.0 );
-
-	}
-
-	if ( exp === 31 ) return 0.0;
-	return sign * Math.pow( 2, exp - 15 ) * ( 1.0 + frac / 1024.0 );
-
-}
-
-/**
- * Extracts and resamples a Three.js `Texture` (browser `HTMLImageElement`/`Canvas`/`ImageBitmap`
- * or headless `DataTexture`) into a tightly packed `size x size` RGBA8 `Uint8Array` aligned to
- * standard bottom-up Three.js UV space (so WebGPU `textureSampleLevel` matches `MeshPhysicalMaterial`).
- *
- * @private
- * @param {?Object} tex - Three.js `Texture` or `null`.
- * @param {number} size - Square target resolution (e.g. `512`).
- * @return {?Uint8Array} Packed `size * size * 4` RGBA8 buffer, or `null` if texture has no readable pixels.
- */
-function _extractTexturePixelsRGBA8( tex, size ) {
-
-	if ( ! tex || ! tex.image ) return null;
-	const img = tex.image;
-	const sz = Math.max( 2, Math.floor( size ) );
-
-	// 1. Typed-array backed DataTexture / ImageData (works identically in Node.js and Browser!)
-	if ( img.data && typeof img.width === 'number' && typeof img.height === 'number' && img.width > 0 && img.height > 0 ) {
-
-		const srcW = Math.floor( img.width );
-		const srcH = Math.floor( img.height );
-		const src = img.data;
-		const isFloat = src instanceof Float32Array;
-		const isU16 = src instanceof Uint16Array;
-		const stride = Math.max( 1, Math.round( src.length / ( srcW * srcH ) ) );
-		const flipY = tex.flipY === true;
-		const out = new Uint8Array( sz * sz * 4 );
-
-		for ( let y = 0; y < sz; y ++ ) {
-
-			const v = ( y + 0.5 ) / sz;
-			const srcYf = ( flipY ? ( 1.0 - v ) : v ) * srcH - 0.5;
-			const y0 = _clamp( Math.floor( srcYf ), 0, srcH - 1 );
-			const y1 = _clamp( y0 + 1, 0, srcH - 1 );
-			const ty = _clamp( srcYf - y0, 0.0, 1.0 );
-
-			for ( let x = 0; x < sz; x ++ ) {
-
-				const u = ( x + 0.5 ) / sz;
-				const srcXf = u * srcW - 0.5;
-				const x0 = _clamp( Math.floor( srcXf ), 0, srcW - 1 );
-				const x1 = _clamp( x0 + 1, 0, srcW - 1 );
-				const tx = _clamp( srcXf - x0, 0.0, 1.0 );
-
-				const i00 = ( y0 * srcW + x0 ) * stride;
-				const i10 = ( y0 * srcW + x1 ) * stride;
-				const i01 = ( y1 * srcW + x0 ) * stride;
-				const i11 = ( y1 * srcW + x1 ) * stride;
-
-				const o = ( y * sz + x ) * 4;
-
-				for ( let c = 0; c < 4; c ++ ) {
-
-					const ci = c < stride ? c : ( c === 3 ? - 1 : 0 );
-					let val;
-
-					if ( ci < 0 ) {
-
-						val = 255;
-
-					} else {
-
-						let s00 = src[ i00 + ci ];
-						let s10 = src[ i10 + ci ];
-						let s01 = src[ i01 + ci ];
-						let s11 = src[ i11 + ci ];
-
-						if ( isFloat ) {
-
-							s00 = _clamp( s00, 0.0, 1.0 ) * 255.0;
-							s10 = _clamp( s10, 0.0, 1.0 ) * 255.0;
-							s01 = _clamp( s01, 0.0, 1.0 ) * 255.0;
-							s11 = _clamp( s11, 0.0, 1.0 ) * 255.0;
-
-						} else if ( isU16 ) {
-
-							s00 = _clamp( _float16ToFloat32( s00 ), 0.0, 1.0 ) * 255.0;
-							s10 = _clamp( _float16ToFloat32( s10 ), 0.0, 1.0 ) * 255.0;
-							s01 = _clamp( _float16ToFloat32( s01 ), 0.0, 1.0 ) * 255.0;
-							s11 = _clamp( _float16ToFloat32( s11 ), 0.0, 1.0 ) * 255.0;
-
-						}
-
-						const top = s00 + ( s10 - s00 ) * tx;
-						const bot = s01 + ( s11 - s01 ) * tx;
-						val = Math.round( top + ( bot - top ) * ty );
-
-					}
-
-					out[ o + c ] = _clamp( val, 0, 255 );
-
-				}
-
-			}
-
-		}
-
-		return out;
-
-	}
-
-	// 2. Browser image / canvas / ImageBitmap source
-	if ( typeof document !== 'undefined' || typeof OffscreenCanvas !== 'undefined' ) {
-
-		try {
-
-			const canvas = typeof OffscreenCanvas !== 'undefined'
-				? new OffscreenCanvas( sz, sz )
-				: document.createElement( 'canvas' );
-			canvas.width = sz;
-			canvas.height = sz;
-			const ctx = canvas.getContext( '2d', { willReadFrequently: true } );
-			if ( ! ctx ) return null;
-
-			ctx.save();
-			// Three.js UV origin is bottom-left; standard TextureLoader sets flipY=true.
-			// Flip vertically on draw so texel y=0 corresponds to UV v=0 in WebGPU!
-			if ( tex.flipY !== false ) {
-
-				ctx.translate( 0, sz );
-				ctx.scale( 1, - 1 );
-
-			}
-
-			ctx.drawImage( img, 0, 0, sz, sz );
-			ctx.restore();
-			const id = ctx.getImageData( 0, 0, sz, sz );
-			return new Uint8Array( id.data.buffer, id.data.byteOffset, id.data.byteLength ).slice();
-
-		} catch {
-
-			return null;
-
-		}
-
-	}
-
-	return null;
-
-}
-
-/**
  * Packs optional `aoMap` (R), `roughnessMap` (G), and `metalnessMap` (B) textures into a single
  * RGBA8 layer for compact WebGPU `texture_2d_array` binding.
  *
@@ -1292,10 +1117,10 @@ function _extractTexturePixelsRGBA8( tex, size ) {
  */
 function _packARMTextureRGBA8( aoTex, roughTex, metalTex, size ) {
 
-	const aoPx = aoTex ? _extractTexturePixelsRGBA8( aoTex, size ) : null;
-	const roughPx = roughTex ? ( roughTex === aoTex ? aoPx : _extractTexturePixelsRGBA8( roughTex, size ) ) : null;
+	const aoPx = aoTex ? readTexturePixels( aoTex, size ) : null;
+	const roughPx = roughTex ? ( roughTex === aoTex ? aoPx : readTexturePixels( roughTex, size ) ) : null;
 	const metalPx = metalTex
-		? ( metalTex === roughTex ? roughPx : ( metalTex === aoTex ? aoPx : _extractTexturePixelsRGBA8( metalTex, size ) ) )
+		? ( metalTex === roughTex ? roughPx : ( metalTex === aoTex ? aoPx : readTexturePixels( metalTex, size ) ) )
 		: null;
 
 	if ( ! aoPx && ! roughPx && ! metalPx ) return null;
@@ -1365,7 +1190,7 @@ function buildEnvMapImportanceData( envTexture, options = {} ) {
 	function readChannel( idx ) {
 
 		if ( isFloat ) return Math.max( 0.0, _finiteOr( src[ idx ], 0.0 ) );
-		if ( isU16 ) return Math.max( 0.0, _float16ToFloat32( src[ idx ] ) );
+		if ( isU16 ) return Math.max( 0.0, float16ToFloat32( src[ idx ] ) );
 		const s = _clamp( src[ idx ] / 255.0, 0.0, 1.0 );
 		return s <= 0.04045 ? s / 12.92 : Math.pow( ( s + 0.055 ) / 1.055, 2.4 );
 
@@ -1523,7 +1348,7 @@ function extractSceneForPathTracing( scene, options = {} ) {
 		const key = tex.uuid || tex;
 		if ( albedoLayerMap.has( key ) ) return albedoLayerMap.get( key );
 		if ( albedoLayers.length >= MAX_PT_TEXTURE_LAYERS ) return - 1;
-		const pixels = _extractTexturePixelsRGBA8( tex, textureSize );
+		const pixels = readTexturePixels( tex, textureSize );
 		if ( ! pixels ) return - 1;
 		const layerIdx = albedoLayers.length;
 		albedoLayers.push( pixels );
@@ -1538,7 +1363,7 @@ function extractSceneForPathTracing( scene, options = {} ) {
 		const key = tex.uuid || tex;
 		if ( normalLayerMap.has( key ) ) return normalLayerMap.get( key );
 		if ( normalLayers.length >= MAX_PT_TEXTURE_LAYERS ) return - 1;
-		const pixels = _extractTexturePixelsRGBA8( tex, textureSize );
+		const pixels = readTexturePixels( tex, textureSize );
 		if ( ! pixels ) return - 1;
 		const layerIdx = normalLayers.length;
 		normalLayers.push( pixels );
@@ -1779,115 +1604,29 @@ function extractSceneForPathTracing( scene, options = {} ) {
 
 	}
 
-	// Dynamic growable flat arrays for extracted triangles
-	const rawVerts = [];
-	const rawNormals = [];
-	const rawUVs = [];
-	const rawMatIndices = [];
-	const rawAreas = [];
+	const triangles = new SceneTriangles( { shading: true } );
+	const drawMaterials = []; // the material of each part that `triangles` has
 	const lightList = [];
-	const emissiveCandidates = [];
 
-	function pushMeshTriangles( geometry, worldMatrix, materials, instanceTint, isCameraInvisibleFlag = false ) {
+	function addMesh( mesh, worldMatrix, instanceTint, isCameraInvisibleFlag = false ) {
 
+		const { geometry, material } = mesh;
 		const posAttr = geometry && geometry.attributes ? geometry.attributes.position : null;
 		if ( ! posAttr || posAttr.count < 3 ) return;
 
-		const normAttr = geometry.attributes.normal || null;
-		const uvAttr = geometry.attributes.uv || null;
-		const indexAttr = geometry.index || null;
-		const totalIndices = indexAttr ? indexAttr.count : posAttr.count;
-
-		_mNormal.getNormalMatrix( worldMatrix );
-		const det = worldMatrix.determinant();
-		const flippedWinding = det < 0.0;
-
-		const groups = Array.isArray( materials ) && geometry.groups && geometry.groups.length > 0
+		const flippedWinding = worldMatrix.determinant() < 0.0;
+		const groups = Array.isArray( material ) && geometry.groups && geometry.groups.length > 0
 			? geometry.groups
-			: [ { start: 0, count: totalIndices, materialIndex: 0 } ];
+			: [ { start: 0, count: Infinity, materialIndex: 0 } ];
 
-		for ( let g = 0; g < groups.length; g ++ ) {
+		for ( const grp of groups ) {
 
-			const grp = groups[ g ];
-			const matObj = Array.isArray( materials )
-				? ( materials[ grp.materialIndex ] || materials[ 0 ] )
-				: materials;
-			const matIdx = registerMaterial( matObj, instanceTint, isCameraInvisibleFlag );
-			const matRec = materialList[ matIdx ];
-			const emPower = matRec.emissive[ 0 ] + matRec.emissive[ 1 ] + matRec.emissive[ 2 ];
-			const isEmissiveEmitter = emPower > 1e-4 &&
-				matRec.emissiveIntensity >= emissiveThreshold &&
-				( matRec.matFlags & ( PT_MAT_FLAG_EMISSIVE_MAP | PT_MAT_FLAG_ALPHA_CUTOUT ) ) === 0;
+			const mat = Array.isArray( material ) ? ( material[ grp.materialIndex ] || material[ 0 ] ) : material;
+			if ( mat && mat.visible === false ) continue;
 
 			const start = Math.max( 0, grp.start || 0 );
-			const end = Math.min( totalIndices, start + ( grp.count !== undefined && grp.count !== Infinity ? grp.count : totalIndices ) );
-
-			for ( let i = start; i + 2 < end; i += 3 ) {
-
-				const ia = indexAttr ? indexAttr.getX( i ) : i;
-				const ib = indexAttr ? indexAttr.getX( i + ( flippedWinding ? 2 : 1 ) ) : i + ( flippedWinding ? 2 : 1 );
-				const ic = indexAttr ? indexAttr.getX( i + ( flippedWinding ? 1 : 2 ) ) : i + ( flippedWinding ? 1 : 2 );
-
-				_v0.fromBufferAttribute( posAttr, ia ).applyMatrix4( worldMatrix );
-				_v1.fromBufferAttribute( posAttr, ib ).applyMatrix4( worldMatrix );
-				_v2.fromBufferAttribute( posAttr, ic ).applyMatrix4( worldMatrix );
-
-				_e1.subVectors( _v1, _v0 );
-				_e2.subVectors( _v2, _v0 );
-				_fn.crossVectors( _e1, _e2 );
-				const crossLen = _fn.length();
-				if ( ! Number.isFinite( crossLen ) || crossLen < 1e-10 ) continue;
-
-				const area = 0.5 * crossLen;
-				_fn.multiplyScalar( 1.0 / crossLen );
-
-				if ( normAttr ) {
-
-					_n0.fromBufferAttribute( normAttr, ia ).applyMatrix3( _mNormal );
-					_n1.fromBufferAttribute( normAttr, ib ).applyMatrix3( _mNormal );
-					_n2.fromBufferAttribute( normAttr, ic ).applyMatrix3( _mNormal );
-					if ( _n0.lengthSq() > 1e-10 ) _n0.normalize(); else _n0.copy( _fn );
-					if ( _n1.lengthSq() > 1e-10 ) _n1.normalize(); else _n1.copy( _fn );
-					if ( _n2.lengthSq() > 1e-10 ) _n2.normalize(); else _n2.copy( _fn );
-					if ( _n0.dot( _fn ) < 0.0 ) _n0.negate();
-					if ( _n1.dot( _fn ) < 0.0 ) _n1.negate();
-					if ( _n2.dot( _fn ) < 0.0 ) _n2.negate();
-
-				} else {
-
-					_n0.copy( _fn );
-					_n1.copy( _fn );
-					_n2.copy( _fn );
-
-				}
-
-				const u0 = uvAttr ? _finiteOr( uvAttr.getX( ia ) ) : 0.0;
-				const v0 = uvAttr ? _finiteOr( uvAttr.getY( ia ) ) : 0.0;
-				const u1 = uvAttr ? _finiteOr( uvAttr.getX( ib ) ) : 0.0;
-				const v1 = uvAttr ? _finiteOr( uvAttr.getY( ib ) ) : 0.0;
-				const u2 = uvAttr ? _finiteOr( uvAttr.getX( ic ) ) : 0.0;
-				const v2 = uvAttr ? _finiteOr( uvAttr.getY( ic ) ) : 0.0;
-
-				rawVerts.push( _v0.x, _v0.y, _v0.z, _v1.x, _v1.y, _v1.z, _v2.x, _v2.y, _v2.z );
-				rawNormals.push( _n0.x, _n0.y, _n0.z, _n1.x, _n1.y, _n1.z, _n2.x, _n2.y, _n2.z );
-				rawUVs.push( u0, v0, u1, v1, u2, v2 );
-				rawMatIndices.push( matIdx );
-				rawAreas.push( area );
-
-				if ( isEmissiveEmitter ) {
-
-					emissiveCandidates.push( {
-						power: emPower * area,
-						v0: [ _v0.x, _v0.y, _v0.z ],
-						e1: [ _e1.x, _e1.y, _e1.z ],
-						e2: [ _e2.x, _e2.y, _e2.z ],
-						area,
-						emission: [ matRec.emissive[ 0 ], matRec.emissive[ 1 ], matRec.emissive[ 2 ] ]
-					} );
-
-				}
-
-			}
+			triangles.add( mesh, worldMatrix, start, start + ( grp.count ?? Infinity ), flippedWinding );
+			drawMaterials.push( registerMaterial( mat, instanceTint, isCameraInvisibleFlag ) );
 
 		}
 
@@ -1899,24 +1638,12 @@ function extractSceneForPathTracing( scene, options = {} ) {
 
 		if ( obj.isInstancedMesh && obj.geometry ) {
 
-			const count = Math.max( 0, obj.count || 0 );
+			forEachInstance( obj, ( matrix, i ) => {
 
-			for ( let inst = 0; inst < count; inst ++ ) {
+				if ( obj.instanceColor ) obj.getColorAt( i, _cTmp );
+				addMesh( obj, matrix, obj.instanceColor ? _cTmp : null );
 
-				obj.getMatrixAt( inst, _mInst );
-				_mWorld.multiplyMatrices( obj.matrixWorld, _mInst );
-
-				let tint = null;
-				if ( obj.instanceColor ) {
-
-					obj.getColorAt( inst, _cTmp );
-					tint = _cTmp;
-
-				}
-
-				pushMeshTriangles( obj.geometry, _mWorld, obj.material, tint );
-
-			}
+			} );
 
 		} else if ( obj.isMesh && obj.geometry ) {
 
@@ -1930,7 +1657,7 @@ function extractSceneForPathTracing( scene, options = {} ) {
 					( obj.isLightBlocker === true && obj.mode === 'flag' ) ||
 					( obj.material && ! Array.isArray( obj.material ) && obj.material.colorWrite === false && obj.castShadow === true )
 				);
-				pushMeshTriangles( obj.geometry, obj.matrixWorld, obj.material, null, isNegFillFlag );
+				addMesh( obj, obj.matrixWorld, null, isNegFillFlag );
 
 			}
 
@@ -2116,47 +1843,65 @@ function extractSceneForPathTracing( scene, options = {} ) {
 
 	if ( scene ) visit( scene );
 
+	const { count: triCount, points, normals, uvs, areas, ends } = triangles.build();
+
 	// Add strongest emissive triangles into remaining light slots for direct NEE sampling
-	if ( emissiveCandidates.length > 0 && lightList.length < MAX_LIGHTS ) {
+	const strongest = [];
+	const slots = MAX_LIGHTS - lightList.length;
 
-		emissiveCandidates.sort( ( a, b ) => b.power - a.power );
-		const slots = Math.min( MAX_LIGHTS - lightList.length, emissiveCandidates.length );
+	for ( let d = 0, t = 0; d < ends.length; t = ends[ d ++ ] ) {
 
-		for ( let i = 0; i < slots; i ++ ) {
+		const { emissive, emissiveIntensity, matFlags } = materialList[ drawMaterials[ d ] ];
+		const strength = emissive[ 0 ] + emissive[ 1 ] + emissive[ 2 ];
+		if ( ! ( strength > 1e-4 && emissiveIntensity >= emissiveThreshold && ( matFlags & ( PT_MAT_FLAG_EMISSIVE_MAP | PT_MAT_FLAG_ALPHA_CUTOUT ) ) === 0 ) ) continue;
 
-			const em = emissiveCandidates[ i ];
-			lightList.push( {
-				type: 3,
-				typeName: 'EMISSIVE_TRI',
-				name: `emissive_${ i }`,
-				position: em.v0,
-				uHalf: em.e1,
-				vHalf: em.e2,
-				normal: [ 0.0, 1.0, 0.0 ],
-				area: em.area,
-				radius: 0.0,
-				emission: em.emission,
-				twoSided: 1.0
-			} );
+		for ( ; t < ends[ d ]; t ++ ) {
+
+			const power = strength * areas[ t ];
+			if ( strongest.length >= slots && ! ( slots > 0 && power > strongest[ slots - 1 ].power ) ) continue;
+
+			let place = strongest.length;
+			while ( place > 0 && power > strongest[ place - 1 ].power ) place --;
+			strongest.splice( place, 0, { power, triangle: t, emission: [ ...emissive ] } );
+			if ( strongest.length > slots ) strongest.pop();
 
 		}
 
 	}
 
+	strongest.forEach( ( { triangle, emission }, i ) => {
+
+		const [ ax, ay, az, bx, by, bz, cx, cy, cz ] = points.subarray( triangle * 9, triangle * 9 + 9 );
+
+		lightList.push( {
+			type: 3,
+			typeName: 'EMISSIVE_TRI',
+			name: `emissive_${ i }`,
+			position: [ ax, ay, az ],
+			uHalf: [ bx - ax, by - ay, bz - az ],
+			vHalf: [ cx - ax, cy - ay, cz - az ],
+			normal: [ 0.0, 1.0, 0.0 ],
+			area: areas[ triangle ],
+			radius: 0.0,
+			emission,
+			twoSided: 1.0
+		} );
+
+	} );
+
 	// Ensure at least 1 default material exists for valid GPU buffer binding
 	if ( materialList.length === 0 ) registerMaterial( null, null );
 
-	const triCount = rawMatIndices.length;
-	const rawTriVertsF32 = new Float32Array( rawVerts );
-
 	// Build SAH-BVH
-	const bvh = buildBVH_SAH( rawTriVertsF32, triCount, maxLeafTris );
+	const bvh = buildBVH_SAH( points, triCount, maxLeafTris );
 
 	// Pack triangles in cache-contiguous BVH leaf order!
 	const allocTris = Math.max( 1, triCount );
 	const triPos = new Float32Array( allocTris * TRI_POS_STRIDE_FLOATS );
 	const triShade = new Float32Array( allocTris * TRI_SHADE_STRIDE_FLOATS );
 	const reorderedVerts = new Float32Array( allocTris * 9 );
+	const triMaterials = new Uint32Array( triCount );
+	for ( let d = 0, t = 0; d < ends.length; t = ends[ d ++ ] ) triMaterials.fill( drawMaterials[ d ], t, ends[ d ] );
 
 	for ( let k = 0; k < triCount; k ++ ) {
 
@@ -2164,58 +1909,41 @@ function extractSceneForPathTracing( scene, options = {} ) {
 		const vp = src * 9;
 		const uvP = src * 6;
 
-		const v0x = rawTriVertsF32[ vp ];
-		const v0y = rawTriVertsF32[ vp + 1 ];
-		const v0z = rawTriVertsF32[ vp + 2 ];
-		const v1x = rawTriVertsF32[ vp + 3 ];
-		const v1y = rawTriVertsF32[ vp + 4 ];
-		const v1z = rawTriVertsF32[ vp + 5 ];
-		const v2x = rawTriVertsF32[ vp + 6 ];
-		const v2y = rawTriVertsF32[ vp + 7 ];
-		const v2z = rawTriVertsF32[ vp + 8 ];
+		for ( let i = 0; i < 9; i ++ ) reorderedVerts[ k * 9 + i ] = points[ vp + i ];
 
-		const rp = k * 9;
-		reorderedVerts[ rp ] = v0x;
-		reorderedVerts[ rp + 1 ] = v0y;
-		reorderedVerts[ rp + 2 ] = v0z;
-		reorderedVerts[ rp + 3 ] = v1x;
-		reorderedVerts[ rp + 4 ] = v1y;
-		reorderedVerts[ rp + 5 ] = v1z;
-		reorderedVerts[ rp + 6 ] = v2x;
-		reorderedVerts[ rp + 7 ] = v2y;
-		reorderedVerts[ rp + 8 ] = v2z;
+		const v0x = points[ vp ];
+		const v0y = points[ vp + 1 ];
+		const v0z = points[ vp + 2 ];
 
 		const pBase = k * TRI_POS_STRIDE_FLOATS;
 		triPos[ pBase ] = v0x;
 		triPos[ pBase + 1 ] = v0y;
 		triPos[ pBase + 2 ] = v0z;
-		triPos[ pBase + 3 ] = rawMatIndices[ src ];
-		triPos[ pBase + 4 ] = v1x - v0x;
-		triPos[ pBase + 5 ] = v1y - v0y;
-		triPos[ pBase + 6 ] = v1z - v0z;
-		triPos[ pBase + 7 ] = 0.0;
-		triPos[ pBase + 8 ] = v2x - v0x;
-		triPos[ pBase + 9 ] = v2y - v0y;
-		triPos[ pBase + 10 ] = v2z - v0z;
-		triPos[ pBase + 11 ] = 0.0;
+		triPos[ pBase + 3 ] = triMaterials[ src ];
+		triPos[ pBase + 4 ] = points[ vp + 3 ] - v0x;
+		triPos[ pBase + 5 ] = points[ vp + 4 ] - v0y;
+		triPos[ pBase + 6 ] = points[ vp + 5 ] - v0z;
+		triPos[ pBase + 8 ] = points[ vp + 6 ] - v0x;
+		triPos[ pBase + 9 ] = points[ vp + 7 ] - v0y;
+		triPos[ pBase + 10 ] = points[ vp + 8 ] - v0z;
 
 		const sBase = k * TRI_SHADE_STRIDE_FLOATS;
-		triShade[ sBase ] = rawNormals[ vp ];
-		triShade[ sBase + 1 ] = rawNormals[ vp + 1 ];
-		triShade[ sBase + 2 ] = rawNormals[ vp + 2 ];
-		triShade[ sBase + 3 ] = rawUVs[ uvP ];
-		triShade[ sBase + 4 ] = rawNormals[ vp + 3 ];
-		triShade[ sBase + 5 ] = rawNormals[ vp + 4 ];
-		triShade[ sBase + 6 ] = rawNormals[ vp + 5 ];
-		triShade[ sBase + 7 ] = rawUVs[ uvP + 1 ];
-		triShade[ sBase + 8 ] = rawNormals[ vp + 6 ];
-		triShade[ sBase + 9 ] = rawNormals[ vp + 7 ];
-		triShade[ sBase + 10 ] = rawNormals[ vp + 8 ];
-		triShade[ sBase + 11 ] = rawUVs[ uvP + 2 ];
-		triShade[ sBase + 12 ] = rawUVs[ uvP + 3 ];
-		triShade[ sBase + 13 ] = rawUVs[ uvP + 4 ];
-		triShade[ sBase + 14 ] = rawUVs[ uvP + 5 ];
-		triShade[ sBase + 15 ] = rawAreas[ src ];
+		triShade[ sBase ] = normals[ vp ];
+		triShade[ sBase + 1 ] = normals[ vp + 1 ];
+		triShade[ sBase + 2 ] = normals[ vp + 2 ];
+		triShade[ sBase + 3 ] = uvs[ uvP ];
+		triShade[ sBase + 4 ] = normals[ vp + 3 ];
+		triShade[ sBase + 5 ] = normals[ vp + 4 ];
+		triShade[ sBase + 6 ] = normals[ vp + 5 ];
+		triShade[ sBase + 7 ] = uvs[ uvP + 1 ];
+		triShade[ sBase + 8 ] = normals[ vp + 6 ];
+		triShade[ sBase + 9 ] = normals[ vp + 7 ];
+		triShade[ sBase + 10 ] = normals[ vp + 8 ];
+		triShade[ sBase + 11 ] = uvs[ uvP + 2 ];
+		triShade[ sBase + 12 ] = uvs[ uvP + 3 ];
+		triShade[ sBase + 13 ] = uvs[ uvP + 4 ];
+		triShade[ sBase + 14 ] = uvs[ uvP + 5 ];
+		triShade[ sBase + 15 ] = areas[ src ];
 
 	}
 
@@ -2299,7 +2027,7 @@ function extractSceneForPathTracing( scene, options = {} ) {
 
 	return {
 		bvh,
-		rawTriVerts: rawTriVertsF32,
+		rawTriVerts: points,
 		reorderedVerts,
 		triPos,
 		triShade,
