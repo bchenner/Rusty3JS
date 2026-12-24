@@ -36,6 +36,15 @@ export interface WebGPURendererLike {
 	render( scene: SceneLike, camera: CameraLike ): void;
 }
 
+export declare class FrameClock {
+	renderer: object;
+
+	static of( renderer: object ): FrameClock;
+
+	run<T>( callback: ( clock: FrameClock ) => T ): T;
+	set( time: number, deltaTime: number, index: number ): void;
+}
+
 export type OfflinePostNodeCallback = ( linearHdrTextureNode: TSLNodeLike ) => TSLNodeLike;
 
 export interface OfflineAccumulatorWebGPUOptions extends OfflineAccumulatorOptions {
