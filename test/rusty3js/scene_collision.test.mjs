@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -851,6 +852,37 @@ describe( 'Bit-for-Bit Offline Determinism & Snapshot Cache', () => {
 
 		sys.clear();
 		assert.equal( sys.getBodies().length, 0 );
+
+	} );
+
+} );
+
+describe( 'Search for pairs that touch', () => {
+
+	it( 'gives exactly what a test of all pairs gives', () => {
+
+		const system = new SceneCollisionSystem( { enabled: true, floorY: 0 } );
+
+		for ( let i = 0; i < 200; i ++ ) {
+
+			const mesh = makeBoxMesh( 1, 1 + i % 3 / 2, 1, i % 6 * 1.1, 1 + Math.floor( i / 36 ) * 1.4, Math.floor( i / 6 ) % 6 * 1.1 );
+
+			system.registerObject( mesh, {
+				shape: [ 'BOX', 'SPHERE', 'CAPSULE' ][ i % 3 ],
+				mode: i % 17 === 0 ? 'STATIC' : i % 23 === 0 ? 'KINEMATIC' : 'DYNAMIC',
+				velocity: [ i % 5 - 2, 0, i % 7 - 3 ],
+				linearDamping: 0
+			} );
+
+		}
+
+		system.evaluate( 1.5 );
+
+		// The hash comes from the version that tested all pairs
+
+		const positions = Float64Array.from( system.getBodies().flatMap( ( { position } ) => position.toArray() ) );
+		assert.equal( system.getContacts().length, 235 );
+		assert.equal( createHash( 'sha1' ).update( positions ).digest( 'hex' ).slice( 0, 12 ), '48608e08d38b' );
 
 	} );
 
