@@ -317,6 +317,19 @@ class TreeRaycaster extends Raycaster {
 
 	}
 
+	/**
+	 * Finds the triangles of a geometry that a ray can hit, without testing them.
+	 *
+	 * @param {BufferGeometry} geometry - The geometry.
+	 * @param {Ray} ray - The ray in the space of the geometry.
+	 * @return {Array<number>} The triangles in the order of the geometry. The array is used again for the next ray.
+	 */
+	findTriangles( geometry, ray ) {
+
+		return this._getTree( geometry ).find( ray, _found );
+
+	}
+
 	_intersect( object, intersects, recursive ) {
 
 		let propagate = true;

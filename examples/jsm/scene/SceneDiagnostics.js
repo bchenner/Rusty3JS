@@ -1,6 +1,7 @@
 import {
 	BackSide,
 	Box3,
+	BufferAttribute,
 	BufferGeometry,
 	Float32BufferAttribute,
 	Group,
@@ -83,6 +84,7 @@ const _mWorldInst = /*@__PURE__*/ new Matrix4();
 const _seg1 = new Float64Array( 6 );
 const _seg2 = new Float64Array( 6 );
 const _isectOut = new Float64Array( 7 ); // [ midX, midY, midZ, duMin, duMax, dvMin, dvMax ]
+const _triTmp = new Float64Array( 9 );
 const _parityHits = [];
 
 const _FLOOR_NAME_REGEX = /floor|ground|terrain/i;
@@ -289,7 +291,7 @@ function _collectEligibleMeshes( root, ignoreSet, flagKey, outList ) {
 
 }
 
-function _computeMeshWorldBox( mesh, targetBox ) {
+function _computeMeshWorldBox( mesh, targetBox, posed = null ) {
 
 	targetBox.makeEmpty();
 	const geom = mesh.geometry;
@@ -315,14 +317,15 @@ function _computeMeshWorldBox( mesh, targetBox ) {
 
 	}
 
-	if ( mesh.isSkinnedMesh === true || ( mesh.morphTargetInfluences && geom.morphAttributes && geom.morphAttributes.position ) ) {
+	if ( posed === null ) posed = _getPosedGeometry( mesh );
 
-		const pos = geom.attributes.position;
+	if ( posed !== geom ) {
+
+		const pos = posed.attributes.position;
 
 		for ( let i = 0; i < pos.count; i ++ ) {
 
-			mesh.getVertexPosition( i, _vA );
-			_vA.applyMatrix4( mesh.matrixWorld );
+			_vA.fromBufferAttribute( pos, i ).applyMatrix4( mesh.matrixWorld );
 			targetBox.expandByPoint( _vA );
 
 		}
@@ -387,29 +390,32 @@ function _getMeshDrawRange( geom ) {
 
 }
 
-function _readMeshVertex( mesh, pos, idx, useDeformed, target ) {
+/**
+ * Returns the geometry of a mesh, for a skinned or morphed one as it is posed now.
+ *
+ * @private
+ * @param {Mesh} mesh - The mesh.
+ * @return {BufferGeometry} Its own geometry, or a new one with the index, the draw range and the posed vertices.
+ */
+function _getPosedGeometry( mesh ) {
 
-	if ( useDeformed ) {
+	const geom = mesh.geometry;
 
-		mesh.getVertexPosition( idx, target );
+	if ( mesh.isSkinnedMesh !== true && ! ( mesh.morphTargetInfluences && geom.morphAttributes && geom.morphAttributes.position ) ) return geom;
 
-	} else {
+	const count = geom.attributes.position.count;
+	const vertices = new Float64Array( count * 3 );
+	for ( let i = 0; i < count; i ++ ) mesh.getVertexPosition( i, _vA ).toArray( vertices, i * 3 );
 
-		target.set( pos.getX( idx ), pos.getY( idx ), pos.getZ( idx ) );
-
-	}
+	const posed = new BufferGeometry();
+	posed.setAttribute( 'position', new BufferAttribute( vertices, 3 ) );
+	posed.index = geom.index;
+	posed.drawRange = geom.drawRange;
+	return posed;
 
 }
 
-function _isPointInsideSolidMatrix( worldPoint, mesh, worldMatrix, eps = 1e-5 ) {
-
-	const geom = mesh.geometry;
-	if ( ! geom ) return false;
-
-	const useDeformed = Boolean(
-		mesh.isSkinnedMesh === true ||
-		( mesh.morphTargetInfluences && geom.morphAttributes && geom.morphAttributes.position )
-	);
+function _isPointInsideSolidMatrix( worldPoint, geom, worldMatrix, eps = 1e-5 ) {
 
 	// Check local bounding box first (O(1) rejection)
 	_mInv.copy( worldMatrix );
@@ -419,30 +425,28 @@ function _isPointInsideSolidMatrix( worldPoint, mesh, worldMatrix, eps = 1e-5 ) 
 	_mInv.invert();
 	_vLocalOrigin.copy( worldPoint ).applyMatrix4( _mInv );
 
-	if ( ! useDeformed ) {
+	if ( geom.boundingBox === null ) geom.computeBoundingBox();
 
-		if ( geom.boundingBox === null ) geom.computeBoundingBox();
+	if ( ! geom.boundingBox || geom.boundingBox.isEmpty() ) return false;
 
-		if ( ! geom.boundingBox || geom.boundingBox.isEmpty() ) return false;
+	if (
+		_vLocalOrigin.x < geom.boundingBox.min.x - eps ||
+		_vLocalOrigin.x > geom.boundingBox.max.x + eps ||
+		_vLocalOrigin.y < geom.boundingBox.min.y - eps ||
+		_vLocalOrigin.y > geom.boundingBox.max.y + eps ||
+		_vLocalOrigin.z < geom.boundingBox.min.z - eps ||
+		_vLocalOrigin.z > geom.boundingBox.max.z + eps
+	) {
 
-		if (
-			_vLocalOrigin.x < geom.boundingBox.min.x - eps ||
-			_vLocalOrigin.x > geom.boundingBox.max.x + eps ||
-			_vLocalOrigin.y < geom.boundingBox.min.y - eps ||
-			_vLocalOrigin.y > geom.boundingBox.max.y + eps ||
-			_vLocalOrigin.z < geom.boundingBox.min.z - eps ||
-			_vLocalOrigin.z > geom.boundingBox.max.z + eps
-		) {
-
-			return false;
-
-		}
+		return false;
 
 	}
 
 	const { index, pos, start, triCount } = _getMeshDrawRange( geom );
 	if ( triCount < 4 ) return false; // Closed 3D solid requires at least 4 triangles (tetrahedron)
 
+	// A few triangles are tested in less time than it takes to find those close to a ray
+	const firstTri = triCount >= 150 && start % 3 === 0 ? start / 3 : - 1;
 	let oddVotes = 0;
 
 	for ( let d = 0; d < _PARITY_DIRS.length; d ++ ) {
@@ -452,16 +456,22 @@ function _isPointInsideSolidMatrix( worldPoint, mesh, worldMatrix, eps = 1e-5 ) 
 
 		_parityHits.length = 0;
 
-		for ( let t = 0; t < triCount; t ++ ) {
+		const closeTris = firstTri >= 0 ? _raycaster.findTriangles( geom, _rayTmp ) : null;
+		const testCount = closeTris !== null ? closeTris.length : triCount;
+
+		for ( let n = 0; n < testCount; n ++ ) {
+
+			const t = closeTris !== null ? closeTris[ n ] - firstTri : n;
+			if ( t < 0 || t >= triCount ) continue;
 
 			const base = start + t * 3;
 			const i0 = index ? index.getX( base ) : base;
 			const i1 = index ? index.getX( base + 1 ) : base + 1;
 			const i2 = index ? index.getX( base + 2 ) : base + 2;
 
-			_readMeshVertex( mesh, pos, i0, useDeformed, _vA );
-			_readMeshVertex( mesh, pos, i1, useDeformed, _vB );
-			_readMeshVertex( mesh, pos, i2, useDeformed, _vC );
+			_vA.fromBufferAttribute( pos, i0 );
+			_vB.fromBufferAttribute( pos, i1 );
+			_vC.fromBufferAttribute( pos, i2 );
 
 			const hit = _rayTmp.intersectTriangle( _vA, _vB, _vC, false, _vHit );
 
@@ -514,6 +524,8 @@ function _isPointInsideSolidMesh( worldPoint, mesh, includeBackSide = false ) {
 
 	if ( ! includeBackSide && _isBackSideOnlyMaterial( mesh.material ) ) return false;
 
+	const geom = _getPosedGeometry( mesh );
+
 	if ( mesh.isInstancedMesh === true ) {
 
 		const count = mesh.count || 0;
@@ -523,7 +535,7 @@ function _isPointInsideSolidMesh( worldPoint, mesh, includeBackSide = false ) {
 			mesh.getMatrixAt( i, _mInstance );
 			_mWorldInst.multiplyMatrices( mesh.matrixWorld, _mInstance );
 
-			if ( _isPointInsideSolidMatrix( worldPoint, mesh, _mWorldInst ) ) return true;
+			if ( _isPointInsideSolidMatrix( worldPoint, geom, _mWorldInst ) ) return true;
 
 		}
 
@@ -531,7 +543,7 @@ function _isPointInsideSolidMesh( worldPoint, mesh, includeBackSide = false ) {
 
 	}
 
-	return _isPointInsideSolidMatrix( worldPoint, mesh, mesh.matrixWorld );
+	return _isPointInsideSolidMatrix( worldPoint, geom, mesh.matrixWorld );
 
 }
 
@@ -1922,62 +1934,118 @@ function _computeEffectivePenetrationAndNormal( boxA, boxB, tol ) {
 
 }
 
-function _extractClippedWorldTriangles( mesh, worldMatrix, queryBox, maxTrianglesPerMesh ) {
+function _extractClippedWorldTriangles( geom, worldMatrix, queryBox, maxTrianglesPerMesh ) {
 
-	const geom = mesh.geometry;
 	const { index, pos, start, triCount } = _getMeshDrawRange( geom );
-	if ( triCount === 0 ) return [];
-
-	const useDeformed = Boolean(
-		mesh.isSkinnedMesh === true ||
-		( mesh.morphTargetInfluences && geom.morphAttributes && geom.morphAttributes.position )
-	);
+	if ( triCount === 0 ) return new Float64Array( 0 );
 
 	const stride = triCount > maxTrianglesPerMesh ? Math.ceil( triCount / maxTrianglesPerMesh ) : 1;
 
 	const qMinX = queryBox.min.x, qMinY = queryBox.min.y, qMinZ = queryBox.min.z;
 	const qMaxX = queryBox.max.x, qMaxY = queryBox.max.y, qMaxZ = queryBox.max.z;
 
+	const e = worldMatrix.elements;
 	const out = [];
 
 	for ( let t = 0; t < triCount; t += stride ) {
 
-		const base = start + t * 3;
-		const i0 = index ? index.getX( base ) : base;
-		const i1 = index ? index.getX( base + 1 ) : base + 1;
-		const i2 = index ? index.getX( base + 2 ) : base + 2;
+		for ( let k = 0; k < 3; k ++ ) {
 
-		_readMeshVertex( mesh, pos, i0, useDeformed, _vA );
-		_readMeshVertex( mesh, pos, i1, useDeformed, _vB );
-		_readMeshVertex( mesh, pos, i2, useDeformed, _vC );
+			// As in Vector3.applyMatrix4()
+			const i = index ? index.getX( start + t * 3 + k ) : start + t * 3 + k;
+			const x = pos.getX( i ), y = pos.getY( i ), z = pos.getZ( i );
+			const w = 1 / ( e[ 3 ] * x + e[ 7 ] * y + e[ 11 ] * z + e[ 15 ] );
+			_triTmp[ k * 3 ] = ( e[ 0 ] * x + e[ 4 ] * y + e[ 8 ] * z + e[ 12 ] ) * w;
+			_triTmp[ k * 3 + 1 ] = ( e[ 1 ] * x + e[ 5 ] * y + e[ 9 ] * z + e[ 13 ] ) * w;
+			_triTmp[ k * 3 + 2 ] = ( e[ 2 ] * x + e[ 6 ] * y + e[ 10 ] * z + e[ 14 ] ) * w;
 
-		_vA.applyMatrix4( worldMatrix );
-		_vB.applyMatrix4( worldMatrix );
-		_vC.applyMatrix4( worldMatrix );
+		}
 
-		const minX = Math.min( _vA.x, _vB.x, _vC.x );
-		const maxX = Math.max( _vA.x, _vB.x, _vC.x );
-		if ( maxX < qMinX || minX > qMaxX ) continue;
+		const ax = _triTmp[ 0 ], ay = _triTmp[ 1 ], az = _triTmp[ 2 ];
+		const bx = _triTmp[ 3 ], by = _triTmp[ 4 ], bz = _triTmp[ 5 ];
+		const cx = _triTmp[ 6 ], cy = _triTmp[ 7 ], cz = _triTmp[ 8 ];
 
-		const minY = Math.min( _vA.y, _vB.y, _vC.y );
-		const maxY = Math.max( _vA.y, _vB.y, _vC.y );
-		if ( maxY < qMinY || minY > qMaxY ) continue;
+		const minX = Math.min( ax, bx, cx );
+		const maxX = Math.max( ax, bx, cx );
+		if ( ! ( maxX >= qMinX && minX <= qMaxX ) ) continue;
 
-		const minZ = Math.min( _vA.z, _vB.z, _vC.z );
-		const maxZ = Math.max( _vA.z, _vB.z, _vC.z );
-		if ( maxZ < qMinZ || minZ > qMaxZ ) continue;
+		const minY = Math.min( ay, by, cy );
+		const maxY = Math.max( ay, by, cy );
+		if ( ! ( maxY >= qMinY && minY <= qMaxY ) ) continue;
+
+		const minZ = Math.min( az, bz, cz );
+		const maxZ = Math.max( az, bz, cz );
+		if ( ! ( maxZ >= qMinZ && minZ <= qMaxZ ) ) continue;
 
 		out.push(
-			_vA.x, _vA.y, _vA.z,
-			_vB.x, _vB.y, _vB.z,
-			_vC.x, _vC.y, _vC.z,
+			ax, ay, az,
+			bx, by, bz,
+			cx, cy, cz,
 			minX, minY, minZ,
 			maxX, maxY, maxZ
 		);
 
 	}
 
-	return out;
+	return new Float64Array( out );
+
+}
+
+/**
+ * Sorts triangles by where they start along an axis.
+ *
+ * @private
+ * @param {Float64Array} tris - The corners, the minimum and the maximum of each triangle: 15 numbers.
+ * @param {number} axis - 0 for x, 1 for y and 2 for z.
+ * @return {{ triangles: Float64Array, starts: Float64Array, size: number }} The triangles in the new order, where they
+ * start, and the size of the longest one along the axis.
+ */
+function _sortTriangles( tris, axis ) {
+
+	const count = tris.length / 15;
+	const order = new Uint32Array( count );
+	for ( let i = 0; i < count; i ++ ) order[ i ] = i * 15;
+	order.sort( ( a, b ) => tris[ a + 9 + axis ] - tris[ b + 9 + axis ] );
+
+	const triangles = new Float64Array( tris.length );
+	const starts = new Float64Array( count );
+	let size = 0;
+
+	for ( let i = 0; i < count; i ++ ) {
+
+		for ( let k = 0; k < 15; k ++ ) triangles[ i * 15 + k ] = tris[ order[ i ] + k ];
+
+		starts[ i ] = triangles[ i * 15 + 9 + axis ];
+		size = Math.max( size, triangles[ i * 15 + 12 + axis ] - starts[ i ] );
+
+	}
+
+	return { triangles, starts, size };
+
+}
+
+/**
+ * Counts the values below a limit.
+ *
+ * @private
+ * @param {Float64Array} values - The values in ascending order.
+ * @param {number} limit - The limit.
+ * @return {number} How many of them are smaller.
+ */
+function _countBelow( values, limit ) {
+
+	let low = 0;
+	let high = values.length;
+
+	while ( low < high ) {
+
+		const middle = ( low + high ) >>> 1;
+		if ( values[ middle ] < limit ) low = middle + 1;
+		else high = middle;
+
+	}
+
+	return low;
 
 }
 
@@ -1993,6 +2061,8 @@ function _buildSubMeshEntries( meshes ) {
 		if ( geom.boundingBox === null ) geom.computeBoundingBox();
 		if ( ! geom.boundingBox || geom.boundingBox.isEmpty() ) continue;
 
+		const geometry = _getPosedGeometry( mesh );
+
 		if ( mesh.isInstancedMesh === true ) {
 
 			const count = mesh.count || 0;
@@ -2003,15 +2073,15 @@ function _buildSubMeshEntries( meshes ) {
 				mesh.getMatrixAt( k, _mInstance );
 				wm.multiplyMatrices( mesh.matrixWorld, _mInstance );
 				const box = new Box3().copy( geom.boundingBox ).applyMatrix4( wm );
-				entries.push( { mesh, worldMatrix: wm, box } );
+				entries.push( { mesh, geometry, worldMatrix: wm, box } );
 
 			}
 
 		} else {
 
 			const box = new Box3();
-			_computeMeshWorldBox( mesh, box );
-			if ( ! box.isEmpty() ) entries.push( { mesh, worldMatrix: mesh.matrixWorld, box } );
+			_computeMeshWorldBox( mesh, box, geometry );
+			if ( ! box.isEmpty() ) entries.push( { mesh, geometry, worldMatrix: mesh.matrixWorld, box } );
 
 		}
 
@@ -2041,8 +2111,8 @@ function _testSubMeshPair( subA, subB, contactTolerance, maxTrianglesPerMesh ) {
 	_boxTmp.min.set( ovMinX - pad, ovMinY - pad, ovMinZ - pad );
 	_boxTmp.max.set( ovMaxX + pad, ovMaxY + pad, ovMaxZ + pad );
 
-	const trisA = _extractClippedWorldTriangles( subA.mesh, subA.worldMatrix, _boxTmp, maxTrianglesPerMesh );
-	const trisB = _extractClippedWorldTriangles( subB.mesh, subB.worldMatrix, _boxTmp, maxTrianglesPerMesh );
+	const trisA = _extractClippedWorldTriangles( subA.geometry, subA.worldMatrix, _boxTmp, maxTrianglesPerMesh );
+	const trisB = _extractClippedWorldTriangles( subB.geometry, subB.worldMatrix, _boxTmp, maxTrianglesPerMesh );
 
 	let strictHits = 0;
 	let sumX = 0, sumY = 0, sumZ = 0;
@@ -2052,17 +2122,27 @@ function _testSubMeshPair( subA, subB, contactTolerance, maxTrianglesPerMesh ) {
 	const lenB = trisB.length;
 	const strictEps = Math.max( 1e-5, contactTolerance * 0.25 );
 
+	// With many triangles, only those of B that are close along the longest side of the overlap are compared
+	const extents = [ ovMaxX - ovMinX, ovMaxY - ovMinY, ovMaxZ - ovMinZ ];
+	const axis = extents.indexOf( Math.max( ...extents ) );
+	const sweep = lenA * lenB > 15 * 15 * 20000 ? _sortTriangles( trisB, axis ) : null;
+	const closeB = sweep !== null ? sweep.triangles : trisB;
+
 	for ( let i = 0; i < lenA; i += 15 ) {
 
 		const aMinX = trisA[ i + 9 ], aMinY = trisA[ i + 10 ], aMinZ = trisA[ i + 11 ];
 		const aMaxX = trisA[ i + 12 ], aMaxY = trisA[ i + 13 ], aMaxZ = trisA[ i + 14 ];
 
-		for ( let j = 0; j < lenB; j += 15 ) {
+		const begin = sweep !== null ? _countBelow( sweep.starts, trisA[ i + 9 + axis ] - sweep.size ) * 15 : 0;
+
+		for ( let j = begin; j < lenB; j += 15 ) {
+
+			if ( sweep !== null && closeB[ j + 9 + axis ] > trisA[ i + 12 + axis ] ) break;
 
 			if (
-				aMaxX < trisB[ j + 9 ] || aMinX > trisB[ j + 12 ] ||
-				aMaxY < trisB[ j + 10 ] || aMinY > trisB[ j + 13 ] ||
-				aMaxZ < trisB[ j + 11 ] || aMinZ > trisB[ j + 14 ]
+				aMaxX < closeB[ j + 9 ] || aMinX > closeB[ j + 12 ] ||
+				aMaxY < closeB[ j + 10 ] || aMinY > closeB[ j + 13 ] ||
+				aMaxZ < closeB[ j + 11 ] || aMinZ > closeB[ j + 14 ]
 			) {
 
 				continue;
@@ -2073,9 +2153,9 @@ function _testSubMeshPair( subA, subB, contactTolerance, maxTrianglesPerMesh ) {
 				trisA[ i ], trisA[ i + 1 ], trisA[ i + 2 ],
 				trisA[ i + 3 ], trisA[ i + 4 ], trisA[ i + 5 ],
 				trisA[ i + 6 ], trisA[ i + 7 ], trisA[ i + 8 ],
-				trisB[ j ], trisB[ j + 1 ], trisB[ j + 2 ],
-				trisB[ j + 3 ], trisB[ j + 4 ], trisB[ j + 5 ],
-				trisB[ j + 6 ], trisB[ j + 7 ], trisB[ j + 8 ],
+				closeB[ j ], closeB[ j + 1 ], closeB[ j + 2 ],
+				closeB[ j + 3 ], closeB[ j + 4 ], closeB[ j + 5 ],
+				closeB[ j + 6 ], closeB[ j + 7 ], closeB[ j + 8 ],
 				strictEps,
 				true,
 				_isectOut
@@ -2142,8 +2222,8 @@ function _testSubMeshPair( subA, subB, contactTolerance, maxTrianglesPerMesh ) {
 				);
 
 				if (
-					_isPointInsideSolidMatrix( _vSample, subA.mesh, subA.worldMatrix ) &&
-					_isPointInsideSolidMatrix( _vSample, subB.mesh, subB.worldMatrix )
+					_isPointInsideSolidMatrix( _vSample, subA.geometry, subA.worldMatrix ) &&
+					_isPointInsideSolidMatrix( _vSample, subB.geometry, subB.worldMatrix )
 				) {
 
 					insideBothCount ++;
@@ -2172,7 +2252,7 @@ function _testSubMeshPair( subA, subB, contactTolerance, maxTrianglesPerMesh ) {
 						( tris[ i + 2 ] + tris[ i + 5 ] + tris[ i + 8 ] ) / 3
 					);
 
-					if ( _isPointInsideSolidMatrix( _vSample, targetSub.mesh, targetSub.worldMatrix ) ) {
+					if ( _isPointInsideSolidMatrix( _vSample, targetSub.geometry, targetSub.worldMatrix ) ) {
 
 						insideBothCount ++;
 						sumX += _vSample.x;

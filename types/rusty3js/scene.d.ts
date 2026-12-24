@@ -410,6 +410,7 @@ export declare class TreeRaycaster {
 	setFromCamera( coords: Vector2Like, camera: CameraLike ): void;
 	intersectObject( object: Object3DLike, recursive?: boolean, intersects?: RayHitLike[] ): RayHitLike[];
 	intersectObjects( objects: Object3DLike[], recursive?: boolean, intersects?: RayHitLike[] ): RayHitLike[];
+	findTriangles( geometry: BufferGeometryLike, ray: { origin: Vector3Like; direction: Vector3Like } ): number[];
 }
 
 // ---------------------------------------------------------------------------
