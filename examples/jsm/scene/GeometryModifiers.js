@@ -1167,58 +1167,38 @@ export function bevelMesh( geometry, options = {} ) {
 
 	// 2. Build undirected edges & detect hard edges exceeding angleThreshold
 	const cosThreshold = Math.cos( ( Math.max( 0, Math.min( 180, angleThresholdDeg ) ) * Math.PI ) / 180.0 );
-	const edgeMap = new Map();
+	const ends = new Uint32Array( idx.length );
+	for ( let h = 0; h < idx.length; h ++ ) ends[ h ] = idx[ h % 3 === 2 ? h - 2 : h + 1 ];
+
+	const { first, next } = groupHalfEdges( idx, ends );
 	const edges = [];
+	const cornerEdges = new Array( idx.length ); // from each corner of a triangle to the next
 
-	for ( let t = 0; t < fCount; t ++ ) {
+	for ( let i = 0; i < first.length; i ++ ) {
 
-		const b = t * 3;
-		const verts = [ idx[ b ], idx[ b + 1 ], idx[ b + 2 ] ];
+		const u = idx[ first[ i ] ];
+		const v = ends[ first[ i ] ];
+		const other = next[ first[ i ] ];
 
-		for ( let k = 0; k < 3; k ++ ) {
+		const e = {
+			u,
+			v,
+			t0: Math.floor( first[ i ] / 3 ),
+			// e.u -> e.v belongs to e.t0 and e.v -> e.u to e.t1. A second triangle in the same direction is a non-manifold crease
+			t1: other !== NO_EDGE && idx[ other ] === v ? Math.floor( other / 3 ) : - 1,
+			count: 0,
+			hard: false,
+			angle: 0,
+			length: 0,
+			chainU: null, // the profiles at both ends, in CCW order around them
+			chainV: null
+		};
+		edges.push( e );
 
-			const u = verts[ k ];
-			const v = verts[ ( k + 1 ) % 3 ];
-			const key = _undirectedEdgeKey( u, v );
-			let e = edgeMap.get( key );
+		for ( let h = first[ i ]; h !== NO_EDGE; h = next[ h ] ) {
 
-			if ( ! e ) {
-
-				e = {
-					id: edges.length,
-					u,
-					v,
-					t0: t,
-					t1: - 1,
-					count: 1,
-					hard: false,
-					angle: 0,
-					length: 0
-				};
-				edgeMap.set( key, e );
-				edges.push( e );
-
-			} else {
-
-				if ( e.count === 1 ) {
-
-					// Ensure e.u -> e.v belongs to e.t0 and e.v -> e.u belongs to e.t1
-					if ( e.u === v && e.v === u ) {
-
-						e.t1 = t;
-
-					} else {
-
-						// Non-consistently oriented shared edge: treat as non-manifold crease
-						e.t1 = - 1;
-
-					}
-
-				}
-
-				e.count ++;
-
-			}
+			cornerEdges[ h ] = e;
+			e.count ++;
 
 		}
 
@@ -1269,9 +1249,12 @@ export function bevelMesh( geometry, options = {} ) {
 		const a = idx[ b ];
 		const v1 = idx[ b + 1 ];
 		const c = idx[ b + 2 ];
-		vertTris[ a ].push( { t, a: v1, b: c } ); // CCW wedge at `a` sweeps from `v1` to `c`
-		vertTris[ v1 ].push( { t, a: c, b: a } );
-		vertTris[ c ].push( { t, a, b: v1 } );
+		const e0 = cornerEdges[ b ];
+		const e1 = cornerEdges[ b + 1 ];
+		const e2 = cornerEdges[ b + 2 ];
+		vertTris[ a ].push( { t, a: v1, b: c, ea: e0, eb: e2, visited: false } ); // CCW wedge at `a` sweeps from `v1` to `c`
+		vertTris[ v1 ].push( { t, a: c, b: a, ea: e1, eb: e0, visited: false } );
+		vertTris[ c ].push( { t, a, b: v1, ea: e2, eb: e1, visited: false } );
 
 	}
 
@@ -1311,11 +1294,10 @@ export function bevelMesh( geometry, options = {} ) {
 
 		for ( let i = 0; i < inc.length; i ++ ) {
 
-			const ea = edgeMap.get( _undirectedEdgeKey( v, inc[ i ].a ) );
-			const eb = edgeMap.get( _undirectedEdgeKey( v, inc[ i ].b ) );
-			if ( ea && ea.length < minIncidentLen ) minIncidentLen = ea.length;
-			if ( eb && eb.length < minIncidentLen ) minIncidentLen = eb.length;
-			if ( ea && ea.hard ) hardTouchCount ++;
+			const { ea, eb } = inc[ i ];
+			if ( ea.length < minIncidentLen ) minIncidentLen = ea.length;
+			if ( eb.length < minIncidentLen ) minIncidentLen = eb.length;
+			if ( ea.hard ) hardTouchCount ++;
 
 		}
 
@@ -1339,23 +1321,13 @@ export function bevelMesh( geometry, options = {} ) {
 		}
 
 		// Order incident triangles in exact CCW ring: triangle `(v, a, b)` -> next triangle starts at `b`
-		const byEntry = new Map();
-		const exitSet = new Set();
-
-		for ( let i = 0; i < inc.length; i ++ ) {
-
-			byEntry.set( inc[ i ].a, inc[ i ] );
-			exitSet.add( inc[ i ].b );
-
-		}
-
 		// Find boundary start (an entry `a` that is not any triangle's exit `b`), else closed ring
 		let startItem = null;
 		let isClosedRing = true;
 
 		for ( let i = 0; i < inc.length; i ++ ) {
 
-			if ( ! exitSet.has( inc[ i ].a ) ) {
+			if ( ! inc.some( ( { b } ) => b === inc[ i ].a ) ) {
 
 				startItem = inc[ i ];
 				isClosedRing = false;
@@ -1370,8 +1342,7 @@ export function bevelMesh( geometry, options = {} ) {
 			// Start at a triangle whose entry edge `(v, a)` is a hard edge so fans don't split across wrap
 			for ( let i = 0; i < inc.length; i ++ ) {
 
-				const ea = edgeMap.get( _undirectedEdgeKey( v, inc[ i ].a ) );
-				if ( ea && ea.hard ) {
+				if ( inc[ i ].ea.hard ) {
 
 					startItem = inc[ i ];
 					break;
@@ -1385,14 +1356,14 @@ export function bevelMesh( geometry, options = {} ) {
 		}
 
 		const ordered = [];
-		const visited = new Set();
 		let cur = startItem;
 
-		while ( cur && ! visited.has( cur.t ) ) {
+		while ( cur && ! cur.visited ) {
 
-			visited.add( cur.t );
+			const { b } = cur;
+			cur.visited = true;
 			ordered.push( cur );
-			cur = byEntry.get( cur.b ) || null;
+			cur = inc.findLast( ( { a } ) => a === b );
 
 		}
 
@@ -1422,10 +1393,7 @@ export function bevelMesh( geometry, options = {} ) {
 
 		for ( let i = 1; i < ordered.length; i ++ ) {
 
-			const prev = ordered[ i - 1 ];
-			const sharedEdge = edgeMap.get( _undirectedEdgeKey( v, prev.b ) );
-
-			if ( sharedEdge && sharedEdge.hard ) {
+			if ( ordered[ i - 1 ].eb.hard ) {
 
 				fans.push( currentFan );
 				currentFan = [ ordered[ i ] ];
@@ -1516,8 +1484,8 @@ export function bevelMesh( geometry, options = {} ) {
 
 			const startNbr = fanTris[ 0 ].a;
 			const endNbr = fanTris[ fanTris.length - 1 ].b;
-			const eStart = edgeMap.get( _undirectedEdgeKey( v, startNbr ) );
-			const eEnd = edgeMap.get( _undirectedEdgeKey( v, endNbr ) );
+			const eStart = fanTris[ 0 ].ea;
+			const eEnd = fanTris[ fanTris.length - 1 ].eb;
 
 			let dSx = pos[ startNbr * 3 ] - px;
 			let dSy = pos[ startNbr * 3 + 1 ] - py;
@@ -1575,10 +1543,10 @@ export function bevelMesh( geometry, options = {} ) {
 			const nEy = dEz * nx - dEx * nz;
 			const nEz = dEx * ny - dEy * nx;
 
-			const wS = ( eStart && eStart.hard )
+			const wS = eStart.hard
 				? ( clampOverlap ? Math.min( width, 0.45 * minIncidentLen ) : width )
 				: 0;
-			const wE = ( eEnd && eEnd.hard )
+			const wE = eEnd.hard
 				? ( clampOverlap ? Math.min( width, 0.45 * minIncidentLen ) : width )
 				: 0;
 
@@ -1716,9 +1684,7 @@ export function bevelMesh( geometry, options = {} ) {
 	}
 
 	// 5. Build multi-segment circular-arc bevel strips along every hard edge
-	// Store profile chains keyed by `(vertex, hardEdgeId)` for seamless corner fillets
-	// and deduplicate chains between identical corner pairs `(vertex, lo, hi)` on 2-fan ridges
-	const edgeChainsAtVert = new Map();
+	// and deduplicate profile chains between identical corner pairs `(lo, hi)` on 2-fan ridges
 	const sharedPairChains = new Map();
 
 	function getOrCreateProfileChain( vert, c0, c1, p0, p1, ctrl, wArc ) {
@@ -1727,7 +1693,7 @@ export function bevelMesh( geometry, options = {} ) {
 
 		const lo = c0 < c1 ? c0 : c1;
 		const hi = c0 < c1 ? c1 : c0;
-		const pairKey = `${ vert }:${ lo }:${ hi }`;
+		const pairKey = _undirectedEdgeKey( lo, hi ); // each corner belongs to one vertex
 		const cached = sharedPairChains.get( pairKey );
 
 		if ( cached ) {
@@ -1803,10 +1769,9 @@ export function bevelMesh( geometry, options = {} ) {
 		const chainU = getOrCreateProfileChain( u, a0, a1, pA0, pA1, ctrlU, wArc );
 		const chainV = getOrCreateProfileChain( v, b0, b1, pB0, pB1, ctrlV, wArc );
 
-		// Store chains in CCW order around each endpoint vertex:
 		// Around `u`: f1 -> f0 is CCW, so reverse(chainU). Around `v`: f0 -> f1 is CCW, so chainV.
-		edgeChainsAtVert.set( `${ u }:${ e.id }`, chainU.slice().reverse() );
-		edgeChainsAtVert.set( `${ v }:${ e.id }`, chainV );
+		e.chainU = chainU.slice().reverse();
+		e.chainV = chainV;
 
 		// Emit outward-facing bevel strip quads: (chainU[s], chainU[s+1], chainV[s+1], chainV[s])
 		for ( let s = 0; s < segments; s ++ ) {
@@ -1880,7 +1845,7 @@ export function bevelMesh( geometry, options = {} ) {
 
 			}
 
-			const ch = edgeChainsAtVert.get( `${ v }:${ exitE.id }` );
+			const ch = exitE.u === v ? exitE.chainU : exitE.chainV;
 			if ( ! ch || ch.length !== segments + 1 ) {
 
 				allChainsPresent = false;
