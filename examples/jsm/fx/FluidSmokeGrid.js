@@ -6,7 +6,7 @@
  * synthesis, and pure-time deterministic timeline seeking (`evaluate( timeSeconds )`).
  *
  * Automatically accelerates stepping through Rust/WebAssembly (`RustyWasm.wasmStepFluidSmoke2D`,
- * `vfx.rs::step_fluid_smoke_2d`) when available, with a 100% numerically equivalent pure-JavaScript
+ * `smp/smoke.smp`) when available, with a 100% numerically equivalent pure-JavaScript
  * fallback using preallocated scratch buffers (zero per-step heap allocations).
  *
  * 100% WebGL + WebGPU safe (imports strictly from `'three'` and `'../wasm/RustyWasmCore.js'`).
@@ -248,7 +248,7 @@ function _resolveFluidPresetKey( presetName = 'RISING_SMOKE' ) {
 }
 
 /**
- * Clamped bilinear field lookup matching `rust/rusty3js-wasm/src/vfx.rs::sample_bilinear`.
+ * Clamped bilinear field lookup matching the one of `rust/rusty3js-wasm/smp/smoke.smp`.
  *
  * @private
  * @param {Float32Array} field - Flat `nx * ny` scalar field.
@@ -284,7 +284,7 @@ function _sampleBilinear( field, nx, ny, x, y ) {
 
 /**
  * Pure-JS Jos Stam Stable Fluids + Vorticity Confinement 2D solver numerically matching
- * `rust/rusty3js-wasm/src/vfx.rs::step_fluid_smoke_2d`.
+ * `rust/rusty3js-wasm/smp/smoke.smp`.
  *
  * @private
  * @param {Object} state - Solver state `{ nx, ny, dt, vorticity, buoyancy, dissipation, u, v, dens, temp, solid }`.

@@ -9,7 +9,7 @@
  * - `aoMap` (`aoRGBA`)            — 8-direction, 4-step toroidal horizon-based cavity ambient occlusion
  * - `heightMap` (`heightRGBA`)    — Multi-band high-pass + mid-band normalized relief map `[0..255]`
  *
- * Pure-JS fallback is algorithmically identical to `rust/rusty3js-wasm/src/image_to_pbr.rs`
+ * Pure-JS fallback is algorithmically identical to `rust/rusty3js-wasm/smp/materials.smp`
  * (Kernel #37 `decompose_image_to_pbr`). Pure core `'three'` imports only — 100% WebGL2,
  * WebGPU, and headless Node.js compatible.
  *
@@ -1134,7 +1134,7 @@ function _invokeWasmBridge(
 			);
 
 			const ok = bridge.decompose_image_to_pbr(
-				pSrc,
+				pSrc, bytes,
 				width >>> 0,
 				height >>> 0,
 				materialClassId >>> 0,
@@ -1143,11 +1143,11 @@ function _invokeWasmBridge(
 				normalStrength,
 				roughnessBase,
 				roughnessVariance,
-				pAlb,
-				pNorm,
-				pRough,
-				pAo,
-				pHeight
+				pAlb, bytes,
+				pNorm, bytes,
+				pRough, bytes,
+				pAo, bytes,
+				pHeight, bytes
 			);
 
 			if ( ok === 1 ) {

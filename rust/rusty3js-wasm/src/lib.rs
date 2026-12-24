@@ -7,16 +7,12 @@
 
 mod audio;
 mod baking;
-mod image_to_pbr;
 mod metrics;
-mod micropbr;
 mod modeling;
 mod music;
 mod pathtrace;
-mod physics;
 mod probes;
 mod procedural;
-mod sdf;
 mod smp;
 mod tracker;
 mod vfx;
@@ -25,16 +21,12 @@ use std::alloc::{alloc, dealloc, Layout};
 
 pub use audio::*;
 pub use baking::*;
-pub use image_to_pbr::*;
 pub use metrics::*;
-pub use micropbr::*;
 pub use modeling::*;
 pub use music::*;
 pub use pathtrace::*;
-pub use physics::*;
 pub use probes::*;
 pub use procedural::*;
-pub use sdf::*;
 pub use tracker::*;
 pub use vfx::*;
 

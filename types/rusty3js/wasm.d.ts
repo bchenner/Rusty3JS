@@ -404,9 +404,9 @@ export declare function wasmParseOBJ( text: string ): {
 	mapped: boolean[];
 } | null;
 
-export declare function wasmXpbdStepCloth( state: Record<string, unknown> ): boolean;
+export declare function wasmXpbdStepCloth( state: Record<string, unknown>, exp?: Record<string, unknown> | null ): boolean;
 
-export declare function wasmXpbdStepRigidBodies( state: Record<string, unknown> ): boolean;
+export declare function wasmXpbdStepRigidBodies( state: Record<string, unknown>, exp?: Record<string, unknown> | null ): boolean;
 
 export declare function wasmBakeIrradianceProbesSH( params: Record<string, unknown> ): Float32Array | null;
 
@@ -421,7 +421,8 @@ export declare function wasmSdfSampleGrid(
 	maxZ: number,
 	nx: number,
 	ny: number,
-	nz: number
+	nz: number,
+	exp?: object | null
 ): Float32Array | null;
 
 export declare function wasmSdfMeshSurfaceNets(
@@ -435,7 +436,8 @@ export declare function wasmSdfMeshSurfaceNets(
 	maxZ: number,
 	nx: number,
 	ny: number,
-	nz: number
+	nz: number,
+	exp?: object | null
 ): { positions: Float32Array; normals: Float32Array; indices: Uint32Array } | null;
 
 export declare function wasmBakeMeshAOBentThickness(
@@ -668,3 +670,29 @@ export declare function wasmDecomposeImageToPBR(
 	roughnessBase?: number,
 	roughnessVariance?: number
 ): WasmImageToPBRResult | null;
+
+export declare function wasmLatticeDeform(
+	positions: Float32Array,
+	offsets: Float32Array,
+	counts: number[],
+	min: number[],
+	scale: number[],
+	amount: number
+): boolean;
+
+export declare function wasmPointNormals(
+	positions: Float32Array,
+	firsts: Uint32Array,
+	triangles: Uint32Array,
+	normals: Float32Array
+): boolean;
+
+export declare function wasmTurnNormals(
+	positions: Float32Array,
+	firsts: Uint32Array,
+	triangles: Uint32Array,
+	points: Uint32Array,
+	before: Float32Array,
+	restNormals: Float32Array,
+	normals: Float32Array
+): boolean;

@@ -19,6 +19,8 @@ let _wasmEnabled = true;
 let _autoInitAttempted = false;
 let _initPromise = null;
 
+const _linkOrders = new WeakMap(); // see _orderLinks()
+
 const KERNEL_NAMES = Object.freeze( [
 	'compute_mse_u8',
 	'compute_mae_u8',
@@ -79,6 +81,10 @@ const KERNEL_NAMES = Object.freeze( [
 	'convex_hull',
 	'is_solid',
 	'fill_solid',
+	'lattice_deform',
+	'point_normals',
+	'turn_normals',
+	'group_links',
 	'group_points',
 	'weld_points'
 ] );
@@ -1320,179 +1326,86 @@ function wasmRecomputeSmoothNormals( positions, indices ) {
 }
 
 /**
- * Rust/WASM accelerated XPBD cloth & soft-body particle solver step (`physics.rs`).
- * Mutates `state.positions`, `state.prevPositions`, and `state.velocities` in place.
+ * The order in which the kernel solves the links of a cloth, which stays the same as long as the links do.
  *
- * @param {Object} state - Flat XPBD cloth/soft-body solver state descriptor.
- * @return {boolean} `true` if solved via Rust/WASM, `false` to trigger pure-JS fallback.
+ * @private
+ * @param {Object} exp - The exports of a WASM module.
+ * @param {Uint32Array} links - Two particle numbers per link.
+ * @param {number} linkCount - The number of links.
+ * @param {number} particleCount - The number of particles.
+ * @return {Uint32Array} The number of a link for each place.
  */
-function wasmXpbdStepCloth( state ) {
+function _orderLinks( exp, links, linkCount, particleCount ) {
 
-	const exp = _getExports();
-	if ( ! exp || typeof exp.xpbd_step_cloth !== 'function' ) return false;
+	let order = _linkOrders.get( links );
 
-	const n = state.particleCount;
-	const m = state.distCount;
-	const b = state.bendCount;
-	const s = state.sphereCount;
-	const c = state.capsuleCount;
-	const k = state.boxCount;
+	if ( order === undefined || order.linkCount !== linkCount || order.particleCount !== particleCount ) {
 
-	const posBytes = n * 3 * 4;
-	const imBytes = n * 4;
-	const distIdxBytes = m * 2 * 4;
-	const distF32Bytes = m * 4;
-	const bendIdxBytes = b * 2 * 4;
-	const bendF32Bytes = b * 4;
-	const sphBytes = s * 4 * 4;
-	const capBytes = c * 7 * 4;
-	const boxBytes = k * 6 * 4;
+		const places = new Uint32Array( linkCount * 4 );
+		const count = _runOnArrays( exp, 'group_links', [ links.subarray( 0, linkCount * 2 ), places ], [ places ], particleCount );
 
-	const pPos = _alloc( exp, posBytes );
-	const pPrev = _alloc( exp, posBytes );
-	const pVel = _alloc( exp, posBytes );
-	const pIm = _alloc( exp, imBytes );
-	const pDistIdx = m > 0 ? _alloc( exp, distIdxBytes ) : 0;
-	const pDistRest = m > 0 ? _alloc( exp, distF32Bytes ) : 0;
-	const pDistComp = m > 0 ? _alloc( exp, distF32Bytes ) : 0;
-	const pBendIdx = b > 0 ? _alloc( exp, bendIdxBytes ) : 0;
-	const pBendRest = b > 0 ? _alloc( exp, bendF32Bytes ) : 0;
-	const pSph = s > 0 ? _alloc( exp, sphBytes ) : 0;
-	const pCap = c > 0 ? _alloc( exp, capBytes ) : 0;
-	const pBox = k > 0 ? _alloc( exp, boxBytes ) : 0;
-
-	try {
-
-		const buf = exp.memory.buffer;
-		new Float32Array( buf, pPos, n * 3 ).set( state.positions.subarray( 0, n * 3 ) );
-		new Float32Array( buf, pPrev, n * 3 ).set( state.prevPositions.subarray( 0, n * 3 ) );
-		new Float32Array( buf, pVel, n * 3 ).set( state.velocities.subarray( 0, n * 3 ) );
-		new Float32Array( buf, pIm, n ).set( state.invMasses.subarray( 0, n ) );
-
-		if ( m > 0 ) {
-
-			new Uint32Array( buf, pDistIdx, m * 2 ).set( state.distIdx.subarray( 0, m * 2 ) );
-			new Float32Array( buf, pDistRest, m ).set( state.distRest.subarray( 0, m ) );
-			new Float32Array( buf, pDistComp, m ).set( state.distCompliance.subarray( 0, m ) );
-
-		}
-
-		if ( b > 0 ) {
-
-			new Uint32Array( buf, pBendIdx, b * 2 ).set( state.bendIdx.subarray( 0, b * 2 ) );
-			new Float32Array( buf, pBendRest, b ).set( state.bendRest.subarray( 0, b ) );
-
-		}
-
-		if ( s > 0 ) new Float32Array( buf, pSph, s * 4 ).set( state.spheres.subarray( 0, s * 4 ) );
-		if ( c > 0 ) new Float32Array( buf, pCap, c * 7 ).set( state.capsules.subarray( 0, c * 7 ) );
-		if ( k > 0 ) new Float32Array( buf, pBox, k * 6 ).set( state.boxes.subarray( 0, k * 6 ) );
-
-		exp.xpbd_step_cloth(
-			pPos, pPrev, pVel, pIm, n,
-			pDistIdx, pDistRest, pDistComp, m,
-			pBendIdx, pBendRest, b, state.bendCompliance,
-			pSph, s, pCap, c, pBox, k,
-			state.groundY, state.hasGround ? 1 : 0,
-			state.gx, state.gy, state.gz,
-			state.windX, state.windY, state.windZ, state.windTurb,
-			state.simTime, state.drag, state.friction,
-			state.dt, state.substeps
-		);
-
-		const outBuf = exp.memory.buffer;
-		state.positions.set( new Float32Array( outBuf, pPos, n * 3 ) );
-		state.prevPositions.set( new Float32Array( outBuf, pPrev, n * 3 ) );
-		state.velocities.set( new Float32Array( outBuf, pVel, n * 3 ) );
-		return true;
-
-	} finally {
-
-		if ( pBox ) _dealloc( exp, pBox, boxBytes );
-		if ( pCap ) _dealloc( exp, pCap, capBytes );
-		if ( pSph ) _dealloc( exp, pSph, sphBytes );
-		if ( pBendRest ) _dealloc( exp, pBendRest, bendF32Bytes );
-		if ( pBendIdx ) _dealloc( exp, pBendIdx, bendIdxBytes );
-		if ( pDistComp ) _dealloc( exp, pDistComp, distF32Bytes );
-		if ( pDistRest ) _dealloc( exp, pDistRest, distF32Bytes );
-		if ( pDistIdx ) _dealloc( exp, pDistIdx, distIdxBytes );
-		_dealloc( exp, pIm, imBytes );
-		_dealloc( exp, pVel, posBytes );
-		_dealloc( exp, pPrev, posBytes );
-		_dealloc( exp, pPos, posBytes );
+		order = { linkCount, particleCount, places: places.slice( 0, count ) };
+		_linkOrders.set( links, order );
 
 	}
+
+	return order.places;
 
 }
 
 /**
- * Rust/WASM accelerated 3D rigid-body impulse & positional collision step (`physics.rs`).
- * Mutates `state.pos`, `state.vel`, `state.quat`, and `state.angVel` in place.
+ * Moves a cloth, hair or soft body on by one step (Schrimp, `smp/physics.smp`), for `PhysicsWorld.js`.
+ * Changes `state.positions`, `state.prevPositions`, and `state.velocities` in place.
+ *
+ * @param {Object} state - Flat solver state descriptor.
+ * @param {?Object} [exp] - The exports of the WASM module to use instead of the own one.
+ * @return {boolean} Whether the kernel ran.
+ */
+function wasmXpbdStepCloth( state, exp = _getExports() ) {
+
+	if ( ! exp || typeof exp.xpbd_step_cloth !== 'function' || typeof exp.group_links !== 'function' ) return false;
+
+	const n = state.particleCount;
+	const m = state.distCount;
+	const b = state.bendCount;
+	const positions = state.positions.subarray( 0, n * 3 );
+	const previous = state.prevPositions.subarray( 0, n * 3 );
+	const speeds = state.velocities.subarray( 0, n * 3 );
+
+	return _runOnArrays( exp, 'xpbd_step_cloth', [
+		positions, previous, speeds, state.invMasses.subarray( 0, n ),
+		_orderLinks( exp, state.distIdx, m, n ), state.distIdx.subarray( 0, m * 2 ), state.distRest.subarray( 0, m ), state.distCompliance.subarray( 0, m ),
+		_orderLinks( exp, state.bendIdx, b, n ), state.bendIdx.subarray( 0, b * 2 ), state.bendRest.subarray( 0, b ),
+		state.spheres.subarray( 0, state.sphereCount * 4 ),
+		state.capsules.subarray( 0, state.capsuleCount * 7 ),
+		state.boxes.subarray( 0, state.boxCount * 6 )
+	], [ positions, previous, speeds ],
+	state.bendCompliance, state.groundY, state.hasGround ? 1 : 0,
+	state.gx, state.gy, state.gz, state.windX, state.windY, state.windZ, state.windTurb,
+	state.simTime, state.drag, state.friction, state.dt, state.substeps ) === 1;
+
+}
+
+/**
+ * Moves rigid balls and boxes on by one step (Schrimp, `smp/physics.smp`), for `PhysicsWorld.js`.
+ * Changes `state.pos`, `state.vel`, `state.quat`, and `state.angVel` in place.
  *
  * @param {Object} state - Flat rigid-body solver state descriptor.
- * @return {boolean} `true` if solved via Rust/WASM, `false` to trigger pure-JS fallback.
+ * @param {?Object} [exp] - The exports of the WASM module to use instead of the own one.
+ * @return {boolean} Whether the kernel ran.
  */
-function wasmXpbdStepRigidBodies( state ) {
+function wasmXpbdStepRigidBodies( state, exp = _getExports() ) {
 
-	const exp = _getExports();
 	if ( ! exp || typeof exp.xpbd_step_rigid_bodies !== 'function' ) return false;
 
 	const n = state.bodyCount;
-	const vec3Bytes = n * 3 * 4;
-	const quatBytes = n * 4 * 4;
-	const scalarBytes = n * 4;
+	const changed = [ state.pos.subarray( 0, n * 3 ), state.vel.subarray( 0, n * 3 ), state.quat.subarray( 0, n * 4 ), state.angVel.subarray( 0, n * 3 ) ];
 
-	const pPos = _alloc( exp, vec3Bytes );
-	const pVel = _alloc( exp, vec3Bytes );
-	const pQuat = _alloc( exp, quatBytes );
-	const pAngVel = _alloc( exp, vec3Bytes );
-	const pIm = _alloc( exp, scalarBytes );
-	const pRest = _alloc( exp, scalarBytes );
-	const pFric = _alloc( exp, scalarBytes );
-	const pShape = _alloc( exp, scalarBytes );
-	const pHalf = _alloc( exp, vec3Bytes );
-
-	try {
-
-		const buf = exp.memory.buffer;
-		new Float32Array( buf, pPos, n * 3 ).set( state.pos.subarray( 0, n * 3 ) );
-		new Float32Array( buf, pVel, n * 3 ).set( state.vel.subarray( 0, n * 3 ) );
-		new Float32Array( buf, pQuat, n * 4 ).set( state.quat.subarray( 0, n * 4 ) );
-		new Float32Array( buf, pAngVel, n * 3 ).set( state.angVel.subarray( 0, n * 3 ) );
-		new Float32Array( buf, pIm, n ).set( state.invMass.subarray( 0, n ) );
-		new Float32Array( buf, pRest, n ).set( state.restitution.subarray( 0, n ) );
-		new Float32Array( buf, pFric, n ).set( state.friction.subarray( 0, n ) );
-		new Uint32Array( buf, pShape, n ).set( state.shapeType.subarray( 0, n ) );
-		new Float32Array( buf, pHalf, n * 3 ).set( state.halfExtents.subarray( 0, n * 3 ) );
-
-		exp.xpbd_step_rigid_bodies(
-			pPos, pVel, pQuat, pAngVel,
-			pIm, pRest, pFric, pShape, pHalf, n,
-			state.gx, state.gy, state.gz,
-			state.groundY, state.hasGround ? 1 : 0,
-			state.dt, state.substeps
-		);
-
-		const outBuf = exp.memory.buffer;
-		state.pos.set( new Float32Array( outBuf, pPos, n * 3 ) );
-		state.vel.set( new Float32Array( outBuf, pVel, n * 3 ) );
-		state.quat.set( new Float32Array( outBuf, pQuat, n * 4 ) );
-		state.angVel.set( new Float32Array( outBuf, pAngVel, n * 3 ) );
-		return true;
-
-	} finally {
-
-		_dealloc( exp, pHalf, vec3Bytes );
-		_dealloc( exp, pShape, scalarBytes );
-		_dealloc( exp, pFric, scalarBytes );
-		_dealloc( exp, pRest, scalarBytes );
-		_dealloc( exp, pIm, scalarBytes );
-		_dealloc( exp, pAngVel, vec3Bytes );
-		_dealloc( exp, pQuat, quatBytes );
-		_dealloc( exp, pVel, vec3Bytes );
-		_dealloc( exp, pPos, vec3Bytes );
-
-	}
+	return _runOnArrays( exp, 'xpbd_step_rigid_bodies', [
+		...changed,
+		state.invMass.subarray( 0, n ), state.restitution.subarray( 0, n ), state.friction.subarray( 0, n ),
+		state.shapeType.subarray( 0, n ), state.halfExtents.subarray( 0, n * 3 )
+	], changed, state.gx, state.gy, state.gz, state.groundY, state.hasGround ? 1 : 0, state.dt, state.substeps ) === 1;
 
 }
 
@@ -1586,7 +1499,31 @@ function wasmBakeIrradianceProbesSH( params ) {
 }
 
 /**
- * Rust/WASM accelerated 3D CSG SDF grid sampler (`sdf.rs`).
+ * The cosines and sines of the angles of SDF operations.
+ *
+ * @private
+ * @param {Float32Array} ops - Encoded SDF operation bytecode.
+ * @param {number} opCount - Number of operations.
+ * @return {Float64Array} Six numbers for each operation.
+ */
+function _sdfTurns( ops, opCount ) {
+
+	const turns = new Float64Array( opCount * 6 );
+
+	for ( let i = 0; i < opCount * 3; i ++ ) {
+
+		const angle = ops[ Math.floor( i / 3 ) * 16 + 7 + i % 3 ];
+		turns[ i * 2 ] = Math.cos( angle );
+		turns[ i * 2 + 1 ] = Math.sin( angle );
+
+	}
+
+	return turns;
+
+}
+
+/**
+ * Samples a shape of signed distances at the middle of the cells of a grid (Schrimp, `smp/sdf.smp`).
  *
  * @param {Float32Array} ops - Encoded SDF operation bytecode (`opCount * 16` floats).
  * @param {number} opCount - Number of operations.
@@ -1599,50 +1536,24 @@ function wasmBakeIrradianceProbesSH( params ) {
  * @param {number} nx - Grid resolution X.
  * @param {number} ny - Grid resolution Y.
  * @param {number} nz - Grid resolution Z.
+ * @param {?Object} [exp] - The exports of the WASM module to use instead of the own one.
  * @return {?Float32Array} Flat texel-centered SDF volume (`nx * ny * nz`) or `null`.
  */
-function wasmSdfSampleGrid( ops, opCount, minX, minY, minZ, maxX, maxY, maxZ, nx, ny, nz ) {
-
-	const exp = _getExports();
-	if ( ! exp || typeof exp.sdf_sample_grid !== 'function' ) return null;
+function wasmSdfSampleGrid( ops, opCount, minX, minY, minZ, maxX, maxY, maxZ, nx, ny, nz, exp = _getExports() ) {
 
 	const total = ( nx | 0 ) * ( ny | 0 ) * ( nz | 0 );
-	if ( total <= 0 || opCount <= 0 || ! ( ops instanceof Float32Array ) ) return null;
+	if ( ! exp || ! ( total > 0 && opCount > 0 ) || ! ( ops instanceof Float32Array ) ) return null;
 
-	const opsBytes = ops.byteLength;
-	const outBytes = total * 4;
-	const ptrOps = _alloc( exp, opsBytes );
-	const ptrOut = _alloc( exp, outBytes );
+	const result = new Float32Array( total );
+	const ran = _runOnArrays( exp, 'sdf_sample_grid', [ ops.subarray( 0, opCount * 16 ), _sdfTurns( ops, opCount ), result ], [ result ],
+		minX, minY, minZ, maxX, maxY, maxZ, nx, ny, nz ) === 1;
 
-	try {
-
-		new Float32Array( exp.memory.buffer, ptrOps, ops.length ).set( ops );
-
-		const written = exp.sdf_sample_grid(
-			ptrOps, opCount | 0,
-			minX, minY, minZ,
-			maxX, maxY, maxZ,
-			nx | 0, ny | 0, nz | 0,
-			ptrOut
-		);
-
-		if ( written !== total ) return null;
-
-		const result = new Float32Array( total );
-		result.set( new Float32Array( exp.memory.buffer, ptrOut, total ) );
-		return result;
-
-	} finally {
-
-		_dealloc( exp, ptrOut, outBytes );
-		_dealloc( exp, ptrOps, opsBytes );
-
-	}
+	return ran ? result : null;
 
 }
 
 /**
- * Rust/WASM accelerated Dual Surface Nets watertight all-quad SDF mesher (`sdf.rs`).
+ * Dual Surface Nets watertight all-quad SDF mesher (Schrimp, `smp/sdf.smp`).
  * Automatically retries with exact buffer sizing if output exceeds initial capacity heuristic.
  *
  * @param {Float32Array} ops - Encoded SDF operation bytecode (`opCount * 16` floats).
@@ -1656,11 +1567,11 @@ function wasmSdfSampleGrid( ops, opCount, minX, minY, minZ, maxX, maxY, maxZ, nx
  * @param {number} nx - Grid cell count X (`>= 2`).
  * @param {number} ny - Grid cell count Y (`>= 2`).
  * @param {number} nz - Grid cell count Z (`>= 2`).
+ * @param {?Object} [exp] - The exports of the WASM module to use instead of the own one.
  * @return {?{ positions: Float32Array, normals: Float32Array, indices: Uint32Array }} Extracted mesh buffers or `null`.
  */
-function wasmSdfMeshSurfaceNets( ops, opCount, minX, minY, minZ, maxX, maxY, maxZ, nx, ny, nz ) {
+function wasmSdfMeshSurfaceNets( ops, opCount, minX, minY, minZ, maxX, maxY, maxZ, nx, ny, nz, exp = _getExports() ) {
 
-	const exp = _getExports();
 	if ( ! exp || typeof exp.sdf_mesh_surface_nets !== 'function' ) return null;
 
 	if ( opCount <= 0 || nx < 2 || ny < 2 || nz < 2 || ! ( ops instanceof Float32Array ) ) return null;
@@ -1669,9 +1580,10 @@ function wasmSdfMeshSurfaceNets( ops, opCount, minX, minY, minZ, maxX, maxY, max
 	let maxVerts = Math.max( 4096, Math.min( cellCount, Math.ceil( 6 * Math.pow( cellCount, 2 / 3 ) ) ) );
 	let maxIndices = maxVerts * 6;
 
-	const opsBytes = ops.byteLength;
+	const turns = _sdfTurns( ops, opCount );
+	const opsBytes = opCount * 64;
 	const countsBytes = 8;
-	const ptrOps = _alloc( exp, opsBytes );
+	const ptrOps = _alloc( exp, opsBytes + turns.byteLength ), ptrTurns = ptrOps + opsBytes;
 	const ptrCounts = _alloc( exp, countsBytes );
 
 	let posBytes = maxVerts * 3 * 4;
@@ -1682,15 +1594,14 @@ function wasmSdfMeshSurfaceNets( ops, opCount, minX, minY, minZ, maxX, maxY, max
 
 	try {
 
-		new Float32Array( exp.memory.buffer, ptrOps, ops.length ).set( ops );
+		new Float32Array( exp.memory.buffer, ptrOps, opCount * 16 ).set( ops.subarray( 0, opCount * 16 ) );
+		new Float64Array( exp.memory.buffer, ptrTurns, turns.length ).set( turns );
 
 		let ok = exp.sdf_mesh_surface_nets(
-			ptrOps, opCount | 0,
-			minX, minY, minZ,
-			maxX, maxY, maxZ,
-			nx | 0, ny | 0, nz | 0,
-			maxVerts, maxIndices,
-			ptrPos, ptrNorm, ptrIdx, ptrCounts
+			ptrOps, opCount * 16, ptrTurns, turns.length,
+			ptrPos, maxVerts * 3, ptrNorm, maxVerts * 3, ptrIdx, maxIndices, ptrCounts, 2,
+			minX, minY, minZ, maxX, maxY, maxZ,
+			nx, ny, nz
 		);
 
 		let counts = new Uint32Array( exp.memory.buffer, ptrCounts, 2 );
@@ -1716,12 +1627,10 @@ function wasmSdfMeshSurfaceNets( ops, opCount, minX, minY, minZ, maxX, maxY, max
 			ptrIdx = _alloc( exp, idxBytes );
 
 			ok = exp.sdf_mesh_surface_nets(
-				ptrOps, opCount | 0,
-				minX, minY, minZ,
-				maxX, maxY, maxZ,
-				nx | 0, ny | 0, nz | 0,
-				maxVerts, maxIndices,
-				ptrPos, ptrNorm, ptrIdx, ptrCounts
+				ptrOps, opCount * 16, ptrTurns, turns.length,
+				ptrPos, maxVerts * 3, ptrNorm, maxVerts * 3, ptrIdx, maxIndices, ptrCounts, 2,
+				minX, minY, minZ, maxX, maxY, maxZ,
+				nx, ny, nz
 			);
 
 			counts = new Uint32Array( exp.memory.buffer, ptrCounts, 2 );
@@ -1752,7 +1661,7 @@ function wasmSdfMeshSurfaceNets( ops, opCount, minX, minY, minZ, maxX, maxY, max
 		if ( ptrNorm ) _dealloc( exp, ptrNorm, posBytes );
 		if ( ptrPos ) _dealloc( exp, ptrPos, posBytes );
 		_dealloc( exp, ptrCounts, countsBytes );
-		_dealloc( exp, ptrOps, opsBytes );
+		_dealloc( exp, ptrOps, opsBytes + turns.byteLength );
 
 	}
 
@@ -2461,7 +2370,7 @@ function wasmBakeSmartMaterialMaps( width, height, aoRGBA, curvRGBA, params21, s
 }
 
 /**
- * Rust/WASM accelerated Jos Stam Stable Fluids + Vorticity Confinement 2D smoke solver (`vfx.rs`).
+ * Jos Stam's stable fluids with vorticity confinement in 2D (Schrimp, `smp/smoke.smp`).
  *
  * Updates `u`, `v`, `dens`, and `temp` `Float32Array` grids in place.
  *
@@ -2470,56 +2379,15 @@ function wasmBakeSmartMaterialMaps( width, height, aoRGBA, curvRGBA, params21, s
  */
 function wasmStepFluidSmoke2D( state ) {
 
-	const exp = _getExports();
-	if ( ! exp || typeof exp.step_fluid_smoke_2d !== 'function' || ! state ) return false;
+	if ( ! state || ! state.u ) return false;
 
-	const nx = state.nx >>> 0;
-	const ny = state.ny >>> 0;
+	const { nx, ny, solid } = state;
 	const n = nx * ny;
-	if ( nx < 4 || ny < 4 || ! state.u || state.u.length < n ) return false;
+	const fields = [ state.u, state.v, state.dens, state.temp ].map( field => field.subarray( 0, n ) );
 
-	const fBytes = n * 4;
-	const hasSolid = Boolean( state.solid && state.solid.length >= n );
-
-	const pU = _alloc( exp, fBytes );
-	const pV = _alloc( exp, fBytes );
-	const pD = _alloc( exp, fBytes );
-	const pT = _alloc( exp, fBytes );
-	const pS = hasSolid ? _alloc( exp, n ) : 0;
-
-	try {
-
-		new Float32Array( exp.memory.buffer, pU, n ).set( state.u.subarray( 0, n ) );
-		new Float32Array( exp.memory.buffer, pV, n ).set( state.v.subarray( 0, n ) );
-		new Float32Array( exp.memory.buffer, pD, n ).set( state.dens.subarray( 0, n ) );
-		new Float32Array( exp.memory.buffer, pT, n ).set( state.temp.subarray( 0, n ) );
-		if ( hasSolid ) new Uint8Array( exp.memory.buffer, pS, n ).set( state.solid.subarray( 0, n ) );
-
-		const ok = exp.step_fluid_smoke_2d(
-			nx, ny,
-			Number( state.dt ) || ( 1 / 60 ),
-			Number( state.vorticity ) || 0,
-			Number( state.buoyancy ) || 0,
-			Number( state.dissipation ) || 0,
-			pU, pV, pD, pT, pS
-		);
-		if ( ! ok ) return false;
-
-		state.u.set( new Float32Array( exp.memory.buffer, pU, n ) );
-		state.v.set( new Float32Array( exp.memory.buffer, pV, n ) );
-		state.dens.set( new Float32Array( exp.memory.buffer, pD, n ) );
-		state.temp.set( new Float32Array( exp.memory.buffer, pT, n ) );
-		return true;
-
-	} finally {
-
-		if ( pS ) _dealloc( exp, pS, n );
-		_dealloc( exp, pT, fBytes );
-		_dealloc( exp, pD, fBytes );
-		_dealloc( exp, pV, fBytes );
-		_dealloc( exp, pU, fBytes );
-
-	}
+	return _runOnArrays( _getExports(), 'step_fluid_smoke_2d',
+		[ ...fields, solid && solid.length >= n ? solid.subarray( 0, n ) : new Uint8Array() ], fields,
+		nx, ny, Number( state.dt ) || ( 1 / 60 ), Number( state.vorticity ) || 0, Number( state.buoyancy ) || 0, Number( state.dissipation ) || 0 ) === 1;
 
 }
 
@@ -2580,7 +2448,7 @@ function wasmBuildBVHSah( triVerts, triCount, maxLeafTris = 4 ) {
 }
 
 /**
- * Rust/WASM SIMD128 seamless micro-detail 4-map PBR texture synthesizer (`micropbr.rs`).
+ * Seamless micro-detail 4-map PBR texture synthesizer (Schrimp, `smp/materials.smp`).
  *
  * @param {number} presetId - Preset ID (`0..5`: TRAVERTINE_ASHLAR..HAMMERED_ANTIQUE_BRONZE).
  * @param {number} width - Texture width in pixels (`>= 4`).
@@ -2614,10 +2482,10 @@ function wasmSynthesizeMicroPBR( presetId, width, height, seed = 1337, detailSca
 			seed >>> 0,
 			Number.isFinite( detailScale ) ? detailScale : 1.0,
 			Number.isFinite( normalStrength ) ? normalStrength : 1.8,
-			pAlb,
-			pNorm,
-			pRough,
-			pAo
+			pAlb, bytes,
+			pNorm, bytes,
+			pRough, bytes,
+			pAo, bytes
 		);
 		if ( ! ok ) return null;
 
@@ -2645,7 +2513,7 @@ function wasmSynthesizeMicroPBR( presetId, width, height, seed = 1337, detailSca
 }
 
 /**
- * Rust/WASM Chord-inspired photo-to-PBR 5-map material decomposer (`image_to_pbr.rs`).
+ * Chord-inspired photo-to-PBR 5-map material decomposer (Schrimp, `smp/materials.smp`).
  *
  * @param {Uint8Array|Uint8ClampedArray} srcRGBA - Input RGBA8 image pixels (`width * height * 4`).
  * @param {number} width - Image width (`2..4096`).
@@ -2694,7 +2562,7 @@ function wasmDecomposeImageToPBR(
 		);
 
 		const ok = exp.decompose_image_to_pbr(
-			pSrc,
+			pSrc, bytes,
 			w,
 			h,
 			materialClassId >>> 0,
@@ -2703,11 +2571,11 @@ function wasmDecomposeImageToPBR(
 			Number.isFinite( normalStrength ) ? normalStrength : 1.8,
 			Number.isFinite( roughnessBase ) ? roughnessBase : 0.55,
 			Number.isFinite( roughnessVariance ) ? roughnessVariance : 0.22,
-			pAlb,
-			pNorm,
-			pRough,
-			pAo,
-			pHeight
+			pAlb, bytes,
+			pNorm, bytes,
+			pRough, bytes,
+			pAo, bytes,
+			pHeight, bytes
 		);
 		if ( ! ok ) return null;
 
@@ -3787,6 +3655,102 @@ function _runChart( name, positions, triangles, uv, run ) {
 
 }
 
+/**
+ * Copies arrays into WASM memory, one after the other, runs a kernel on them and copies some back.
+ *
+ * @private
+ * @param {?Object} exp - The exports of the WASM module.
+ * @param {string} name - The name of the kernel.
+ * @param {Array<TypedArray>} arrays - The arrays that the kernel takes as its first parameters.
+ * @param {Array<TypedArray>} results - Those of them that the kernel changes.
+ * @param {...number} settings - The numbers that the kernel takes after the arrays.
+ * @return {number} What the kernel returns, or 0 when it did not run.
+ */
+function _runOnArrays( exp, name, arrays, results, ...settings ) {
+
+	const length = arrays.reduce( ( sum, array ) => sum + array.length, 0 );
+	if ( ! exp || typeof exp[ name ] !== 'function' || length === 0 || length > MAX_KERNEL_FLOATS ) return 0;
+
+	const bytes = arrays.reduce( ( sum, array ) => sum + ( array.byteLength + 7 & ~ 7 ), 0 );
+	const ptr = _alloc( exp, bytes );
+	const starts = [];
+	let next = ptr;
+
+	try {
+
+		for ( const array of arrays ) {
+
+			new array.constructor( exp.memory.buffer, next, array.length ).set( array );
+			starts.push( next );
+			next += array.byteLength + 7 & ~ 7;
+
+		}
+
+		const answer = exp[ name ]( ...arrays.flatMap( ( array, i ) => [ starts[ i ], array.length ] ), ...settings );
+		if ( answer === 0 ) return 0;
+
+		for ( const array of results ) array.set( new array.constructor( exp.memory.buffer, starts[ arrays.indexOf( array ) ], array.length ) );
+
+		return answer;
+
+	} finally {
+
+		_dealloc( exp, ptr, bytes );
+
+	}
+
+}
+
+/**
+ * Moves points by a Bernstein-Bézier lattice (Schrimp, `smp/deform.smp`), for `MeshDeformer.js`.
+ *
+ * @param {Float32Array} positions - The points, changed in place.
+ * @param {Float32Array} offsets - The offset of each control point, along z first and x last.
+ * @param {Array<number>} counts - Control points along x, y and z.
+ * @param {Array<number>} min - Lowest corner of the lattice.
+ * @param {Array<number>} scale - One divided by the size of the lattice.
+ * @param {number} amount - How much of the offsets to apply.
+ * @return {boolean} Whether the kernel ran.
+ */
+function wasmLatticeDeform( positions, offsets, counts, min, scale, amount ) {
+
+	return _runOnArrays( _getExports(), 'lattice_deform', [ positions, offsets ], [ positions ], ...counts, ...min, ...scale, amount ) === 1;
+
+}
+
+/**
+ * Computes the normal of a surface at each of its points (Schrimp, `smp/deform.smp`), for `MeshDeformer.js`.
+ *
+ * @param {Float32Array} positions - Vertex positions.
+ * @param {Uint32Array} firsts - A vertex of each point.
+ * @param {Uint32Array} triangles - The points of each triangle.
+ * @param {Float32Array} normals - Receives the unit normals, or zeros where there is no surface.
+ * @return {boolean} Whether the kernel ran.
+ */
+function wasmPointNormals( positions, firsts, triangles, normals ) {
+
+	return _runOnArrays( _getExports(), 'point_normals', [ positions, firsts, triangles, normals ], [ normals ] ) === 1;
+
+}
+
+/**
+ * Turns vertex normals the way the surface around them has turned (Schrimp, `smp/deform.smp`), for `MeshDeformer.js`.
+ *
+ * @param {Float32Array} positions - Vertex positions now.
+ * @param {Uint32Array} firsts - A vertex of each point.
+ * @param {Uint32Array} triangles - The points of each triangle.
+ * @param {Uint32Array} points - The point of each vertex.
+ * @param {Float32Array} before - The normals of the points at rest, from `wasmPointNormals()`.
+ * @param {Float32Array} restNormals - Vertex normals at rest.
+ * @param {Float32Array} normals - Receives the vertex normals.
+ * @return {boolean} Whether the kernel ran.
+ */
+function wasmTurnNormals( positions, firsts, triangles, points, before, restNormals, normals ) {
+
+	return _runOnArrays( _getExports(), 'turn_normals', [ positions, firsts, triangles, points, before, restNormals, normals ], [ normals ] ) === 1;
+
+}
+
 export {
 	KERNEL_NAMES,
 	initRustyWasm,
@@ -3848,5 +3812,8 @@ export {
 	wasmGroupPoints,
 	wasmWeldPoints,
 	wasmIsSolid,
-	wasmFillSolid
+	wasmFillSolid,
+	wasmLatticeDeform,
+	wasmPointNormals,
+	wasmTurnNormals
 };

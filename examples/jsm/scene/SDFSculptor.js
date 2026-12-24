@@ -55,7 +55,7 @@ const _DEFAULT_SDF_WASM_BRIDGE = Object.freeze( {
 export const SDF_OP_STRIDE = 16;
 
 /**
- * Primitive op-code enumeration matching `rust/rusty3js-wasm/src/sdf.rs`.
+ * Primitive op-code enumeration matching `rust/rusty3js-wasm/smp/sdf.smp`.
  *
  * @type {Readonly<Object>}
  * @constant
@@ -73,7 +73,7 @@ export const SDF_PRIMITIVES = Object.freeze( {
 } );
 
 /**
- * Boolean & smooth-boolean combinator op-code enumeration matching `rust/rusty3js-wasm/src/sdf.rs`.
+ * Boolean & smooth-boolean combinator op-code enumeration matching `rust/rusty3js-wasm/smp/sdf.smp`.
  *
  * @type {Readonly<Object>}
  * @constant
@@ -185,200 +185,17 @@ export function createSDFWasmBridge( exportsOrGetter ) {
 
 	};
 
-	const alloc = ( exp, byteLength ) => {
-
-		const size = Math.max( 8, byteLength );
-		const ptr = exp.wasm_alloc( size );
-		if ( ! ptr ) {
-
-			throw new Error( `SDFSculptor: Failed to allocate ${ size } bytes in WASM linear memory.` );
-
-		}
-
-		return ptr;
-
-	};
-
-	const dealloc = ( exp, ptr, byteLength ) => {
-
-		if ( ptr ) {
-
-			exp.wasm_dealloc( ptr, Math.max( 8, byteLength ) );
-
-		}
-
-	};
-
 	return Object.freeze( {
 
-		sampleGrid( ops, opCount, minX, minY, minZ, maxX, maxY, maxZ, nx, ny, nz ) {
-
-			const exp = resolveExports();
-			if (
-				! exp ||
-				! exp.memory ||
-				typeof exp.wasm_alloc !== 'function' ||
-				typeof exp.wasm_dealloc !== 'function' ||
-				typeof exp.sdf_sample_grid !== 'function'
-			) {
-
-				return null;
-
-			}
-
-			const total = nx * ny * nz;
-			if ( total <= 0 || opCount <= 0 ) return null;
-
-			const opsBytes = ops.byteLength;
-			const outBytes = total * 4;
-			const ptrOps = alloc( exp, opsBytes );
-			const ptrOut = alloc( exp, outBytes );
-
-			try {
-
-				new Float32Array( exp.memory.buffer, ptrOps, ops.length ).set( ops );
-
-				const written = exp.sdf_sample_grid(
-					ptrOps, opCount,
-					minX, minY, minZ,
-					maxX, maxY, maxZ,
-					nx, ny, nz,
-					ptrOut
-				);
-
-				if ( written !== total ) return null;
-
-				const out = new Float32Array( total );
-				out.set( new Float32Array( exp.memory.buffer, ptrOut, total ) );
-				return out;
-
-			} finally {
-
-				dealloc( exp, ptrOut, outBytes );
-				dealloc( exp, ptrOps, opsBytes );
-
-			}
-
-		},
-
-		meshSurfaceNets( ops, opCount, minX, minY, minZ, maxX, maxY, maxZ, nx, ny, nz ) {
-
-			const exp = resolveExports();
-			if (
-				! exp ||
-				! exp.memory ||
-				typeof exp.wasm_alloc !== 'function' ||
-				typeof exp.wasm_dealloc !== 'function' ||
-				typeof exp.sdf_mesh_surface_nets !== 'function'
-			) {
-
-				return null;
-
-			}
-
-			if ( opCount <= 0 || nx < 2 || ny < 2 || nz < 2 ) return null;
-
-			const cellCount = nx * ny * nz;
-			let maxVerts = Math.max( 4096, Math.min( cellCount, Math.ceil( 6 * Math.pow( cellCount, 2 / 3 ) ) ) );
-			let maxIndices = maxVerts * 6;
-
-			const opsBytes = ops.byteLength;
-			const countsBytes = 8;
-			const ptrOps = alloc( exp, opsBytes );
-			const ptrCounts = alloc( exp, countsBytes );
-
-			let posBytes = maxVerts * 3 * 4;
-			let idxBytes = maxIndices * 4;
-			let ptrPos = alloc( exp, posBytes );
-			let ptrNorm = alloc( exp, posBytes );
-			let ptrIdx = alloc( exp, idxBytes );
-
-			try {
-
-				new Float32Array( exp.memory.buffer, ptrOps, ops.length ).set( ops );
-
-				let ok = exp.sdf_mesh_surface_nets(
-					ptrOps, opCount,
-					minX, minY, minZ,
-					maxX, maxY, maxZ,
-					nx, ny, nz,
-					maxVerts, maxIndices,
-					ptrPos, ptrNorm, ptrIdx, ptrCounts
-				);
-
-				let counts = new Uint32Array( exp.memory.buffer, ptrCounts, 2 );
-				let vCount = counts[ 0 ];
-				let iCount = counts[ 1 ];
-
-				// Clean exact retry if output exceeded initial heuristic buffer capacity
-				if ( ok === 0 && ( vCount > maxVerts || iCount > maxIndices ) ) {
-
-					dealloc( exp, ptrIdx, idxBytes );
-					dealloc( exp, ptrNorm, posBytes );
-					dealloc( exp, ptrPos, posBytes );
-					ptrPos = 0;
-					ptrNorm = 0;
-					ptrIdx = 0;
-
-					maxVerts = vCount;
-					maxIndices = iCount;
-					posBytes = maxVerts * 3 * 4;
-					idxBytes = maxIndices * 4;
-
-					ptrPos = alloc( exp, posBytes );
-					ptrNorm = alloc( exp, posBytes );
-					ptrIdx = alloc( exp, idxBytes );
-
-					ok = exp.sdf_mesh_surface_nets(
-						ptrOps, opCount,
-						minX, minY, minZ,
-						maxX, maxY, maxZ,
-						nx, ny, nz,
-						maxVerts, maxIndices,
-						ptrPos, ptrNorm, ptrIdx, ptrCounts
-					);
-
-					counts = new Uint32Array( exp.memory.buffer, ptrCounts, 2 );
-					vCount = counts[ 0 ];
-					iCount = counts[ 1 ];
-
-				}
-
-				if ( ok !== 1 ) return null;
-
-				const positions = new Float32Array( vCount * 3 );
-				const normals = new Float32Array( vCount * 3 );
-				const indices = new Uint32Array( iCount );
-
-				if ( vCount > 0 && iCount > 0 ) {
-
-					const buf = exp.memory.buffer;
-					positions.set( new Float32Array( buf, ptrPos, vCount * 3 ) );
-					normals.set( new Float32Array( buf, ptrNorm, vCount * 3 ) );
-					indices.set( new Uint32Array( buf, ptrIdx, iCount ) );
-
-				}
-
-				return { positions, normals, indices };
-
-			} finally {
-
-				if ( ptrIdx ) dealloc( exp, ptrIdx, idxBytes );
-				if ( ptrNorm ) dealloc( exp, ptrNorm, posBytes );
-				if ( ptrPos ) dealloc( exp, ptrPos, posBytes );
-				dealloc( exp, ptrCounts, countsBytes );
-				dealloc( exp, ptrOps, opsBytes );
-
-			}
-
-		}
+		sampleGrid: ( ...params ) => wasmSdfSampleGrid( ...params, resolveExports() ),
+		meshSurfaceNets: ( ...params ) => wasmSdfMeshSurfaceNets( ...params, resolveExports() )
 
 	} );
 
 }
 
 // ---------------------------------------------------------------------------
-// Internal Parsing, Math & Pure-JS Reference Solver (1:1 Parity with sdf.rs)
+// Internal Parsing, Math & Pure-JS Reference Solver (1:1 Parity with sdf.smp)
 // ---------------------------------------------------------------------------
 
 /**
@@ -657,7 +474,7 @@ function _parseCommonOpts( opts = {} ) {
 }
 
 /**
- * Compiles flat `Float32Array` SDF op-code bytecode into precomputed JS evaluators matching `sdf.rs`.
+ * Compiles flat `Float32Array` SDF op-code bytecode into precomputed JS evaluators matching `sdf.smp`.
  *
  * @private
  * @param {Float32Array} raw - Flat op bytecode (`opCount * SDF_OP_STRIDE`).
@@ -1163,7 +980,7 @@ function _sampleGridJS( rawOps, opCount, minX, minY, minZ, maxX, maxY, maxZ, nx,
 }
 
 /**
- * Resolves checkerboard sign patterns on grid faces identically to `sdf.rs`.
+ * Resolves checkerboard sign patterns on grid faces identically to `sdf.smp`.
  *
  * @private
  * @param {Array<Object>} ops - Compiled ops.
@@ -1725,7 +1542,7 @@ function _meshSurfaceNetsJS( rawOps, opCount, minX, minY, minZ, maxX, maxY, maxZ
 
 	}
 
-	// Compact any unreferenced vertices (matches sdf.rs when tight custom bounds clip a boundary corner)
+	// Compact any unreferenced vertices (matches sdf.smp when tight custom bounds clip a boundary corner)
 	const used = new Uint8Array( vCount );
 	let usedCount = 0;
 

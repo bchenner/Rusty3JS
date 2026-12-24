@@ -12,7 +12,7 @@
  * - `DARK_WALNUT_WOOD` (`id: 4`, `ptProcedural: 4`)
  * - `HAMMERED_ANTIQUE_BRONZE` (`id: 5`, `ptProcedural: 5`)
  *
- * Pure-JS fallback is algorithmically identical to `rust/rusty3js-wasm/src/micropbr.rs`
+ * Pure-JS fallback is algorithmically identical to `rust/rusty3js-wasm/smp/materials.smp`
  * (Kernel #36 `synthesize_micro_pbr`), using the same periodic quintic noise, periodic Voronoi,
  * wrapped 3×3 Sobel normal pass, and multi-radius Laplacian cavity AO pass.
  *
@@ -973,10 +973,10 @@ function _invokeWasmBridge( bridge, presetId, width, height, seed, detailScale, 
 				seed >>> 0,
 				detailScale,
 				normalStrength,
-				pAlb,
-				pNorm,
-				pRough,
-				pAo
+				pAlb, bytes,
+				pNorm, bytes,
+				pRough, bytes,
+				pAo, bytes
 			);
 
 			if ( ok === 1 ) {
@@ -1064,7 +1064,7 @@ function _parseRepeat( repeat ) {
 
 /**
  * Synthesizes a seamlessly tileable 4-map Micro-Detail PBR texture suite
- * (`map`, `normalMap`, `roughnessMap`, `aoMap`) using Rust/WASM SIMD128 (`micropbr.rs`)
+ * (`map`, `normalMap`, `roughnessMap`, `aoMap`) using WASM SIMD128 (`smp/materials.smp`)
  * or its algorithmically identical pure-JS fallback.
  *
  * @param {(string|number)} [presetName='TRAVERTINE_ASHLAR'] - Key in {@link MICRO_PBR_PRESETS} or numeric ID (`0..5`).

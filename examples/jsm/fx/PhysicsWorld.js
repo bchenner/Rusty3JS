@@ -84,7 +84,7 @@ let _wasmBridge = _DEFAULT_PHYSICS_WASM_BRIDGE;
  *
  * Accepts either:
  * - High-level bridge `{ stepCloth( state ) => boolean, stepRigidBodies( state ) => boolean }`, or
- * - Raw WASM exports `{ memory, wasm_alloc, wasm_dealloc, xpbd_step_cloth, xpbd_step_rigid_bodies }`.
+ * - Raw WASM exports `{ memory, wasm_alloc, wasm_dealloc, xpbd_step_cloth, group_links, xpbd_step_rigid_bodies }`.
  *
  * Pass `null` to restore the pure-JavaScript fallback.
  *
@@ -503,7 +503,7 @@ function _syncSurfaceMeshInPlace(
 }
 
 // ---------------------------------------------------------------------------
-// Pure-JS XPBD Kernels (1-to-1 mathematical mirror of rust/rusty3js-wasm/src/physics.rs)
+// Pure-JS XPBD Kernels (the same mathematics as rust/rusty3js-wasm/smp/physics.smp)
 // ---------------------------------------------------------------------------
 
 function _jsApplySurfaceFriction( pos, o, prevX, prevY, prevZ, nx, ny, nz, penetration, friction ) {
@@ -1949,182 +1949,6 @@ function _jsXpbdStepRigidBodies( state ) {
 
 }
 
-// ---------------------------------------------------------------------------
-// Raw WASM linear-memory marshaling helpers (for Option B raw exports bridges)
-// ---------------------------------------------------------------------------
-
-function _rawWasmAlloc( exp, byteLength ) {
-
-	const size = Math.max( 8, byteLength );
-	const ptr = exp.wasm_alloc( size );
-	if ( ! ptr ) throw new Error( `PhysicsWorld: Failed to allocate ${ size } bytes in WASM linear memory.` );
-	return ptr;
-
-}
-
-function _rawWasmDealloc( exp, ptr, byteLength ) {
-
-	if ( ptr ) exp.wasm_dealloc( ptr, Math.max( 8, byteLength ) );
-
-}
-
-function _rawWasmStepCloth( exp, state ) {
-
-	const n = state.particleCount;
-	const m = state.distCount;
-	const b = state.bendCount;
-	const s = state.sphereCount;
-	const c = state.capsuleCount;
-	const k = state.boxCount;
-
-	const posBytes = n * 3 * 4;
-	const imBytes = n * 4;
-	const distIdxBytes = m * 2 * 4;
-	const distF32Bytes = m * 4;
-	const bendIdxBytes = b * 2 * 4;
-	const bendF32Bytes = b * 4;
-	const sphBytes = s * 4 * 4;
-	const capBytes = c * 7 * 4;
-	const boxBytes = k * 6 * 4;
-
-	const pPos = _rawWasmAlloc( exp, posBytes );
-	const pPrev = _rawWasmAlloc( exp, posBytes );
-	const pVel = _rawWasmAlloc( exp, posBytes );
-	const pIm = _rawWasmAlloc( exp, imBytes );
-	const pDistIdx = m > 0 ? _rawWasmAlloc( exp, distIdxBytes ) : 0;
-	const pDistRest = m > 0 ? _rawWasmAlloc( exp, distF32Bytes ) : 0;
-	const pDistComp = m > 0 ? _rawWasmAlloc( exp, distF32Bytes ) : 0;
-	const pBendIdx = b > 0 ? _rawWasmAlloc( exp, bendIdxBytes ) : 0;
-	const pBendRest = b > 0 ? _rawWasmAlloc( exp, bendF32Bytes ) : 0;
-	const pSph = s > 0 ? _rawWasmAlloc( exp, sphBytes ) : 0;
-	const pCap = c > 0 ? _rawWasmAlloc( exp, capBytes ) : 0;
-	const pBox = k > 0 ? _rawWasmAlloc( exp, boxBytes ) : 0;
-
-	try {
-
-		const buf = exp.memory.buffer;
-		new Float32Array( buf, pPos, n * 3 ).set( state.positions.subarray( 0, n * 3 ) );
-		new Float32Array( buf, pPrev, n * 3 ).set( state.prevPositions.subarray( 0, n * 3 ) );
-		new Float32Array( buf, pVel, n * 3 ).set( state.velocities.subarray( 0, n * 3 ) );
-		new Float32Array( buf, pIm, n ).set( state.invMasses.subarray( 0, n ) );
-
-		if ( m > 0 ) {
-
-			new Uint32Array( buf, pDistIdx, m * 2 ).set( state.distIdx.subarray( 0, m * 2 ) );
-			new Float32Array( buf, pDistRest, m ).set( state.distRest.subarray( 0, m ) );
-			new Float32Array( buf, pDistComp, m ).set( state.distCompliance.subarray( 0, m ) );
-
-		}
-
-		if ( b > 0 ) {
-
-			new Uint32Array( buf, pBendIdx, b * 2 ).set( state.bendIdx.subarray( 0, b * 2 ) );
-			new Float32Array( buf, pBendRest, b ).set( state.bendRest.subarray( 0, b ) );
-
-		}
-
-		if ( s > 0 ) new Float32Array( buf, pSph, s * 4 ).set( state.spheres.subarray( 0, s * 4 ) );
-		if ( c > 0 ) new Float32Array( buf, pCap, c * 7 ).set( state.capsules.subarray( 0, c * 7 ) );
-		if ( k > 0 ) new Float32Array( buf, pBox, k * 6 ).set( state.boxes.subarray( 0, k * 6 ) );
-
-		exp.xpbd_step_cloth(
-			pPos, pPrev, pVel, pIm, n,
-			pDistIdx, pDistRest, pDistComp, m,
-			pBendIdx, pBendRest, b, state.bendCompliance,
-			pSph, s, pCap, c, pBox, k,
-			state.groundY, state.hasGround ? 1 : 0,
-			state.gx, state.gy, state.gz,
-			state.windX, state.windY, state.windZ, state.windTurb,
-			state.simTime, state.drag, state.friction,
-			state.dt, state.substeps
-		);
-
-		const outBuf = exp.memory.buffer;
-		state.positions.set( new Float32Array( outBuf, pPos, n * 3 ) );
-		state.prevPositions.set( new Float32Array( outBuf, pPrev, n * 3 ) );
-		state.velocities.set( new Float32Array( outBuf, pVel, n * 3 ) );
-		return true;
-
-	} finally {
-
-		if ( pBox ) _rawWasmDealloc( exp, pBox, boxBytes );
-		if ( pCap ) _rawWasmDealloc( exp, pCap, capBytes );
-		if ( pSph ) _rawWasmDealloc( exp, pSph, sphBytes );
-		if ( pBendRest ) _rawWasmDealloc( exp, pBendRest, bendF32Bytes );
-		if ( pBendIdx ) _rawWasmDealloc( exp, pBendIdx, bendIdxBytes );
-		if ( pDistComp ) _rawWasmDealloc( exp, pDistComp, distF32Bytes );
-		if ( pDistRest ) _rawWasmDealloc( exp, pDistRest, distF32Bytes );
-		if ( pDistIdx ) _rawWasmDealloc( exp, pDistIdx, distIdxBytes );
-		_rawWasmDealloc( exp, pIm, imBytes );
-		_rawWasmDealloc( exp, pVel, posBytes );
-		_rawWasmDealloc( exp, pPrev, posBytes );
-		_rawWasmDealloc( exp, pPos, posBytes );
-
-	}
-
-}
-
-function _rawWasmStepRigidBodies( exp, state ) {
-
-	const n = state.bodyCount;
-	const vec3Bytes = n * 3 * 4;
-	const quatBytes = n * 4 * 4;
-	const scalarBytes = n * 4;
-
-	const pPos = _rawWasmAlloc( exp, vec3Bytes );
-	const pVel = _rawWasmAlloc( exp, vec3Bytes );
-	const pQuat = _rawWasmAlloc( exp, quatBytes );
-	const pAngVel = _rawWasmAlloc( exp, vec3Bytes );
-	const pIm = _rawWasmAlloc( exp, scalarBytes );
-	const pRest = _rawWasmAlloc( exp, scalarBytes );
-	const pFric = _rawWasmAlloc( exp, scalarBytes );
-	const pShape = _rawWasmAlloc( exp, scalarBytes );
-	const pHalf = _rawWasmAlloc( exp, vec3Bytes );
-
-	try {
-
-		const buf = exp.memory.buffer;
-		new Float32Array( buf, pPos, n * 3 ).set( state.pos.subarray( 0, n * 3 ) );
-		new Float32Array( buf, pVel, n * 3 ).set( state.vel.subarray( 0, n * 3 ) );
-		new Float32Array( buf, pQuat, n * 4 ).set( state.quat.subarray( 0, n * 4 ) );
-		new Float32Array( buf, pAngVel, n * 3 ).set( state.angVel.subarray( 0, n * 3 ) );
-		new Float32Array( buf, pIm, n ).set( state.invMass.subarray( 0, n ) );
-		new Float32Array( buf, pRest, n ).set( state.restitution.subarray( 0, n ) );
-		new Float32Array( buf, pFric, n ).set( state.friction.subarray( 0, n ) );
-		new Uint32Array( buf, pShape, n ).set( state.shapeType.subarray( 0, n ) );
-		new Float32Array( buf, pHalf, n * 3 ).set( state.halfExtents.subarray( 0, n * 3 ) );
-
-		exp.xpbd_step_rigid_bodies(
-			pPos, pVel, pQuat, pAngVel,
-			pIm, pRest, pFric, pShape, pHalf, n,
-			state.gx, state.gy, state.gz,
-			state.groundY, state.hasGround ? 1 : 0,
-			state.dt, state.substeps
-		);
-
-		const outBuf = exp.memory.buffer;
-		state.pos.set( new Float32Array( outBuf, pPos, n * 3 ) );
-		state.vel.set( new Float32Array( outBuf, pVel, n * 3 ) );
-		state.quat.set( new Float32Array( outBuf, pQuat, n * 4 ) );
-		state.angVel.set( new Float32Array( outBuf, pAngVel, n * 3 ) );
-		return true;
-
-	} finally {
-
-		_rawWasmDealloc( exp, pHalf, vec3Bytes );
-		_rawWasmDealloc( exp, pShape, scalarBytes );
-		_rawWasmDealloc( exp, pFric, scalarBytes );
-		_rawWasmDealloc( exp, pRest, scalarBytes );
-		_rawWasmDealloc( exp, pIm, scalarBytes );
-		_rawWasmDealloc( exp, pAngVel, vec3Bytes );
-		_rawWasmDealloc( exp, pQuat, quatBytes );
-		_rawWasmDealloc( exp, pVel, vec3Bytes );
-		_rawWasmDealloc( exp, pPos, vec3Bytes );
-
-	}
-
-}
-
 function _dispatchClothStep( state ) {
 
 	if ( _wasmBridge !== null ) {
@@ -2140,7 +1964,7 @@ function _dispatchClothStep( state ) {
 			&& typeof _wasmBridge.wasm_dealloc === 'function'
 		) {
 
-			if ( _rawWasmStepCloth( _wasmBridge, state ) === true ) return;
+			if ( wasmXpbdStepCloth( state, _wasmBridge ) === true ) return;
 
 		}
 
@@ -2165,7 +1989,7 @@ function _dispatchRigidStep( state ) {
 			&& typeof _wasmBridge.wasm_dealloc === 'function'
 		) {
 
-			if ( _rawWasmStepRigidBodies( _wasmBridge, state ) === true ) return;
+			if ( wasmXpbdStepRigidBodies( state, _wasmBridge ) === true ) return;
 
 		}
 

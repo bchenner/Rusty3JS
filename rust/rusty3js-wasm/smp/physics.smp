@@ -1,0 +1,593 @@
+mod physics;
+
+// Cloth, hair and soft bodies (`xpbd_step_cloth`) and rigid bodies (`xpbd_step_rigid_bodies`), after Müller et al.,
+// "Detailed Rigid Body Simulation with Extended Position Based Dynamics" (2020). Places, speeds and directions are
+// vectors with a zero behind x, y and z.
+
+const SLOW: f32 = 0.25;           // slower bodies do not bounce
+const NONE: u32 = 4294967295;
+const INFINITE: f32 = f32::from_bits(2139095040);
+
+fn f4(x: f32) F32x4 { ret F32x4::splat(x); }
+
+fn vec3(xs: []f32, at: usize) F32x4 { ret F32x4::new(xs[at], xs[at + 1], xs[at + 2], 0.0); }
+
+fn put3(mut xs: []f32, at: usize, v: F32x4) { xs[at] = v.lane(0); xs[at + 1] = v.lane(1); xs[at + 2] = v.lane(2); }
+
+fn dot(a: F32x4, b: F32x4) f32 { ret a.mul(b).hsum(); }
+
+fn cross(a: F32x4, b: F32x4) F32x4 {
+  ret a.swizzle(1, 2, 0, 3).mul(b.swizzle(2, 0, 1, 3)).sub(a.swizzle(2, 0, 1, 3).mul(b.swizzle(1, 2, 0, 3)));
+}
+
+fn up() F32x4 { ret F32x4::new(0.0, 1.0, 0.0, 0.0); }
+
+fn between(x: f32, low: f32, high: f32) f32 { ret min_f32(max_f32(x, low), high); }
+
+// ---- Cloth
+
+struct Four { a: F32x4, b: F32x4, c: F32x4, d: F32x4 }
+
+// Rows to columns.
+fn turned(a: F32x4, b: F32x4, c: F32x4, d: F32x4) Four {
+  let ab = a.shuffle(b, 0, 4, 1, 5); let cd = c.shuffle(d, 0, 4, 1, 5);
+  let ef = a.shuffle(b, 2, 6, 3, 7); let gh = c.shuffle(d, 2, 6, 3, 7);
+  ret Four { a: ab.shuffle(cd, 0, 1, 4, 5), b: ab.shuffle(cd, 2, 3, 6, 7), c: ef.shuffle(gh, 0, 1, 4, 5), d: ef.shuffle(gh, 2, 3, 6, 7) };
+}
+
+// Finds an order in which links can be solved four at a time: no particle twice in a group of four, and the same
+// result as one by one. `order` receives the number of the link for each place, or NONE for a place left empty.
+// Returns how many places there are, always less than four times the number of links.
+pub fn group_links(pairs: []u32, mut order: []u32, particles: u32) u32 {
+  let n: usize = particles as usize;
+  let count: usize = pairs.len / 2;
+  let mut turn: Vec[u32] = vec_filled(NONE, count); // links of one turn share no particle
+  let mut next: Vec[u32] = vec_filled(0, n);        // first turn in which a particle is free
+  let mut sizes: Vec[u32] = vec_new();
+  for c in 0..count {
+    let a: usize = pairs[2 * c] as usize; let b: usize = pairs[2 * c + 1] as usize;
+    if a < n && b < n && a != b {
+      let t: u32 = if next[a] > next[b] { next[a] } else { next[b] };
+      turn[c] = t; next[a] = t + 1; next[b] = t + 1;
+      if t as usize == sizes.len { sizes.push(0); }
+      sizes[t as usize] = sizes[t as usize] + 1;
+    }
+  }
+  let mut places: u32 = 0;
+  for t in 0..sizes.len { let size: u32 = sizes[t]; sizes[t] = places; places = places + (size + 3) / 4 * 4; }
+  if places as usize > order.len { ret 0; }
+  for at in 0..(places as usize) { order[at] = NONE; }
+  for c in 0..count {
+    if turn[c] != NONE { let t: usize = turn[c] as usize; order[sizes[t] as usize] = c as u32; sizes[t] = sizes[t] + 1; }
+  }
+  ret places;
+}
+
+struct Links { a: Vec[u32], b: Vec[u32], rest: Vec[f32], give: Vec[f32], groups: usize }
+
+// The links in that order. An empty place links the extra particle at the end to itself.
+fn in_order(order: []u32, pairs: []u32, rest: []f32, give: []f32, scale: f32, n: usize) Links {
+  let mut l: Links = Links { a: vec_filled(n as u32, order.len), b: vec_filled(n as u32, order.len), rest: vec_filled(0.0, order.len), give: vec_filled(0.0, order.len), groups: order.len / 4 };
+  for at in 0..order.len {
+    let c: usize = order[at] as usize;
+    if c < rest.len {
+      let a: u32 = pairs[2 * c]; let b: u32 = pairs[2 * c + 1];
+      if (a as usize) < n && (b as usize) < n {
+        l.a[at] = a; l.b[at] = b; l.rest[at] = rest[c];
+        l.give[at] = max_f32(give[if give.len > 1 { c } else { 0 }], 0.0) * scale;
+      }
+    }
+  }
+  ret l;
+}
+
+// `places` have the weight of the particle behind x, y and z.
+fn solve_links(mut places: Vec[F32x4], l: Links, mut pull: Vec[F32x4]) {
+  let zero = f4(0.0);
+  for g in 0..l.groups {
+    let at: usize = 4 * g;
+    let a0: usize = l.a[at] as usize; let a1: usize = l.a[at + 1] as usize; let a2: usize = l.a[at + 2] as usize; let a3: usize = l.a[at + 3] as usize;
+    let b0: usize = l.b[at] as usize; let b1: usize = l.b[at + 1] as usize; let b2: usize = l.b[at + 2] as usize; let b3: usize = l.b[at + 3] as usize;
+    let a = turned(places[a0], places[a1], places[a2], places[a3]);
+    let b = turned(places[b0], places[b1], places[b2], places[b3]);
+    let dx = a.a.sub(b.a); let dy = a.b.sub(b.b); let dz = a.c.sub(b.c);
+    let long = dx.mul(dx).add(dy.mul(dy)).add(dz.mul(dz)).sqrt();
+    let give = F32x4::load(l.give, at);
+    let sum = a.d.add(b.d).add(give);
+    let works = long.gt(f4(0.0000001)).and(sum.gt(f4(0.000000000001)));
+    let off = long.sub(F32x4::load(l.rest, at)).neg();
+    let more = works.select(off.sub(give.mul(pull[g])).div(sum), zero);
+    pull[g] = pull[g].add(more);
+    let by = works.select(more.div(long), zero);
+    let x = dx.mul(by); let y = dy.mul(by); let z = dz.mul(by);
+    let na = turned(a.a.add(x.mul(a.d)), a.b.add(y.mul(a.d)), a.c.add(z.mul(a.d)), a.d);
+    let nb = turned(b.a.sub(x.mul(b.d)), b.b.sub(y.mul(b.d)), b.c.sub(z.mul(b.d)), b.d);
+    places[a0] = na.a; places[a1] = na.b; places[a2] = na.c; places[a3] = na.d;
+    places[b0] = nb.a; places[b1] = nb.b; places[b2] = nb.c; places[b3] = nb.d;
+  }
+}
+
+struct Turns { sin: F64x2, cos: F64x2 }
+
+fn sin_cos(x: F64x2) Turns {
+  let whole = x.mul(F64x2::splat(0.6366197723675814)).round_even();
+  let r = x.sub(whole.mul(F64x2::splat(1.5707963109016418))).sub(whole.mul(F64x2::splat(0.0000000158932547735282)));
+  let z = r.mul(r); let w = z.mul(z); let s = z.mul(r);
+  let sine = r.add(s.mul(F64x2::splat(-0.16666666641626524).add(z.mul(F64x2::splat(0.008333329385889463)))))
+    .add(s.mul(w).mul(F64x2::splat(-0.00019839334836096632).add(z.mul(F64x2::splat(0.000002718311493989822)))));
+  let cosine = F64x2::splat(1.0).add(z.mul(F64x2::splat(-0.499999997251031))).add(w.mul(F64x2::splat(0.04166662332373906)))
+    .add(w.mul(z).mul(F64x2::splat(-0.001388676377460993).add(z.mul(F64x2::splat(0.00002439044879627741)))));
+  // quarter turns
+  let half = whole.mul(F64x2::splat(0.5)); let odd = half.floor().ne(half);
+  let quarter = whole.mul(F64x2::splat(0.25)); let rest = quarter.sub(quarter.floor()); // 0, 0.25, 0.5 or 0.75
+  let sin = odd.select(cosine, sine); let cos = odd.select(sine, cosine);
+  let turn_sin = rest.ge(F64x2::splat(0.5));
+  let turn_cos = rest.gt(F64x2::splat(0.1)).and(rest.lt(F64x2::splat(0.6)));
+  ret Turns { sin: turn_sin.select(sin.neg(), sin), cos: turn_cos.select(cos.neg(), cos) };
+}
+
+// Friction of a particle that was pushed out of something along `normal`.
+fn rubbed(p: F32x4, before: F32x4, normal: F32x4, depth: f32, grip: f32) F32x4 {
+  if grip <= 0.0 || depth <= 0.0 { ret p; }
+  let moved = p.sub(before);
+  let along = moved.sub(normal.mul(f4(dot(moved, normal))));
+  let length: f32 = sqrt_f32(dot(along, along));
+  if !(length > 0.00000001) { ret p; }
+  let most: f32 = grip * depth;
+  let part: f32 = if length <= most { 1.0 } else { most / length };
+  ret p.sub(along.mul(f4(part)));
+}
+
+fn outside_ball(p: F32x4, before: F32x4, center: F32x4, radius: f32, grip: f32) F32x4 {
+  let d = p.sub(center);
+  let square: f32 = dot(d, d);
+  if !(square < radius * radius) { ret p; }
+  let mut normal = up(); let mut depth: f32 = radius;
+  if square > 0.000000000001 {
+    let distance: f32 = sqrt_f32(square);
+    normal = d.mul(f4(1.0 / distance)); depth = radius - distance;
+  }
+  ret rubbed(center.add(normal.mul(f4(radius))), before, normal, depth, grip);
+}
+
+fn outside_box(p: F32x4, before: F32x4, low: F32x4, high: F32x4, grip: f32) F32x4 {
+  if (p.gt(low).and(p.lt(high)).bitmask() & 7) != 7 { ret p; }
+  let to_low = p.sub(low); let to_high = high.sub(p);
+  let mut depth: f32 = to_low.lane(0); let mut axis: usize = 0; let mut above: bool = false;
+  if to_high.lane(0) < depth { depth = to_high.lane(0); above = true; }
+  if to_low.lane(1) < depth { depth = to_low.lane(1); axis = 1; above = false; }
+  if to_high.lane(1) < depth { depth = to_high.lane(1); axis = 1; above = true; }
+  if to_low.lane(2) < depth { depth = to_low.lane(2); axis = 2; above = false; }
+  if to_high.lane(2) < depth { depth = to_high.lane(2); axis = 2; above = true; }
+  let face: f32 = if above { high.lane(axis) } else { low.lane(axis) };
+  let normal = f4(0.0).with_lane(axis, if above { 1.0 } else { -1.0 });
+  ret rubbed(p.with_lane(axis, face), before, normal, depth, grip);
+}
+
+// Moves the particles of a cloth, hair or soft body on by `dt`. `weights` are one divided by the mass, zero for
+// pinned particles. `links` hold pairs of particles at a distance, `bends` do so across a fold, and `link_order` and
+// `bend_order` come from `group_links`. Colliders are balls
+// (centre, radius), capsules (two ends, radius) and boxes (lowest and highest corner).
+pub fn xpbd_step_cloth(
+  mut positions: []f32, mut previous: []f32, mut speeds: []f32, weights: []f32,
+  link_order: []u32, links: []u32, link_rest: []f32, link_give: []f32, bend_order: []u32, bends: []u32, bend_rest: []f32,
+  balls: []f32, capsules: []f32, boxes: []f32, bend_give: f32,
+  ground: f32, has_ground: u32, gravity_x: f32, gravity_y: f32, gravity_z: f32, wind_x: f32, wind_y: f32, wind_z: f32, gusts: f32,
+  time: f32, drag: f32, friction: f32, dt: f32, substeps: u32
+) i32 {
+  let n: usize = weights.len;
+  if n == 0 || substeps == 0 || !(dt > 0.0) || !(dt < INFINITE) { ret 0; }
+  if positions.len != 3 * n || previous.len != 3 * n || speeds.len != 3 * n { ret 0; }
+  if links.len != 2 * link_rest.len || link_give.len != link_rest.len || bends.len != 2 * bend_rest.len { ret 0; }
+  let step: f32 = dt / (substeps as f32);
+  if step <= 0.00000001 { ret 1; }
+  let rate: f32 = 1.0 / step;
+  let slower: f32 = 1.0 / (1.0 + max_f32(drag, 0.0) * step);
+  let grip: f32 = between(friction, 0.0, 2.0);
+  let zero = f4(0.0);
+  let push = F32x4::new(gravity_x + wind_x, gravity_y + wind_y, gravity_z + wind_z, 0.0);
+  let mut one_give: Vec[f32] = vec_new(); one_give.push(bend_give);
+  let near = in_order(link_order, links, link_rest, link_give, rate * rate, n);
+  let far = in_order(bend_order, bends, bend_rest, one_give, rate * rate, n);
+
+  let mut places: Vec[F32x4] = vec_new(); let mut before: Vec[F32x4] = vec_new(); let mut speed: Vec[F32x4] = vec_new();
+  for i in 0..n { places.push(vec3(positions, 3 * i).with_lane(3, weights[i])); before.push(zero); speed.push(vec3(speeds, 3 * i)); }
+  places.push(zero);
+
+  for s in 0..substeps {
+    let now: f32 = time + (s as f32) * step;
+    for i in 0..n {
+      let p = places[i];
+      before[i] = p;
+      if weights[i] > 0.0 {
+        let mut pushed = push;
+        if gusts > 0.0 {
+          let phase = p.mul(F32x4::new(1.7, 2.1, 1.9, 0.0)).add(p.swizzle(2, 0, 1, 3).mul(F32x4::new(1.3, -1.1, 1.5, 0.0)))
+            .add(f4(now).mul(F32x4::new(3.1, 2.3, -2.7, 0.0)));
+          let low = sin_cos(phase.widen_lo()); let high = sin_cos(phase.widen_hi());
+          let sin = F32x4::narrow(low.sin, high.sin); let cos = F32x4::narrow(low.cos, high.cos);
+          pushed = pushed.add(f4(gusts).mul(sin.mul(F32x4::new(0.65, 0.45, 0.65, 0.0)).add(cos.swizzle(1, 2, 0, 3).mul(F32x4::new(0.35, 0.25, 0.35, 0.0)))));
+        }
+        let v = speed[i].add(pushed.mul(f4(step))).mul(f4(slower));
+        places[i] = p.add(v.mul(f4(step)));
+      }
+    }
+
+    let mut near_pull: Vec[F32x4] = vec_filled(zero, near.groups); let mut far_pull: Vec[F32x4] = vec_filled(zero, far.groups);
+    for round in 0..2 {
+      solve_links(mut places, near, mut near_pull);
+      solve_links(mut places, far, mut far_pull);
+    }
+
+    for i in 0..n {
+      if weights[i] > 0.0 {
+        let mut p = places[i].with_lane(3, 0.0); let old = before[i].with_lane(3, 0.0);
+        for b in 0..(balls.len / 4) {
+          let r: f32 = balls[4 * b + 3];
+          if r > 0.0 { p = outside_ball(p, old, vec3(balls, 4 * b), r, grip); }
+        }
+        for c in 0..(capsules.len / 7) {
+          let r: f32 = capsules[7 * c + 6];
+          if r > 0.0 {
+            let a = vec3(capsules, 7 * c); let ab = vec3(capsules, 7 * c + 3).sub(a);
+            let square: f32 = dot(ab, ab);
+            let t: f32 = if square > 0.000000000001 { between(dot(p.sub(a), ab) / square, 0.0, 1.0) } else { 0.0 };
+            p = outside_ball(p, old, a.add(ab.mul(f4(t))), r, grip);
+          }
+        }
+        for b in 0..(boxes.len / 6) { p = outside_box(p, old, vec3(boxes, 6 * b), vec3(boxes, 6 * b + 3), grip); }
+        if has_ground != 0 && p.lane(1) < ground {
+          let depth: f32 = ground - p.lane(1);
+          p = rubbed(p.with_lane(1, ground), old, up(), depth, grip);
+        }
+        places[i] = p.with_lane(3, weights[i]);
+        speed[i] = p.sub(old).mul(f4(rate));
+      } else {
+        speed[i] = zero;
+      }
+    }
+  }
+
+  for i in 0..n { put3(mut positions, 3 * i, places[i]); put3(mut previous, 3 * i, before[i]); put3(mut speeds, 3 * i, speed[i]); }
+  ret 1;
+}
+
+// ---- Rigid bodies
+
+struct Bodies {
+  place: Vec[F32x4], speed: Vec[F32x4], spin: Vec[F32x4], turn: Vec[F32x4],
+  row_x: Vec[F32x4], row_y: Vec[F32x4], row_z: Vec[F32x4], // rotation
+  ease: Vec[F32x4],  // one divided by the inertia around the axes of the body
+  half: Vec[F32x4],  // half the size of the box around the body
+  low: Vec[F32x4], high: Vec[F32x4] // the space for which `touching` is complete
+}
+
+struct Contact { hit: bool, normal: F32x4, depth: f32, point: F32x4 }
+
+fn no_contact() Contact { ret Contact { hit: false, normal: f4(0.0), depth: 0.0, point: f4(0.0) }; }
+
+fn ease_of(shape: u32, size: F32x4, weight: f32) F32x4 {
+  if weight <= 0.0 { ret f4(0.0); }
+  let x: f32 = max_f32(size.lane(0), 0.0001);
+  if shape == 0 { let e: f32 = (2.5 * weight) / (x * x); ret F32x4::new(e, e, e, 0.0); }
+  let y: f32 = max_f32(size.lane(1), 0.0001); let z: f32 = max_f32(size.lane(2), 0.0001);
+  ret F32x4::new((3.0 * weight) / (y * y + z * z), (3.0 * weight) / (x * x + z * z), (3.0 * weight) / (x * x + y * y), 0.0);
+}
+
+// The change of spin that a turning force `v` gives body `i`.
+fn spun(b: Bodies, shapes: []u32, i: usize, v: F32x4) F32x4 {
+  if shapes[i] == 0 { ret v.mul(b.ease[i]); }
+  let own = b.row_x[i].mul(v.swizzle(0, 0, 0, 0)).add(b.row_y[i].mul(v.swizzle(1, 1, 1, 1))).add(b.row_z[i].mul(v.swizzle(2, 2, 2, 2))).mul(b.ease[i]);
+  ret F32x4::new(dot(b.row_x[i], own), dot(b.row_y[i], own), dot(b.row_z[i], own), 0.0);
+}
+
+fn turn_body(mut b: Bodies, i: usize, shape: u32, size: F32x4) {
+  let q = b.turn[i];
+  let x: f32 = q.lane(0); let y: f32 = q.lane(1); let z: f32 = q.lane(2); let w: f32 = q.lane(3);
+  let x2: f32 = x + x; let y2: f32 = y + y; let z2: f32 = z + z;
+  let rx = F32x4::new(1.0 - (y * y2 + z * z2), x * y2 - w * z2, x * z2 + w * y2, 0.0);
+  let ry = F32x4::new(x * y2 + w * z2, 1.0 - (x * x2 + z * z2), y * z2 - w * x2, 0.0);
+  let rz = F32x4::new(x * z2 - w * y2, y * z2 + w * x2, 1.0 - (x * x2 + y * y2), 0.0);
+  b.row_x[i] = rx; b.row_y[i] = ry; b.row_z[i] = rz;
+  b.half[i] = if shape == 0 { size.swizzle(0, 0, 0, 0).with_lane(3, 0.0) } else { F32x4::new(dot(rx.abs(), size), dot(ry.abs(), size), dot(rz.abs(), size), 0.0) };
+}
+
+// A ball against a box; the normal points to the ball.
+fn ball_on_box(ball: F32x4, radius: f32, center: F32x4, half: F32x4) Contact {
+  let low = center.sub(half); let high = center.add(half);
+  let near = ball.max(low).min(high);
+  let d = ball.sub(near);
+  let square: f32 = dot(d, d);
+  if square > 0.000000000001 {
+    if square >= radius * radius { ret no_contact(); }
+    let distance: f32 = sqrt_f32(square);
+    ret Contact { hit: true, normal: d.mul(f4(1.0 / distance)), depth: radius - distance, point: near };
+  }
+  let to_low = ball.sub(low); let to_high = high.sub(ball);
+  let mut depth: f32 = to_low.lane(0); let mut axis: usize = 0; let mut above: bool = false;
+  if to_high.lane(0) < depth { depth = to_high.lane(0); above = true; }
+  if to_low.lane(1) < depth { depth = to_low.lane(1); axis = 1; above = false; }
+  if to_high.lane(1) < depth { depth = to_high.lane(1); axis = 1; above = true; }
+  if to_low.lane(2) < depth { depth = to_low.lane(2); axis = 2; above = false; }
+  if to_high.lane(2) < depth { depth = to_high.lane(2); axis = 2; above = true; }
+  let face: f32 = if above { high.lane(axis) } else { low.lane(axis) };
+  ret Contact { hit: true, normal: f4(0.0).with_lane(axis, if above { 1.0 } else { -1.0 }), depth: radius + depth, point: ball.with_lane(axis, face) };
+}
+
+fn box_on_box(a: F32x4, half_a: F32x4, b: F32x4, half_b: F32x4) Contact {
+  let d = b.sub(a);
+  let over = half_a.add(half_b).sub(d.abs());
+  let x: f32 = over.lane(0); let y: f32 = over.lane(1); let z: f32 = over.lane(2);
+  if !(x > 0.0 && y > 0.0 && z > 0.0) { ret no_contact(); }
+  let axis: usize = if x <= y && x <= z { 0 } else { if y <= z { 1 } else { 2 } };
+  let normal = f4(0.0).with_lane(axis, if d.lane(axis) >= 0.0 { 1.0 } else { -1.0 });
+  let point = a.sub(half_a).max(b.sub(half_b)).add(a.add(half_a).min(b.add(half_b))).mul(f4(0.5));
+  ret Contact { hit: true, normal: normal, depth: over.lane(axis), point: point };
+}
+
+fn ball_on_ball(a: F32x4, radius_a: f32, b: F32x4, radius_b: f32) Contact {
+  let d = b.sub(a);
+  let reach: f32 = radius_a + radius_b;
+  let square: f32 = dot(d, d);
+  if !(square < reach * reach) { ret no_contact(); }
+  let mut normal = up(); let mut depth: f32 = reach;
+  if square > 0.000000000001 {
+    let distance: f32 = sqrt_f32(square);
+    normal = d.mul(f4(1.0 / distance)); depth = reach - distance;
+  }
+  ret Contact { hit: true, normal: normal, depth: depth, point: a.add(normal.mul(f4(radius_a - 0.5 * depth))) };
+}
+
+fn touch(b: Bodies, shapes: []u32, i: usize, j: usize) Contact {
+  if shapes[i] == 0 && shapes[j] == 0 { ret ball_on_ball(b.place[i], b.half[i].lane(0), b.place[j], b.half[j].lane(0)); }
+  if shapes[i] == 0 {
+    let c = ball_on_box(b.place[i], b.half[i].lane(0), b.place[j], b.half[j]);
+    ret Contact { hit: c.hit, normal: c.normal.neg(), depth: c.depth, point: c.point };
+  }
+  if shapes[j] == 0 { ret ball_on_box(b.place[j], b.half[j].lane(0), b.place[i], b.half[i]); }
+  ret box_on_box(b.place[i], b.half[i], b.place[j], b.half[j]);
+}
+
+// A push `force` on both bodies of a contact, against `i` and along `j`.
+fn hit_both(mut b: Bodies, weights: []f32, shapes: []u32, i: usize, j: usize, arm_i: F32x4, arm_j: F32x4, force: F32x4) {
+  if weights[i] > 0.0 {
+    b.speed[i] = b.speed[i].sub(force.mul(f4(weights[i])));
+    let turn = spun(b, shapes, i, cross(arm_i, force));
+    b.spin[i] = b.spin[i].sub(turn);
+  }
+  if weights[j] > 0.0 {
+    b.speed[j] = b.speed[j].add(force.mul(f4(weights[j])));
+    let turn = spun(b, shapes, j, cross(arm_j, force));
+    b.spin[j] = b.spin[j].add(turn);
+  }
+}
+
+// How much a push along `way` moves the two bodies of a contact apart.
+fn ease_along(b: Bodies, shapes: []u32, i: usize, j: usize, arm_i: F32x4, arm_j: F32x4, way: F32x4, both: f32) f32 {
+  let turned_i = cross(spun(b, shapes, i, cross(arm_i, way)), arm_i);
+  let turned_j = cross(spun(b, shapes, j, cross(arm_j, way)), arm_j);
+  let m = turned_i.add(turned_j).mul(way);
+  ret both + m.lane(0) + m.lane(1) + m.lane(2);
+}
+
+fn drift(b: Bodies, i: usize, j: usize, arm_i: F32x4, arm_j: F32x4) F32x4 {
+  ret b.speed[j].add(cross(b.spin[j], arm_j)).sub(b.speed[i].add(cross(b.spin[i], arm_i)));
+}
+
+fn solve_contact(mut b: Bodies, c: Contact, i: usize, j: usize, weights: []f32, bounce: []f32, friction: []f32, shapes: []u32) {
+  let both: f32 = weights[i] + weights[j];
+  if both <= 0.0 || c.depth <= 0.0 { ret; }
+  let apart: f32 = max_f32(c.depth - 0.00001, 0.0);
+  if apart > 0.0 {
+    let part: f32 = apart / both;
+    if weights[i] > 0.0 { b.place[i] = b.place[i].sub(c.normal.mul(f4(part * weights[i]))); }
+    if weights[j] > 0.0 { b.place[j] = b.place[j].add(c.normal.mul(f4(part * weights[j]))); }
+  }
+  let arm_i = c.point.sub(b.place[i]); let arm_j = c.point.sub(b.place[j]);
+  let speed: f32 = dot(drift(b, i, j, arm_i, arm_j), c.normal);
+  if speed >= 0.0 { ret; }
+  let ease: f32 = ease_along(b, shapes, i, j, arm_i, arm_j, c.normal, both);
+  if ease <= 0.000000000001 { ret; }
+  let back: f32 = if 0.0 - speed < SLOW { 0.0 } else { between(0.5 * (bounce[i] + bounce[j]), 0.0, 1.0) };
+  let force: f32 = (0.0 - (1.0 + back)) * speed / ease;
+  hit_both(mut b, weights, shapes, i, j, arm_i, arm_j, c.normal.mul(f4(force)));
+
+  let grip: f32 = sqrt_f32(max_f32(friction[i], 0.0) * max_f32(friction[j], 0.0));
+  if !(grip > 0.0 && force > 0.0) { ret; }
+  let slide = drift(b, i, j, arm_i, arm_j);
+  let along = slide.sub(c.normal.mul(f4(dot(slide, c.normal))));
+  let length: f32 = sqrt_f32(dot(along, along));
+  if !(length > 0.000001) { ret; }
+  let way = along.mul(f4(1.0 / length));
+  let ease_way: f32 = ease_along(b, shapes, i, j, arm_i, arm_j, way, both);
+  if !(ease_way > 0.000000000001) { ret; }
+  let most: f32 = grip * force;
+  hit_both(mut b, weights, shapes, i, j, arm_i, arm_j, way.mul(f4(between((0.0 - length) / ease_way, 0.0 - most, most))));
+}
+
+// Pairs of bodies that can touch before one of them leaves the space around it, in the order of two nested loops.
+fn find_pairs(mut b: Bodies, weights: []f32, reach: f32, mut pairs: Vec[u32]) {
+  let n: usize = weights.len;
+  pairs.clear();
+  for i in 0..n {
+    let half = b.half[i];
+    let speed: f32 = sqrt_f32(dot(b.speed[i], b.speed[i]));
+    let margin = f4(reach * (speed + 6.0 * half.hmax()));
+    b.low[i] = b.place[i].sub(half).sub(margin); b.high[i] = b.place[i].add(half).add(margin);
+  }
+  for i in 0..n {
+    let low = b.low[i]; let high = b.high[i];
+    for j in (i + 1)..n {
+      if (low.gt(b.high[j]).or(high.lt(b.low[j])).bitmask() & 7) == 0 {
+        if weights[i] > 0.0 || weights[j] > 0.0 { pairs.push(i as u32); pairs.push(j as u32); }
+      }
+    }
+  }
+}
+
+fn is_out(b: Bodies, i: usize) bool {
+  let half = b.half[i];
+  ret (b.place[i].sub(half).ge(b.low[i]).and(b.place[i].add(half).le(b.high[i])).bitmask() & 7) != 7;
+}
+
+fn ball_on_ground(mut b: Bodies, i: usize, ground: f32, weight: f32, bounce: f32, grip: f32, rest_push: f32, step: f32) {
+  let r: f32 = max_f32(b.half[i].lane(0), 0.0001);
+  if !(b.place[i].lane(1) - r < ground) { ret; }
+  b.place[i] = b.place[i].with_lane(1, ground + r);
+  let fall: f32 = b.speed[i].lane(1);
+  let mut force: f32 = 0.0;
+  if fall < 0.0 {
+    let back: f32 = if 0.0 - fall < SLOW { 0.0 } else { between(bounce, 0.0, 1.0) };
+    force = (0.0 - (1.0 + back)) * fall / weight;
+    b.speed[i] = b.speed[i].with_lane(1, fall + force * weight);
+  }
+  let v = b.speed[i]; let spin = b.spin[i];
+  let x: f32 = v.lane(0) + spin.lane(2) * r; let z: f32 = v.lane(2) - spin.lane(0) * r;
+  let length: f32 = sqrt_f32(x * x + z * z);
+  let pressed: f32 = max_f32(force, rest_push);
+  if grip > 0.0 && length > 0.000001 && pressed > 0.0 {
+    let over: f32 = 1.0 / length;
+    let ease: f32 = (2.5 * weight) / (r * r);
+    let most: f32 = grip * pressed;
+    let push: f32 = between((0.0 - length) / (weight + r * r * ease), 0.0 - most, most);
+    let push_x: f32 = push * (x * over); let push_z: f32 = push * (z * over);
+    b.speed[i] = v.add(F32x4::new(push_x * weight, 0.0, push_z * weight, 0.0));
+    b.spin[i] = spin.add(F32x4::new(((0.0 - r) * push_z) * ease, 0.0, (r * push_x) * ease, 0.0));
+  }
+  if grip > 0.0 { b.spin[i] = b.spin[i].mul(f4(1.0 / (1.0 + 0.35 * grip * step))); }
+}
+
+fn box_on_ground(mut b: Bodies, i: usize, size: F32x4, ground: f32, weight: f32, bounce: f32, grip: f32, rest_push: f32, step: f32, shapes: []u32) {
+  let s = size.max(f4(0.0001));
+  let columns = turned(b.row_x[i].mul(s), b.row_y[i].mul(s), b.row_z[i].mul(s), f4(0.0)); // the half edges
+  let mut corners: Vec[F32x4] = vec_new();
+  let mut lowest: f32 = INFINITE;
+  for k in 0..8 {
+    let x = f4(if (k & 4) != 0 { 1.0 } else { -1.0 }); let y = f4(if (k & 2) != 0 { 1.0 } else { -1.0 }); let z = f4(if (k & 1) != 0 { 1.0 } else { -1.0 });
+    let corner = b.place[i].add(x.mul(columns.a)).add(y.mul(columns.b)).add(z.mul(columns.c));
+    corners.push(corner);
+    if corner.lane(1) < lowest { lowest = corner.lane(1); }
+  }
+  if !(lowest < ground) { ret; }
+  let depth = F32x4::new(0.0, ground - lowest, 0.0, 0.0);
+  b.place[i] = b.place[i].add(depth);
+  let mut sum = f4(0.0); let mut count: f32 = 0.0;
+  for k in 0..8 { if corners[k].lane(1) <= ground + 0.001 { sum = sum.add(corners[k].add(depth)); count = count + 1.0; } }
+  let arm = sum.mul(f4(if count > 0.0 { 1.0 / count } else { 1.0 })).sub(b.place[i]);
+  let v = b.speed[i].add(cross(b.spin[i], arm));
+  let mut force: f32 = 0.0;
+  if v.lane(1) < 0.0 {
+    let ease: f32 = weight + cross(spun(b, shapes, i, cross(arm, up())), arm).lane(1);
+    if ease > 0.000000000001 {
+      let back: f32 = if 0.0 - v.lane(1) < SLOW { 0.0 } else { between(bounce, 0.0, 1.0) };
+      force = (0.0 - (1.0 + back)) * v.lane(1) / ease;
+      b.speed[i] = b.speed[i].add(F32x4::new(0.0, force * weight, 0.0, 0.0));
+      let turn = spun(b, shapes, i, cross(arm, F32x4::new(0.0, force, 0.0, 0.0)));
+      b.spin[i] = b.spin[i].add(turn);
+    }
+  }
+  let length: f32 = sqrt_f32(v.lane(0) * v.lane(0) + v.lane(2) * v.lane(2));
+  let pressed: f32 = max_f32(force, rest_push);
+  if grip > 0.0 && length > 0.000001 && pressed > 0.0 {
+    let way = v.mul(F32x4::new(1.0, 0.0, 1.0, 0.0)).mul(f4(1.0 / length));
+    let m = cross(spun(b, shapes, i, cross(arm, way)), arm);
+    let ease: f32 = weight + m.lane(0) * way.lane(0) + m.lane(2) * way.lane(2);
+    if ease > 0.000000000001 {
+      let most: f32 = grip * pressed;
+      let push = way.mul(f4(between((0.0 - length) / ease, 0.0 - most, most)));
+      b.speed[i] = b.speed[i].add(push.mul(f4(weight)));
+      let turn = spun(b, shapes, i, cross(arm, push));
+      b.spin[i] = b.spin[i].add(turn);
+    }
+  }
+  if count >= 2.0 { b.spin[i] = b.spin[i].mul(f4(1.0 / (1.0 + 4.0 * step))); }
+}
+
+fn fly(mut b: Bodies, i: usize, gravity: F32x4, step: f32) {
+  let v = b.speed[i].add(gravity.mul(f4(step))).mul(f4(1.0 / (1.0 + 0.005 * step)));
+  let spin = b.spin[i].mul(f4(1.0 / (1.0 + 0.04 * step)));
+  b.speed[i] = v; b.spin[i] = spin;
+  b.place[i] = b.place[i].add(v.mul(f4(step)));
+  let q = b.turn[i]; let minus = q.neg();
+  let x = F32x4::new(q.lane(3), minus.lane(2), q.lane(1), minus.lane(0));
+  let y = F32x4::new(q.lane(2), q.lane(3), minus.lane(0), minus.lane(1));
+  let z = F32x4::new(minus.lane(1), q.lane(0), q.lane(3), minus.lane(2));
+  let change = f4(spin.lane(0)).mul(x).add(f4(spin.lane(1)).mul(y)).add(f4(spin.lane(2)).mul(z));
+  let turned_q = q.add(f4(0.5 * step).mul(change));
+  let m = turned_q.mul(turned_q);
+  let length: f32 = sqrt_f32(m.lane(0) + m.lane(1) + m.lane(2) + m.lane(3));
+  b.turn[i] = if length > 0.00000001 { turned_q.mul(f4(1.0 / length)) } else { F32x4::new(0.0, 0.0, 0.0, 1.0) };
+}
+
+// Moves balls (shape 0) and boxes (shape 1) on by `dt`. `weights` are one divided by the mass, zero for bodies that
+// nothing moves. `sizes` are half the edges of a box, or r, r, r for a ball.
+pub fn xpbd_step_rigid_bodies(
+  mut positions: []f32, mut speeds: []f32, mut turns: []f32, mut spins: []f32,
+  weights: []f32, bounce: []f32, friction: []f32, shapes: []u32, sizes: []f32,
+  gravity_x: f32, gravity_y: f32, gravity_z: f32, ground: f32, has_ground: u32, dt: f32, substeps: u32
+) i32 {
+  let n: usize = weights.len;
+  if n == 0 || substeps == 0 || !(dt > 0.0) || !(dt < INFINITE) { ret 0; }
+  if positions.len != 3 * n || speeds.len != 3 * n || turns.len != 4 * n || spins.len != 3 * n { ret 0; }
+  if bounce.len != n || friction.len != n || shapes.len != n || sizes.len != 3 * n { ret 0; }
+  let step: f32 = dt / (substeps as f32);
+  if step <= 0.00000001 { ret 1; }
+  let gravity = F32x4::new(gravity_x, gravity_y, gravity_z, 0.0);
+  let zero = f4(0.0);
+  let mut b: Bodies = Bodies {
+    place: vec_new(), speed: vec_new(), spin: vec_new(), turn: vec_new(), row_x: vec_filled(zero, n), row_y: vec_filled(zero, n), row_z: vec_filled(zero, n),
+    ease: vec_new(), half: vec_filled(zero, n), low: vec_filled(zero, n), high: vec_filled(zero, n)
+  };
+  for i in 0..n {
+    b.place.push(vec3(positions, 3 * i)); b.speed.push(vec3(speeds, 3 * i)); b.spin.push(vec3(spins, 3 * i)); b.turn.push(F32x4::load(turns, 4 * i));
+    b.ease.push(ease_of(shapes[i], vec3(sizes, 3 * i), weights[i]));
+    turn_body(mut b, i, shapes[i], vec3(sizes, 3 * i));
+  }
+  let mut pairs: Vec[u32] = vec_new();
+  let mut reach: f32 = dt;
+  let mut stale: bool = true;
+
+  for s in 0..substeps {
+    for i in 0..n {
+      if weights[i] > 0.0 {
+        fly(mut b, i, gravity, step);
+        turn_body(mut b, i, shapes[i], vec3(sizes, 3 * i));
+        if is_out(b, i) { stale = true; }
+      }
+    }
+    let mut k: usize = 0; let mut last_i: u32 = 0; let mut last_j: u32 = 0;
+    while true {
+      if stale {
+        find_pairs(mut b, weights, reach, mut pairs);
+        reach = reach * 2.0; stale = false; k = 0;
+        while k < pairs.len && (pairs[k] < last_i || (pairs[k] == last_i && pairs[k + 1] <= last_j)) { k = k + 2; }
+      }
+      if k >= pairs.len { break; }
+      last_i = pairs[k]; last_j = pairs[k + 1];
+      k = k + 2;
+      let i: usize = last_i as usize; let j: usize = last_j as usize;
+      let c = touch(b, shapes, i, j);
+      if c.hit {
+        solve_contact(mut b, c, i, j, weights, bounce, friction, shapes);
+        if is_out(b, i) || is_out(b, j) { stale = true; }
+      }
+    }
+    if has_ground != 0 {
+      for i in 0..n {
+        if weights[i] > 0.0 {
+          let grip: f32 = max_f32(friction[i], 0.0);
+          let rest_push: f32 = max_f32(0.0 - gravity_y, 0.0) * step / weights[i];
+          if shapes[i] == 0 { ball_on_ground(mut b, i, ground, weights[i], bounce[i], grip, rest_push, step); }
+          else { box_on_ground(mut b, i, vec3(sizes, 3 * i), ground, weights[i], bounce[i], grip, rest_push, step, shapes); }
+          if is_out(b, i) { stale = true; }
+        }
+      }
+    }
+  }
+
+  for i in 0..n {
+    put3(mut positions, 3 * i, b.place[i]); put3(mut speeds, 3 * i, b.speed[i]); put3(mut spins, 3 * i, b.spin[i]);
+    b.turn[i].store(mut turns, 4 * i);
+  }
+  ret 1;
+}

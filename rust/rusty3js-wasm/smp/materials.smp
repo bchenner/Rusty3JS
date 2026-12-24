@@ -1,0 +1,1077 @@
+mod materials;
+
+// The maps of a material, from a photograph (`decompose_image_to_pbr`) or from noise (`synthesize_micro_pbr`). Rows
+// of an image are `span(w)` numbers apart, so that every loop can take four pixels at a time; the numbers behind the
+// last pixel of a row mean nothing.
+
+fn span(w: usize) usize { ret (w + 3) / 4 * 4; }
+
+fn f4(x: f32) F32x4 { ret F32x4::splat(x); }
+
+fn f2(x: f64) F64x2 { ret F64x2::splat(x); }
+
+fn between(x: F32x4, low: f32, high: f32) F32x4 { ret x.max(f4(low)).min(f4(high)); }
+
+fn clamped(x: f32, low: f32, high: f32) f32 { ret min_f32(max_f32(x, low), high); }
+
+fn limited(x: usize, low: usize, high: usize) usize {
+  if x < low { ret low; }
+  if x > high { ret high; }
+  ret x;
+}
+
+fn same(xs: []f32) Vec[f32] {
+  let mut ys: Vec[f32] = vec_filled(0.0, xs.len);
+  for i in 0..xs.len { ys[i] = xs[i]; }
+  ret ys;
+}
+
+// Pixel `i` of a line of `n`. Beyond the ends: the other side, or else the pixel at the end.
+fn inside(i: i32, n: i32, wrap: bool) usize {
+  if wrap { ret ((i % n + n) % n) as usize; }
+  if i < 0 { ret 0; }
+  if i >= n { ret (n - 1) as usize; }
+  ret i as usize;
+}
+
+// Colour bytes of four pixels at pixel `at`, of the last pixels of a row `count` of them.
+fn put(mut out: []u8, at: usize, colours: U32x4, count: usize) {
+  if count >= 4 { colours.to_bytes().store(mut out, 4 * at); ret; }
+  for k in 0..count {
+    let c: u32 = colours.lane(k);
+    out[4 * (at + k)] = (c & 255) as u8;
+    out[4 * (at + k) + 1] = (c.wrapping_shr(8) & 255) as u8;
+    out[4 * (at + k) + 2] = (c.wrapping_shr(16) & 255) as u8;
+    out[4 * (at + k) + 3] = 255;
+  }
+}
+
+// 0 to 1 as 0 to 255
+fn level(x: F32x4) U32x4 { ret between(x, 0.0, 1.0).mul(f4(255.0)).add(f4(0.5)).to_i32().to_u32(); }
+
+fn rgb(r: U32x4, g: U32x4, b: U32x4) U32x4 { ret r.or(g.shl(8)).or(b.shl(16)).or(U32x4::splat(4278190080)); }
+
+fn grey(x: F32x4) U32x4 { ret level(x).mul(U32x4::splat(65793)).or(U32x4::splat(4278190080)); }
+
+// sRGB from 0 to 255 for 4096 steps of light, and the steps.
+fn srgb_table() Vec[u32] {
+  let mut table: Vec[u32] = vec_new();
+  for i in 0..4096 {
+    let c: f32 = (i as f32) * (1.0 / 4095.0);
+    let v: f32 = if c <= 0.0031308 { c * 12.92 } else { 1.055 * pow_f32(c, 1.0 / 2.4) - 0.055 };
+    table.push((clamped(v, 0.0, 1.0) * 255.0 + 0.5) as u32);
+  }
+  ret table;
+}
+
+fn step_of(light: F32x4) I32x4 { ret between(light, 0.0, 1.0).mul(f4(4095.0)).add(f4(0.5)).to_i32(); }
+
+fn pick(table: []u32, i: I32x4) U32x4 {
+  ret U32x4::new(table[i.lane(0) as usize], table[i.lane(1) as usize], table[i.lane(2) as usize], table[i.lane(3) as usize]);
+}
+
+// The logarithm to base 2 of numbers from 0.7 to 1.42.
+fn log2_near_1(m: F64x2) F64x2 {
+  let one = f2(1.0);
+  let s = m.sub(one).div(m.add(one));
+  let z = s.mul(s);
+  let mut sum = f2(0.22195308321368667);
+  sum = sum.mul(z).add(f2(0.2623081892525388));
+  sum = sum.mul(z).add(f2(0.3205988979753252));
+  sum = sum.mul(z).add(f2(0.4121985831111324));
+  sum = sum.mul(z).add(f2(0.5770780163555853));
+  sum = sum.mul(z).add(f2(0.9617966939259756));
+  sum = sum.mul(z).add(f2(2.8853900817779268));
+  ret sum.mul(s);
+}
+
+// Two to the power of numbers from -0.5 to 0.5.
+fn exp2_near_0(x: F64x2) F64x2 {
+  let t = x.mul(f2(0.6931471805599453));
+  let mut sum = f2(0.000002755731922398589);
+  sum = sum.mul(t).add(f2(0.0000248015873015873));
+  sum = sum.mul(t).add(f2(0.0001984126984126984));
+  sum = sum.mul(t).add(f2(0.001388888888888889));
+  sum = sum.mul(t).add(f2(0.008333333333333333));
+  sum = sum.mul(t).add(f2(0.041666666666666664));
+  sum = sum.mul(t).add(f2(0.16666666666666666));
+  sum = sum.mul(t).add(f2(0.5));
+  sum = sum.mul(t).add(f2(1.0));
+  ret sum.mul(t).add(f2(1.0));
+}
+
+// x to the power of e, for ordinary positive numbers.
+fn power(x: F32x4, e: F64x2) F32x4 {
+  let bits = x.to_bits().to_i32();
+  let twos = bits.sub(I32x4::splat(1060439283)).shr(23);
+  let m = F32x4::from_bits(bits.sub(twos.shl(23)).to_u32());
+  let whole = twos.to_f32();
+  let low = log2_near_1(m.widen_lo()).add(whole.widen_lo()).mul(e);
+  let high = log2_near_1(m.widen_hi()).add(whole.widen_hi()).mul(e);
+  let low_whole = low.round_even(); let high_whole = high.round_even();
+  let part = F32x4::narrow(exp2_near_0(low.sub(low_whole)), exp2_near_0(high.sub(high_whole)));
+  let size = F32x4::narrow(low_whole, high_whole).to_i32().add(I32x4::splat(127)).shl(23).to_u32();
+  ret part.mul(F32x4::from_bits(size));
+}
+
+fn log2_f64(x: f64) f64 {
+  let bits: i64 = x.to_bits() as i64;
+  let twos: i64 = bits.wrapping_sub(4604544271217802189).wrapping_shr(52);
+  let m: f64 = f64::from_bits(bits.wrapping_sub(twos.wrapping_shl(52)) as u64);
+  ret log2_near_1(f2(m)).lane(0) + twos as f64;
+}
+
+fn exp2_f64(x: f64) f64 {
+  let whole: f64 = floor_f64(x + 0.5);
+  let size: f64 = f64::from_bits(((whole as i64) + 1023).wrapping_shl(52) as u64);
+  ret exp2_near_0(f2(x - whole)).lane(0) * size;
+}
+
+struct Four { a: F32x4, b: F32x4, c: F32x4, d: F32x4 }
+
+// Rows to columns.
+fn turned(a: F32x4, b: F32x4, c: F32x4, d: F32x4) Four {
+  let ab = a.shuffle(b, 0, 4, 1, 5); let cd = c.shuffle(d, 0, 4, 1, 5);
+  let ef = a.shuffle(b, 2, 6, 3, 7); let gh = c.shuffle(d, 2, 6, 3, 7);
+  ret Four { a: ab.shuffle(cd, 0, 1, 4, 5), b: ab.shuffle(cd, 2, 3, 6, 7), c: ef.shuffle(gh, 0, 1, 4, 5), d: ef.shuffle(gh, 2, 3, 6, 7) };
+}
+
+// Each pixel becomes the average of the 2 r + 1 around it, along rows and then along columns, all of that twice.
+fn blur(mut image: Vec[f32], mut temp: Vec[f32], w: usize, h: usize, r: usize, wrap: bool) {
+  let s: usize = span(w);
+  let part = f2(1.0 / ((2 * r + 1) as f64));
+  let wide: i32 = w as i32; let tall: i32 = h as i32; let reach: i32 = r as i32;
+  let mut line: Vec[F32x4] = vec_filled(f4(0.0), s + 2 * r + 1); // four rows, from pixel -r - 1 on
+  let mut mean: Vec[F32x4] = vec_filled(f4(0.0), s);
+  let mut sums: Vec[F64x2] = vec_filled(f2(0.0), s / 2);
+  for again in 0..2 {
+    for group in 0..((h + 3) / 4) {
+      let y: usize = 4 * group;
+      let rows: usize = if h - y < 4 { h - y } else { 4 };
+      let end: usize = y + rows - 1; // stands in for rows that are not there
+      for b in 0..(s / 4) {
+        let x: usize = 4 * b;
+        let t: Four = turned(F32x4::load(image, y * s + x), F32x4::load(image, (if rows > 1 { y + 1 } else { end }) * s + x), F32x4::load(image, (if rows > 2 { y + 2 } else { end }) * s + x), F32x4::load(image, (if rows > 3 { y + 3 } else { end }) * s + x));
+        line[r + 1 + x] = t.a; line[r + 2 + x] = t.b; line[r + 3 + x] = t.c; line[r + 4 + x] = t.d;
+      }
+      for k in 0..(r + 1) { line[k] = line[r + 1 + inside(k as i32 - reach - 1, wide, wrap)]; }
+      for k in 0..r { line[r + 1 + w + k] = line[r + 1 + inside(wide + k as i32, wide, wrap)]; }
+      let mut low = f2(0.0); let mut high = f2(0.0);
+      for k in 1..(2 * r + 2) { low = low.add(line[k].widen_lo()); high = high.add(line[k].widen_hi()); }
+      mean[0] = F32x4::narrow(low.mul(part), high.mul(part));
+      for x in 1..w {
+        let come = line[x + 2 * r + 1]; let gone = line[x];
+        low = low.add(come.widen_lo().sub(gone.widen_lo()));
+        high = high.add(come.widen_hi().sub(gone.widen_hi()));
+        mean[x] = F32x4::narrow(low.mul(part), high.mul(part));
+      }
+      for b in 0..(s / 4) {
+        let x: usize = 4 * b;
+        let t: Four = turned(mean[x], mean[x + 1], mean[x + 2], mean[x + 3]);
+        t.a.store(mut temp, y * s + x);
+        if rows > 1 { t.b.store(mut temp, (y + 1) * s + x); }
+        if rows > 2 { t.c.store(mut temp, (y + 2) * s + x); }
+        if rows > 3 { t.d.store(mut temp, (y + 3) * s + x); }
+      }
+    }
+    for i in 0..sums.len { sums[i] = f2(0.0); }
+    for k in 0..(2 * r + 1) {
+      let row: usize = s * inside(k as i32 - reach, tall, wrap);
+      for b in 0..(s / 4) {
+        let come = F32x4::load(temp, row + 4 * b);
+        sums[2 * b] = sums[2 * b].add(come.widen_lo());
+        sums[2 * b + 1] = sums[2 * b + 1].add(come.widen_hi());
+      }
+    }
+    for y in 0..h {
+      if y > 0 {
+        let last: usize = s * inside(y as i32 + reach, tall, wrap);
+        let first: usize = s * inside(y as i32 - reach - 1, tall, wrap);
+        for b in 0..(s / 4) {
+          let come = F32x4::load(temp, last + 4 * b); let gone = F32x4::load(temp, first + 4 * b);
+          sums[2 * b] = sums[2 * b].add(come.widen_lo().sub(gone.widen_lo()));
+          sums[2 * b + 1] = sums[2 * b + 1].add(come.widen_hi().sub(gone.widen_hi()));
+        }
+      }
+      for b in 0..(s / 4) { F32x4::narrow(sums[2 * b].mul(part), sums[2 * b + 1].mul(part)).store(mut image, y * s + 4 * b); }
+    }
+  }
+}
+
+// How much of the pixel itself to keep near the middle (1) and near the edges (0).
+fn blend_weights(n: usize) Vec[f32] {
+  let part: f32 = 1.0 / (n as f32);
+  let mut weights: Vec[f32] = vec_filled(0.0, span(n));
+  for i in 0..n {
+    let at: f32 = (i as f32 + 0.5) * part;
+    let t: f32 = clamped((min_f32(at, 1.0 - at) - 0.1) / (0.4 - 0.1), 0.0, 1.0);
+    weights[i] = t * t * (3.0 - 2.0 * t);
+  }
+  ret weights;
+}
+
+// Blends an image with itself moved by half its size, so that opposite edges fit together.
+fn make_seamless(mut image: Vec[f32], mut temp: Vec[f32], w: usize, h: usize, across: []f32, down: []f32) {
+  let s: usize = span(w);
+  let one = f4(1.0);
+  let mut twice: Vec[f32] = vec_filled(0.0, 2 * w + 4);
+  for y in 0..h {
+    for x in 0..w { twice[x] = image[y * s + x]; twice[w + x] = image[y * s + x]; }
+    for b in 0..(s / 4) {
+      let x: usize = 4 * b;
+      let a = F32x4::load(across, x);
+      F32x4::load(twice, x).mul(a).add(F32x4::load(twice, x + w / 2).mul(one.sub(a))).store(mut temp, y * s + x);
+    }
+  }
+  for y in 0..h {
+    let a = f4(down[y]); let b = one.sub(a);
+    let far: usize = (y + h / 2) % h * s;
+    for k in 0..(s / 4) {
+      F32x4::load(temp, y * s + 4 * k).mul(a).add(F32x4::load(temp, far + 4 * k).mul(b)).store(mut image, y * s + 4 * k);
+    }
+  }
+}
+
+// Writes the colours and returns how bright they look, from 0 to 1.
+fn colours(photo: []u8, w: usize, h: usize, delight: f32, seamless: bool, metal: bool, mut out: []u8) Vec[f32] {
+  let s: usize = span(w); let n: usize = s * h;
+  let small: usize = if w < h { w } else { h };
+  let mut linear: Vec[f32] = vec_new();
+  for i in 0..256 {
+    let c: f32 = (i as f32) * (1.0 / 255.0);
+    linear.push(if c <= 0.04045 { c / 12.92 } else { pow_f32((c + 0.055) / 1.055, 2.4) });
+  }
+  let mut red: Vec[f32] = vec_filled(0.0, n); let mut green: Vec[f32] = vec_filled(0.0, n); let mut blue: Vec[f32] = vec_filled(0.0, n);
+  let mut light: Vec[f32] = vec_filled(0.0, n); let mut temp: Vec[f32] = vec_filled(0.0, n);
+  for y in 0..h {
+    for x in 0..w {
+      let i: usize = y * s + x; let o: usize = 4 * (y * w + x);
+      let r: f32 = linear[photo[o] as usize]; let g: f32 = linear[photo[o + 1] as usize]; let b: f32 = linear[photo[o + 2] as usize];
+      red[i] = r; green[i] = g; blue[i] = b;
+      light[i] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+  }
+
+  // Take the slow changes of brightness for the light, and divide by them.
+  if delight > 1e-4 {
+    let mut near: Vec[f32] = same(light);
+    blur(mut near, mut temp, w, h, limited(small / 12, 4, small), false);
+    blur(mut light, mut temp, w, h, limited(small / 6, 6, small + 6), false);
+    let mut logs: f64 = 0.0;
+    for y in 0..h {
+      let mut product: f64 = 1.0;
+      for x in 0..w {
+        let i: usize = y * s + x;
+        let l: f32 = near[i] * 0.75 + light[i] * 0.25;
+        light[i] = l;
+        product = product * (max_f32(l, 0.005) as f64);
+        if x % 64 == 63 { logs += log2_f64(product); product = 1.0; }
+      }
+      logs += log2_f64(product);
+    }
+    let usual = f4(exp2_f64(logs / ((w * h) as f64)) as f32);
+    let e = f2(delight as f64);
+    for b in 0..(n / 4) {
+      let gain = power(between(usual.div(F32x4::load(light, 4 * b).max(f4(0.005))), 0.06, 16.0), e);
+      between(F32x4::load(red, 4 * b).mul(gain), 0.0, 1.0).store(mut red, 4 * b);
+      between(F32x4::load(green, 4 * b).mul(gain), 0.0, 1.0).store(mut green, 4 * b);
+      between(F32x4::load(blue, 4 * b).mul(gain), 0.0, 1.0).store(mut blue, 4 * b);
+    }
+  }
+
+  if seamless {
+    let across: Vec[f32] = blend_weights(w); let down: Vec[f32] = blend_weights(h);
+    make_seamless(mut red, mut temp, w, h, across, down);
+    make_seamless(mut green, mut temp, w, h, across, down);
+    make_seamless(mut blue, mut temp, w, h, across, down);
+  }
+
+  // Anything but a metal reflects at least 30 and at most 240 of 255.
+  let shown: Vec[u32] = srgb_table(); let mut allowed: Vec[u32] = vec_new();
+  for i in 0..256 {
+    let v: f32 = i as f32;
+    let mut c: f32 = v;
+    if v < 38.0 { c = 30.0 + (v * (1.0 / 38.0)) * 8.0; }
+    if v > 232.0 { c = 232.0 + ((v - 232.0) * (1.0 / 23.0)) * 8.0; }
+    allowed.push(if metal { i as u32 } else { (clamped(c, 30.0, 240.0) + 0.5) as u32 });
+  }
+  for y in 0..h {
+    for b in 0..(s / 4) {
+      let i: usize = y * s + 4 * b;
+      let r = pick(shown, step_of(F32x4::load(red, i))).to_i32();
+      let g = pick(shown, step_of(F32x4::load(green, i))).to_i32();
+      let l = pick(shown, step_of(F32x4::load(blue, i))).to_i32();
+      r.to_f32().mul(f4(0.2126)).add(g.to_f32().mul(f4(0.7152))).add(l.to_f32().mul(f4(0.0722))).mul(f4(1.0 / 255.0)).store(mut light, i);
+      put(mut out, y * w + 4 * b, rgb(pick(allowed, r), pick(allowed, g), pick(allowed, l)), w - 4 * b);
+    }
+  }
+  ret light;
+}
+
+// An image with `rim` more pixels on both sides of each row, which repeat the other side.
+struct Field { at: Vec[f32], step: usize, rim: usize }
+
+fn field(w: usize, h: usize, rim: usize) Field {
+  let step: usize = span(w + 2 * rim + 4);
+  ret Field { at: vec_filled(0.0, step * h), step: step, rim: rim };
+}
+
+fn repeat_sides(mut f: Field, w: usize, h: usize) {
+  for y in 0..h {
+    let row: usize = y * f.step;
+    for k in 0..f.rim { f.at[row + k] = f.at[row + f.rim + inside(k as i32 - f.rim as i32, w as i32, true)]; }
+    for k in 0..(f.rim + 4) { f.at[row + f.rim + w + k] = f.at[row + f.rim + k % w]; }
+  }
+}
+
+// Writes the relief and returns it, from 0 to 1. Bright counts as high, small shapes count more than large ones.
+// `fine` is the brightness at first and loses its smallest shapes.
+fn relief(bright: []f32, mut fine: Vec[f32], w: usize, h: usize, wrap: bool, rim: usize, mut out: []u8) Field {
+  let s: usize = span(w);
+  let small: usize = if w < h { w } else { h };
+  let mut temp: Vec[f32] = vec_filled(0.0, s * h);
+  let mut coarse: Vec[f32] = same(bright);
+  let mut sum: f64 = 0.0;
+  for y in 0..h {
+    for x in 0..w { sum += bright[y * s + x] as f64; }
+  }
+  let mean = f4((sum / ((w * h) as f64)) as f32);
+  blur(mut fine, mut temp, w, h, limited(small / 32, 2, 12), wrap);
+  blur(mut coarse, mut temp, w, h, limited(small / 10, 4, 32), wrap);
+
+  let mut f: Field = field(w, h, rim);
+  let mut low: f32 = 1e9; let mut high: f32 = -1e9;
+  for y in 0..h {
+    for b in 0..(s / 4) {
+      let i: usize = y * s + 4 * b;
+      let p = F32x4::load(bright, i); let q = F32x4::load(fine, i);
+      let v = p.sub(mean).mul(f4(0.5)).add(p.sub(q).mul(f4(0.3))).add(q.sub(F32x4::load(coarse, i)).mul(f4(0.2)));
+      v.store(mut f.at, y * f.step + rim + 4 * b);
+      if 4 * b + 4 <= w { low = min_f32(low, v.hmin()); high = max_f32(high, v.hmax()); }
+      else { for k in 0..(w - 4 * b) { low = min_f32(low, v.lane(k)); high = max_f32(high, v.lane(k)); } }
+    }
+  }
+  let flat: bool = high - low < 1e-5;
+  let part = f4(1.0 / max_f32(high - low, 0.12));
+  let middle = f4(0.5 * (low + high));
+  for y in 0..h {
+    for b in 0..(s / 4) {
+      let i: usize = y * f.step + rim + 4 * b;
+      let v = if flat { f4(0.5) } else { between(F32x4::load(f.at, i).sub(middle).mul(part).add(f4(0.5)), 0.0, 1.0) };
+      v.store(mut f.at, i);
+      put(mut out, y * w + 4 * b, grey(v), w - 4 * b);
+    }
+  }
+  repeat_sides(mut f, w, h);
+  ret f;
+}
+
+// The slopes across and down of the relief around four pixels, from the rows above, at and below them.
+struct Slopes { x: F32x4, y: F32x4 }
+
+fn slopes(at: []f32, above: usize, here: usize, below: usize, step: usize, part: f32) Slopes {
+  let tl = F32x4::load(at, above - step); let tc = F32x4::load(at, above); let tr = F32x4::load(at, above + step);
+  let ml = F32x4::load(at, here - step); let mr = F32x4::load(at, here + step);
+  let bl = F32x4::load(at, below - step); let bc = F32x4::load(at, below); let br = F32x4::load(at, below + step);
+  let three = f4(3.0); let ten = f4(10.0);
+  ret Slopes {
+    x: three.mul(tr.sub(tl)).add(ten.mul(mr.sub(ml))).add(three.mul(br.sub(bl))).mul(f4(part)),
+    y: three.mul(bl.sub(tl)).add(ten.mul(bc.sub(tc))).add(three.mul(br.sub(tr))).mul(f4(part))
+  };
+}
+
+// Writes the normals and returns how busy the surface is at each pixel.
+fn normals(high: Field, bright: []f32, fine: []f32, w: usize, h: usize, strength: f32, mut out: []u8) Field {
+  let s: usize = span(w);
+  let small: usize = if w < h { w } else { h };
+  let scale = f4(strength * 4.0 * clamped(sqrt_f32((small as f32) * (1.0 / 256.0)), 0.5, 2.0));
+  let one = f4(1.0); let half = f4(0.5);
+  let tall: i32 = h as i32;
+  let mut busy: Field = field(w, h, 4);
+  for y in 0..h {
+    let row: i32 = y as i32;
+    let here: usize = y * high.step + high.rim;
+    let above: usize = inside(row - 1, tall, true) * high.step + high.rim; let below: usize = inside(row + 1, tall, true) * high.step + high.rim;
+    let above2: usize = inside(row - 2, tall, true) * high.step + high.rim; let below2: usize = inside(row + 2, tall, true) * high.step + high.rim;
+    for b in 0..(s / 4) {
+      let x: usize = 4 * b;
+      let near: Slopes = slopes(high.at, above + x, here + x, below + x, 1, 1.0 / 32.0);
+      let far: Slopes = slopes(high.at, above2 + x, here + x, below2 + x, 2, 1.0 / 64.0);
+      let gx = near.x.mul(f4(0.65)).add(far.x.mul(f4(0.35)));
+      let gy = near.y.mul(f4(0.65)).add(far.y.mul(f4(0.35)));
+      let steep = gx.mul(gx).add(gy.mul(gy)).sqrt();
+      let i: usize = y * s + x;
+      F32x4::load(bright, i).sub(F32x4::load(fine, i)).abs().mul(f4(2.5)).add(steep.mul(f4(3.0))).store(mut busy.at, y * busy.step + busy.rim + x);
+      let nx = gx.neg().mul(scale); let ny = gy.neg().mul(scale);
+      let nz = one.div(nx.mul(nx).add(ny.mul(ny)).add(one).sqrt());
+      let r = level(nx.mul(nz).mul(half).add(half)); let g = level(ny.mul(nz).mul(half).add(half)); let l = level(nz.mul(half).add(half));
+      put(mut out, y * w + x, rgb(r, g, l), w - x);
+    }
+  }
+  repeat_sides(mut busy, w, h);
+  ret busy;
+}
+
+// Writes the occlusion: how high the relief stands over a pixel in eight directions, at four distances each. Then the
+// roughness: busy and hidden places are rougher.
+fn occlusion_and_roughness(
+  high: Field, busy: Field, w: usize, h: usize, steps: []usize, strength: f32, by_busy: f32, by_hidden: f32,
+  base: f32, variance: f32, mut out_ao: []u8, mut out_rough: []u8
+) {
+  let s: usize = span(w); let tall: i32 = h as i32;
+  let across: Vec[i32] = [1, 1, 0, -1, -1, -1, 0, 1]; let down: Vec[i32] = [0, 1, 1, 1, 0, -1, -1, -1];
+  let zero = f4(0.0); let one = f4(1.0); let scale = f4(7.0 + strength * 2.5);
+  let mut squares: Vec[F32x4] = vec_new(); let mut fades: Vec[F32x4] = vec_new();
+  let mut at: Vec[usize] = vec_filled(0, 32);
+  for i in 0..32 {
+    let d: f32 = (if (i / 4) % 2 == 1 { 1.4142135 } else { 1.0 }) * (steps[i % 4] as f32);
+    squares.push(f4(d * d)); fades.push(f4(1.0 + d * 0.04));
+  }
+  let mut rough: Vec[f32] = vec_filled(0.0, s * h);
+  let mut sum: f64 = 0.0;
+  for y in 0..h {
+    for i in 0..32 {
+      let step: i32 = steps[i % 4] as i32;
+      let row: usize = inside(y as i32 + down[i / 4] * step, tall, true) * high.step;
+      at[i] = ((row + high.rim) as i32 + across[i / 4] * step) as usize;
+    }
+    let here: usize = y * high.step + high.rim;
+    let mid: usize = y * busy.step + busy.rim;
+    let above: usize = inside(y as i32 - 1, tall, true) * busy.step + busy.rim;
+    let below: usize = inside(y as i32 + 1, tall, true) * busy.step + busy.rim;
+    for b in 0..(s / 4) {
+      let x: usize = 4 * b;
+      let own = F32x4::load(high.at, here + x);
+      let mut hidden = zero;
+      for direction in 0..8 {
+        let mut most = zero;
+        for k in 0..4 {
+          let i: usize = 4 * direction + k;
+          let up = F32x4::load(high.at, at[i] + x).sub(own).max(zero).mul(scale);
+          most = most.max(up.div(up.mul(up).add(squares[i]).sqrt()).div(fades[i]));
+        }
+        hidden = hidden.add(most);
+      }
+      let open = between(one.sub(hidden.mul(f4(0.125)).mul(f4(0.9))), 0.15, 1.0);
+      put(mut out_ao, y * w + x, grey(open), w - x);
+      let around = F32x4::load(busy.at, above + x - 1).add(F32x4::load(busy.at, above + x)).add(F32x4::load(busy.at, above + x + 1))
+        .add(F32x4::load(busy.at, mid + x - 1)).add(F32x4::load(busy.at, mid + x)).add(F32x4::load(busy.at, mid + x + 1))
+        .add(F32x4::load(busy.at, below + x - 1)).add(F32x4::load(busy.at, below + x)).add(F32x4::load(busy.at, below + x + 1)).mul(f4(1.0 / 9.0));
+      f4(by_busy).mul(around).add(f4(by_hidden).mul(one.sub(open))).store(mut rough, y * s + x);
+    }
+    for x in 0..w { sum += rough[y * s + x] as f64; }
+  }
+
+  let mean: f64 = sum / ((w * h) as f64);
+  let mut squared: f64 = 0.0;
+  for y in 0..h {
+    for x in 0..w { let d: f64 = rough[y * s + x] as f64 - mean; squared += d * d; }
+  }
+  let spread: f32 = sqrt_f64(squared / ((w * h) as f64)) as f32;
+  let part = f4(if spread < 1e-5 { 0.0 } else { 1.0 / (spread * 2.0) });
+  let middle = f4(mean as f32);
+  for y in 0..h {
+    for b in 0..(s / 4) {
+      let z = between(F32x4::load(rough, y * s + 4 * b).sub(middle).mul(part), -1.0, 1.0);
+      put(mut out_rough, y * w + 4 * b, grey(between(f4(base).add(z.mul(f4(variance))), 0.063, 0.917)), w - 4 * b);
+    }
+  }
+}
+
+fn finite(x: f32) bool { ret abs_f32(x) <= 3.4028234e38; }
+
+// Material classes: 0 stone, 1 wood, 2 metal, 3 fabric, 4 plastic, 5 organic. Every image is RGBA. Returns 1, or 0
+// when the arguments make no sense.
+pub fn decompose_image_to_pbr(
+  photo: []u8, width: u32, height: u32, material: u32, seamless: u32, delight: f32, strength: f32, base: f32, variance: f32,
+  mut out_colour: []u8, mut out_normal: []u8, mut out_rough: []u8, mut out_ao: []u8, mut out_height: []u8
+) i32 {
+  if material > 5 || width < 2 || height < 2 || width > 4096 || height > 4096 { ret 0; }
+  if !finite(delight) || !finite(strength) || !finite(base) || !finite(variance) { ret 0; }
+  let w: usize = width as usize; let h: usize = height as usize; let bytes: usize = 4 * w * h;
+  if photo.len < bytes || out_colour.len < bytes || out_normal.len < bytes || out_rough.len < bytes || out_ao.len < bytes || out_height.len < bytes { ret 0; }
+  let small: usize = if w < h { w } else { h };
+  let relief_strength: f32 = clamped(strength, 0.0, 16.0);
+  let steps: Vec[usize] = [1, 2, limited(small / 20, 4, 10), limited(small / 10, 6, 20)];
+
+  let bright: Vec[f32] = colours(photo, w, h, clamped(delight, 0.0, 1.0), seamless != 0, material == 2, mut out_colour);
+  let mut fine: Vec[f32] = same(bright);
+  let high: Field = relief(bright, mut fine, w, h, seamless != 0, steps[3], mut out_height);
+  let busy: Field = normals(high, bright, fine, w, h, relief_strength, mut out_normal);
+
+  let mut by_busy: f32 = 0.55;
+  if material == 1 { by_busy = 0.5; }
+  if material == 2 { by_busy = 0.6; }
+  if material == 3 { by_busy = 0.65; }
+  if material == 4 { by_busy = 0.7; }
+  let mut by_hidden: f32 = 0.45;
+  if material == 1 { by_hidden = 0.5; }
+  if material == 2 { by_hidden = 0.4; }
+  if material == 3 { by_hidden = 0.35; }
+  if material == 4 { by_hidden = 0.3; }
+  occlusion_and_roughness(high, busy, w, h, steps, relief_strength, by_busy, by_hidden, clamped(base, 0.05, 0.95), clamped(variance, 0.0, 0.45), mut out_ao, mut out_rough);
+  ret 1;
+}
+
+// ---- Materials from noise ----
+
+// Numbers from 0 to 1 for the points of a grid: `random( across( x ), along( y, seed ) )`.
+fn across(x: U32x4) U32x4 { ret x.mul(U32x4::splat(374761393)); }
+
+fn along(y: U32x4, seed: u32) U32x4 { ret y.mul(U32x4::splat(668265263)).xor(U32x4::splat(seed.wrapping_mul(1442695041))); }
+
+fn random(x: U32x4, y: U32x4) F32x4 {
+  let mut k = x.xor(y);
+  k = k.xor(k.shr(16)).mul(U32x4::splat(2146121005));
+  k = k.xor(k.shr(15)).mul(U32x4::splat(2221713035));
+  k = k.xor(k.shr(16));
+  let high = k.shr(16).to_i32().to_f32().mul(f4(1.0 / 65536.0));
+  ret high.add(k.and(U32x4::splat(65535)).to_i32().to_f32().mul(f4(1.0 / 4294967296.0)));
+}
+
+fn random_at(x: i32, y: i32, columns: i32, rows: i32, seed: u32) f32 {
+  let gx: u32 = inside(x, columns, true) as u32; let gy: u32 = inside(y, rows, true) as u32;
+  ret random(across(U32x4::splat(gx)), along(U32x4::splat(gy), seed)).lane(0);
+}
+
+// Grid lines `i` of a grid that repeats after `n`.
+fn wrapped(i: I32x4, n: i32) I32x4 {
+  if !i.lt(I32x4::splat(0)).or(i.ge(I32x4::splat(n))).any() { ret i; }
+  let turns = i.to_f32().div(f4(n as f32)).floor().to_i32();
+  ret i.sub(turns.mul(I32x4::splat(n)));
+}
+
+fn next(i: I32x4, n: i32) I32x4 {
+  let j = i.add(I32x4::splat(1));
+  ret j.ge(I32x4::splat(n)).select(I32x4::splat(0), j);
+}
+
+fn eased(t: F32x4) F32x4 { ret t.mul(t).mul(t).mul(t.mul(t.mul(f4(6.0)).sub(f4(15.0))).add(f4(10.0))); }
+
+fn mixed(a: F32x4, b: F32x4, t: F32x4) F32x4 { ret a.add(b.sub(a).mul(t)); }
+
+// Smooth noise on a grid of px by py that repeats.
+fn noise(u: F32x4, v: F32x4, px: i32, py: i32, seed: u32) F32x4 {
+  let x = u.mul(f4(px as f32)); let y = v.mul(f4(py as f32));
+  let left = x.floor(); let top = y.floor();
+  let tx = eased(x.sub(left)); let ty = eased(y.sub(top));
+  let x0 = wrapped(left.to_i32(), px); let y0 = wrapped(top.to_i32(), py);
+  let xa = across(x0.to_u32()); let xb = across(next(x0, px).to_u32());
+  let ya = along(y0.to_u32(), seed); let yb = along(next(y0, py).to_u32(), seed);
+  ret mixed(mixed(random(xa, ya), random(xb, ya), tx), mixed(random(xa, yb), random(xb, yb), tx), ty);
+}
+
+// A sum of noises for one row of places. Each is on a grid twice as fine and `fade` times as strong as the one before.
+fn warped_noise(us: []f32, vs: []f32, px: i32, py: i32, octaves: u32, fade: f32, seed: u32, mut out: []f32) {
+  for b in 0..(out.len / 4) {
+    let u = F32x4::load(us, 4 * b); let v = F32x4::load(vs, 4 * b);
+    let mut sum = f4(0.0); let mut total: f32 = 0.0; let mut strength: f32 = 1.0; let mut size: i32 = 1;
+    for o in 0..octaves {
+      sum = sum.add(noise(u, v, px * size, py * size, seed.wrapping_add(o.wrapping_mul(1013904223))).mul(f4(strength)));
+      total += strength; strength *= fade; size *= 2;
+    }
+    sum.div(f4(total)).store(mut out, 4 * b);
+  }
+}
+
+// The same for rows of pixels: every octave keeps its noise along the grid lines above and below the row, and only
+// has to mix the two until the next grid line comes.
+struct Octaves { px: i32, py: i32, count: usize, fade: f32, seed: u32, line: Vec[i32], above: Vec[f32], below: Vec[f32] }
+
+fn octaves(px: i32, py: i32, count: usize, fade: f32, seed: u32, row: usize) Octaves {
+  ret Octaves { px: px, py: py, count: count, fade: fade, seed: seed, line: vec_filled(-1, count), above: vec_filled(0.0, count * row), below: vec_filled(0.0, count * row) };
+}
+
+fn grid_line(us: []f32, px: i32, y: i32, seed: u32, mut out: Vec[f32], at: usize) {
+  let row = along(U32x4::splat(y as u32), seed);
+  for b in 0..(us.len / 4) {
+    let x = F32x4::load(us, 4 * b).mul(f4(px as f32));
+    let left = x.floor();
+    let x0 = wrapped(left.to_i32(), px);
+    mixed(random(across(x0.to_u32()), row), random(across(next(x0, px).to_u32()), row), eased(x.sub(left))).store(mut out, at + 4 * b);
+  }
+}
+
+fn grid_noise(mut o: Octaves, us: []f32, v: f32, mut out: []f32) {
+  let row: usize = us.len;
+  let mut total: f32 = 0.0; let mut strength: f32 = 1.0; let mut size: i32 = 1;
+  for i in 0..row { out[i] = 0.0; }
+  for k in 0..o.count {
+    let px: i32 = o.px * size; let py: i32 = o.py * size;
+    let seed: u32 = o.seed.wrapping_add((k as u32).wrapping_mul(1013904223));
+    let y: f32 = v * (py as f32);
+    let top: f32 = floor_f32(y);
+    let t = eased(f4(y - top));
+    let y0: i32 = inside(top as i32, py, true) as i32;
+    let y1: i32 = if y0 + 1 >= py { 0 } else { y0 + 1 };
+    if o.line[k] != y0 {
+      if o.line[k] >= 0 && (o.line[k] + 1) % py == y0 { for i in (k * row)..(k * row + row) { o.above[i] = o.below[i]; } }
+      else { grid_line(us, px, y0, seed, mut o.above, k * row); }
+      grid_line(us, px, y1, seed, mut o.below, k * row);
+      o.line[k] = y0;
+    }
+    for b in 0..(row / 4) {
+      let i: usize = k * row + 4 * b;
+      F32x4::load(out, 4 * b).add(mixed(F32x4::load(o.above, i), F32x4::load(o.below, i), t).mul(f4(strength))).store(mut out, 4 * b);
+    }
+    total += strength; strength *= o.fade; size *= 2;
+  }
+  for b in 0..(row / 4) { F32x4::load(out, 4 * b).div(f4(total)).store(mut out, 4 * b); }
+}
+
+// Cells around scattered points, one point per square of an n by n grid: the distance to the closest point, how much
+// farther the next one is, and a random number for the cell.
+fn cells(us: []f32, vs: []f32, n: i32, scatter: f32, seed: u32, mut close: []f32, mut gap: []f32, mut names: []f32) {
+  let half = f4(0.5); let spread = f4(scatter);
+  for b in 0..(close.len / 4) {
+    let x = F32x4::load(us, 4 * b).mul(f4(n as f32)); let y = F32x4::load(vs, 4 * b).mul(f4(n as f32));
+    let left = x.floor(); let top = y.floor();
+    let fx = x.sub(left); let fy = y.sub(top);
+    let mut first = f4(10.0); let mut second = f4(10.0);
+    let mut best_x = I32x4::splat(0); let mut best_y = I32x4::splat(0);
+    for j in 0..3 {
+      let gy = wrapped(top.to_i32().add(I32x4::splat(j as i32 - 1)), n).to_u32();
+      let row_x = along(gy, seed.wrapping_add(17)); let row_y = along(gy, seed.wrapping_add(89));
+      for i in 0..3 {
+        let gx = across(wrapped(left.to_i32().add(I32x4::splat(i as i32 - 1)), n).to_u32());
+        let dx = f4(i as f32 - 1.0).add(half.add(random(gx, row_x).sub(half).mul(spread))).sub(fx);
+        let dy = f4(j as f32 - 1.0).add(half.add(random(gx, row_y).sub(half).mul(spread))).sub(fy);
+        let d = dx.mul(dx).add(dy.mul(dy)).sqrt();
+        let closer = d.lt(first);
+        second = closer.select(first, second.min(d));
+        first = closer.select(d, first);
+        best_x = closer.select(gx.to_i32(), best_x); best_y = closer.select(gy.to_i32(), best_y);
+      }
+    }
+    first.store(mut close, 4 * b);
+    second.sub(first).max(f4(0.0)).store(mut gap, 4 * b);
+    random(best_x.to_u32(), along(best_y.to_u32(), seed.wrapping_add(233))).store(mut names, 4 * b);
+  }
+}
+
+fn mix(a: f32, b: f32, t: f32) f32 { ret a + (b - a) * t; }
+
+// From 0 at `from` to 1 at `to`.
+fn ramp(from: f32, to: f32, x: f32) f32 {
+  let t: f32 = clamped((x - from) / (to - from), 0.0, 1.0);
+  ret t * t * (3.0 - 2.0 * t);
+}
+
+// Sine of ordinary numbers.
+fn sine(x: f32) f32 {
+  let turns: f64 = floor_f64((x as f64) * 0.3183098861837907 + 0.5);
+  let t: f64 = (x as f64) - turns * 3.141592653589793;
+  let z: f64 = t * t;
+  let mut sum: f64 = -0.0000000000007647163731819816;
+  sum = sum * z + 0.00000000016059043836821613;
+  sum = sum * z - 0.00000002505210838544172;
+  sum = sum * z + 0.0000027557319223985893;
+  sum = sum * z - 0.0001984126984126984;
+  sum = sum * z + 0.008333333333333333;
+  sum = sum * z - 0.16666666666666666;
+  let s: f64 = t + t * z * sum;
+  ret (if ((turns as i64) & 1) == 0 { s } else { -s }) as f32;
+}
+
+fn row_of(s: usize) Vec[f32] { ret vec_filled(0.0, s); }
+
+// One row of a material. `open` is how much of the light its shape lets in.
+struct Row { high: Vec[f32], red: Vec[f32], green: Vec[f32], blue: Vec[f32], rough: Vec[f32], open: Vec[f32] }
+
+// The material so far, and the places of the pixels: `us` across and `vs` down, from 0 to 1.
+struct Sheet { row: Row, high: Field, open: Vec[f32], shown: Vec[u32], us: Vec[f32], vs: Vec[f32], w: usize, h: usize, s: usize }
+
+fn sheet(w: usize, h: usize, rim: usize) Sheet {
+  let s: usize = span(w);
+  let part: f32 = 1.0 / (w as f32);
+  let mut us: Vec[f32] = vec_new();
+  for x in 0..s { us.push((x as f32) * part); }
+  let row: Row = Row { high: row_of(s), red: row_of(s), green: row_of(s), blue: row_of(s), rough: row_of(s), open: row_of(s) };
+  ret Sheet { row: row, high: field(w, h, rim), open: vec_filled(0.0, s * h), shown: srgb_table(), us: us, vs: row_of(s), w: w, h: h, s: s };
+}
+
+fn start_row(mut t: Sheet, y: usize) f32 {
+  let v: f32 = (y as f32) * (1.0 / (t.h as f32));
+  for x in 0..t.s { t.vs[x] = v; }
+  ret v;
+}
+
+fn end_row(mut t: Sheet, y: usize, mut out_colour: []u8, mut out_rough: []u8) {
+  for b in 0..(t.s / 4) {
+    let x: usize = 4 * b;
+    F32x4::load(t.row.high, x).store(mut t.high.at, y * t.high.step + t.high.rim + x);
+    F32x4::load(t.row.open, x).store(mut t.open, y * t.s + x);
+    let r = pick(t.shown, step_of(F32x4::load(t.row.red, x)));
+    let g = pick(t.shown, step_of(F32x4::load(t.row.green, x)));
+    let l = pick(t.shown, step_of(F32x4::load(t.row.blue, x)));
+    put(mut out_colour, y * t.w + x, rgb(r, g, l), t.w - x);
+    put(mut out_rough, y * t.w + x, grey(F32x4::load(t.row.rough, x)), t.w - x);
+  }
+}
+
+// Cut limestone blocks with fine mortar seams, long pores and worn edges.
+fn travertine(mut t: Sheet, s: i32, seed: u32, mut out_colour: []u8, mut out_rough: []u8) {
+  let n: usize = t.s; let rows: i32 = 4 * s; let columns: i32 = 2 * s;
+  let mut edge_x: Octaves = octaves(8 * s, 8 * s, 3, 0.5, seed.wrapping_add(11), n); let mut edges_x: Vec[f32] = row_of(n);
+  let mut edge_y: Octaves = octaves(8 * s, 8 * s, 3, 0.5, seed.wrapping_add(29), n); let mut edges_y: Vec[f32] = row_of(n);
+  let mut chip: Octaves = octaves(16 * s, 16 * s, 3, 0.55, seed.wrapping_add(47), n); let mut chips: Vec[f32] = row_of(n);
+  let mut warp: Octaves = octaves(4 * s, 4 * s, 3, 0.5, seed.wrapping_add(173), n); let mut warps: Vec[f32] = row_of(n);
+  let mut cloud: Octaves = octaves(2 * s, 2 * s, 3, 0.5, seed.wrapping_add(281), n); let mut clouds: Vec[f32] = row_of(n);
+  let mut grain: Octaves = octaves(64 * s, 64 * s, 1, 1.0, seed.wrapping_add(401), n); let mut grains: Vec[f32] = row_of(n);
+  let mut speck: Octaves = octaves(112 * s, 112 * s, 1, 1.0, seed.wrapping_add(463), n); let mut specks: Vec[f32] = row_of(n);
+  let mut smudge: Octaves = octaves(5 * s, 5 * s, 3, 0.5, seed.wrapping_add(521), n); let mut smudges: Vec[f32] = row_of(n);
+  let mut layers: Vec[f32] = row_of(n); let mut veins: Vec[f32] = row_of(n); let mut pores_a: Vec[f32] = row_of(n); let mut pores_b: Vec[f32] = row_of(n);
+  let mut us: Vec[f32] = row_of(n); let mut vs: Vec[f32] = row_of(n);
+  for y in 0..t.h {
+    let v: f32 = start_row(mut t, y);
+    grid_noise(mut edge_x, t.us, v, mut edges_x); grid_noise(mut edge_y, t.us, v, mut edges_y);
+    grid_noise(mut chip, t.us, v, mut chips); grid_noise(mut warp, t.us, v, mut warps);
+    grid_noise(mut cloud, t.us, v, mut clouds); grid_noise(mut grain, t.us, v, mut grains);
+    grid_noise(mut speck, t.us, v, mut specks); grid_noise(mut smudge, t.us, v, mut smudges);
+    for x in 0..n { us[x] = t.us[x] + (warps[x] - 0.5) * 0.032; }
+    warped_noise(us, t.vs, 3 * s, 6 * s, 3, 0.5, seed.wrapping_add(199), mut layers);
+    for x in 0..n { vs[x] = v + (layers[x] - 0.5) * 0.042; }
+    warped_noise(us, vs, 2 * s, 18 * s, 4, 0.52, seed.wrapping_add(257), mut veins);
+    warped_noise(us, vs, 10 * s, 44 * s, 3, 0.54, seed.wrapping_add(313), mut pores_a);
+    for x in 0..n { us[x] = us[x] + 0.004; vs[x] = vs[x] + 0.001; }
+    warped_noise(us, vs, 10 * s, 44 * s, 3, 0.54, seed.wrapping_add(313), mut pores_b);
+
+    let mut block_row: i32 = -9; let mut block_column: i32 = -9; let mut tone: f32 = 0.0; let mut warm: f32 = 0.0;
+    for x in 0..n {
+      // every other row of blocks is moved by half a block
+      let ry: f32 = (v + (edges_y[x] - 0.5) * 0.022 * 0.35) * (rows as f32);
+      let row: i32 = floor_f32(ry) as i32;
+      let rx: f32 = (t.us[x] + (edges_x[x] - 0.5) * 0.016 * 0.35) * (columns as f32) + (if (row & 1) != 0 { 0.5 } else { 0.0 });
+      let column: i32 = floor_f32(rx) as i32;
+      let ey: f32 = ry - (row as f32); let ex: f32 = rx - (column as f32);
+      let edge: f32 = min_f32(min_f32(ex, 1.0 - ex) * 2.0, min_f32(ey, 1.0 - ey));
+      if row != block_row || column != block_column {
+        block_row = row; block_column = column;
+        tone = random_at(column, row, columns, rows, seed.wrapping_add(73));
+        warm = random_at(column, row, columns, rows, seed.wrapping_add(131));
+      }
+      let chip_at: f32 = chips[x]; let vein: f32 = veins[x]; let grain_at: f32 = grains[x]; let cloud_at: f32 = clouds[x]; let speck_at: f32 = specks[x];
+      let seam: f32 = 0.0085 + (chip_at - 0.5) * 0.003;
+      let bevel: f32 = 0.019;
+      let stone: f32 = ramp(seam, seam + bevel, edge);
+      let wear: f32 = ramp(seam + 0.002, seam + bevel * 0.65, edge) * (1.0 - ramp(seam + bevel * 0.65, seam + bevel * 1.65, edge));
+      let pore: f32 = ramp(0.27, 0.18, min_f32(pores_a[x], pores_b[x] * 0.55 + pores_a[x] * 0.45)) * stone;
+
+      let seam_high: f32 = 0.44 + grain_at * 0.05 + chip_at * 0.04;
+      let stone_high: f32 = 0.74 + (tone - 0.5) * 0.035 + (vein - 0.5) * 0.065 + (grain_at - 0.5) * 0.028 - pore * 0.16;
+      t.row.high[x] = clamped(mix(seam_high, stone_high, stone), 0.0, 1.0);
+
+      let r: f32 = 0.43 + tone * 0.065 + (warm - 0.5) * 0.030 + (vein - 0.5) * 0.075 + (cloud_at - 0.5) * 0.035 + (speck_at - 0.5) * 0.018;
+      let g: f32 = 0.385 + tone * 0.058 + (warm - 0.5) * 0.018 + (vein - 0.5) * 0.068 + (cloud_at - 0.5) * 0.030 + (speck_at - 0.5) * 0.016;
+      let b: f32 = 0.32 + tone * 0.048 - (warm - 0.5) * 0.012 + (vein - 0.5) * 0.055 + (cloud_at - 0.5) * 0.025 + (speck_at - 0.5) * 0.014;
+      let worn: f32 = wear * (0.028 + chip_at * 0.022);
+      t.row.red[x] = clamped(mix(0.245 + grain_at * 0.028, mix(r + worn, 0.28, pore * 0.42), stone), 0.06, 0.64);
+      t.row.green[x] = clamped(mix(0.228 + grain_at * 0.025, mix(g + worn * 0.94, 0.245, pore * 0.42), stone), 0.06, 0.64);
+      t.row.blue[x] = clamped(mix(0.204 + grain_at * 0.022, mix(b + worn * 0.88, 0.205, pore * 0.42), stone), 0.06, 0.64);
+
+      let rough: f32 = 0.44 + (1.0 - vein) * 0.11 + (smudges[x] - 0.5) * 0.12 + (grain_at - 0.5) * 0.06 + wear * 0.06;
+      t.row.rough[x] = clamped(mix(0.84 + (grain_at - 0.5) * 0.05, mix(rough, 0.78, pore * 0.65), stone), 0.28, 0.90);
+      t.row.open[x] = clamped(mix(0.68, 0.98, stone) - pore * 0.18, 0.45, 1.0);
+    }
+    end_row(mut t, y, mut out_colour, mut out_rough);
+  }
+}
+
+// Concrete cast against timber boards: their grain, the seams between them, the holes of the ties and small bubbles.
+fn concrete(mut t: Sheet, s: i32, seed: u32, mut out_colour: []u8, mut out_rough: []u8) {
+  let n: usize = t.s; let boards: i32 = 6 * s; let columns: i32 = 2 * s;
+  let mut warp: Octaves = octaves(3 * s, 3 * s, 3, 0.5, seed.wrapping_add(127), n); let mut warps: Vec[f32] = row_of(n);
+  let mut paste: Octaves = octaves(14 * s, 14 * s, 3, 0.52, seed.wrapping_add(311), n); let mut pastes: Vec[f32] = row_of(n);
+  let mut grit: Octaves = octaves(72 * s, 72 * s, 1, 1.0, seed.wrapping_add(347), n); let mut grits: Vec[f32] = row_of(n);
+  let mut hole_a: Octaves = octaves(78 * s, 78 * s, 1, 1.0, seed.wrapping_add(419), n); let mut holes_a: Vec[f32] = row_of(n);
+  let mut hole_b: Octaves = octaves(78 * s, 78 * s, 1, 1.0, seed.wrapping_add(419), n); let mut holes_b: Vec[f32] = row_of(n);
+  let mut bends: Vec[f32] = row_of(n); let mut woods: Vec[f32] = row_of(n); let mut clouds: Vec[f32] = row_of(n);
+  let mut us: Vec[f32] = row_of(n); let mut vs: Vec[f32] = row_of(n); let mut beside: Vec[f32] = row_of(n);
+  for x in 0..n { beside[x] = t.us[x] + 0.002; }
+  for y in 0..t.h {
+    let v: f32 = start_row(mut t, y);
+    let across_boards: f32 = v * (boards as f32);
+    let board: i32 = floor_f32(across_boards) as i32;
+    let in_board: f32 = across_boards - (board as f32);
+    let board_tone: f32 = random_at(0, board, 1, boards, seed.wrapping_add(19));
+    let board_shift: f32 = random_at(1, board, 2, boards, seed.wrapping_add(53));
+    let to_seam: f32 = min_f32(in_board, 1.0 - in_board);
+    let seam: f32 = ramp(0.005, 0.022, to_seam);
+    let fin: f32 = ramp(0.006, 0.024, to_seam) * (1.0 - ramp(0.024, 0.055, to_seam));
+    let tie_v: f32 = v * (columns as f32);
+    let ty: f32 = tie_v - floor_f32(tie_v) - 0.5;
+
+    grid_noise(mut warp, t.us, v, mut warps); grid_noise(mut paste, t.us, v, mut pastes); grid_noise(mut grit, t.us, v, mut grits);
+    grid_noise(mut hole_a, t.us, v, mut holes_a); grid_noise(mut hole_b, beside, v + 0.003, mut holes_b);
+    for x in 0..n { us[x] = t.us[x] + (warps[x] - 0.5) * 0.025; }
+    warped_noise(us, t.vs, 3 * s, 6 * s, 3, 0.5, seed.wrapping_add(149), mut bends);
+    warped_noise(us, t.vs, 3 * s, 3 * s, 4, 0.52, seed.wrapping_add(283), mut clouds);
+    for x in 0..n { us[x] = us[x] + board_shift * 0.5; vs[x] = v + (bends[x] - 0.5) * 0.032; }
+    warped_noise(us, vs, 2 * s, 36 * s, 4, 0.54, seed.wrapping_add(211), mut woods);
+
+    let mut panel: i32 = -9; let mut panel_tone: f32 = 0.0;
+    for x in 0..n {
+      let along_board: f32 = t.us[x] * (columns as f32) + (if (board & 1) != 0 { 0.5 } else { 0.0 });
+      let column: i32 = floor_f32(along_board) as i32;
+      let in_panel: f32 = along_board - (column as f32);
+      let butt: f32 = ramp(0.004, 0.015, min_f32(in_panel, 1.0 - in_panel));
+      if column != panel { panel = column; panel_tone = random_at(column, board, columns, boards, seed.wrapping_add(97)); }
+      let tie_u: f32 = t.us[x] * (columns as f32);
+      let tx: f32 = tie_u - floor_f32(tie_u) - 0.5;
+      let to_tie: f32 = sqrt_f32(tx * tx + ty * ty);
+      let tie: f32 = ramp(0.023, 0.013, to_tie);
+      let lip: f32 = ramp(0.023 + 0.010, 0.023, to_tie) * (1.0 - tie);
+      let hole: f32 = ramp(0.085, 0.035, min_f32(holes_a[x], holes_b[x]));
+      let wood: f32 = woods[x]; let cloud: f32 = clouds[x]; let paste_at: f32 = pastes[x]; let grit_at: f32 = grits[x];
+
+      let whole: f32 = seam * (0.55 + 0.45 * butt);
+      let step: f32 = (board_tone - 0.5) * 0.042 + (panel_tone - 0.5) * 0.018;
+      let high: f32 = 0.68 + step + (wood - 0.5) * 0.075 + fin * 0.026 + (cloud - 0.5) * 0.045 + (paste_at - 0.5) * 0.035 + (grit_at - 0.5) * 0.025 - hole * 0.11;
+      t.row.high[x] = clamped(mix(0.52, high, whole) + lip * 0.018 - tie * 0.18, 0.0, 1.0);
+
+      let tone: f32 = 0.275 + (board_tone - 0.5) * 0.032 + (panel_tone - 0.5) * 0.018 + (cloud - 0.5) * 0.068 + (paste_at - 0.5) * 0.032 + (wood - 0.5) * 0.026 + (grit_at - 0.5) * 0.018;
+      let shade: f32 = mix(mix(mix(0.205, tone, whole), 0.175, hole * 0.45), 0.185, tie * 0.62);
+      t.row.red[x] = clamped(shade * 1.012, 0.06, 0.55);
+      t.row.green[x] = clamped(shade, 0.06, 0.55);
+      t.row.blue[x] = clamped(shade * 0.980, 0.06, 0.55);
+
+      let rough: f32 = 0.62 + (1.0 - cloud) * 0.14 + (paste_at - 0.5) * 0.09 + (1.0 - wood) * 0.06 + (grit_at - 0.5) * 0.05;
+      t.row.rough[x] = clamped(mix(mix(mix(0.82, rough, whole), 0.85, hole * 0.55), 0.84, tie * 0.65), 0.42, 0.90);
+      t.row.open[x] = clamped(mix(0.76, 0.98, whole) - hole * 0.12 - tie * 0.24, 0.48, 1.0);
+    }
+    end_row(mut t, y, mut out_colour, mut out_rough);
+  }
+}
+
+// Titanium brushed in one direction, with a few fine scratches.
+fn titanium(mut t: Sheet, s: i32, seed: u32, mut out_colour: []u8, mut out_rough: []u8) {
+  let n: usize = t.s;
+  let mut coarse: Octaves = octaves(2 * s, 44 * s, 3, 0.55, seed.wrapping_add(13), n); let mut coarses: Vec[f32] = row_of(n);
+  let mut fine: Octaves = octaves(4 * s, 112 * s, 3, 0.55, seed.wrapping_add(67), n); let mut fines: Vec[f32] = row_of(n);
+  let mut ultra: Octaves = octaves(8 * s, 192 * s, 1, 1.0, seed.wrapping_add(137), n); let mut ultras: Vec[f32] = row_of(n);
+  let mut wave: Octaves = octaves(2 * s, 2 * s, 3, 0.5, seed.wrapping_add(191), n); let mut waves: Vec[f32] = row_of(n);
+  let mut place_a: Octaves = octaves(5 * s, 5 * s, 1, 1.0, seed.wrapping_add(281), n); let mut places_a: Vec[f32] = row_of(n);
+  let mut place_b: Octaves = octaves(6 * s, 6 * s, 1, 1.0, seed.wrapping_add(367), n); let mut places_b: Vec[f32] = row_of(n);
+  let mut lines_a: Vec[f32] = row_of(n); let mut lines_b: Vec[f32] = row_of(n);
+  let mut us: Vec[f32] = row_of(n); let mut vs: Vec[f32] = row_of(n);
+  for y in 0..t.h {
+    let v: f32 = start_row(mut t, y);
+    grid_noise(mut coarse, t.us, v, mut coarses); grid_noise(mut fine, t.us, v, mut fines); grid_noise(mut ultra, t.us, v, mut ultras);
+    grid_noise(mut wave, t.us, v, mut waves); grid_noise(mut place_a, t.us, v, mut places_a); grid_noise(mut place_b, t.us, v, mut places_b);
+    for x in 0..n { us[x] = t.us[x] * 2.0 + v; vs[x] = t.us[x] - v * 2.0; }
+    warped_noise(us, vs, 4 * s, 48 * s, 1, 1.0, seed.wrapping_add(271), mut lines_a);
+    for x in 0..n { us[x] = t.us[x] - v * 3.0; vs[x] = t.us[x] * 3.0 + v; }
+    warped_noise(us, vs, 6 * s, 56 * s, 1, 1.0, seed.wrapping_add(353), mut lines_b);
+    for x in 0..n {
+      let a: f32 = ramp(0.86, 0.96, lines_a[x]) * ramp(0.52, 0.78, places_a[x]);
+      let b: f32 = ramp(0.88, 0.97, lines_b[x]) * ramp(0.55, 0.80, places_b[x]);
+      let scratch: f32 = clamped(a + b * 0.75, 0.0, 1.0);
+      let brush: f32 = coarses[x] * 0.42 + fines[x] * 0.38 + ultras[x] * 0.20;
+      let wave_at: f32 = waves[x];
+      t.row.high[x] = clamped(0.52 + (brush - 0.5) * 0.32 + (wave_at - 0.5) * 0.10 - scratch * 0.24, 0.0, 1.0);
+      let shine: f32 = 0.90 + brush * 0.18 + (wave_at - 0.5) * 0.06 + scratch * 0.08;
+      t.row.red[x] = clamped(0.545 * shine, 0.32, 0.64);
+      t.row.green[x] = clamped(0.515 * shine, 0.30, 0.62);
+      t.row.blue[x] = clamped(0.475 * shine, 0.28, 0.59);
+      t.row.rough[x] = clamped(0.19 + (1.0 - brush) * 0.14 + (wave_at - 0.5) * 0.04 + scratch * 0.07, 0.14, 0.42);
+      t.row.open[x] = clamped(0.86 + brush * 0.14 - scratch * 0.16, 0.65, 1.0);
+    }
+    end_row(mut t, y, mut out_colour, mut out_rough);
+  }
+}
+
+// Bundles of fibres side by side, for each pixel across them: which bundle, how high it stands there and its threads.
+// `first` and `second` are how it rises along the two squares it lies on top of, for bundles in the other direction.
+struct Tows { cell: Vec[i32], side: Vec[f32], shape: Vec[f32], thread: Vec[f32], first: Vec[f32], second: Vec[f32] }
+
+fn tows(pixels: usize, part: f32, count: f32) Tows {
+  let mut t: Tows = Tows { cell: vec_new(), side: vec_new(), shape: vec_new(), thread: vec_new(), first: vec_new(), second: vec_new() };
+  for i in 0..pixels {
+    let at: f32 = ((i as f32) * part) * count;
+    let cell: f32 = floor_f32(at);
+    let f: f32 = at - cell;
+    let off: f32 = abs_f32(f - 0.5) * 2.0;
+    let base: f32 = max_f32(1.0 - off * off, 0.0);
+    t.cell.push(cell as i32);
+    t.side.push(ramp(0.96, 0.78, off));
+    t.shape.push(sqrt_f32(base) * (0.76 + 0.24 * base));
+    t.thread.push(0.5 + 0.5 * sin_f32(f * 6.0 * 6.2831855));
+    t.first.push(sqrt_f32(max_f32(sin_f32((f * 0.5) * 3.1415927), 0.0)));
+    t.second.push(sqrt_f32(max_f32(sin_f32((0.5 + f * 0.5) * 3.1415927), 0.0)));
+  }
+  ret t;
+}
+
+// Carbon fibre in resin, woven two over two.
+fn carbon(mut t: Sheet, s: i32, seed: u32, mut out_colour: []u8, mut out_rough: []u8) {
+  let n: usize = t.s; let count: i32 = 16 * s;
+  let columns: Tows = tows(n, 1.0 / (t.w as f32), count as f32);
+  let rows: Tows = tows(t.h, 1.0 / (t.h as f32), count as f32);
+  let mut grain: Octaves = octaves(32 * s, 32 * s, 1, 1.0, seed.wrapping_add(61), n); let mut grains: Vec[f32] = row_of(n);
+  for y in 0..t.h {
+    let v: f32 = start_row(mut t, y);
+    grid_noise(mut grain, t.us, v, mut grains);
+    let mut cell: i32 = -9; let mut tone: f32 = 0.0;
+    for x in 0..n {
+      let phase: i32 = (columns.cell[x] + rows.cell[y]) & 3;
+      let up: bool = phase < 2; // the bundle on top runs up and down
+      let shape: f32 = if up { columns.shape[x] } else { rows.shape[y] };
+      let side: f32 = if up { columns.side[x] } else { rows.side[y] };
+      let thread: f32 = if up { columns.thread[x] } else { rows.thread[y] };
+      let mut arch: f32 = columns.second[x];
+      if phase == 0 { arch = rows.first[y]; }
+      if phase == 1 { arch = rows.second[y]; }
+      if phase == 2 { arch = columns.first[x]; }
+      let dome: f32 = shape * (0.34 + 0.66 * arch) * side;
+      if columns.cell[x] != cell { cell = columns.cell[x]; tone = random_at(cell, rows.cell[y], count, count, seed.wrapping_add(113)); }
+      let grain_at: f32 = grains[x];
+      t.row.high[x] = clamped(0.14 + dome * 0.78 + thread * 0.055 * side + (grain_at - 0.5) * 0.02, 0.0, 1.0);
+      let bright: f32 = 0.125 + dome * 0.065 + thread * 0.018 + (tone - 0.5) * 0.012;
+      let dark: f32 = 0.062 + dome * 0.036 + thread * 0.012 + (tone - 0.5) * 0.008;
+      let kind: f32 = if up { 0.0 } else { 1.0 };
+      let light: f32 = mix(0.042 + grain_at * 0.008, mix(bright, dark, kind), side);
+      t.row.red[x] = clamped(light * 0.96, 0.04, 0.35);
+      t.row.green[x] = clamped(light * 0.99, 0.04, 0.36);
+      t.row.blue[x] = clamped(light * 1.05, 0.04, 0.38);
+      let rough: f32 = mix(0.24, 0.38, kind) + (1.0 - shape) * 0.10 + (1.0 - thread) * 0.05;
+      t.row.rough[x] = clamped(mix(0.16, rough, side), 0.14, 0.54);
+      t.row.open[x] = clamped(0.38 + dome * 0.62, 0.30, 1.0);
+    }
+    end_row(mut t, y, mut out_colour, mut out_rough);
+  }
+}
+
+// Dark walnut: growth rings, long fibres and open pores under oil.
+fn walnut(mut t: Sheet, s: i32, seed: u32, mut out_colour: []u8, mut out_rough: []u8) {
+  let n: usize = t.s;
+  let mut warp_x: Octaves = octaves(2 * s, 2 * s, 4, 0.50, seed.wrapping_add(23), n); let mut warps_x: Vec[f32] = row_of(n);
+  let mut warp_y: Octaves = octaves(2 * s, 2 * s, 3, 0.48, seed.wrapping_add(79), n); let mut warps_y: Vec[f32] = row_of(n);
+  let mut heart: Octaves = octaves(3 * s, 2 * s, 3, 0.5, seed.wrapping_add(227), n); let mut hearts: Vec[f32] = row_of(n);
+  let mut group: Octaves = octaves(14 * s, 6 * s, 1, 1.0, seed.wrapping_add(379), n); let mut groups: Vec[f32] = row_of(n);
+  let mut smudge: Octaves = octaves(4 * s, 4 * s, 3, 0.5, seed.wrapping_add(443), n); let mut smudges: Vec[f32] = row_of(n);
+  let mut coarse: Vec[f32] = row_of(n); let mut fine: Vec[f32] = row_of(n); let mut pores: Vec[f32] = row_of(n); let mut us: Vec[f32] = row_of(n);
+  for y in 0..t.h {
+    let v: f32 = start_row(mut t, y);
+    grid_noise(mut warp_x, t.us, v, mut warps_x); grid_noise(mut warp_y, t.us, v, mut warps_y); grid_noise(mut heart, t.us, v, mut hearts);
+    grid_noise(mut group, t.us, v, mut groups); grid_noise(mut smudge, t.us, v, mut smudges);
+    for x in 0..n { us[x] = t.us[x] + (warps_x[x] - 0.5) * 0.16 * 0.35; }
+    warped_noise(us, t.vs, 36 * s, 3 * s, 3, 0.54, seed.wrapping_add(163), mut coarse);
+    for x in 0..n { us[x] = t.us[x] + (warps_x[x] - 0.5) * 0.16 * 0.20; }
+    warped_noise(us, t.vs, 96 * s, 6 * s, 3, 0.52, seed.wrapping_add(197), mut fine);
+    warped_noise(us, t.vs, 72 * s, 10 * s, 1, 1.0, seed.wrapping_add(307), mut pores);
+    for x in 0..n {
+      let bend: f32 = 0.22 * sine((v + (warps_y[x] - 0.5) * 0.08) * (s as f32) * 6.2831855);
+      let phase: f32 = (t.us[x] + (warps_x[x] - 0.5) * 0.16) * ((3 * s) as f32) + bend;
+      let wave: f32 = 0.5 + 0.5 * sine(phase * 6.2831855);
+      let ring: f32 = wave * 0.55 + sqrt_f32(wave) * 0.45;
+      let fibre: f32 = coarse[x] * 0.58 + fine[x] * 0.42;
+      let pore: f32 = ramp(0.14, 0.055, pores[x]) * ramp(0.38, 0.72, groups[x]);
+      t.row.high[x] = clamped(0.64 + (ring - 0.5) * 0.08 + (fibre - 0.5) * 0.10 - pore * 0.20, 0.0, 1.0);
+      let band: f32 = clamped(ring * 0.48 + fibre * 0.52, 0.0, 1.0);
+      let heart_at: f32 = hearts[x] - 0.5;
+      t.row.red[x] = clamped(mix(mix(0.088, 0.172 + heart_at * 0.038, band), 0.055, pore * 0.42), 0.045, 0.45);
+      t.row.green[x] = clamped(mix(mix(0.054, 0.106 + heart_at * 0.024, band), 0.042, pore * 0.42), 0.040, 0.35);
+      t.row.blue[x] = clamped(mix(mix(0.036, 0.064 + heart_at * 0.015, band), 0.034, pore * 0.42), 0.032, 0.28);
+      let satin: f32 = 0.30 + band * 0.10 + (1.0 - fibre) * 0.08 + (smudges[x] - 0.5) * 0.09;
+      t.row.rough[x] = clamped(mix(satin, 0.66, pore * 0.65), 0.22, 0.80);
+      t.row.open[x] = clamped(0.88 + ring * 0.08 - pore * 0.20, 0.45, 1.0);
+    }
+    end_row(mut t, y, mut out_colour, mut out_rough);
+  }
+}
+
+// Old bronze beaten with a hammer, polished on the ridges and green in the dents.
+fn bronze(mut t: Sheet, s: i32, seed: u32, mut out_colour: []u8, mut out_rough: []u8) {
+  let n: usize = t.s;
+  let mut warp_u: Octaves = octaves(4 * s, 4 * s, 3, 0.5, seed.wrapping_add(17), n); let mut warps_u: Vec[f32] = row_of(n);
+  let mut warp_v: Octaves = octaves(4 * s, 4 * s, 3, 0.5, seed.wrapping_add(59), n); let mut warps_v: Vec[f32] = row_of(n);
+  let mut cloud: Octaves = octaves(4 * s, 4 * s, 4, 0.54, seed.wrapping_add(241), n); let mut clouds: Vec[f32] = row_of(n);
+  let mut grit: Octaves = octaves(64 * s, 64 * s, 1, 1.0, seed.wrapping_add(331), n); let mut grits: Vec[f32] = row_of(n);
+  let mut dents: Vec[f32] = row_of(n); let mut gaps: Vec[f32] = row_of(n); let mut names: Vec[f32] = row_of(n);
+  let mut small: Vec[f32] = row_of(n); let mut small_gaps: Vec[f32] = row_of(n); let mut small_names: Vec[f32] = row_of(n);
+  let mut brushes: Vec[f32] = row_of(n); let mut us: Vec[f32] = row_of(n); let mut vs: Vec[f32] = row_of(n);
+  for y in 0..t.h {
+    let v: f32 = start_row(mut t, y);
+    grid_noise(mut warp_u, t.us, v, mut warps_u); grid_noise(mut warp_v, t.us, v, mut warps_v);
+    grid_noise(mut cloud, t.us, v, mut clouds); grid_noise(mut grit, t.us, v, mut grits);
+    for x in 0..n { us[x] = t.us[x] + (warps_u[x] - 0.5) * 0.022; vs[x] = v + (warps_v[x] - 0.5) * 0.022; }
+    cells(us, vs, 18 * s, 0.80, seed.wrapping_add(31), mut dents, mut gaps, mut names);
+    cells(us, vs, 36 * s, 0.76, seed.wrapping_add(157), mut small, mut small_gaps, mut small_names);
+    warped_noise(us, t.vs, 4 * s, 48 * s, 3, 0.54, seed.wrapping_add(211), mut brushes);
+    for x in 0..n {
+      let c: f32 = clamped(dents[x] / 0.72, 0.0, 1.0);
+      let cup: f32 = c * c;
+      let ridge: f32 = ramp(0.14, 0.0, gaps[x]);
+      let p: f32 = clamped(small[x] / 0.74, 0.0, 1.0);
+      let peen: f32 = p * p;
+      let brush: f32 = brushes[x]; let cloud_at: f32 = clouds[x]; let grit_at: f32 = grits[x];
+      let deep: f32 = max_f32(1.0 - cup, 0.0);
+      let dent: f32 = deep * deep * (1.0 - ridge * 0.85);
+      let rust: f32 = ramp(0.56, 0.82, cloud_at + dent * 0.22 - ridge * 0.20) * ramp(0.16, 0.62, dent);
+      t.row.high[x] = clamped(0.48 + cup * 0.16 + ridge * 0.045 + (peen - 0.5) * 0.04 + (brush - 0.5) * 0.05 + (grit_at - 0.5) * 0.025 - rust * 0.03, 0.0, 1.0);
+      let polish: f32 = clamped(0.45 + cup * 0.25 + ridge * 0.22 + (brush - 0.5) * 0.14 + (names[x] - 0.5) * 0.08, 0.0, 1.0);
+      t.row.red[x] = clamped(mix(mix(0.32, 0.54, polish), 0.19 + cloud_at * 0.04, rust * 0.34), 0.08, 0.64);
+      t.row.green[x] = clamped(mix(mix(0.22, 0.385, polish), 0.235 + cloud_at * 0.05, rust * 0.34), 0.08, 0.60);
+      t.row.blue[x] = clamped(mix(mix(0.13, 0.225, polish), 0.185 + cloud_at * 0.04, rust * 0.34), 0.06, 0.50);
+      let rough: f32 = mix(0.42, 0.23, polish) + (1.0 - brush) * 0.06 + (cloud_at - 0.5) * 0.08 + (grit_at - 0.5) * 0.04;
+      t.row.rough[x] = clamped(mix(rough, 0.64, rust * 0.55), 0.20, 0.78);
+      t.row.open[x] = clamped(0.80 + cup * 0.14 + ridge * 0.06 - rust * 0.10, 0.55, 1.0);
+    }
+    end_row(mut t, y, mut out_colour, mut out_rough);
+  }
+}
+
+// The normals of the relief, and darker places where it lies below its surroundings.
+fn normals_and_hollows(t: Sheet, strength: f32, reach: usize, hollow: f32, mut out_normal: []u8, mut out_ao: []u8) {
+  let tall: i32 = t.h as i32; let far: i32 = reach as i32; let step: usize = t.high.step; let rim: usize = t.high.rim;
+  let one = f4(1.0); let two = f4(2.0); let half = f4(0.5); let part = f4(0.125);
+  let scale_x = f4(-(strength * 0.5 * clamped(sqrt_f32((t.w as f32) / 256.0), 0.5, 2.0)));
+  let scale_y = f4(-(strength * 0.5 * clamped(sqrt_f32((t.h as f32) / 256.0), 0.5, 2.0)));
+  for y in 0..t.h {
+    let row: i32 = y as i32;
+    let here: usize = y * step + rim;
+    let above: usize = inside(row - 1, tall, true) * step + rim; let below: usize = inside(row + 1, tall, true) * step + rim;
+    let above2: usize = inside(row - far, tall, true) * step + rim; let below2: usize = inside(row + far, tall, true) * step + rim;
+    for b in 0..(t.s / 4) {
+      let x: usize = 4 * b;
+      let tl = F32x4::load(t.high.at, above + x - 1); let tc = F32x4::load(t.high.at, above + x); let tr = F32x4::load(t.high.at, above + x + 1);
+      let ml = F32x4::load(t.high.at, here + x - 1); let own = F32x4::load(t.high.at, here + x); let mr = F32x4::load(t.high.at, here + x + 1);
+      let bl = F32x4::load(t.high.at, below + x - 1); let bc = F32x4::load(t.high.at, below + x); let br = F32x4::load(t.high.at, below + x + 1);
+      let nx = tr.add(two.mul(mr)).add(br).sub(tl.add(two.mul(ml)).add(bl)).mul(scale_x);
+      let ny = bl.add(two.mul(bc)).add(br).sub(tl.add(two.mul(tc)).add(tr)).mul(scale_y);
+      let nz = one.div(nx.mul(nx).add(ny.mul(ny)).add(one).sqrt());
+      put(mut out_normal, y * t.w + x, rgb(level(nx.mul(nz).mul(half).add(half)), level(ny.mul(nz).mul(half).add(half)), level(nz.mul(half).add(half))), t.w - x);
+
+      let near = tl.add(tc).add(tr.add(ml)).add(mr.add(bl).add(bc.add(br))).mul(part);
+      let sides = F32x4::load(t.high.at, above2 + x).add(F32x4::load(t.high.at, below2 + x)).add(F32x4::load(t.high.at, here + x - reach).add(F32x4::load(t.high.at, here + x + reach)));
+      let corners = F32x4::load(t.high.at, above2 + x - reach).add(F32x4::load(t.high.at, above2 + x + reach)).add(F32x4::load(t.high.at, below2 + x - reach).add(F32x4::load(t.high.at, below2 + x + reach)));
+      let depth = near.mul(f4(0.6)).add(sides.add(corners).mul(part).mul(f4(0.4))).sub(own).max(f4(0.0));
+      let light = between(one.sub(depth.mul(f4(hollow))), 0.28, 1.0);
+      put(mut out_ao, y * t.w + x, grey(between(F32x4::load(t.open, y * t.s + x).mul(light), 0.18, 1.0)), t.w - x);
+    }
+  }
+}
+
+// Presets: 0 travertine blocks, 1 concrete from boards, 2 brushed titanium, 3 carbon fibre, 4 dark walnut, 5 hammered
+// bronze. All of them repeat without seams. Every image is RGBA. Returns 1, or 0 when the arguments make no sense.
+pub fn synthesize_micro_pbr(
+  preset: u32, width: u32, height: u32, seed: u32, detail: f32, strength: f32,
+  mut out_colour: []u8, mut out_normal: []u8, mut out_rough: []u8, mut out_ao: []u8
+) u32 {
+  if preset > 5 || width < 2 || height < 2 || width > 4096 || height > 4096 || !finite(detail) || !finite(strength) { ret 0; }
+  let w: usize = width as usize; let h: usize = height as usize; let bytes: usize = 4 * w * h;
+  if out_colour.len < bytes || out_normal.len < bytes || out_rough.len < bytes || out_ao.len < bytes { ret 0; }
+  let s: i32 = clamped(floor_f32(max_f32(detail, 0.5) + 0.5), 1.0, 16.0) as i32;
+  let reach: usize = limited((if w < h { w } else { h }) / 128, 2, 6);
+  let mut t: Sheet = sheet(w, h, reach);
+  let mut hollow: f32 = 2.2;
+  if preset == 0 { travertine(mut t, s, seed, mut out_colour, mut out_rough); }
+  if preset == 1 { hollow = 2.3; concrete(mut t, s, seed, mut out_colour, mut out_rough); }
+  if preset == 2 { hollow = 1.1; titanium(mut t, s, seed, mut out_colour, mut out_rough); }
+  if preset == 3 { hollow = 2.1; carbon(mut t, s, seed, mut out_colour, mut out_rough); }
+  if preset == 4 { hollow = 1.9; walnut(mut t, s, seed, mut out_colour, mut out_rough); }
+  if preset == 5 { bronze(mut t, s, seed, mut out_colour, mut out_rough); }
+  repeat_sides(mut t.high, w, h);
+  normals_and_hollows(t, max_f32(strength, 0.0), reach, hollow, mut out_normal, mut out_ao);
+  ret 1;
+}
