@@ -1,6 +1,9 @@
 /**
  * Blender-style non-destructive 3D Geometry Modifiers for Rusty3JS with optional
- * Rust/WASM kernel acceleration (`modeling.rs`) and bit-accurate pure-JS fallbacks.
+ * WASM kernels (Schrimp, `smp/modeling.smp`) and JavaScript versions that give the same.
+ *
+ * The modifiers join vertices at the same place, so that split primitives such as `BoxGeometry` stay closed. Where the
+ * texture has a seam there, the result has a vertex for each side of it, with the same position and normal.
  *
  * Includes:
  * - {@link subdivideMesh} — Loop (1987) triangle subdivision & Catmull-Clark (1978) quad-aware subdivision
@@ -17,21 +20,21 @@
 
 import {
 	BoxGeometry,
+	BufferAttribute,
 	BufferGeometry,
-	Float32BufferAttribute,
-	Uint16BufferAttribute,
-	Uint32BufferAttribute
+	Float32BufferAttribute
 } from 'three';
 import {
 	wasmDisplaceMeshFbm,
 	wasmRecomputeSmoothNormals,
 	wasmSmoothTaubinMesh,
-	wasmSubdivideLoopMesh
+	wasmSubdivideMesh
 } from '../wasm/RustyWasmCore.js';
+import { groupHalfEdges, NO_EDGE } from '../wasm/RustyTopology.js';
 import { averageGroups, getPoints, groupPoints } from '../wasm/RustyWeld.js';
 
 const _DEFAULT_MODELING_WASM_BRIDGE = Object.freeze( {
-	subdivideLoopMesh: wasmSubdivideLoopMesh,
+	subdivideMesh: wasmSubdivideMesh,
 	smoothTaubinMesh: wasmSmoothTaubinMesh,
 	displaceMeshFbm: wasmDisplaceMeshFbm,
 	recomputeSmoothNormals: wasmRecomputeSmoothNormals
@@ -39,6 +42,7 @@ const _DEFAULT_MODELING_WASM_BRIDGE = Object.freeze( {
 
 const TWO_PI = Math.PI * 2.0;
 const EDGE_KEY_STRIDE = 16777216; // 2^24 (exact integer keys up to 16.7M vertices in f64)
+const UV_TOLERANCE = 1e-5; // texture coordinates that are closer count as one
 
 /**
  * Optional Rust/WASM bridge registered via {@link setModelingWasmBridge}.
@@ -53,8 +57,9 @@ let _wasmBridge = _DEFAULT_MODELING_WASM_BRIDGE;
  * Pass `null` to disable WASM dispatch and force pure-JS fallbacks.
  *
  * Bridge methods (all optional; return `null`/`false` to fall back to JS):
- * - `subdivideLoopMesh( positions, indices, levels ) => ?{ positions: Float32Array, indices: Uint32Array }`
- * - `smoothTaubinMesh( positions, indices, iterations, lambda, mu ) => ?(Float32Array|boolean)`
+ * - `subdivideMesh( positions, indices, levels, quads, texture ) => ?{ positions, normals, uvs, indices }`, see
+ *   `wasmSubdivideMesh()` in `RustyWasmCore.js`
+ * - `smoothTaubinMesh( positions, indices, iterations, lambda, mu, preserveBoundary ) => ?(Float32Array|boolean)`
  * - `displaceMeshFbm( positions, normals, strength, frequency, octaves, seed ) => ?(Float32Array|boolean)`
  * - `recomputeSmoothNormals( positions, indices ) => ?Float32Array`
  *
@@ -79,8 +84,7 @@ export function getModelingWasmBridge() {
 
 /**
  * Creates a modeling bridge wrapper around raw `rusty3js-wasm` WebAssembly exports
- * (`memory`, `wasm_alloc`, `wasm_dealloc`, `subdivide_loop_counts`, `subdivide_loop_mesh`,
- * `smooth_taubin_mesh`, `displace_mesh_fbm`, `recompute_smooth_normals`).
+ * (`memory`, `wasm_alloc`, `wasm_dealloc`, `subdivide`, `smooth_taubin`, `displace_fbm`, `smooth_normals`).
  *
  * @param {Object|Function} exportsOrGetter - WASM exports object or `() => ?exports` getter.
  * @return {Object} Bridge object compatible with {@link setModelingWasmBridge}.
@@ -89,195 +93,12 @@ export function createModelingWasmBridge( exportsOrGetter ) {
 
 	const getExp = typeof exportsOrGetter === 'function' ? exportsOrGetter : () => exportsOrGetter;
 
-	function alloc( exp, byteLength ) {
-
-		const size = Math.max( 8, byteLength );
-		const ptr = exp.wasm_alloc( size );
-		if ( ! ptr ) throw new Error( `GeometryModifiers: Failed to allocate ${ size } bytes in WASM memory.` );
-		return ptr;
-
-	}
-
-	function dealloc( exp, ptr, byteLength ) {
-
-		if ( ptr ) exp.wasm_dealloc( ptr, Math.max( 8, byteLength ) );
-
-	}
-
 	return {
 
-		subdivideLoopMesh( positions, indices, levels ) {
-
-			const exp = getExp();
-			if ( ! exp || typeof exp.subdivide_loop_mesh !== 'function' || typeof exp.subdivide_loop_counts !== 'function' ) {
-
-				return null;
-
-			}
-
-			const vCount = ( positions.length / 3 ) | 0;
-			const iCount = indices.length;
-			const ptrCounts = alloc( exp, 8 );
-
-			try {
-
-				const okCounts = exp.subdivide_loop_counts( vCount, iCount, levels >>> 0, ptrCounts );
-				if ( ! okCounts ) return null;
-
-				const bounds = new Uint32Array( exp.memory.buffer, ptrCounts, 2 );
-				const maxV = bounds[ 0 ];
-				const maxI = bounds[ 1 ];
-				if ( maxV === 0 || maxI === 0 ) {
-
-					return { positions: new Float32Array( 0 ), indices: new Uint32Array( 0 ) };
-
-				}
-
-				const inPosBytes = vCount * 3 * 4;
-				const inIdxBytes = iCount * 4;
-				const outPosBytes = maxV * 3 * 4;
-				const outIdxBytes = maxI * 4;
-
-				const ptrInPos = alloc( exp, inPosBytes );
-				const ptrInIdx = alloc( exp, inIdxBytes );
-				const ptrOutPos = alloc( exp, outPosBytes );
-				const ptrOutIdx = alloc( exp, outIdxBytes );
-
-				try {
-
-					new Float32Array( exp.memory.buffer, ptrInPos, vCount * 3 ).set( positions );
-					new Uint32Array( exp.memory.buffer, ptrInIdx, iCount ).set( indices );
-
-					const ok = exp.subdivide_loop_mesh(
-						ptrInPos, vCount, ptrInIdx, iCount, levels >>> 0,
-						ptrOutPos, ptrOutIdx, ptrCounts
-					);
-					if ( ! ok ) return null;
-
-					const actual = new Uint32Array( exp.memory.buffer, ptrCounts, 2 );
-					const outV = actual[ 0 ];
-					const outI = actual[ 1 ];
-
-					const outPos = new Float32Array( outV * 3 );
-					const outIdx = new Uint32Array( outI );
-					outPos.set( new Float32Array( exp.memory.buffer, ptrOutPos, outV * 3 ) );
-					outIdx.set( new Uint32Array( exp.memory.buffer, ptrOutIdx, outI ) );
-					return { positions: outPos, indices: outIdx };
-
-				} finally {
-
-					dealloc( exp, ptrOutIdx, outIdxBytes );
-					dealloc( exp, ptrOutPos, outPosBytes );
-					dealloc( exp, ptrInIdx, inIdxBytes );
-					dealloc( exp, ptrInPos, inPosBytes );
-
-				}
-
-			} finally {
-
-				dealloc( exp, ptrCounts, 8 );
-
-			}
-
-		},
-
-		smoothTaubinMesh( positions, indices, iterations, lambda, mu ) {
-
-			const exp = getExp();
-			if ( ! exp || typeof exp.smooth_taubin_mesh !== 'function' ) return null;
-
-			const vCount = ( positions.length / 3 ) | 0;
-			const iCount = indices.length;
-			const posBytes = vCount * 3 * 4;
-			const idxBytes = iCount * 4;
-
-			const ptrPos = alloc( exp, posBytes );
-			const ptrIdx = alloc( exp, idxBytes );
-
-			try {
-
-				new Float32Array( exp.memory.buffer, ptrPos, vCount * 3 ).set( positions );
-				new Uint32Array( exp.memory.buffer, ptrIdx, iCount ).set( indices );
-
-				exp.smooth_taubin_mesh( ptrPos, vCount, ptrIdx, iCount, iterations >>> 0, lambda, mu );
-
-				const out = new Float32Array( vCount * 3 );
-				out.set( new Float32Array( exp.memory.buffer, ptrPos, vCount * 3 ) );
-				return out;
-
-			} finally {
-
-				dealloc( exp, ptrIdx, idxBytes );
-				dealloc( exp, ptrPos, posBytes );
-
-			}
-
-		},
-
-		displaceMeshFbm( positions, normals, strength, frequency, octaves, seed ) {
-
-			const exp = getExp();
-			if ( ! exp || typeof exp.displace_mesh_fbm !== 'function' ) return null;
-
-			const vCount = ( positions.length / 3 ) | 0;
-			const bytes = vCount * 3 * 4;
-			const ptrPos = alloc( exp, bytes );
-			const ptrNorm = alloc( exp, bytes );
-
-			try {
-
-				new Float32Array( exp.memory.buffer, ptrPos, vCount * 3 ).set( positions );
-				new Float32Array( exp.memory.buffer, ptrNorm, vCount * 3 ).set( normals );
-
-				exp.displace_mesh_fbm( ptrPos, ptrNorm, vCount, strength, frequency, octaves >>> 0, seed >>> 0 );
-
-				const out = new Float32Array( vCount * 3 );
-				out.set( new Float32Array( exp.memory.buffer, ptrPos, vCount * 3 ) );
-				return out;
-
-			} finally {
-
-				dealloc( exp, ptrNorm, bytes );
-				dealloc( exp, ptrPos, bytes );
-
-			}
-
-		},
-
-		recomputeSmoothNormals( positions, indices ) {
-
-			const exp = getExp();
-			if ( ! exp || typeof exp.recompute_smooth_normals !== 'function' ) return null;
-
-			const vCount = ( positions.length / 3 ) | 0;
-			const iCount = indices.length;
-			const posBytes = vCount * 3 * 4;
-			const idxBytes = iCount * 4;
-
-			const ptrPos = alloc( exp, posBytes );
-			const ptrIdx = alloc( exp, idxBytes );
-			const ptrNorm = alloc( exp, posBytes );
-
-			try {
-
-				new Float32Array( exp.memory.buffer, ptrPos, vCount * 3 ).set( positions );
-				new Uint32Array( exp.memory.buffer, ptrIdx, iCount ).set( indices );
-
-				exp.recompute_smooth_normals( ptrPos, vCount, ptrIdx, iCount, ptrNorm );
-
-				const out = new Float32Array( vCount * 3 );
-				out.set( new Float32Array( exp.memory.buffer, ptrNorm, vCount * 3 ) );
-				return out;
-
-			} finally {
-
-				dealloc( exp, ptrNorm, posBytes );
-				dealloc( exp, ptrIdx, idxBytes );
-				dealloc( exp, ptrPos, posBytes );
-
-			}
-
-		}
+		subdivideMesh: ( positions, indices, levels, quads, texture ) => wasmSubdivideMesh( positions, indices, levels, quads, texture, getExp() ),
+		smoothTaubinMesh: ( positions, indices, iterations, lambda, mu, preserveBoundary ) => wasmSmoothTaubinMesh( positions, indices, iterations, lambda, mu, preserveBoundary, getExp() ),
+		displaceMeshFbm: ( positions, normals, strength, frequency, octaves, seed ) => wasmDisplaceMeshFbm( positions, normals, strength, frequency, octaves, seed, getExp() ),
+		recomputeSmoothNormals: ( positions, indices ) => wasmRecomputeSmoothNormals( positions, indices, getExp() )
 
 	};
 
@@ -305,23 +126,8 @@ function _undirectedEdgeKey( a, b ) {
 }
 
 /**
- * Computes a directed half-edge key `a -> b`.
- *
- * @private
- * @param {number} a - Origin vertex index.
- * @param {number} b - Target vertex index.
- * @return {number|string} Directed edge key.
- */
-function _directedEdgeKey( a, b ) {
-
-	if ( a < EDGE_KEY_STRIDE && b < EDGE_KEY_STRIDE ) return a * EDGE_KEY_STRIDE + b;
-	return `${ a }>${ b }`;
-
-}
-
-/**
  * Computes area-weighted smooth vertex normals from flat position and index buffers.
- * Uses WASM bridge when registered, falling back to exact JS double-precision accumulation.
+ * Uses the WASM bridge when registered, and else JavaScript, which gives the same.
  *
  * @private
  * @param {Float32Array} positions - Flat vertex positions (`vCount * 3`).
@@ -421,156 +227,181 @@ function _computeSmoothNormals( positions, indices ) {
 }
 
 /**
+ * Texture coordinates of a welded mesh. Where the texture has a seam, more than one of them belongs to the same point:
+ * then `corners` has the coordinate of each corner of the faces, and `points` the point of each coordinate. Without
+ * seams both are `null`, and there is one coordinate for each point.
+ *
+ * @private
+ * @typedef {{ uvs: Float32Array, corners: ?Uint32Array, points: ?Uint32Array }} Texture
+ */
+
+/**
  * Welds coincident vertices by spatial quantization so split-normal Three.js primitives
  * (like `BoxGeometry` or `CylinderGeometry`) form clean watertight topological meshes.
  *
  * @private
  * @param {BufferGeometry} geometry - Source geometry.
  * @param {number} [tolerance=1e-5] - Spatial welding tolerance (`<= 0` disables welding).
- * @return {{ positions: Float32Array, indices: Uint32Array, uvs: ?Float32Array }} Welded buffers.
+ * @return {{ positions: Float32Array, indices: Uint32Array, texture: ?Texture }} Welded buffers.
  */
 function _weldGeometry( geometry, tolerance = 1e-5 ) {
 
 	const posAttr = geometry && geometry.attributes ? geometry.attributes.position : null;
 	if ( ! posAttr || posAttr.count === 0 ) {
 
-		return { positions: new Float32Array( 0 ), indices: new Uint32Array( 0 ), uvs: null };
-
-	}
-
-	const srcCount = posAttr.count;
-	const uvAttr = geometry.attributes.uv || null;
-	const idxAttr = geometry.index;
-	const srcIdxCount = idxAttr ? idxAttr.count : srcCount;
-
-	if ( ! ( tolerance > 0 ) ) {
-
-		const positions = new Float32Array( srcCount * 3 );
-
-		for ( let i = 0; i < srcCount; i ++ ) {
-
-			const o = i * 3;
-			positions[ o ] = posAttr.getX( i );
-			positions[ o + 1 ] = posAttr.getY( i );
-			positions[ o + 2 ] = posAttr.getZ( i );
-
-		}
-
-		let uvs = null;
-
-		if ( uvAttr && uvAttr.count === srcCount ) {
-
-			uvs = new Float32Array( srcCount * 2 );
-
-			for ( let i = 0; i < srcCount; i ++ ) {
-
-				uvs[ i * 2 ] = uvAttr.getX( i );
-				uvs[ i * 2 + 1 ] = uvAttr.getY( i );
-
-			}
-
-		}
-
-		const triCount = ( srcIdxCount / 3 ) | 0;
-		const cleanIdx = [];
-
-		for ( let t = 0; t < triCount; t ++ ) {
-
-			const b = t * 3;
-			const a = idxAttr ? idxAttr.getX( b ) : b;
-			const c1 = idxAttr ? idxAttr.getX( b + 1 ) : b + 1;
-			const c2 = idxAttr ? idxAttr.getX( b + 2 ) : b + 2;
-			if ( a !== c1 && c1 !== c2 && c2 !== a ) {
-
-				cleanIdx.push( a, c1, c2 );
-
-			}
-
-		}
-
-		return { positions, indices: new Uint32Array( cleanIdx ), uvs };
+		return { positions: new Float32Array( 0 ), indices: new Uint32Array( 0 ), texture: null };
 
 	}
 
 	const points = getPoints( posAttr );
-	const { groups: remap, count: uniqueCount } = groupPoints( points, 1.0 / tolerance, 0.1337 );
-	const positions = averageGroups( points, 3, remap, uniqueCount );
-	let uvs = null;
+	const { groups, count } = tolerance > 0 ? groupPoints( points, 1.0 / tolerance, 0.1337 ) : { groups: null, count: posAttr.count };
+	const positions = groups !== null ? averageGroups( points, 3, groups, count ) : new Float32Array( points );
 
-	if ( uvAttr ) {
+	const index = geometry.index ? geometry.index.array : null;
+	const cornerCount = index !== null ? geometry.index.count : posAttr.count;
+	const indices = new Uint32Array( cornerCount );
+	const vertices = new Uint32Array( cornerCount ); // of the source
+	let size = 0;
 
-		const srcUVs = new Float64Array( srcCount * 2 );
+	for ( let c = 0; c + 2 < cornerCount; c += 3 ) {
 
-		for ( let i = 0; i < srcCount; i ++ ) {
+		const a = index !== null ? index[ c ] : c;
+		const b = index !== null ? index[ c + 1 ] : c + 1;
+		const d = index !== null ? index[ c + 2 ] : c + 2;
+		const ga = groups !== null ? groups[ a ] : a;
+		const gb = groups !== null ? groups[ b ] : b;
+		const gd = groups !== null ? groups[ d ] : d;
+		if ( ga === gb || gb === gd || gd === ga ) continue;
 
-			srcUVs[ i * 2 ] = uvAttr.getX( i );
-			srcUVs[ i * 2 + 1 ] = uvAttr.getY( i );
-
-		}
-
-		uvs = averageGroups( srcUVs, 2, remap, uniqueCount );
-
-	}
-
-	const triCount = ( srcIdxCount / 3 ) | 0;
-	const cleanIdx = [];
-
-	for ( let t = 0; t < triCount; t ++ ) {
-
-		const b = t * 3;
-		const ia = remap[ idxAttr ? idxAttr.getX( b ) : b ];
-		const ib = remap[ idxAttr ? idxAttr.getX( b + 1 ) : b + 1 ];
-		const ic = remap[ idxAttr ? idxAttr.getX( b + 2 ) : b + 2 ];
-		if ( ia !== ib && ib !== ic && ic !== ia ) {
-
-			cleanIdx.push( ia, ib, ic );
-
-		}
+		vertices[ size ] = a;
+		vertices[ size + 1 ] = b;
+		vertices[ size + 2 ] = d;
+		indices[ size ++ ] = ga;
+		indices[ size ++ ] = gb;
+		indices[ size ++ ] = gd;
 
 	}
 
-	return { positions, indices: new Uint32Array( cleanIdx ), uvs };
+	const uvAttr = geometry.attributes.uv;
+	const texture = uvAttr && uvAttr.count === posAttr.count ? _weldTexture( uvAttr, groups, count, vertices.subarray( 0, size ) ) : null;
+
+	return { positions, indices: indices.slice( 0, size ), texture };
 
 }
 
 /**
- * Builds an indexed `BufferGeometry` from flat arrays and computes bounds + normals.
+ * Welds texture coordinates that are the same at the same point.
  *
  * @private
- * @param {Float32Array} positions - Vertex positions (`vCount * 3`).
- * @param {Uint32Array} indices - Triangle indices (`fCount * 3`).
- * @param {?Float32Array} [normals=null] - Precomputed vertex normals (computed when `null`).
- * @param {?Float32Array} [uvs=null] - Optional UV attribute (`vCount * 2`).
+ * @param {BufferAttribute} attribute - Texture coordinates of the vertices.
+ * @param {?Uint32Array} groups - The point of each vertex, or `null` if every vertex is one.
+ * @param {number} count - Number of points.
+ * @param {Uint32Array} vertices - The vertex of each corner.
+ * @return {Texture} The texture coordinates.
+ */
+function _weldTexture( attribute, groups, count, vertices ) {
+
+	const uvs = new Float64Array( attribute.count * 2 );
+
+	for ( let i = 0; i < attribute.count; i ++ ) {
+
+		uvs[ i * 2 ] = attribute.getX( i );
+		uvs[ i * 2 + 1 ] = attribute.getY( i );
+
+	}
+
+	if ( groups === null ) return { uvs: new Float32Array( uvs ), corners: null, points: null };
+
+	const firsts = new Int32Array( count ).fill( - 1 );
+	let seams = false;
+
+	for ( let i = 0; i < groups.length && ! seams; i ++ ) {
+
+		const first = firsts[ groups[ i ] ];
+		if ( first === - 1 ) firsts[ groups[ i ] ] = i;
+		else seams = Math.abs( uvs[ i * 2 ] - uvs[ first * 2 ] ) > UV_TOLERANCE || Math.abs( uvs[ i * 2 + 1 ] - uvs[ first * 2 + 1 ] ) > UV_TOLERANCE;
+
+	}
+
+	if ( ! seams ) return { uvs: averageGroups( uvs, 2, groups, count ), corners: null, points: null };
+
+	const keys = new Float64Array( groups.length * 3 );
+
+	for ( let i = 0; i < groups.length; i ++ ) {
+
+		keys[ i * 3 ] = groups[ i ];
+		keys[ i * 3 + 1 ] = uvs[ i * 2 ];
+		keys[ i * 3 + 2 ] = uvs[ i * 2 + 1 ];
+
+	}
+
+	const sides = groupPoints( keys, 1.0 / UV_TOLERANCE, 0.1337 );
+	const points = new Uint32Array( sides.count );
+	for ( let i = 0; i < groups.length; i ++ ) points[ sides.groups[ i ] ] = groups[ i ];
+
+	return { uvs: averageGroups( uvs, 2, sides.groups, sides.count ), corners: vertices.map( ( vertex ) => sides.groups[ vertex ] ), points };
+
+}
+
+/**
+ * Takes three numbers for each item of a list.
+ *
+ * @private
+ * @param {Float32Array} values - The numbers.
+ * @param {Uint32Array} items - Where to take them, in steps of three.
+ * @return {Float32Array} The numbers of the items.
+ */
+function _takeThree( values, items ) {
+
+	const taken = new Float32Array( items.length * 3 );
+
+	for ( let i = 0; i < items.length; i ++ ) {
+
+		taken[ i * 3 ] = values[ items[ i ] * 3 ];
+		taken[ i * 3 + 1 ] = values[ items[ i ] * 3 + 1 ];
+		taken[ i * 3 + 2 ] = values[ items[ i ] * 3 + 2 ];
+
+	}
+
+	return taken;
+
+}
+
+/**
+ * Builds a `BufferGeometry` with smooth normals from a welded mesh.
+ *
+ * @private
+ * @param {Float32Array} positions - Point positions (`count * 3`).
+ * @param {Uint32Array} indices - The points of each triangle.
+ * @param {?Texture} [texture=null] - Texture coordinates.
  * @return {BufferGeometry} Constructed geometry.
  */
-function _buildGeometry( positions, indices, normals = null, uvs = null ) {
+function _buildGeometry( positions, indices, texture = null ) {
+
+	const normals = _computeSmoothNormals( positions, indices );
+	if ( texture === null || texture.corners === null ) return _createGeometry( positions, normals, texture && texture.uvs, indices );
+
+	return _createGeometry( _takeThree( positions, texture.points ), _takeThree( normals, texture.points ), texture.uvs, texture.corners );
+
+}
+
+/**
+ * Creates an indexed `BufferGeometry` that uses the arrays, with bounds.
+ *
+ * @private
+ * @param {Float32Array} positions - Vertex positions.
+ * @param {Float32Array} normals - Vertex normals.
+ * @param {?Float32Array} uvs - Texture coordinates.
+ * @param {Uint32Array} indices - Triangle indices.
+ * @return {BufferGeometry} The geometry.
+ */
+function _createGeometry( positions, normals, uvs, indices ) {
 
 	const geom = new BufferGeometry();
-	const vCount = ( positions.length / 3 ) | 0;
-
-	geom.setAttribute( 'position', new Float32BufferAttribute( positions, 3 ) );
-
-	const finalNormals = normals && normals.length === positions.length
-		? normals
-		: _computeSmoothNormals( positions, indices );
-	geom.setAttribute( 'normal', new Float32BufferAttribute( finalNormals, 3 ) );
-
-	if ( uvs && uvs.length === vCount * 2 ) {
-
-		geom.setAttribute( 'uv', new Float32BufferAttribute( uvs, 2 ) );
-
-	}
-
-	if ( vCount <= 65535 ) {
-
-		geom.setIndex( new Uint16BufferAttribute( new Uint16Array( indices ), 1 ) );
-
-	} else {
-
-		geom.setIndex( new Uint32BufferAttribute( indices, 1 ) );
-
-	}
-
+	geom.setAttribute( 'position', new BufferAttribute( positions, 3 ) );
+	geom.setAttribute( 'normal', new BufferAttribute( normals, 3 ) );
+	if ( uvs !== null ) geom.setAttribute( 'uv', new BufferAttribute( uvs, 2 ) );
+	geom.setIndex( new BufferAttribute( positions.length <= 65535 * 3 ? new Uint16Array( indices ) : indices, 1 ) );
 	geom.computeBoundingBox();
 	geom.computeBoundingSphere();
 	return geom;
@@ -599,756 +430,484 @@ function _loopBeta( n ) {
 
 }
 
-/**
- * Pure-JS single iteration of exact Loop (1987) triangle subdivision (matches `modeling.rs`).
- *
- * @private
- * @param {Float32Array} posIn - Input positions.
- * @param {Uint32Array} idxIn - Input triangle indices.
- * @param {?Float32Array} uvIn - Optional UVs.
- * @return {{ positions: Float32Array, indices: Uint32Array, uvs: ?Float32Array }} Subdivided buffers.
- */
-function _loopSubdivideOnceJS( posIn, idxIn, uvIn ) {
-
-	const vCount = ( posIn.length / 3 ) | 0;
-	const fCount = ( idxIn.length / 3 ) | 0;
-	if ( vCount === 0 || fCount === 0 ) {
-
-		return { positions: new Float32Array( posIn ), indices: new Uint32Array( idxIn ), uvs: uvIn ? new Float32Array( uvIn ) : null };
-
-	}
-
-	const edgeMap = new Map();
-	const edgeU = [];
-	const edgeV = [];
-	const edgeOpp0 = [];
-	const edgeOpp1 = [];
-	const edgeCnt = [];
-	const triEdgeIds = new Uint32Array( fCount * 3 );
-
-	for ( let t = 0; t < fCount; t ++ ) {
-
-		const base = t * 3;
-		const a = idxIn[ base ];
-		const b = idxIn[ base + 1 ];
-		const c = idxIn[ base + 2 ];
-
-		const uArr = [ a, b, c ];
-		const vArr = [ b, c, a ];
-		const oArr = [ c, a, b ];
-
-		for ( let k = 0; k < 3; k ++ ) {
-
-			const u = uArr[ k ];
-			const v = vArr[ k ];
-			const opp = oArr[ k ];
-			const key = _undirectedEdgeKey( u, v );
-			let eid = edgeMap.get( key );
-
-			if ( eid === undefined ) {
-
-				eid = edgeU.length;
-				edgeMap.set( key, eid );
-				edgeU.push( u < v ? u : v );
-				edgeV.push( u < v ? v : u );
-				edgeOpp0.push( opp );
-				edgeOpp1.push( opp );
-				edgeCnt.push( 1 );
-
-			} else {
-
-				if ( edgeCnt[ eid ] === 1 ) edgeOpp1[ eid ] = opp;
-				edgeCnt[ eid ] ++;
-
-			}
-
-			triEdgeIds[ base + k ] = eid;
-
-		}
-
-	}
-
-	const eCount = edgeU.length;
-	const outV = vCount + eCount;
-	const posOut = new Float32Array( outV * 3 );
-	const uvOut = uvIn ? new Float32Array( outV * 2 ) : null;
-
-	const adjSum = new Float64Array( vCount * 3 );
-	const valence = new Uint32Array( vCount );
-	const bndSum = new Float64Array( vCount * 3 );
-	const bndCount = new Uint32Array( vCount );
-
-	for ( let eid = 0; eid < eCount; eid ++ ) {
-
-		const ui = edgeU[ eid ];
-		const vi = edgeV[ eid ];
-		const u3 = ui * 3;
-		const v3 = vi * 3;
-
-		const ux = posIn[ u3 ];
-		const uy = posIn[ u3 + 1 ];
-		const uz = posIn[ u3 + 2 ];
-		const vx = posIn[ v3 ];
-		const vy = posIn[ v3 + 1 ];
-		const vz = posIn[ v3 + 2 ];
-
-		adjSum[ u3 ] += vx;
-		adjSum[ u3 + 1 ] += vy;
-		adjSum[ u3 + 2 ] += vz;
-		valence[ ui ] ++;
-
-		adjSum[ v3 ] += ux;
-		adjSum[ v3 + 1 ] += uy;
-		adjSum[ v3 + 2 ] += uz;
-		valence[ vi ] ++;
-
-		const midOut = ( vCount + eid ) * 3;
-
-		if ( edgeCnt[ eid ] === 2 ) {
-
-			const o0 = edgeOpp0[ eid ] * 3;
-			const o1 = edgeOpp1[ eid ] * 3;
-			posOut[ midOut ] = 0.375 * ( ux + vx ) + 0.125 * ( posIn[ o0 ] + posIn[ o1 ] );
-			posOut[ midOut + 1 ] = 0.375 * ( uy + vy ) + 0.125 * ( posIn[ o0 + 1 ] + posIn[ o1 + 1 ] );
-			posOut[ midOut + 2 ] = 0.375 * ( uz + vz ) + 0.125 * ( posIn[ o0 + 2 ] + posIn[ o1 + 2 ] );
-
-		} else {
-
-			posOut[ midOut ] = 0.5 * ( ux + vx );
-			posOut[ midOut + 1 ] = 0.5 * ( uy + vy );
-			posOut[ midOut + 2 ] = 0.5 * ( uz + vz );
-
-			if ( edgeCnt[ eid ] === 1 ) {
-
-				bndSum[ u3 ] += vx;
-				bndSum[ u3 + 1 ] += vy;
-				bndSum[ u3 + 2 ] += vz;
-				bndCount[ ui ] ++;
-
-				bndSum[ v3 ] += ux;
-				bndSum[ v3 + 1 ] += uy;
-				bndSum[ v3 + 2 ] += uz;
-				bndCount[ vi ] ++;
-
-			}
-
-		}
-
-		if ( uvOut ) {
-
-			const mu = ( vCount + eid ) * 2;
-			uvOut[ mu ] = 0.5 * ( uvIn[ ui * 2 ] + uvIn[ vi * 2 ] );
-			uvOut[ mu + 1 ] = 0.5 * ( uvIn[ ui * 2 + 1 ] + uvIn[ vi * 2 + 1 ] );
-
-		}
-
-	}
-
-	for ( let i = 0; i < vCount; i ++ ) {
-
-		const o = i * 3;
-		const px = posIn[ o ];
-		const py = posIn[ o + 1 ];
-		const pz = posIn[ o + 2 ];
-		const bc = bndCount[ i ];
-
-		if ( bc > 0 ) {
-
-			if ( bc === 2 ) {
-
-				posOut[ o ] = 0.75 * px + 0.125 * bndSum[ o ];
-				posOut[ o + 1 ] = 0.75 * py + 0.125 * bndSum[ o + 1 ];
-				posOut[ o + 2 ] = 0.75 * pz + 0.125 * bndSum[ o + 2 ];
-
-			} else {
-
-				posOut[ o ] = px;
-				posOut[ o + 1 ] = py;
-				posOut[ o + 2 ] = pz;
-
-			}
-
-		} else {
-
-			const n = valence[ i ];
-
-			if ( n === 0 ) {
-
-				posOut[ o ] = px;
-				posOut[ o + 1 ] = py;
-				posOut[ o + 2 ] = pz;
-
-			} else {
-
-				const beta = _loopBeta( n );
-				const selfW = 1.0 - n * beta;
-				posOut[ o ] = selfW * px + beta * adjSum[ o ];
-				posOut[ o + 1 ] = selfW * py + beta * adjSum[ o + 1 ];
-				posOut[ o + 2 ] = selfW * pz + beta * adjSum[ o + 2 ];
-
-			}
-
-		}
-
-		if ( uvOut ) {
-
-			uvOut[ i * 2 ] = uvIn[ i * 2 ];
-			uvOut[ i * 2 + 1 ] = uvIn[ i * 2 + 1 ];
-
-		}
-
-	}
-
-	const idxOut = new Uint32Array( fCount * 12 );
-	let w = 0;
-
-	for ( let t = 0; t < fCount; t ++ ) {
-
-		const base = t * 3;
-		const a = idxIn[ base ];
-		const b = idxIn[ base + 1 ];
-		const c = idxIn[ base + 2 ];
-		const mab = vCount + triEdgeIds[ base ];
-		const mbc = vCount + triEdgeIds[ base + 1 ];
-		const mca = vCount + triEdgeIds[ base + 2 ];
-
-		idxOut[ w ++ ] = a; idxOut[ w ++ ] = mab; idxOut[ w ++ ] = mca;
-		idxOut[ w ++ ] = mab; idxOut[ w ++ ] = b; idxOut[ w ++ ] = mbc;
-		idxOut[ w ++ ] = mca; idxOut[ w ++ ] = mbc; idxOut[ w ++ ] = c;
-		idxOut[ w ++ ] = mab; idxOut[ w ++ ] = mbc; idxOut[ w ++ ] = mca;
-
-	}
-
-	return { positions: posOut, indices: idxOut, uvs: uvOut };
+// A mesh is a list of corners here: first `quads` faces with four, then triangles. The edge at a corner goes to the next
+// corner of its face.
+const NONE = - 1; // the second corner of an edge that belongs to one face
+const MANY = - 2; // ... and of one that belongs to more than two
+
+function _cornerAfter( corner, quads ) {
+
+	if ( corner < 4 * quads ) return corner % 4 === 3 ? corner - 3 : corner + 1;
+	return ( corner - quads ) % 3 === 2 ? corner - 2 : corner + 1;
 
 }
 
 /**
- * Recovers coplanar quad faces from a triangulated mesh (e.g. `BoxGeometry`, `PlaneGeometry`).
- * Returns `null` when no coplanar quads are detected (general triangle mesh).
+ * Lists the edges of a mesh in the order in which they occur.
  *
  * @private
- * @param {Float32Array} positions - Vertex positions.
- * @param {Uint32Array} indices - Triangle indices.
- * @return {?Array<Array<number>>} Polygon face list (quads + remaining triangles) or `null`.
+ * @param {Uint32Array} corners - The points of the faces.
+ * @param {number} quads - Number of faces with four corners.
+ * @return {{ ids: Uint32Array, low: Array<number>, high: Array<number>, first: Array<number>, second: Array<number> }}
+ * The edge at each corner; and for each edge its two points and its first two corners.
  */
-function _recoverQuads( positions, indices ) {
+function _listEdges( corners, quads ) {
 
-	const fCount = ( indices.length / 3 ) | 0;
-	if ( fCount < 2 ) return null;
+	const ids = new Uint32Array( corners.length ), known = new Map();
+	const low = [], high = [], first = [], second = [];
 
-	const triNormals = new Float64Array( fCount * 3 );
+	for ( let c = 0; c < corners.length; c ++ ) {
 
-	for ( let t = 0; t < fCount; t ++ ) {
+		const a = corners[ c ], b = corners[ _cornerAfter( c, quads ) ];
+		const key = _undirectedEdgeKey( a, b );
+		let id = known.get( key );
 
-		const b = t * 3;
-		const a3 = indices[ b ] * 3;
-		const b3 = indices[ b + 1 ] * 3;
-		const c3 = indices[ b + 2 ] * 3;
+		if ( id === undefined ) {
 
-		const abx = positions[ b3 ] - positions[ a3 ];
-		const aby = positions[ b3 + 1 ] - positions[ a3 + 1 ];
-		const abz = positions[ b3 + 2 ] - positions[ a3 + 2 ];
-		const acx = positions[ c3 ] - positions[ a3 ];
-		const acy = positions[ c3 + 1 ] - positions[ a3 + 1 ];
-		const acz = positions[ c3 + 2 ] - positions[ a3 + 2 ];
+			id = low.length;
+			known.set( key, id );
+			low.push( Math.min( a, b ) );
+			high.push( Math.max( a, b ) );
+			first.push( c );
+			second.push( NONE );
 
-		const nx = aby * acz - abz * acy;
-		const ny = abz * acx - abx * acz;
-		const nz = abx * acy - aby * acx;
-		const len = Math.sqrt( nx * nx + ny * ny + nz * nz );
+		} else {
 
-		if ( len > 1e-12 ) {
-
-			triNormals[ b ] = nx / len;
-			triNormals[ b + 1 ] = ny / len;
-			triNormals[ b + 2 ] = nz / len;
+			second[ id ] = second[ id ] === NONE ? c : MANY;
 
 		}
 
-	}
-
-	// Map directed half-edges `u -> v` to `(triIndex, oppVertex)`
-	const halfEdgeMap = new Map();
-
-	for ( let t = 0; t < fCount; t ++ ) {
-
-		const b = t * 3;
-		const a = indices[ b ];
-		const v1 = indices[ b + 1 ];
-		const c = indices[ b + 2 ];
-		halfEdgeMap.set( _directedEdgeKey( a, v1 ), { t, p: a, q: v1, opp: c } );
-		halfEdgeMap.set( _directedEdgeKey( v1, c ), { t, p: v1, q: c, opp: a } );
-		halfEdgeMap.set( _directedEdgeKey( c, a ), { t, p: c, q: a, opp: v1 } );
+		ids[ c ] = id;
 
 	}
 
-	const candidates = [];
-	const seenUndirected = new Set();
-
-	for ( let t = 0; t < fCount; t ++ ) {
-
-		const b = t * 3;
-		const verts = [ indices[ b ], indices[ b + 1 ], indices[ b + 2 ] ];
-
-		for ( let k = 0; k < 3; k ++ ) {
-
-			const p = verts[ k ];
-			const q = verts[ ( k + 1 ) % 3 ];
-			const o0 = verts[ ( k + 2 ) % 3 ];
-			const uKey = _undirectedEdgeKey( p, q );
-			if ( seenUndirected.has( uKey ) ) continue;
-			seenUndirected.add( uKey );
-
-			const twin = halfEdgeMap.get( _directedEdgeKey( q, p ) );
-			if ( ! twin || twin.t === t || twin.opp === o0 ) continue;
-
-			const t1 = twin.t;
-			const o1 = twin.opp;
-			const n0x = triNormals[ t * 3 ];
-			const n0y = triNormals[ t * 3 + 1 ];
-			const n0z = triNormals[ t * 3 + 2 ];
-			const dot = n0x * triNormals[ t1 * 3 ] + n0y * triNormals[ t1 * 3 + 1 ] + n0z * triNormals[ t1 * 3 + 2 ];
-			if ( dot < 0.999 ) continue;
-
-			// Quad in exact CCW winding: [ p, o1, q, o0 ]
-			const quad = [ p, o1, q, o0 ];
-
-			// Verify strict convexity
-			let convex = true;
-			let perimSqSum = 0;
-			const edgeLens = [ 0, 0, 0, 0 ];
-
-			for ( let i = 0; i < 4; i ++ ) {
-
-				const i0 = quad[ i ] * 3;
-				const i1 = quad[ ( i + 1 ) % 4 ] * 3;
-				const i2 = quad[ ( i + 2 ) % 4 ] * 3;
-
-				const e1x = positions[ i1 ] - positions[ i0 ];
-				const e1y = positions[ i1 + 1 ] - positions[ i0 + 1 ];
-				const e1z = positions[ i1 + 2 ] - positions[ i0 + 2 ];
-				const e2x = positions[ i2 ] - positions[ i1 ];
-				const e2y = positions[ i2 + 1 ] - positions[ i1 + 1 ];
-				const e2z = positions[ i2 + 2 ] - positions[ i1 + 2 ];
-
-				const cx = e1y * e2z - e1z * e2y;
-				const cy = e1z * e2x - e1x * e2z;
-				const cz = e1x * e2y - e1y * e2x;
-
-				if ( cx * n0x + cy * n0y + cz * n0z <= 1e-10 ) {
-
-					convex = false;
-					break;
-
-				}
-
-				const lsq = e1x * e1x + e1y * e1y + e1z * e1z;
-				perimSqSum += lsq;
-				edgeLens[ i ] = Math.sqrt( lsq );
-
-			}
-
-			if ( ! convex || perimSqSum <= 1e-12 ) continue;
-
-			const dp = positions[ p * 3 ] - positions[ q * 3 ];
-			const dq = positions[ p * 3 + 1 ] - positions[ q * 3 + 1 ];
-			const dr = positions[ p * 3 + 2 ] - positions[ q * 3 + 2 ];
-			const diagSq = dp * dp + dq * dq + dr * dr;
-			const symDiff = Math.abs( edgeLens[ 0 ] - edgeLens[ 2 ] ) + Math.abs( edgeLens[ 1 ] - edgeLens[ 3 ] );
-			const score = ( diagSq / ( 0.25 * perimSqSum ) ) / ( 1.0 + symDiff );
-
-			candidates.push( { t0: t, t1, quad, score } );
-
-		}
-
-	}
-
-	if ( candidates.length === 0 ) return null;
-
-	candidates.sort( ( a, b ) => b.score - a.score );
-
-	const used = new Uint8Array( fCount );
-	const faces = [];
-	let quadCount = 0;
-
-	for ( let i = 0; i < candidates.length; i ++ ) {
-
-		const c = candidates[ i ];
-		if ( used[ c.t0 ] || used[ c.t1 ] ) continue;
-		used[ c.t0 ] = 1;
-		used[ c.t1 ] = 1;
-		faces.push( c.quad );
-		quadCount ++;
-
-	}
-
-	if ( quadCount === 0 ) return null;
-
-	for ( let t = 0; t < fCount; t ++ ) {
-
-		if ( ! used[ t ] ) {
-
-			const b = t * 3;
-			faces.push( [ indices[ b ], indices[ b + 1 ], indices[ b + 2 ] ] );
-
-		}
-
-	}
-
-	return faces;
+	return { ids, low, high, first, second };
 
 }
 
 /**
- * Pure-JS Catmull-Clark (1978) subdivision on a polygon face mesh (quads/triangles).
+ * Loop (1987): the old points, moved, then one for each edge.
  *
  * @private
- * @param {Float32Array} posIn - Welded vertex positions.
- * @param {Array<Array<number>>} facesIn - Polygon faces.
- * @param {number} levels - Number of subdivision levels.
- * @param {?Float32Array} uvIn - Optional vertex UVs.
- * @return {{ positions: Float32Array, indices: Uint32Array, uvs: ?Float32Array }} Triangulated smooth mesh.
+ * @param {Float32Array} positions - The points.
+ * @param {Uint32Array} corners - The points of the triangles.
+ * @param {Object} edges - The edges, see `_listEdges()`.
+ * @return {Float32Array} The new points.
  */
-function _catmullClarkJS( posIn, facesIn, levels, uvIn ) {
+function _loopPoints( positions, corners, edges ) {
 
-	let curPos = posIn;
-	let curUV = uvIn;
-	let curFaces = facesIn;
+	const { low, high, first, second } = edges;
+	const count = positions.length / 3;
+	const out = new Float32Array( positions.length + low.length * 3 );
+	const sums = new Float64Array( positions.length ), near = new Uint32Array( count );
+	const rims = new Float64Array( positions.length ), open = new Uint32Array( count );
 
-	for ( let lvl = 0; lvl < levels; lvl ++ ) {
+	for ( let e = 0; e < low.length; e ++ ) {
 
-		const vCount = ( curPos.length / 3 ) | 0;
-		const fCount = curFaces.length;
+		const a = low[ e ], b = high[ e ];
+		near[ a ] ++;
+		near[ b ] ++;
 
-		// 1. Face points
-		const facePos = new Float64Array( fCount * 3 );
-		const faceUV = curUV ? new Float64Array( fCount * 2 ) : null;
+		if ( second[ e ] === NONE ) {
 
-		for ( let f = 0; f < fCount; f ++ ) {
-
-			const poly = curFaces[ f ];
-			const k = poly.length;
-			let sx = 0;
-			let sy = 0;
-			let sz = 0;
-			let su = 0;
-			let sv = 0;
-
-			for ( let j = 0; j < k; j ++ ) {
-
-				const vi = poly[ j ];
-				const o = vi * 3;
-				sx += curPos[ o ];
-				sy += curPos[ o + 1 ];
-				sz += curPos[ o + 2 ];
-
-				if ( faceUV ) {
-
-					su += curUV[ vi * 2 ];
-					sv += curUV[ vi * 2 + 1 ];
-
-				}
-
-			}
-
-			const invK = 1.0 / k;
-			facePos[ f * 3 ] = sx * invK;
-			facePos[ f * 3 + 1 ] = sy * invK;
-			facePos[ f * 3 + 2 ] = sz * invK;
-
-			if ( faceUV ) {
-
-				faceUV[ f * 2 ] = su * invK;
-				faceUV[ f * 2 + 1 ] = sv * invK;
-
-			}
+			open[ a ] ++;
+			open[ b ] ++;
 
 		}
 
-		// 2. Collect unique edges
-		const edgeMap = new Map();
-		const edgeU = [];
-		const edgeV = [];
-		const edgeF0 = [];
-		const edgeF1 = [];
-		const edgeCnt = [];
+		// The points opposite to the edge
+		const r = second[ e ] >= 0 ? corners[ _cornerAfter( _cornerAfter( first[ e ], 0 ), 0 ) ] : 0;
+		const s = second[ e ] >= 0 ? corners[ _cornerAfter( _cornerAfter( second[ e ], 0 ), 0 ) ] : 0;
 
-		for ( let f = 0; f < fCount; f ++ ) {
+		for ( let k = 0; k < 3; k ++ ) {
 
-			const poly = curFaces[ f ];
-			const k = poly.length;
+			const p = positions[ a * 3 + k ], q = positions[ b * 3 + k ];
+			sums[ a * 3 + k ] += q;
+			sums[ b * 3 + k ] += p;
 
-			for ( let j = 0; j < k; j ++ ) {
+			if ( second[ e ] === NONE ) {
 
-				const u = poly[ j ];
-				const v = poly[ ( j + 1 ) % k ];
-				const key = _undirectedEdgeKey( u, v );
-				let eid = edgeMap.get( key );
-
-				if ( eid === undefined ) {
-
-					eid = edgeU.length;
-					edgeMap.set( key, eid );
-					edgeU.push( u < v ? u : v );
-					edgeV.push( u < v ? v : u );
-					edgeF0.push( f );
-					edgeF1.push( f );
-					edgeCnt.push( 1 );
-
-				} else {
-
-					if ( edgeCnt[ eid ] === 1 ) edgeF1[ eid ] = f;
-					edgeCnt[ eid ] ++;
-
-				}
+				rims[ a * 3 + k ] += q;
+				rims[ b * 3 + k ] += p;
 
 			}
 
-		}
-
-		const eCount = edgeU.length;
-		const faceVertBase = vCount;
-		const edgeVertBase = vCount + fCount;
-		const outV = vCount + fCount + eCount;
-		const nextPos = new Float32Array( outV * 3 );
-		const nextUV = curUV ? new Float32Array( outV * 2 ) : null;
-
-		// Write face points
-		for ( let f = 0; f < fCount; f ++ ) {
-
-			const dst = ( faceVertBase + f ) * 3;
-			nextPos[ dst ] = facePos[ f * 3 ];
-			nextPos[ dst + 1 ] = facePos[ f * 3 + 1 ];
-			nextPos[ dst + 2 ] = facePos[ f * 3 + 2 ];
-
-			if ( nextUV ) {
-
-				const udst = ( faceVertBase + f ) * 2;
-				nextUV[ udst ] = faceUV[ f * 2 ];
-				nextUV[ udst + 1 ] = faceUV[ f * 2 + 1 ];
-
-			}
-
-		}
-
-		// 3. Edge points + original vertex accumulators
-		const faceSum = new Float64Array( vCount * 3 );
-		const faceVal = new Uint32Array( vCount );
-		const edgeMidSum = new Float64Array( vCount * 3 );
-		const edgeVal = new Uint32Array( vCount );
-		const bndSum = new Float64Array( vCount * 3 );
-		const bndCnt = new Uint32Array( vCount );
-
-		for ( let f = 0; f < fCount; f ++ ) {
-
-			const poly = curFaces[ f ];
-			const fx = facePos[ f * 3 ];
-			const fy = facePos[ f * 3 + 1 ];
-			const fz = facePos[ f * 3 + 2 ];
-
-			for ( let j = 0; j < poly.length; j ++ ) {
-
-				const vi = poly[ j ];
-				const o = vi * 3;
-				faceSum[ o ] += fx;
-				faceSum[ o + 1 ] += fy;
-				faceSum[ o + 2 ] += fz;
-				faceVal[ vi ] ++;
-
-			}
-
-		}
-
-		for ( let eid = 0; eid < eCount; eid ++ ) {
-
-			const ui = edgeU[ eid ];
-			const vi = edgeV[ eid ];
-			const u3 = ui * 3;
-			const v3 = vi * 3;
-
-			const ux = curPos[ u3 ];
-			const uy = curPos[ u3 + 1 ];
-			const uz = curPos[ u3 + 2 ];
-			const vx = curPos[ v3 ];
-			const vy = curPos[ v3 + 1 ];
-			const vz = curPos[ v3 + 2 ];
-
-			const mx = 0.5 * ( ux + vx );
-			const my = 0.5 * ( uy + vy );
-			const mz = 0.5 * ( uz + vz );
-
-			edgeMidSum[ u3 ] += mx;
-			edgeMidSum[ u3 + 1 ] += my;
-			edgeMidSum[ u3 + 2 ] += mz;
-			edgeVal[ ui ] ++;
-
-			edgeMidSum[ v3 ] += mx;
-			edgeMidSum[ v3 + 1 ] += my;
-			edgeMidSum[ v3 + 2 ] += mz;
-			edgeVal[ vi ] ++;
-
-			const dst = ( edgeVertBase + eid ) * 3;
-
-			if ( edgeCnt[ eid ] === 2 ) {
-
-				const f0 = edgeF0[ eid ] * 3;
-				const f1 = edgeF1[ eid ] * 3;
-				nextPos[ dst ] = 0.25 * ( ux + vx + facePos[ f0 ] + facePos[ f1 ] );
-				nextPos[ dst + 1 ] = 0.25 * ( uy + vy + facePos[ f0 + 1 ] + facePos[ f1 + 1 ] );
-				nextPos[ dst + 2 ] = 0.25 * ( uz + vz + facePos[ f0 + 2 ] + facePos[ f1 + 2 ] );
-
-			} else {
-
-				nextPos[ dst ] = mx;
-				nextPos[ dst + 1 ] = my;
-				nextPos[ dst + 2 ] = mz;
-
-				if ( edgeCnt[ eid ] === 1 ) {
-
-					bndSum[ u3 ] += vx;
-					bndSum[ u3 + 1 ] += vy;
-					bndSum[ u3 + 2 ] += vz;
-					bndCnt[ ui ] ++;
-
-					bndSum[ v3 ] += ux;
-					bndSum[ v3 + 1 ] += uy;
-					bndSum[ v3 + 2 ] += uz;
-					bndCnt[ vi ] ++;
-
-				}
-
-			}
-
-			if ( nextUV ) {
-
-				const udst = ( edgeVertBase + eid ) * 2;
-				nextUV[ udst ] = 0.5 * ( curUV[ ui * 2 ] + curUV[ vi * 2 ] );
-				nextUV[ udst + 1 ] = 0.5 * ( curUV[ ui * 2 + 1 ] + curUV[ vi * 2 + 1 ] );
-
-			}
-
-		}
-
-		// 4. Updated original vertices: (F + 2R + (n - 3)P) / n
-		for ( let i = 0; i < vCount; i ++ ) {
-
-			const o = i * 3;
-			const px = curPos[ o ];
-			const py = curPos[ o + 1 ];
-			const pz = curPos[ o + 2 ];
-			const bc = bndCnt[ i ];
-
-			if ( bc > 0 ) {
-
-				if ( bc === 2 ) {
-
-					nextPos[ o ] = 0.75 * px + 0.125 * bndSum[ o ];
-					nextPos[ o + 1 ] = 0.75 * py + 0.125 * bndSum[ o + 1 ];
-					nextPos[ o + 2 ] = 0.75 * pz + 0.125 * bndSum[ o + 2 ];
-
-				} else {
-
-					nextPos[ o ] = px;
-					nextPos[ o + 1 ] = py;
-					nextPos[ o + 2 ] = pz;
-
-				}
-
-			} else {
-
-				const nf = faceVal[ i ];
-				const ne = edgeVal[ i ];
-
-				if ( nf >= 3 && ne > 0 ) {
-
-					const fx = faceSum[ o ] / nf;
-					const fy = faceSum[ o + 1 ] / nf;
-					const fz = faceSum[ o + 2 ] / nf;
-					const rx = edgeMidSum[ o ] / ne;
-					const ry = edgeMidSum[ o + 1 ] / ne;
-					const rz = edgeMidSum[ o + 2 ] / ne;
-					const invN = 1.0 / nf;
-
-					nextPos[ o ] = ( fx + 2.0 * rx + ( nf - 3.0 ) * px ) * invN;
-					nextPos[ o + 1 ] = ( fy + 2.0 * ry + ( nf - 3.0 ) * py ) * invN;
-					nextPos[ o + 2 ] = ( fz + 2.0 * rz + ( nf - 3.0 ) * pz ) * invN;
-
-				} else {
-
-					nextPos[ o ] = px;
-					nextPos[ o + 1 ] = py;
-					nextPos[ o + 2 ] = pz;
-
-				}
-
-			}
-
-			if ( nextUV ) {
-
-				nextUV[ i * 2 ] = curUV[ i * 2 ];
-				nextUV[ i * 2 + 1 ] = curUV[ i * 2 + 1 ];
-
-			}
-
-		}
-
-		// 5. Split every k-gon into k quads
-		const nextFaces = [];
-
-		for ( let f = 0; f < fCount; f ++ ) {
-
-			const poly = curFaces[ f ];
-			const k = poly.length;
-			const fv = faceVertBase + f;
-
-			for ( let j = 0; j < k; j ++ ) {
-
-				const curr = poly[ j ];
-				const next = poly[ ( j + 1 ) % k ];
-				const prev = poly[ ( j + k - 1 ) % k ];
-				const eNext = edgeVertBase + edgeMap.get( _undirectedEdgeKey( curr, next ) );
-				const ePrev = edgeVertBase + edgeMap.get( _undirectedEdgeKey( prev, curr ) );
-				nextFaces.push( [ curr, eNext, fv, ePrev ] );
-
-			}
-
-		}
-
-		curPos = nextPos;
-		curUV = nextUV;
-		curFaces = nextFaces;
-
-	}
-
-	// Triangulate final quad/polygon mesh cleanly
-	const outIndices = [];
-
-	for ( let f = 0; f < curFaces.length; f ++ ) {
-
-		const poly = curFaces[ f ];
-
-		if ( poly.length === 4 ) {
-
-			const a = poly[ 0 ];
-			const b = poly[ 1 ];
-			const c = poly[ 2 ];
-			const d = poly[ 3 ];
-			outIndices.push( a, b, c, a, c, d );
-
-		} else if ( poly.length >= 3 ) {
-
-			for ( let j = 1; j < poly.length - 1; j ++ ) {
-
-				outIndices.push( poly[ 0 ], poly[ j ], poly[ j + 1 ] );
-
-			}
+			out[ ( count + e ) * 3 + k ] = second[ e ] >= 0
+				? 0.375 * ( p + q ) + 0.125 * ( positions[ r * 3 + k ] + positions[ s * 3 + k ] )
+				: 0.5 * ( p + q );
 
 		}
 
 	}
 
-	return { positions: curPos, indices: new Uint32Array( outIndices ), uvs: curUV };
+	for ( let i = 0; i < count; i ++ ) {
+
+		const weight = _loopBeta( near[ i ] );
+
+		for ( let k = i * 3; k < i * 3 + 3; k ++ ) {
+
+			if ( open[ i ] === 2 ) out[ k ] = 0.75 * positions[ k ] + 0.125 * rims[ k ];
+			else if ( open[ i ] > 0 || near[ i ] === 0 ) out[ k ] = positions[ k ];
+			else out[ k ] = ( 1.0 - near[ i ] * weight ) * positions[ k ] + weight * sums[ k ];
+
+		}
+
+	}
+
+	return out;
+
+}
+
+/**
+ * Catmull and Clark (1978): the old points, moved, then one for each face, then one for each edge.
+ *
+ * @private
+ * @param {Float32Array} positions - The points.
+ * @param {Uint32Array} corners - The points of the faces.
+ * @param {number} quads - Number of faces with four corners.
+ * @param {Object} edges - The edges, see `_listEdges()`.
+ * @return {Float32Array} The new points.
+ */
+function _quadPoints( positions, corners, quads, edges ) {
+
+	const { low, high, first, second } = edges;
+	const count = positions.length / 3, faces = ( corners.length - quads ) / 3;
+	const out = new Float32Array( ( count + faces + low.length ) * 3 );
+	const middles = new Float64Array( faces * 3 );
+	const around = new Float64Array( positions.length ), near = new Uint32Array( count );
+	const sums = new Float64Array( positions.length ), ends = new Uint32Array( count );
+	const rims = new Float64Array( positions.length ), open = new Uint32Array( count );
+	const faceOf = ( corner ) => corner < 4 * quads ? corner >> 2 : ( corner - quads ) / 3 | 0;
+
+	for ( let f = 0; f < faces; f ++ ) {
+
+		const size = f < quads ? 4 : 3, start = f < quads ? 4 * f : 3 * f + quads;
+		for ( let c = start; c < start + size; c ++ ) near[ corners[ c ] ] ++;
+
+		for ( let k = 0; k < 3; k ++ ) {
+
+			let sum = 0;
+			for ( let c = start; c < start + size; c ++ ) sum += positions[ corners[ c ] * 3 + k ];
+
+			const middle = sum * ( 1.0 / size );
+			middles[ f * 3 + k ] = middle;
+			out[ ( count + f ) * 3 + k ] = middle;
+			for ( let c = start; c < start + size; c ++ ) around[ corners[ c ] * 3 + k ] += middle;
+
+		}
+
+	}
+
+	for ( let e = 0; e < low.length; e ++ ) {
+
+		const a = low[ e ], b = high[ e ];
+		ends[ a ] ++;
+		ends[ b ] ++;
+
+		if ( second[ e ] === NONE ) {
+
+			open[ a ] ++;
+			open[ b ] ++;
+
+		}
+
+		const f = second[ e ] >= 0 ? faceOf( first[ e ] ) : 0, g = second[ e ] >= 0 ? faceOf( second[ e ] ) : 0;
+
+		for ( let k = 0; k < 3; k ++ ) {
+
+			const p = positions[ a * 3 + k ], q = positions[ b * 3 + k ];
+			const middle = 0.5 * ( p + q );
+			sums[ a * 3 + k ] += middle;
+			sums[ b * 3 + k ] += middle;
+
+			if ( second[ e ] === NONE ) {
+
+				rims[ a * 3 + k ] += q;
+				rims[ b * 3 + k ] += p;
+
+			}
+
+			out[ ( count + faces + e ) * 3 + k ] = second[ e ] >= 0 ? 0.25 * ( p + q + middles[ f * 3 + k ] + middles[ g * 3 + k ] ) : middle;
+
+		}
+
+	}
+
+	for ( let i = 0; i < count; i ++ ) {
+
+		const n = near[ i ];
+
+		for ( let k = i * 3; k < i * 3 + 3; k ++ ) {
+
+			if ( open[ i ] === 2 ) out[ k ] = 0.75 * positions[ k ] + 0.125 * rims[ k ];
+			else if ( open[ i ] > 0 || n < 3 || ends[ i ] === 0 ) out[ k ] = positions[ k ];
+			else out[ k ] = ( around[ k ] / n + 2.0 * ( sums[ k ] / ends[ i ] ) + ( n - 3.0 ) * positions[ k ] ) * ( 1.0 / n );
+
+		}
+
+	}
+
+	return out;
+
+}
+
+/**
+ * Joins pairs of flat triangles to convex quads, always the best pair that is left.
+ *
+ * @private
+ * @param {Float32Array} positions - The points.
+ * @param {Uint32Array} indices - The points of the triangles.
+ * @param {?Uint32Array} uvCorners - The texture coordinates of the triangles, to leave seams alone.
+ * @return {{ order: Uint32Array, quads: number }} The corners in their new order, and the number of quads.
+ */
+function _joinQuads( positions, indices, uvCorners ) {
+
+	const { ids, first } = _listEdges( indices, 0 );
+	const triangles = indices.length / 3;
+	const minus = ( a, b ) => [ positions[ a * 3 ] - positions[ b * 3 ], positions[ a * 3 + 1 ] - positions[ b * 3 + 1 ], positions[ a * 3 + 2 ] - positions[ b * 3 + 2 ] ];
+	const cross = ( a, b ) => [ a[ 1 ] * b[ 2 ] - a[ 2 ] * b[ 1 ], a[ 2 ] * b[ 0 ] - a[ 0 ] * b[ 2 ], a[ 0 ] * b[ 1 ] - a[ 1 ] * b[ 0 ] ];
+	const dot = ( a, b ) => a[ 0 ] * b[ 0 ] + a[ 1 ] * b[ 1 ] + a[ 2 ] * b[ 2 ];
+
+	// The last corner of each edge in each direction
+	const up = new Int32Array( first.length ).fill( NONE ), down = new Int32Array( first.length ).fill( NONE );
+	const normals = [];
+
+	for ( let c = 0; c < indices.length; c ++ ) {
+
+		( indices[ c ] < indices[ _cornerAfter( c, 0 ) ] ? up : down )[ ids[ c ] ] = c;
+
+		if ( c % 3 === 0 ) {
+
+			const normal = cross( minus( indices[ c + 1 ], indices[ c ] ), minus( indices[ c + 2 ], indices[ c ] ) );
+			const length = Math.sqrt( dot( normal, normal ) );
+			normals.push( length > 1e-12 ? normal.map( ( x ) => x / length ) : [ 0, 0, 0 ] );
+
+		}
+
+	}
+
+	const pairs = [];
+
+	for ( let e = 0; e < first.length; e ++ ) {
+
+		// The common edge goes from p to q; r and s are the points opposite to it
+		const p0 = first[ e ], q0 = _cornerAfter( p0, 0 ), s = _cornerAfter( q0, 0 );
+		const q1 = ( indices[ p0 ] < indices[ q0 ] ? down : up )[ e ];
+		if ( q1 === NONE ) continue;
+
+		const p1 = _cornerAfter( q1, 0 ), r = _cornerAfter( p1, 0 );
+		const one = p0 / 3 | 0, other = q1 / 3 | 0;
+		if ( one === other || indices[ r ] === indices[ s ] || dot( normals[ one ], normals[ other ] ) < 0.999 ) continue;
+		if ( uvCorners !== null && ( uvCorners[ p0 ] !== uvCorners[ p1 ] || uvCorners[ q0 ] !== uvCorners[ q1 ] ) ) continue;
+
+		const quad = [ p1, r, q0, s ];
+		const sides = quad.map( ( c, i ) => minus( indices[ quad[ ( i + 1 ) % 4 ] ], indices[ c ] ) );
+		if ( sides.some( ( side, i ) => dot( cross( side, sides[ ( i + 1 ) % 4 ] ), normals[ one ] ) <= 1e-10 ) ) continue;
+
+		const squares = sides.map( ( side ) => dot( side, side ) ), lengths = squares.map( Math.sqrt );
+		const around = squares[ 0 ] + squares[ 1 ] + squares[ 2 ] + squares[ 3 ];
+		if ( around <= 1e-12 ) continue;
+
+		const across = minus( indices[ p0 ], indices[ q0 ] );
+		const uneven = Math.abs( lengths[ 0 ] - lengths[ 2 ] ) + Math.abs( lengths[ 1 ] - lengths[ 3 ] );
+		pairs.push( { one, other, quad, score: dot( across, across ) / ( 0.25 * around ) / ( 1.0 + uneven ) } );
+
+	}
+
+	pairs.sort( ( a, b ) => b.score - a.score );
+
+	const joined = new Array( triangles ).fill( null );
+
+	for ( const pair of pairs ) {
+
+		if ( joined[ pair.one ] === null && joined[ pair.other ] === null ) joined[ pair.one ] = joined[ pair.other ] = pair;
+
+	}
+
+	const order = [];
+	joined.forEach( ( pair, t ) => pair !== null && pair.one === t && order.push( ...pair.quad ) );
+
+	const quads = order.length / 4;
+	joined.forEach( ( pair, t ) => pair === null && order.push( 3 * t, 3 * t + 1, 3 * t + 2 ) );
+
+	return { order: new Uint32Array( order ), quads };
+
+}
+
+/**
+ * Splits every face into four triangles, or into a quad for each of its corners.
+ *
+ * @private
+ * @param {Uint32Array} corners - The points or texture coordinates of the faces.
+ * @param {number} quads - Number of faces with four corners.
+ * @param {Uint32Array} ids - The edge at each corner.
+ * @param {number} count - Number of old points or texture coordinates.
+ * @param {boolean} intoQuads - Whether to split into quads.
+ * @return {Uint32Array} The corners of the new faces.
+ */
+function _splitFaces( corners, quads, ids, count, intoQuads ) {
+
+	const out = new Uint32Array( corners.length * 4 );
+	const faces = ( corners.length - quads ) / 3;
+
+	for ( let f = 0; f < faces; f ++ ) {
+
+		const size = f < quads ? 4 : 3, start = f < quads ? 4 * f : 3 * f + quads;
+		const edges = intoQuads ? count + faces : count;
+
+		if ( intoQuads ) {
+
+			for ( let j = 0; j < size; j ++ ) {
+
+				const c = start + j;
+				out.set( [ corners[ c ], edges + ids[ c ], count + f, edges + ids[ start + ( j + size - 1 ) % size ] ], c * 4 );
+
+			}
+
+		} else {
+
+			const a = edges + ids[ start ], b = edges + ids[ start + 1 ], c = edges + ids[ start + 2 ];
+			out.set( [ corners[ start ], a, c, a, corners[ start + 1 ], b, c, b, corners[ start + 2 ], a, b, c ], start * 4 );
+
+		}
+
+	}
+
+	return out;
+
+}
+
+/**
+ * Texture coordinates of the next level: in the middle between the old ones.
+ *
+ * @private
+ * @param {Texture} texture - The old coordinates.
+ * @param {Uint32Array} corners - The points of the old faces.
+ * @param {number} quads - Number of faces with four corners.
+ * @param {Object} edges - The edges, see `_listEdges()`.
+ * @param {number} count - Number of old points.
+ * @param {boolean} intoQuads - Whether to split into quads.
+ * @return {Texture} The new coordinates.
+ */
+function _splitTexture( texture, corners, quads, edges, count, intoQuads ) {
+
+	const { ids, low, high, first } = edges;
+	const seams = texture.corners !== null, old = texture.uvs;
+	const at = seams ? texture.corners : corners;
+	const uvs = Array.from( old ), points = seams ? Array.from( texture.points ) : null;
+	const faces = ( corners.length - quads ) / 3;
+
+	if ( intoQuads ) {
+
+		for ( let f = 0; f < faces; f ++ ) {
+
+			const size = f < quads ? 4 : 3, start = f < quads ? 4 * f : 3 * f + quads;
+			let u = 0, v = 0;
+
+			for ( let c = start; c < start + size; c ++ ) {
+
+				u += old[ at[ c ] * 2 ];
+				v += old[ at[ c ] * 2 + 1 ];
+
+			}
+
+			uvs.push( u * ( 1.0 / size ), v * ( 1.0 / size ) );
+			if ( seams ) points.push( count + f );
+
+		}
+
+	}
+
+	const addMiddle = ( a, b ) => uvs.push( 0.5 * ( old[ a * 2 ] + old[ b * 2 ] ), 0.5 * ( old[ a * 2 + 1 ] + old[ b * 2 + 1 ] ) );
+
+	if ( ! seams ) {
+
+		for ( let e = 0; e < low.length; e ++ ) addMiddle( low[ e ], high[ e ] );
+		return { uvs: new Float32Array( uvs ), corners: null, points: null };
+
+	}
+
+	// An edge on a seam has a middle for each side
+	const own = new Uint32Array( corners.length );
+	let middles = 0;
+
+	for ( let c = 0; c < corners.length; c ++ ) {
+
+		const a = at[ c ], b = at[ _cornerAfter( c, quads ) ];
+		const same = first[ ids[ c ] ];
+		const p = at[ same ], q = at[ _cornerAfter( same, quads ) ];
+
+		if ( same !== c && ( ( a === p && b === q ) || ( a === q && b === p ) ) ) {
+
+			own[ c ] = own[ same ];
+
+		} else {
+
+			own[ c ] = middles ++;
+			addMiddle( a, b );
+			points.push( count + ( intoQuads ? faces : 0 ) + ids[ c ] );
+
+		}
+
+	}
+
+	return { uvs: new Float32Array( uvs ), corners: _splitFaces( at, quads, own, old.length / 2, intoQuads ), points: new Uint32Array( points ) };
+
+}
+
+/**
+ * Subdivision surfaces in JavaScript, the same as the kernel in `modeling.smp`.
+ *
+ * @private
+ * @param {Float32Array} positions - The points.
+ * @param {Uint32Array} indices - The points of the triangles.
+ * @param {?Texture} texture - Texture coordinates.
+ * @param {number} levels - How often to subdivide.
+ * @param {boolean} intoQuads - Use the scheme of Catmull and Clark if there are triangles to join.
+ * @return {BufferGeometry} The surface.
+ */
+function _subdivideJS( positions, indices, texture, levels, intoQuads ) {
+
+	const seams = texture !== null && texture.corners !== null;
+	let corners = indices, quads = 0;
+
+	if ( intoQuads ) {
+
+		const uvCorners = seams ? texture.corners : null;
+		const joined = _joinQuads( positions, indices, uvCorners );
+		quads = joined.quads;
+		intoQuads = quads > 0;
+
+		if ( intoQuads ) {
+
+			corners = joined.order.map( ( c ) => indices[ c ] );
+			if ( seams ) texture = { ...texture, corners: joined.order.map( ( c ) => uvCorners[ c ] ) };
+
+		}
+
+	}
+
+	for ( let level = 0; level < levels; level ++ ) {
+
+		const edges = _listEdges( corners, quads ), count = positions.length / 3;
+
+		positions = intoQuads ? _quadPoints( positions, corners, quads, edges ) : _loopPoints( positions, corners, edges );
+		if ( texture !== null ) texture = _splitTexture( texture, corners, quads, edges, count, intoQuads );
+		corners = _splitFaces( corners, quads, edges.ids, count, intoQuads );
+		quads = intoQuads ? corners.length / 4 : 0;
+
+	}
+
+	if ( intoQuads ) {
+
+		const halves = [ 0, 1, 2, 0, 2, 3 ];
+		const triangulate = ( list ) => new Uint32Array( quads * 6 ).map( ( _, i ) => list[ Math.floor( i / 6 ) * 4 + halves[ i % 6 ] ] );
+		corners = triangulate( corners );
+		if ( seams ) texture.corners = triangulate( texture.corners );
+
+	}
+
+	return _buildGeometry( positions, corners, texture );
 
 }
 
@@ -1370,59 +929,19 @@ export function subdivideMesh( geometry, options = {} ) {
 	const algorithm = opts.algorithm || 'loop';
 	const weldTolerance = opts.weldTolerance !== undefined ? opts.weldTolerance : 1e-5;
 
-	const welded = _weldGeometry( geometry, weldTolerance );
-	if ( welded.positions.length === 0 || welded.indices.length === 0 ) {
+	const { positions, indices, texture } = _weldGeometry( geometry, weldTolerance );
+	if ( indices.length === 0 || levels === 0 ) return _buildGeometry( positions, indices, texture );
 
-		return _buildGeometry( welded.positions, welded.indices, null, welded.uvs );
+	const quads = algorithm === 'catmull-clark';
 
-	}
+	if ( _wasmBridge && typeof _wasmBridge.subdivideMesh === 'function' ) {
 
-	if ( levels === 0 ) {
-
-		return _buildGeometry( welded.positions, welded.indices, null, welded.uvs );
-
-	}
-
-	if ( algorithm === 'catmull-clark' ) {
-
-		const quadFaces = _recoverQuads( welded.positions, welded.indices );
-
-		if ( quadFaces !== null ) {
-
-			const res = _catmullClarkJS( welded.positions, quadFaces, levels, welded.uvs );
-			return _buildGeometry( res.positions, res.indices, null, res.uvs );
-
-		}
+		const result = _wasmBridge.subdivideMesh( positions, indices, levels, quads, texture );
+		if ( result ) return _createGeometry( result.positions, result.normals, result.uvs, result.indices );
 
 	}
 
-	// Loop subdivision: prefer WASM bridge when registered (no UV requirement or UV rebuilt separately)
-	if ( _wasmBridge && typeof _wasmBridge.subdivideLoopMesh === 'function' ) {
-
-		const wasmRes = _wasmBridge.subdivideLoopMesh( welded.positions, welded.indices, levels );
-
-		if ( wasmRes && wasmRes.positions instanceof Float32Array && wasmRes.indices instanceof Uint32Array ) {
-
-			return _buildGeometry( wasmRes.positions, wasmRes.indices, null, null );
-
-		}
-
-	}
-
-	let curPos = welded.positions;
-	let curIdx = welded.indices;
-	let curUV = welded.uvs;
-
-	for ( let lvl = 0; lvl < levels; lvl ++ ) {
-
-		const step = _loopSubdivideOnceJS( curPos, curIdx, curUV );
-		curPos = step.positions;
-		curIdx = step.indices;
-		curUV = step.uvs;
-
-	}
-
-	return _buildGeometry( curPos, curIdx, null, curUV );
+	return _subdivideJS( positions, indices, texture, levels, quads );
 
 }
 
@@ -1492,7 +1011,7 @@ export function bevelMesh( geometry, options = {} ) {
 
 	if ( vCount === 0 || fCount === 0 || width <= 1e-9 ) {
 
-		return _buildGeometry( pos, idx, null, welded.uvs );
+		return _buildGeometry( pos, idx, welded.texture );
 
 	}
 
@@ -1621,7 +1140,7 @@ export function bevelMesh( geometry, options = {} ) {
 
 	if ( hardEdgeCount === 0 ) {
 
-		return _buildGeometry( pos, idx, null, welded.uvs );
+		return _buildGeometry( pos, idx, welded.texture );
 
 	}
 
@@ -2662,7 +2181,7 @@ export function createBeveledBoxGeometry( w = 1, h = 1, d = 1, options = {} ) {
 
 	}
 
-	return _buildGeometry( positions, indices, normals, uvs );
+	return _createGeometry( positions, normals, uvs, indices );
 
 }
 
@@ -2671,7 +2190,7 @@ export function createBeveledBoxGeometry( w = 1, h = 1, d = 1, options = {} ) {
 // ---------------------------------------------------------------------------
 
 /**
- * Pure-JS Taubin (1995) non-shrinking `(lambda, mu)` Laplacian smoothing (matches `modeling.rs`).
+ * Pure-JS Taubin (1995) non-shrinking `(lambda, mu)` Laplacian smoothing (matches `modeling.smp`).
  *
  * @private
  * @param {Float32Array} positions - Vertex positions (`vCount * 3`).
@@ -2689,59 +2208,19 @@ function _taubinSmoothJS( positions, indices, iterations, lambda, mu, preserveBo
 	const out = new Float32Array( positions );
 	if ( vCount === 0 || fCount === 0 || iterations <= 0 ) return out;
 
-	const edgeMap = new Map();
-	const edgeU = [];
-	const edgeV = [];
-	const edgeCnt = [];
-
-	for ( let t = 0; t < fCount; t ++ ) {
-
-		const b = t * 3;
-		const a = indices[ b ];
-		const v1 = indices[ b + 1 ];
-		const c = indices[ b + 2 ];
-		const pairs = [[ a, v1 ], [ v1, c ], [ c, a ]];
-
-		for ( let k = 0; k < 3; k ++ ) {
-
-			const u = pairs[ k ][ 0 ];
-			const v = pairs[ k ][ 1 ];
-			if ( u === v || u >= vCount || v >= vCount ) continue;
-			const key = _undirectedEdgeKey( u, v );
-			let eid = edgeMap.get( key );
-
-			if ( eid === undefined ) {
-
-				eid = edgeU.length;
-				edgeMap.set( key, eid );
-				edgeU.push( u < v ? u : v );
-				edgeV.push( u < v ? v : u );
-				edgeCnt.push( 1 );
-
-			} else {
-
-				edgeCnt[ eid ] ++;
-
-			}
-
-		}
-
-	}
-
+	const { low, high, second } = _listEdges( indices, 0 );
 	const degree = new Uint32Array( vCount );
 	const isBoundary = new Uint8Array( vCount );
 
-	for ( let e = 0; e < edgeU.length; e ++ ) {
+	for ( let e = 0; e < low.length; e ++ ) {
 
-		const u = edgeU[ e ];
-		const v = edgeV[ e ];
-		degree[ u ] ++;
-		degree[ v ] ++;
+		degree[ low[ e ] ] ++;
+		degree[ high[ e ] ] ++;
 
-		if ( preserveBoundary && edgeCnt[ e ] === 1 ) {
+		if ( preserveBoundary && second[ e ] === NONE ) {
 
-			isBoundary[ u ] = 1;
-			isBoundary[ v ] = 1;
+			isBoundary[ low[ e ] ] = 1;
+			isBoundary[ high[ e ] ] = 1;
 
 		}
 
@@ -2758,12 +2237,10 @@ function _taubinSmoothJS( positions, indices, iterations, lambda, mu, preserveBo
 	const neighbors = new Uint32Array( offsets[ vCount ] );
 	const cursor = new Uint32Array( offsets.subarray( 0, vCount ) );
 
-	for ( let e = 0; e < edgeU.length; e ++ ) {
+	for ( let e = 0; e < low.length; e ++ ) {
 
-		const u = edgeU[ e ];
-		const v = edgeV[ e ];
-		neighbors[ cursor[ u ] ++ ] = v;
-		neighbors[ cursor[ v ] ++ ] = u;
+		neighbors[ cursor[ low[ e ] ] ++ ] = high[ e ];
+		neighbors[ cursor[ high[ e ] ] ++ ] = low[ e ];
 
 	}
 
@@ -2861,16 +2338,16 @@ export function smoothMesh( geometry, options = {} ) {
 	const welded = _weldGeometry( geometry, weldTolerance );
 	if ( welded.positions.length === 0 || welded.indices.length === 0 || iterations === 0 ) {
 
-		return _buildGeometry( welded.positions, welded.indices, null, welded.uvs );
+		return _buildGeometry( welded.positions, welded.indices, welded.texture );
 
 	}
 
 	let smoothedPos = null;
 
-	if ( preserveBoundary && _wasmBridge && typeof _wasmBridge.smoothTaubinMesh === 'function' ) {
+	if ( _wasmBridge && typeof _wasmBridge.smoothTaubinMesh === 'function' ) {
 
 		const posCopy = new Float32Array( welded.positions );
-		const res = _wasmBridge.smoothTaubinMesh( posCopy, welded.indices, iterations, lambda, mu );
+		const res = _wasmBridge.smoothTaubinMesh( posCopy, welded.indices, iterations, lambda, mu, preserveBoundary );
 
 		if ( res instanceof Float32Array && res.length === welded.positions.length ) {
 
@@ -2890,13 +2367,85 @@ export function smoothMesh( geometry, options = {} ) {
 
 	}
 
-	return _buildGeometry( smoothedPos, welded.indices, null, welded.uvs );
+	return _buildGeometry( smoothedPos, welded.indices, welded.texture );
 
 }
 
 // ---------------------------------------------------------------------------
 // 4. Solidify Modifier
 // ---------------------------------------------------------------------------
+
+/**
+ * Finds the edges of triangles that no other triangle has in the opposite direction.
+ *
+ * @private
+ * @param {Uint32Array} indices - The points of each triangle.
+ * @return {Uint32Array} The corners at which these edges start.
+ */
+function _findOpenEdges( indices ) {
+
+	const ends = indices.map( ( _, c ) => indices[ c % 3 === 2 ? c - 2 : c + 1 ] );
+	const { first, next } = groupHalfEdges( indices, ends );
+	const open = [];
+
+	for ( let i = 0; i < first.length; i ++ ) {
+
+		const start = indices[ first[ i ] ];
+		let both = false;
+
+		for ( let c = next[ first[ i ] ]; c !== NO_EDGE && ! both; c = next[ c ] ) both = indices[ c ] !== start;
+		if ( both ) continue;
+
+		for ( let c = first[ i ]; c !== NO_EDGE; c = next[ c ] ) open.push( c );
+
+	}
+
+	return new Uint32Array( open ).sort();
+
+}
+
+/**
+ * The corners of the two sides of a shell, and of the walls between them.
+ *
+ * @private
+ * @param {Uint32Array} corners - The corners of the outer side.
+ * @param {number} count - What to add to a corner to get the one on the inner side.
+ * @param {Uint32Array} open - The corners at which the open edges start.
+ * @return {Uint32Array} All corners.
+ */
+function _solidCorners( corners, count, open ) {
+
+	const all = new Uint32Array( corners.length * 2 + open.length * 6 );
+	let w = 0;
+
+	for ( let c = 0; c < corners.length; c += 3 ) {
+
+		all[ w ++ ] = corners[ c ];
+		all[ w ++ ] = corners[ c + 1 ];
+		all[ w ++ ] = corners[ c + 2 ];
+		all[ w ++ ] = corners[ c ] + count;
+		all[ w ++ ] = corners[ c + 2 ] + count;
+		all[ w ++ ] = corners[ c + 1 ] + count;
+
+	}
+
+	for ( let i = 0; i < open.length; i ++ ) {
+
+		const u = corners[ open[ i ] ];
+		const v = corners[ open[ i ] % 3 === 2 ? open[ i ] - 2 : open[ i ] + 1 ];
+
+		all[ w ++ ] = v;
+		all[ w ++ ] = u;
+		all[ w ++ ] = u + count;
+		all[ w ++ ] = v;
+		all[ w ++ ] = u + count;
+		all[ w ++ ] = v + count;
+
+	}
+
+	return all;
+
+}
 
 /**
  * Blender-style Solidify modifier: thickens open surface shells (bowls, capes, leaves,
@@ -2921,13 +2470,13 @@ export function solidifyMesh( geometry, options = {} ) {
 	const welded = _weldGeometry( geometry, weldTolerance );
 	const srcPos = welded.positions;
 	const srcIdx = welded.indices;
-	const srcUV = welded.uvs;
+	const srcTexture = welded.texture;
 	const vCount = ( srcPos.length / 3 ) | 0;
 	const fCount = ( srcIdx.length / 3 ) | 0;
 
 	if ( vCount === 0 || fCount === 0 || Math.abs( thickness ) <= 1e-9 ) {
 
-		return _buildGeometry( srcPos, srcIdx, null, srcUV );
+		return _buildGeometry( srcPos, srcIdx, srcTexture );
 
 	}
 
@@ -2946,7 +2495,6 @@ export function solidifyMesh( geometry, options = {} ) {
 	}
 
 	const outPos = new Float32Array( vCount * 2 * 3 );
-	const outUV = srcUV ? new Float32Array( vCount * 2 * 2 ) : null;
 
 	for ( let i = 0; i < vCount; i ++ ) {
 
@@ -2969,77 +2517,31 @@ export function solidifyMesh( geometry, options = {} ) {
 		outPos[ io + 1 ] = py + ny * innerShift;
 		outPos[ io + 2 ] = pz + nz * innerShift;
 
-		if ( outUV ) {
+	}
 
-			const u = srcUV[ i * 2 ];
-			const v = srcUV[ i * 2 + 1 ];
-			outUV[ i * 2 ] = u;
-			outUV[ i * 2 + 1 ] = v;
-			outUV[ ( vCount + i ) * 2 ] = u;
-			outUV[ ( vCount + i ) * 2 + 1 ] = v;
+	const open = rim ? _findOpenEdges( srcIdx ) : new Uint32Array( 0 );
+	let texture = null;
+
+	if ( srcTexture !== null ) {
+
+		const { uvs, corners, points } = srcTexture;
+		const outUV = new Float32Array( uvs.length * 2 );
+		outUV.set( uvs );
+		outUV.set( uvs, uvs.length );
+		texture = { uvs: outUV, corners: null, points: null };
+
+		if ( corners !== null ) {
+
+			texture.corners = _solidCorners( corners, points.length, open );
+			texture.points = new Uint32Array( points.length * 2 );
+			texture.points.set( points );
+			texture.points.set( points.map( ( point ) => point + vCount ), points.length );
 
 		}
 
 	}
 
-	const outIdx = [];
-
-	// Outer shell faces (original winding) + inner shell faces (reversed winding)
-	for ( let t = 0; t < fCount; t ++ ) {
-
-		const b = t * 3;
-		const a = srcIdx[ b ];
-		const v1 = srcIdx[ b + 1 ];
-		const c = srcIdx[ b + 2 ];
-
-		outIdx.push( a, v1, c );
-		outIdx.push( a + vCount, c + vCount, v1 + vCount );
-
-	}
-
-	// Rim quads along every open boundary half-edge (u -> v without twin v -> u)
-	if ( rim ) {
-
-		const directedSet = new Set();
-
-		for ( let t = 0; t < fCount; t ++ ) {
-
-			const b = t * 3;
-			const a = srcIdx[ b ];
-			const v1 = srcIdx[ b + 1 ];
-			const c = srcIdx[ b + 2 ];
-			directedSet.add( _directedEdgeKey( a, v1 ) );
-			directedSet.add( _directedEdgeKey( v1, c ) );
-			directedSet.add( _directedEdgeKey( c, a ) );
-
-		}
-
-		for ( let t = 0; t < fCount; t ++ ) {
-
-			const b = t * 3;
-			const verts = [ srcIdx[ b ], srcIdx[ b + 1 ], srcIdx[ b + 2 ] ];
-
-			for ( let k = 0; k < 3; k ++ ) {
-
-				const u = verts[ k ];
-				const v = verts[ ( k + 1 ) % 3 ];
-
-				if ( ! directedSet.has( _directedEdgeKey( v, u ) ) ) {
-
-					const uIn = u + vCount;
-					const vIn = v + vCount;
-					// Outward-facing watertight rim quad connecting outer (v -> u) to inner (uIn -> vIn)
-					outIdx.push( v, u, uIn, v, uIn, vIn );
-
-				}
-
-			}
-
-		}
-
-	}
-
-	return _buildGeometry( outPos, new Uint32Array( outIdx ), null, outUV );
+	return _buildGeometry( outPos, _solidCorners( srcIdx, vCount, open ), texture );
 
 }
 
@@ -3061,7 +2563,7 @@ function _quintic( t ) {
 }
 
 /**
- * Deterministic 3D integer lattice hash matching `modeling.rs::hash_lattice_3d` bit-for-bit.
+ * Deterministic 3D integer lattice hash as in `modeling.smp`.
  *
  * @private
  * @param {number} ix - Lattice X.
@@ -3084,7 +2586,7 @@ function _hashLattice3D( ix, iy, iz, seed ) {
 }
 
 /**
- * Deterministic 3D quintic value noise in `[0, 1]` matching `modeling.rs::value_noise_3d`.
+ * Deterministic 3D quintic value noise in `[0, 1]` as in `modeling.smp`.
  *
  * @private
  * @param {number} x - X coordinate.
@@ -3132,7 +2634,7 @@ function _valueNoise3D( x, y, z, seed ) {
 }
 
 /**
- * Deterministic 3D fBm value noise in `[0, 1]` matching `modeling.rs::fbm_3d`.
+ * Deterministic 3D fBm value noise in `[0, 1]` as in `modeling.smp`.
  *
  * @private
  * @param {number} x - X coordinate.

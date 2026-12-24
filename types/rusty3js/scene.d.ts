@@ -1563,8 +1563,8 @@ export declare function buildProceduralCity( options?: BuildProceduralCityOption
 // ---------------------------------------------------------------------------
 
 export interface ModelingWasmBridge {
-	subdivideLoopMesh?( positions: Float32Array, indices: Uint32Array, levels: number ): { positions: Float32Array; indices: Uint32Array } | null;
-	smoothTaubinMesh?( positions: Float32Array, indices: Uint32Array, iterations: number, lambda: number, mu: number ): Float32Array | boolean | null;
+	subdivideMesh?( positions: Float32Array, indices: Uint32Array, levels: number, quads?: boolean, texture?: { uvs: Float32Array; corners: Uint32Array | null; points: Uint32Array | null } | null ): { positions: Float32Array; normals: Float32Array; uvs: Float32Array | null; indices: Uint32Array } | null;
+	smoothTaubinMesh?( positions: Float32Array, indices: Uint32Array, iterations: number, lambda: number, mu: number, preserveBoundary?: boolean ): Float32Array | boolean | null;
 	displaceMeshFbm?( positions: Float32Array, normals: Float32Array, strength: number, frequency: number, octaves: number, seed: number ): Float32Array | boolean | null;
 	recomputeSmoothNormals?( positions: Float32Array, indices: Uint32Array ): Float32Array | null;
 }

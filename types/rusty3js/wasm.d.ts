@@ -242,18 +242,23 @@ export declare function wasmGenerateTerrainHeightfield(
 	params: WasmTerrainParams
 ): WasmTerrainResult | null;
 
-export declare function wasmSubdivideLoopMesh(
+export declare function wasmSubdivideMesh(
 	positions: Float32Array,
 	indices: Uint32Array,
-	levels: number
-): { positions: Float32Array; indices: Uint32Array } | null;
+	levels: number,
+	quads?: boolean,
+	texture?: { uvs: Float32Array; corners: Uint32Array | null; points: Uint32Array | null } | null,
+	exp?: object | null
+): { positions: Float32Array; normals: Float32Array; uvs: Float32Array | null; indices: Uint32Array } | null;
 
 export declare function wasmSmoothTaubinMesh(
 	positions: Float32Array,
 	indices: Uint32Array,
 	iterations: number,
 	lambda: number,
-	mu: number
+	mu: number,
+	preserveBoundary?: boolean,
+	exp?: object | null
 ): Float32Array | null;
 
 export declare function wasmDisplaceMeshFbm(
@@ -262,12 +267,14 @@ export declare function wasmDisplaceMeshFbm(
 	strength: number,
 	frequency: number,
 	octaves: number,
-	seed: number
+	seed: number,
+	exp?: object | null
 ): Float32Array | null;
 
 export declare function wasmRecomputeSmoothNormals(
 	positions: Float32Array,
-	indices: Uint32Array
+	indices: Uint32Array,
+	exp?: object | null
 ): Float32Array | null;
 
 export interface WasmWeldAttribute {

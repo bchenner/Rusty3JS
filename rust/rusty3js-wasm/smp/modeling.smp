@@ -1,0 +1,652 @@
+mod modeling;
+
+// The slow steps of examples/jsm/scene/GeometryModifiers.js: subdivision surfaces, smoothing, noise and normals. They
+// calculate in f64 and in the order of the JavaScript versions, so the results are the same to the last bit.
+
+const NONE: u32 = 4294967295;
+const MANY: u32 = 4294967294;
+
+// x and y, then z.
+struct Wide { xy: F64x2, z: F64x2 }
+
+fn wide(p: F32x4) Wide { ret Wide { xy: p.widen_lo(), z: p.widen_hi() }; }
+
+fn same(a: Wide) Wide { ret Wide { xy: a.xy, z: a.z }; }
+
+fn zero() Wide { ret Wide { xy: F64x2::splat(0.0), z: F64x2::splat(0.0) }; }
+
+fn plus(a: Wide, b: Wide) Wide { ret Wide { xy: a.xy.add(b.xy), z: a.z.add(b.z) }; }
+
+fn minus(a: Wide, b: Wide) Wide { ret Wide { xy: a.xy.sub(b.xy), z: a.z.sub(b.z) }; }
+
+fn times(a: Wide, k: f64) Wide { let s = F64x2::splat(k); ret Wide { xy: a.xy.mul(s), z: a.z.mul(s) }; }
+
+fn over(a: Wide, k: f64) Wide { let s = F64x2::splat(k); ret Wide { xy: a.xy.div(s), z: a.z.div(s) }; }
+
+fn narrow(a: Wide) F32x4 { ret F32x4::narrow(a.xy, a.z); }
+
+fn cross(a: Wide, b: Wide) Wide {
+  let p = a.xy.mul(b.xy.swizzle(1, 0));
+  ret Wide {
+    xy: a.xy.shuffle(a.z, 1, 2).mul(b.z.shuffle(b.xy, 0, 2)).sub(a.z.shuffle(a.xy, 0, 2).mul(b.xy.shuffle(b.z, 1, 2))),
+    z: p.sub(p.swizzle(1, 0))
+  };
+}
+
+fn dot(a: Wide, b: Wide) f64 { ret a.xy.mul(b.xy).hsum() + a.z.lane(0) * b.z.lane(0); }
+
+fn read_points(xs: []f32) Vec[F32x4] {
+  let mut points: Vec[F32x4] = vec_new();
+  let count: usize = xs.len / 3;
+  for i in 0..count {
+    points.push(if i + 1 < count { F32x4::load(xs, 3 * i) } else { F32x4::new(xs[3 * i], xs[3 * i + 1], xs[3 * i + 2], 0.0) });
+  }
+  ret points;
+}
+
+fn write_point(mut xs: []f32, i: usize, p: F32x4) {
+  if 3 * i + 4 <= xs.len { p.store(mut xs, 3 * i); } else { xs[3 * i] = p.lane(0); xs[3 * i + 1] = p.lane(1); xs[3 * i + 2] = p.lane(2); }
+}
+
+fn all_below(xs: []u32, limit: usize) bool {
+  for i in 0..xs.len { if xs[i] as usize >= limit { ret false; } }
+  ret true;
+}
+
+// ---- Normals ----
+
+fn add_normal(points: Vec[F32x4], mut sums: Vec[Wide], a: usize, b: usize, c: usize) {
+  let p = wide(points[a]);
+  let n = cross(minus(wide(points[b]), p), minus(wide(points[c]), p));
+  sums[a] = plus(sums[a], n); sums[b] = plus(sums[b], n); sums[c] = plus(sums[c], n);
+}
+
+fn unit(n: Wide) F32x4 {
+  let length: f64 = sqrt_f64(dot(n, n));
+  if length > 1e-12 { ret narrow(times(n, 1.0 / length)); }
+  ret F32x4::new(0.0, 1.0, 0.0, 0.0);
+}
+
+pub fn smooth_normals(positions: []f32, triangles: []u32, mut out: []f32) u32 {
+  let count: usize = positions.len / 3;
+  if out.len != 3 * count || !all_below(triangles, count) { ret 0; }
+  let points = read_points(positions);
+  let mut sums: Vec[Wide] = vec_filled(zero(), count);
+  for t in 0..(triangles.len / 3) { add_normal(points, mut sums, triangles[3 * t] as usize, triangles[3 * t + 1] as usize, triangles[3 * t + 2] as usize); }
+  for i in 0..count { write_point(mut out, i, unit(sums[i])); }
+  ret 1;
+}
+
+// ---- Edges ----
+
+// An edge: its two vertices, the lower one first, and its first two corners. The last lane is NONE for an edge of one
+// face and MANY for one of more than two.
+fn low(edge: U32x4) usize { ret edge.lane(0) as usize; }
+
+fn high(edge: U32x4) usize { ret edge.lane(1) as usize; }
+
+fn first(edge: U32x4) usize { ret edge.lane(2) as usize; }
+
+fn second(edge: U32x4) u32 { ret edge.lane(3); }
+
+fn new_edge(a: u32, b: u32, corner: usize) U32x4 { ret U32x4::new(min_u32(a, b), max_u32(a, b), corner as u32, NONE); }
+
+fn seen_again(edge: U32x4, corner: usize) U32x4 { ret edge.with_lane(3, if edge.lane(3) == NONE { corner as u32 } else { MANY }); }
+
+// Lists the edges of triangles in the order in which they occur. `ids` gets the edge that starts at each corner.
+fn find_edges(triangles: []u32, mut ids: Vec[u32]) Vec[U32x4] {
+  let mut size: usize = 64;
+  while size < triangles.len { size = size * 2; }
+  let mut table: Vec[u32] = vec_filled(NONE, size); // the last edge of each slot
+  let mut next: Vec[u32] = vec_new();               // the edge before it in the same slot
+  let mut edges: Vec[U32x4] = vec_new();
+  for c in 0..triangles.len {
+    let a: u32 = triangles[c]; let b: u32 = triangles[if c % 3 == 2 { c - 2 } else { c + 1 }];
+    let edge = new_edge(a, b, c);
+    // Most edges of a mesh have one of a few differences. Those with the same one stay together in the table.
+    let far: u64 = ((edge.lane(1) - edge.lane(0)) as u64).wrapping_mul(7046029254386353131);
+    let slot: usize = (far.wrapping_shr(32) as u32).wrapping_add(edge.lane(0).wrapping_mul(3)) as usize & (size - 1);
+    let mut id: u32 = table[slot];
+    while id != NONE && (edges[id as usize].lane(0) != edge.lane(0) || edges[id as usize].lane(1) != edge.lane(1)) { id = next[id as usize]; }
+    if id == NONE {
+      id = edges.len as u32;
+      next.push(table[slot]); table[slot] = id;
+      edges.push(edge);
+    } else { edges[id as usize] = seen_again(edges[id as usize], c); }
+    ids.push(id);
+  }
+  ret edges;
+}
+
+// The faces of a mesh: first `quads` with four corners, then triangles. `ids` has the edge that starts at each corner.
+struct Mesh { corners: Vec[u32], ids: Vec[u32], quads: usize, faces: usize }
+
+fn size_of(mesh: Mesh, face: usize) usize { ret if face < mesh.quads { 4 } else { 3 }; }
+
+fn start_of(mesh: Mesh, face: usize) usize { ret if face < mesh.quads { 4 * face } else { 3 * face + mesh.quads }; }
+
+fn face_of(mesh: Mesh, corner: usize) usize { ret if corner < 4 * mesh.quads { corner / 4 } else { (corner - mesh.quads) / 3 }; }
+
+fn corner_after(mesh: Mesh, corner: usize) usize {
+  if corner < 4 * mesh.quads { ret if corner % 4 == 3 { corner - 3 } else { corner + 1 }; }
+  ret if (corner - mesh.quads) % 3 == 2 { corner - 2 } else { corner + 1 };
+}
+
+// The edges of a mesh whose edges have numbers, in the order in which they occur.
+fn list_edges(mesh: Mesh) Vec[U32x4] {
+  let mut edges: Vec[U32x4] = vec_new();
+  for face in 0..mesh.faces {
+    let start: usize = start_of(mesh, face); let size: usize = size_of(mesh, face);
+    for j in 0..size {
+      let c: usize = start + j;
+      let id: usize = mesh.ids[c] as usize;
+      if id == edges.len { edges.push(new_edge(mesh.corners[c], mesh.corners[if j + 1 == size { start } else { c + 1 }], c)); }
+      else { edges[id] = seen_again(edges[id], c); }
+    }
+  }
+  ret edges;
+}
+
+// ---- Quads ----
+
+// Two flat triangles that would make a good quad: the first corners of their common edge in each.
+struct Pair { score: f64, one: u32, other: u32 }
+
+fn judge(points: Vec[F32x4], p: usize, r: usize, q: usize, s: usize, normal: Wide) f64 {
+  let ring: Vec[Wide] = [wide(points[p]), wide(points[r]), wide(points[q]), wide(points[s])];
+  let mut sides: Vec[f64] = [0.0, 0.0, 0.0, 0.0];
+  let mut around: f64 = 0.0;
+  for i in 0..4 {
+    let side = minus(ring[(i + 1) & 3], ring[i]);
+    if dot(cross(side, minus(ring[(i + 2) & 3], ring[(i + 1) & 3])), normal) <= 1e-10 { ret 0.0; }
+    let square: f64 = dot(side, side);
+    around += square;
+    sides[i] = sqrt_f64(square);
+  }
+  if around <= 1e-12 { ret 0.0; }
+  let across = minus(ring[0], ring[2]);
+  ret dot(across, across) / (0.25 * around) / (1.0 + ((sides[0] - sides[2]).abs() + (sides[1] - sides[3]).abs()));
+}
+
+// The best free pair of a triangle: the highest score, then the first edge. NONE if there is none left.
+fn best_pair(mesh: Mesh, pairs: Vec[Pair], taken: Vec[u32], t: usize) u32 {
+  let mut best: u32 = NONE; let mut score: f64 = 0.0;
+  for c in (3 * t)..(3 * t + 3) {
+    let id: usize = mesh.ids[c] as usize;
+    let here: usize = pairs[id].one as usize / 3; let there: usize = pairs[id].other as usize / 3;
+    if pairs[id].score > 0.0 && (here == t || there == t) && taken[here] == NONE && taken[there] == NONE {
+      if pairs[id].score > score || (pairs[id].score == score && (id as u32) < best) { best = id as u32; score = pairs[id].score; }
+    }
+  }
+  ret best;
+}
+
+// Joins pairs of flat triangles to quads, always the best pair that is left. The corners are in the order of a mesh of
+// quads and then triangles, and `quads` has their number.
+fn join_quads(points: Vec[F32x4], mesh: Mesh, e: Vec[U32x4], uv_corners: []u32, mut quads: []u32) Vec[u32] {
+  let mut up: Vec[u32] = vec_filled(NONE, mesh.ids.len); let mut down: Vec[u32] = vec_filled(NONE, mesh.ids.len); // last corner in each direction
+  let mut normals: Vec[Wide] = vec_new();
+  for t in 0..mesh.faces {
+    for j in 0..3 {
+      let c: usize = 3 * t + j; let id: usize = mesh.ids[c] as usize;
+      if mesh.corners[c] < mesh.corners[3 * t + (j + 1) % 3] { up[id] = c as u32; } else { down[id] = c as u32; }
+    }
+    let a = wide(points[mesh.corners[3 * t] as usize]);
+    let n = cross(minus(wide(points[mesh.corners[3 * t + 1] as usize]), a), minus(wide(points[mesh.corners[3 * t + 2] as usize]), a));
+    let length: f64 = sqrt_f64(dot(n, n));
+    normals.push(if length > 1e-12 { over(n, length) } else { zero() });
+  }
+  let mut pairs: Vec[Pair] = vec_filled(Pair { score: 0.0, one: 0, other: 0 }, e.len);
+  for id in 0..e.len {
+    let c: usize = first(e[id]);
+    let d: usize = corner_after(mesh, c); let s: usize = corner_after(mesh, d);
+    let other: u32 = if mesh.corners[c] < mesh.corners[d] { down[id] } else { up[id] };
+    if other == NONE || other as usize / 3 == c / 3 { cont; }
+    let q: usize = other as usize;
+    let p: usize = corner_after(mesh, q); let r: usize = corner_after(mesh, p);
+    if mesh.corners[r] == mesh.corners[s] { cont; }
+    if dot(normals[c / 3], normals[q / 3]) < 0.999 { cont; }
+    if uv_corners.len > 0 && (uv_corners[c] != uv_corners[p] || uv_corners[d] != uv_corners[q]) { cont; } // a seam
+    let score: f64 = judge(points, mesh.corners[c] as usize, mesh.corners[r] as usize, mesh.corners[d] as usize, mesh.corners[s] as usize, normals[c / 3]);
+    pairs[id] = Pair { score: score, one: c as u32, other: other };
+  }
+
+  let mut taken: Vec[u32] = vec_filled(NONE, mesh.faces); // the edge at which a triangle was joined
+  let mut waiting: Vec[u32] = vec_new();
+  let mut joined: usize = 0;
+  for start in 0..mesh.faces {
+    waiting.push(start as u32);
+    while waiting.len > 0 {
+      let t: usize = waiting[waiting.len - 1] as usize;
+      waiting.pop();
+      if taken[t] != NONE { cont; }
+      let best: u32 = best_pair(mesh, pairs, taken, t);
+      if best == NONE { cont; }
+      let one: usize = pairs[best as usize].one as usize / 3; let other: usize = pairs[best as usize].other as usize / 3;
+      let mate: usize = if one == t { other } else { one };
+      if best_pair(mesh, pairs, taken, mate) != best { cont; }
+      taken[t] = best; taken[mate] = best;
+      joined += 1;
+      for k in 0..6 {
+        let c: usize = if k < 3 { 3 * t + k } else { 3 * mate + k - 3 };
+        let id: usize = mesh.ids[c] as usize;
+        if pairs[id].score > 0.0 { waiting.push(pairs[id].one / 3); waiting.push(pairs[id].other / 3); }
+      }
+    }
+  }
+
+  let mut order: Vec[u32] = vec_new();
+  for t in 0..mesh.faces {
+    if taken[t] == NONE { cont; }
+    let id: usize = taken[t] as usize;
+    let c: usize = pairs[id].one as usize;
+    if c / 3 != t { cont; }
+    let p: usize = corner_after(mesh, pairs[id].other as usize); let d: usize = corner_after(mesh, c);
+    order.push(p as u32); order.push(corner_after(mesh, p) as u32); order.push(d as u32); order.push(corner_after(mesh, d) as u32);
+  }
+  for t in 0..mesh.faces { if taken[t] == NONE { for c in (3 * t)..(3 * t + 3) { order.push(c as u32); } } }
+  quads[0] = joined as u32;
+  ret order;
+}
+
+// ---- Subdivision ----
+
+// How much each of the `n` neighbours of a point counts in Loop's scheme: (5/8 - (3/8 + cos(2 pi / n) / 4)^2) / n.
+fn loop_weight(n: usize) f64 {
+  if n < 2 { ret 0.0; }
+  if n == 2 { ret 0.125; }
+  if n == 3 { ret 0.1875; }
+  if n == 4 { ret 0.12109375; }
+  if n == 6 { ret 0.0625; }
+  let x: f64 = 3.141592653589793 / n as f64;
+  let mut sin: f64 = 0.0;
+  for i in 0..9 { let k: f64 = (19 - 2 * i) as f64; sin = 1.0 - sin * x * x / (k * (k - 1.0)); }
+  let t: f64 = 0.375 + 0.25 * (1.0 - 2.0 * (sin * x) * (sin * x));
+  ret (0.625 - t * t) / n as f64;
+}
+
+// New points: first the old ones, moved, then one for each edge.
+fn loop_points(points: Vec[F32x4], mesh: Mesh, e: Vec[U32x4]) Vec[F32x4] {
+  let mut out: Vec[F32x4] = vec_filled(F32x4::splat(0.0), points.len + e.len);
+  let mut sums: Vec[Wide] = vec_filled(zero(), points.len); let mut near: Vec[u32] = vec_filled(0, points.len);
+  let mut rims: Vec[Wide] = vec_new(); let mut open: Vec[u32] = vec_new(); // made for the first edge of one face
+  for id in 0..e.len {
+    let a: usize = low(e[id]); let b: usize = high(e[id]);
+    let p = wide(points[a]); let q = wide(points[b]);
+    sums[a] = plus(sums[a], q); sums[b] = plus(sums[b], p);
+    near[a] += 1; near[b] += 1;
+    if second(e[id]) < MANY {
+      let r = wide(points[mesh.corners[before(mesh, first(e[id]))] as usize]); let s = wide(points[mesh.corners[before(mesh, second(e[id]) as usize)] as usize]);
+      out[points.len + id] = narrow(plus(times(plus(p, q), 0.375), times(plus(r, s), 0.125)));
+    } else {
+      out[points.len + id] = narrow(times(plus(p, q), 0.5));
+      if second(e[id]) == NONE {
+        if rims.len == 0 { rims = vec_filled(zero(), points.len); open = vec_filled(0, points.len); }
+        rims[a] = plus(rims[a], q); rims[b] = plus(rims[b], p);
+        open[a] += 1; open[b] += 1;
+      }
+    }
+  }
+  for i in 0..points.len {
+    let n: usize = near[i] as usize;
+    out[i] = points[i];
+    if open.len > 0 && open[i] > 0 {
+      if open[i] == 2 { out[i] = narrow(plus(times(wide(points[i]), 0.75), times(rims[i], 0.125))); }
+    } else if n > 0 {
+      let weight: f64 = loop_weight(n);
+      out[i] = narrow(plus(times(wide(points[i]), 1.0 - n as f64 * weight), times(sums[i], weight)));
+    }
+  }
+  ret out;
+}
+
+fn before(mesh: Mesh, corner: usize) usize { ret corner_after(mesh, corner_after(mesh, corner)); } // in a triangle
+
+// New points: first the old ones, moved, then one for each face, then one for each edge.
+fn quad_points(points: Vec[F32x4], mesh: Mesh, e: Vec[U32x4]) Vec[F32x4] {
+  let mut out: Vec[F32x4] = vec_filled(F32x4::splat(0.0), points.len + mesh.faces + e.len);
+  let mut middles: Vec[Wide] = vec_filled(zero(), mesh.faces);
+  let mut around: Vec[Wide] = vec_filled(zero(), points.len); let mut faces: Vec[u32] = vec_filled(0, points.len);
+  for face in 0..mesh.faces {
+    let start: usize = start_of(mesh, face); let size: usize = size_of(mesh, face);
+    let mut sum = zero();
+    for c in start..(start + size) { sum = plus(sum, wide(points[mesh.corners[c] as usize])); }
+    let middle = times(sum, 1.0 / size as f64);
+    middles[face] = same(middle);
+    out[points.len + face] = narrow(middle);
+    for c in start..(start + size) { let v: usize = mesh.corners[c] as usize; around[v] = plus(around[v], middle); faces[v] += 1; }
+  }
+  let mut sums: Vec[Wide] = vec_filled(zero(), points.len); let mut near: Vec[u32] = vec_filled(0, points.len);
+  let mut rims: Vec[Wide] = vec_new(); let mut open: Vec[u32] = vec_new(); // made for the first edge of one face
+  for id in 0..e.len {
+    let a: usize = low(e[id]); let b: usize = high(e[id]);
+    let p = wide(points[a]); let q = wide(points[b]);
+    let middle = times(plus(p, q), 0.5);
+    sums[a] = plus(sums[a], middle); sums[b] = plus(sums[b], middle);
+    near[a] += 1; near[b] += 1;
+    if second(e[id]) < MANY {
+      out[points.len + mesh.faces + id] = narrow(times(plus(plus(plus(p, q), middles[face_of(mesh, first(e[id]))]), middles[face_of(mesh, second(e[id]) as usize)]), 0.25));
+    } else {
+      out[points.len + mesh.faces + id] = narrow(middle);
+      if second(e[id]) == NONE {
+        if rims.len == 0 { rims = vec_filled(zero(), points.len); open = vec_filled(0, points.len); }
+        rims[a] = plus(rims[a], q); rims[b] = plus(rims[b], p);
+        open[a] += 1; open[b] += 1;
+      }
+    }
+  }
+  for i in 0..points.len {
+    let p = wide(points[i]);
+    out[i] = points[i];
+    if open.len > 0 && open[i] > 0 {
+      if open[i] == 2 { out[i] = narrow(plus(times(p, 0.75), times(rims[i], 0.125))); }
+    } else if faces[i] >= 3 && near[i] > 0 {
+      let n: f64 = faces[i] as f64;
+      out[i] = narrow(times(plus(plus(over(around[i], n), times(over(sums[i], near[i] as f64), 2.0)), times(p, n - 3.0)), 1.0 / n));
+    }
+  }
+  ret out;
+}
+
+// The faces of the next level. `ids` has the number of the edge at each corner, `count` is the number of old points.
+fn split_faces(mesh: Mesh, corners: []u32, ids: []u32, count: usize, into_quads: bool) Vec[u32] {
+  let mut out: Vec[u32] = vec_filled(0, 4 * corners.len);
+  let faces: u32 = count as u32; let edges: u32 = if into_quads { faces + mesh.faces as u32 } else { faces };
+  if into_quads {
+    for face in 0..mesh.faces {
+      let start: usize = start_of(mesh, face); let size: usize = size_of(mesh, face);
+      let mut last: u32 = edges + ids[start + size - 1];
+      for c in start..(start + size) {
+        let next: u32 = edges + ids[c];
+        U32x4::new(corners[c], next, faces + face as u32, last).store(mut out, 4 * c);
+        last = next;
+      }
+    }
+    ret out;
+  }
+  for t in 0..mesh.faces {
+    let a: u32 = edges + ids[3 * t]; let b: u32 = edges + ids[3 * t + 1]; let c: u32 = edges + ids[3 * t + 2];
+    U32x4::new(corners[3 * t], a, c, a).store(mut out, 12 * t);
+    U32x4::new(corners[3 * t + 1], b, c, b).store(mut out, 12 * t + 4);
+    U32x4::new(corners[3 * t + 2], a, b, c).store(mut out, 12 * t + 8);
+  }
+  ret out;
+}
+
+// Which half of its edge starts or ends at vertex `v`.
+fn half(e: Vec[U32x4], id: u32, v: u32) u32 { ret 2 * id + (if e[id as usize].lane(1) == v { 1 } else { 0 }); }
+
+struct Numbers { of: Vec[u32], count: u32, ids: Vec[u32], at: usize }
+
+fn numbers(keys: usize, size: usize) Numbers { ret Numbers { of: vec_filled(NONE, keys), count: 0, ids: vec_filled(0, size), at: 0 }; }
+
+fn give_number(mut n: Numbers, key: u32) {
+  let mut id: u32 = n.of[key as usize];
+  if id == NONE { id = n.count; n.of[key as usize] = id; n.count += 1; }
+  n.ids[n.at] = id;
+  n.at += 1;
+}
+
+// Whether triangles may share all three edges. Then the edges inside them become the same as well.
+fn has_twins(mesh: Mesh, e: Vec[U32x4]) bool {
+  for t in 0..mesh.faces {
+    let mut twin: usize = 0; let mut shared: usize = 0;
+    for c in (3 * t)..(3 * t + 3) {
+      let edge = e[mesh.ids[c] as usize];
+      if second(edge) == MANY { ret true; }
+      if second(edge) == NONE { break; }
+      let other: usize = if first(edge) / 3 == t { second(edge) as usize / 3 } else { first(edge) / 3 };
+      if shared == 0 || other == twin { twin = other; shared += 1; }
+    }
+    if shared == 3 { ret true; }
+  }
+  ret false;
+}
+
+// The numbers of the edges of the next level, which are halves of old edges or lie inside an old face.
+fn split_edges(mesh: Mesh, e: Vec[U32x4], into_quads: bool) Vec[u32] {
+  let inside: u32 = 2 * e.len as u32;
+  let mut n: Numbers = numbers(2 * e.len + mesh.corners.len, 4 * mesh.corners.len);
+  for face in 0..mesh.faces {
+    let start: usize = start_of(mesh, face); let size: usize = size_of(mesh, face);
+    if into_quads {
+      let mut last: usize = start + size - 1;
+      for c in start..(start + size) {
+        give_number(mut n, half(e, mesh.ids[c], mesh.corners[c])); give_number(mut n, inside + c as u32);
+        give_number(mut n, inside + last as u32); give_number(mut n, half(e, mesh.ids[last], mesh.corners[c]));
+        last = c;
+      }
+    } else {
+      let i: u32 = inside + start as u32;
+      let a: u32 = mesh.corners[start]; let b: u32 = mesh.corners[start + 1]; let c: u32 = mesh.corners[start + 2];
+      let ab: u32 = mesh.ids[start]; let bc: u32 = mesh.ids[start + 1]; let ca: u32 = mesh.ids[start + 2];
+      give_number(mut n, half(e, ab, a)); give_number(mut n, i); give_number(mut n, half(e, ca, a));
+      give_number(mut n, half(e, ab, b)); give_number(mut n, half(e, bc, b)); give_number(mut n, i + 1);
+      give_number(mut n, i + 2); give_number(mut n, half(e, bc, c)); give_number(mut n, half(e, ca, c));
+      give_number(mut n, i + 1); give_number(mut n, i + 2); give_number(mut n, i);
+    }
+  }
+  ret n.ids;
+}
+
+// Texture coordinates. Where a texture has a seam, more than one of them belongs to the same point of the surface: then
+// `corners` has the coordinate of each corner, and `points` the point of each coordinate. Else both are empty.
+struct Texture { uvs: Vec[f32], corners: Vec[u32], points: Vec[u32] }
+
+fn add_middle(mut t: Texture, a: usize, b: usize) {
+  let u: f64 = 0.5 * (t.uvs[2 * a] as f64 + t.uvs[2 * b] as f64); let v: f64 = 0.5 * (t.uvs[2 * a + 1] as f64 + t.uvs[2 * b + 1] as f64);
+  t.uvs.push(u as f32); t.uvs.push(v as f32);
+}
+
+// `count` is the number of old points.
+fn split_texture(mut t: Texture, mesh: Mesh, e: Vec[U32x4], count: usize, into_quads: bool) {
+  let old: usize = t.uvs.len / 2;
+  let seams: bool = t.corners.len > 0;
+  if into_quads {
+    for face in 0..mesh.faces {
+      let start: usize = start_of(mesh, face); let size: usize = size_of(mesh, face);
+      let mut u: f64 = 0.0; let mut v: f64 = 0.0;
+      for c in start..(start + size) {
+        let i: usize = if seams { t.corners[c] as usize } else { mesh.corners[c] as usize };
+        u += t.uvs[2 * i] as f64; v += t.uvs[2 * i + 1] as f64;
+      }
+      let part: f64 = 1.0 / size as f64;
+      t.uvs.push((u * part) as f32); t.uvs.push((v * part) as f32);
+      if seams { t.points.push((count + face) as u32); }
+    }
+  }
+  if !seams {
+    for id in 0..e.len { add_middle(mut t, low(e[id]), high(e[id])); }
+    ret;
+  }
+  let first_edge: usize = if into_quads { count + mesh.faces } else { count };
+  let mut ids: Vec[u32] = vec_filled(0, mesh.corners.len); let mut edges: u32 = 0;
+  for c in 0..mesh.corners.len {
+    let id: usize = mesh.ids[c] as usize;
+    let a: u32 = t.corners[c]; let b: u32 = t.corners[corner_after(mesh, c)];
+    let same: usize = first(e[id]);
+    if same != c {
+      let p: u32 = t.corners[same]; let q: u32 = t.corners[corner_after(mesh, same)];
+      if (a == p && b == q) || (a == q && b == p) { ids[c] = ids[same]; cont; }
+    }
+    ids[c] = edges;
+    edges += 1;
+    add_middle(mut t, a as usize, b as usize);
+    t.points.push((first_edge + id) as u32);
+  }
+  t.corners = split_faces(mesh, t.corners, ids, old, into_quads);
+}
+
+// Loop's scheme or, with `quads`, that of Catmull and Clark if there are triangles to join. Fills `counts` with the
+// numbers of vertices and of indices.
+pub fn subdivide(positions: []f32, triangles: []u32, uvs: []f32, uv_corners: []u32, uv_points: []u32, mut out_positions: []f32, mut out_normals: []f32, mut out_uvs: []f32, mut out_index: []u32, mut counts: []u32, levels: u32, quads: u32) u32 {
+  let mut points = read_points(positions);
+  if triangles.len % 3 != 0 || !all_below(triangles, points.len) || counts.len < 2 { ret 0; }
+  let mut t: Texture = Texture { uvs: vec_new(), corners: vec_new(), points: vec_new() };
+  for i in 0..uvs.len { t.uvs.push(uvs[i]); }
+  for i in 0..uv_corners.len { t.corners.push(uv_corners[i]); }
+  for i in 0..uv_points.len { t.points.push(uv_points[i]); }
+  let seams: bool = uv_corners.len > 0;
+  if seams && (uv_corners.len != triangles.len || uv_points.len != uvs.len / 2 || !all_below(uv_corners, uv_points.len) || !all_below(uv_points, points.len)) { ret 0; }
+  if !seams && uvs.len > 0 && uvs.len != 2 * points.len { ret 0; }
+
+  let mut ids: Vec[u32] = vec_new();
+  let mut e = find_edges(triangles, mut ids);
+  let mut mesh: Mesh = Mesh { corners: vec_new(), ids: ids, quads: 0, faces: triangles.len / 3 };
+  for c in 0..triangles.len { mesh.corners.push(triangles[c]); }
+  let mut into_quads: bool = quads != 0;
+  if into_quads {
+    let mut joined: Vec[u32] = [0];
+    let order = join_quads(points, mesh, e, uv_corners, mut joined);
+    into_quads = joined[0] > 0;
+    if into_quads {
+      let mut n: Numbers = numbers(e.len, order.len);
+      let mut corners: Vec[u32] = vec_new(); let mut uv: Vec[u32] = vec_new();
+      for i in 0..order.len {
+        let c: usize = order[i] as usize;
+        corners.push(triangles[c]); give_number(mut n, mesh.ids[c]);
+        if seams { uv.push(uv_corners[c]); }
+      }
+      t.corners = uv;
+      mesh = Mesh { corners: corners, ids: n.ids, quads: joined[0] as usize, faces: mesh.faces - joined[0] as usize };
+      e = list_edges(mesh);
+    }
+  }
+
+  let twins: bool = !into_quads && levels > 1 && has_twins(mesh, e);
+  for level in 0..levels {
+    if level > 0 {
+      if twins {
+        let mut ids: Vec[u32] = vec_new();
+        e = find_edges(mesh.corners, mut ids);
+        mesh.ids = ids;
+      } else { e = list_edges(mesh); }
+    }
+    let count: usize = points.len;
+    points = if into_quads { quad_points(points, mesh, e) } else { loop_points(points, mesh, e) };
+    if uvs.len > 0 { split_texture(mut t, mesh, e, count, into_quads); }
+    let corners = split_faces(mesh, mesh.corners, mesh.ids, count, into_quads);
+    let ids = if level + 1 < levels && !twins { split_edges(mesh, e, into_quads) } else { vec_new() };
+    let faces: usize = if into_quads { mesh.corners.len } else { 4 * mesh.faces };
+    mesh = Mesh { corners: corners, ids: ids, quads: if into_quads { faces } else { 0 }, faces: faces };
+  }
+
+  let vertices: usize = if seams { t.points.len } else { points.len };
+  let size: usize = if into_quads { 6 * mesh.faces } else { 3 * mesh.faces };
+  counts[0] = vertices as u32; counts[1] = size as u32;
+  if out_positions.len < 3 * vertices || out_normals.len < 3 * vertices || out_uvs.len < t.uvs.len || out_index.len < size { ret 0; }
+  let mut sums: Vec[Wide] = vec_filled(zero(), points.len);
+  for face in 0..mesh.faces {
+    let s: usize = start_of(mesh, face);
+    let a: usize = mesh.corners[s] as usize; let c: usize = mesh.corners[s + 2] as usize;
+    add_normal(points, mut sums, a, mesh.corners[s + 1] as usize, c);
+    if into_quads { add_normal(points, mut sums, a, c, mesh.corners[s + 3] as usize); }
+  }
+  for i in 0..vertices {
+    let p: usize = if seams { t.points[i] as usize } else { i };
+    write_point(mut out_positions, i, points[p]); write_point(mut out_normals, i, unit(sums[p]));
+  }
+  for i in 0..t.uvs.len { out_uvs[i] = t.uvs[i]; }
+  let halves: Vec[usize] = [0, 1, 2, 0, 2, 3];
+  for i in 0..size {
+    let c: usize = if into_quads { i / 6 * 4 + halves[i % 6] } else { i };
+    out_index[i] = if seams { t.corners[c] } else { mesh.corners[c] };
+  }
+  ret 1;
+}
+
+// ---- Smoothing ----
+
+// One step: moves each point by `amount` times the way to the middle of its neighbours.
+fn relax(points: Vec[Wide], starts: Vec[u32], near: Vec[u32], fixed: Vec[bool], amount: f64, mut out: Vec[Wide]) {
+  for i in 0..points.len {
+    let from: usize = starts[i] as usize; let to: usize = starts[i + 1] as usize;
+    let p = same(points[i]);
+    if fixed[i] || from == to || amount == 0.0 { out[i] = p; cont; }
+    let mut sum = zero();
+    for k in from..to { sum = plus(sum, points[near[k] as usize]); }
+    out[i] = plus(p, times(minus(times(sum, 1.0 / (to - from) as f64), p), amount));
+  }
+}
+
+// Taubin's smoothing: shrinks by `lambda`, then grows by `mu`. `pin` keeps the points of open edges.
+pub fn smooth_taubin(mut positions: []f32, triangles: []u32, iterations: u32, lambda: f64, mu: f64, pin: u32) u32 {
+  let count: usize = positions.len / 3;
+  if triangles.len % 3 != 0 || !all_below(triangles, count) { ret 0; }
+  let mut ids: Vec[u32] = vec_new();
+  let e = find_edges(triangles, mut ids);
+  let mut starts: Vec[u32] = vec_filled(0, count + 1); let mut fixed: Vec[bool] = vec_filled(false, count);
+  for id in 0..e.len {
+    let a: usize = low(e[id]); let b: usize = high(e[id]);
+    if a == b { ret 0; }
+    starts[a + 1] += 1; starts[b + 1] += 1;
+    if pin != 0 && second(e[id]) == NONE { fixed[a] = true; fixed[b] = true; }
+  }
+  for i in 0..count { starts[i + 1] += starts[i]; }
+  let mut next: Vec[u32] = vec_new();
+  for i in 0..count { next.push(starts[i]); }
+  let mut near: Vec[u32] = vec_filled(0, 2 * e.len);
+  for id in 0..e.len {
+    let a: usize = low(e[id]); let b: usize = high(e[id]);
+    near[next[a] as usize] = b as u32; near[next[b] as usize] = a as u32;
+    next[a] += 1; next[b] += 1;
+  }
+  let narrow_points = read_points(positions);
+  let mut points: Vec[Wide] = vec_new();
+  for i in 0..count { points.push(wide(narrow_points[i])); }
+  let mut other: Vec[Wide] = vec_filled(zero(), count);
+  for i in 0..iterations {
+    relax(points, starts, near, fixed, lambda, mut other);
+    relax(other, starts, near, fixed, mu, mut points);
+  }
+  for i in 0..count { write_point(mut positions, i, narrow(points[i])); }
+  ret 1;
+}
+
+// ---- Noise ----
+
+// The hashes of four corners of a cell as numbers from 0 to 1.
+fn random(sums: U32x4) Wide {
+  let mut h = sums.xor(sums.shr(13)).mul(U32x4::splat(1274126177));
+  h = h.xor(h.shr(16));
+  let high = h.shr(16).to_i32().to_f32(); let low = h.and(U32x4::splat(65535)).to_i32().to_f32();
+  let step = F64x2::splat(65536.0); let all = F64x2::splat(4294967295.0);
+  ret Wide { xy: high.widen_lo().mul(step).add(low.widen_lo()).div(all), z: high.widen_hi().mul(step).add(low.widen_hi()).div(all) };
+}
+
+fn ease(t: f64) f64 { ret t * t * t * (t * (t * 6.0 - 15.0) + 10.0); }
+
+fn noise(x: f64, y: f64, z: f64, seed: u32) f64 {
+  let fx: f64 = floor_f64(x); let fy: f64 = floor_f64(y); let fz: f64 = floor_f64(z);
+  let ax: u32 = (fx as i32 as u32).wrapping_mul(374761393).wrapping_add(seed);
+  let ay: u32 = (fy as i32 as u32).wrapping_mul(668265263); let by: u32 = ay.wrapping_add(668265263);
+  let az: u32 = (fz as i32 as u32).wrapping_mul(1597334677); let bz: u32 = az.wrapping_add(1597334677);
+  let sums = U32x4::new(ay, ay, by, by).add(U32x4::new(az, bz, az, bz)).add(U32x4::splat(ax));
+  let left = random(sums); let right = random(sums.add(U32x4::splat(374761393)));
+  let u = F64x2::splat(ease(x - fx));
+  let near = left.xy.add(right.xy.sub(left.xy).mul(u)); let far = left.z.add(right.z.sub(left.z).mul(u));
+  let row = near.add(far.sub(near).mul(F64x2::splat(ease(y - fy))));
+  ret row.lane(0) + (row.lane(1) - row.lane(0)) * ease(z - fz);
+}
+
+// Moves points along their normals by a sum of noises, each twice as fine and half as strong as the one before.
+pub fn displace_fbm(mut positions: []f32, normals: []f32, strength: f64, frequency: f64, octaves: u32, seed: u32) u32 {
+  if normals.len != positions.len || octaves == 0 || octaves > 16 { ret 0; }
+  let mut finest: f64 = frequency;
+  for o in 1..octaves { finest = finest * 2.0; }
+  for i in 0..positions.len { if !((positions[i] as f64 * finest).abs() < 2147483000.0) { ret 0; } }
+  for i in 0..(positions.len / 3) {
+    let x: f64 = positions[3 * i] as f64; let y: f64 = positions[3 * i + 1] as f64; let z: f64 = positions[3 * i + 2] as f64;
+    let mut scale: f64 = frequency; let mut part: f64 = 1.0; let mut sum: f64 = 0.0; let mut all: f64 = 0.0;
+    for o in 0..octaves {
+      sum += noise(x * scale, y * scale, z * scale, seed.wrapping_add(o.wrapping_mul(1013904223)).wrapping_mul(1442695041)) * part;
+      all += part;
+      scale = scale * 2.0; part = part * 0.5;
+    }
+    let way: f64 = (sum / all * 2.0 - 1.0) * strength;
+    positions[3 * i] = (x + normals[3 * i] as f64 * way) as f32;
+    positions[3 * i + 1] = (y + normals[3 * i + 1] as f64 * way) as f32;
+    positions[3 * i + 2] = (z + normals[3 * i + 2] as f64 * way) as f32;
+  }
+  ret 1;
+}

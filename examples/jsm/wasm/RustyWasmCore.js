@@ -34,11 +34,10 @@ const KERNEL_NAMES = Object.freeze( [
 	'encode_wav_pcm16_stereo',
 	'poisson_disk_sample_2d',
 	'generate_terrain_heightfield',
-	'subdivide_loop_counts',
-	'subdivide_loop_mesh',
-	'smooth_taubin_mesh',
-	'displace_mesh_fbm',
-	'recompute_smooth_normals',
+	'subdivide',
+	'smooth_taubin',
+	'displace_fbm',
+	'smooth_normals',
 	'xpbd_step_cloth',
 	'xpbd_step_rigid_bodies',
 	'bake_irradiance_probes_sh',
@@ -1116,134 +1115,107 @@ function wasmGenerateTerrainHeightfield( params ) {
 }
 
 /**
- * Rust/WASM accelerated Loop (1987) triangle subdivision (`modeling.rs`).
+ * Subdivision surfaces (Schrimp, `smp/modeling.smp`), for `subdivideMesh()` in `GeometryModifiers.js`, which documents
+ * the texture coordinates.
  *
- * @param {Float32Array} positions - Flat input vertex positions (`vCount * 3`).
- * @param {Uint32Array} indices - Flat input triangle indices (`iCount`).
- * @param {number} levels - Number of Loop subdivision passes.
- * @return {?{ positions: Float32Array, indices: Uint32Array }} Subdivided buffers or `null`.
+ * @param {Float32Array} positions - The points.
+ * @param {Uint32Array} indices - The points of each triangle.
+ * @param {number} levels - How often to subdivide.
+ * @param {boolean} [quads=false] - Use the scheme of Catmull and Clark if there are triangles to join, not Loop's.
+ * @param {?{ uvs: Float32Array, corners: ?Uint32Array, points: ?Uint32Array }} [texture=null] - Texture coordinates.
+ * @param {?Object} [exp] - The exports of the WASM module to use instead of the own one.
+ * @return {?{ positions: Float32Array, normals: Float32Array, uvs: ?Float32Array, indices: Uint32Array }} The vertices
+ * and triangles, or `null` when the JavaScript version must run.
  */
-function wasmSubdivideLoopMesh( positions, indices, levels ) {
+function wasmSubdivideMesh( positions, indices, levels, quads = false, texture = null, exp = _getExports() ) {
 
-	const exp = _getExports();
-	if ( ! exp || typeof exp.subdivide_loop_mesh !== 'function' || typeof exp.subdivide_loop_counts !== 'function' ) {
+	if ( ! exp || typeof exp.subdivide !== 'function' || indices.length === 0 ) return null;
 
-		return null;
+	const none = new Uint32Array( 0 );
+	const { uvs, corners, points } = texture || { uvs: none, corners: null, points: null };
+
+	// The most that the result can have: no edge has two faces, and with `quads` every face is split at three corners
+	let faces = indices.length / 3, edges = indices.length;
+	let vertices = Math.max( positions.length / 3, uvs.length / 2 );
+
+	for ( let i = 0; i < levels; i ++ ) {
+
+		const sides = quads && i > 0 ? 4 : 3;
+		vertices += edges + ( quads ? faces : 0 );
+		edges = 2 * edges + sides * faces;
+		faces *= quads ? sides : 4;
 
 	}
 
-	const vCount = ( positions.length / 3 ) | 0;
-	const iCount = indices.length;
-	const ptrCounts = _alloc( exp, 8 );
+	const inputs = [ positions, indices, uvs, corners || none, points || none ];
+	const sizes = [ vertices * 3, vertices * 3, uvs.length > 0 ? vertices * 2 : 0, faces * ( quads ? 6 : 3 ), 2 ];
+	const length = [ ...inputs.map( ( array ) => array.length ), ...sizes ].reduce( ( sum, size ) => sum + size );
+	if ( ! ( length <= MAX_KERNEL_FLOATS * 4 ) ) return null;
+
+	const ptr = _alloc( exp, length * 4 );
 
 	try {
 
-		const okCounts = exp.subdivide_loop_counts( vCount, iCount, levels >>> 0, ptrCounts );
-		if ( ! okCounts ) return null;
+		const params = [], starts = [];
+		let next = ptr;
 
-		const bounds = new Uint32Array( exp.memory.buffer, ptrCounts, 2 );
-		const maxV = bounds[ 0 ];
-		const maxI = bounds[ 1 ];
+		for ( const array of inputs ) {
 
-		if ( maxV === 0 || maxI === 0 ) {
-
-			return { positions: new Float32Array( 0 ), indices: new Uint32Array( 0 ) };
+			new array.constructor( exp.memory.buffer, next, array.length ).set( array );
+			params.push( next, array.length );
+			next += array.length * 4;
 
 		}
 
-		const inPosBytes = vCount * 3 * 4;
-		const inIdxBytes = iCount * 4;
-		const outPosBytes = maxV * 3 * 4;
-		const outIdxBytes = maxI * 4;
+		for ( const size of sizes ) {
 
-		const ptrInPos = _alloc( exp, inPosBytes );
-		const ptrInIdx = _alloc( exp, inIdxBytes );
-		const ptrOutPos = _alloc( exp, outPosBytes );
-		const ptrOutIdx = _alloc( exp, outIdxBytes );
-
-		try {
-
-			new Float32Array( exp.memory.buffer, ptrInPos, vCount * 3 ).set( positions );
-			new Uint32Array( exp.memory.buffer, ptrInIdx, iCount ).set( indices );
-
-			const ok = exp.subdivide_loop_mesh(
-				ptrInPos, vCount, ptrInIdx, iCount, levels >>> 0,
-				ptrOutPos, ptrOutIdx, ptrCounts
-			);
-			if ( ! ok ) return null;
-
-			const actual = new Uint32Array( exp.memory.buffer, ptrCounts, 2 );
-			const outV = actual[ 0 ];
-			const outI = actual[ 1 ];
-
-			const outPos = new Float32Array( outV * 3 );
-			const outIdx = new Uint32Array( outI );
-			outPos.set( new Float32Array( exp.memory.buffer, ptrOutPos, outV * 3 ) );
-			outIdx.set( new Uint32Array( exp.memory.buffer, ptrOutIdx, outI ) );
-			return { positions: outPos, indices: outIdx };
-
-		} finally {
-
-			_dealloc( exp, ptrOutIdx, outIdxBytes );
-			_dealloc( exp, ptrOutPos, outPosBytes );
-			_dealloc( exp, ptrInIdx, inIdxBytes );
-			_dealloc( exp, ptrInPos, inPosBytes );
+			starts.push( next );
+			params.push( next, size );
+			next += size * 4;
 
 		}
+
+		if ( exp.subdivide( ...params, levels, quads ? 1 : 0 ) !== 1 ) return null;
+
+		const { buffer } = exp.memory;
+		const [ vertexCount, indexCount ] = new Uint32Array( buffer, starts[ 4 ], 2 );
+
+		return {
+			positions: new Float32Array( buffer, starts[ 0 ], vertexCount * 3 ).slice(),
+			normals: new Float32Array( buffer, starts[ 1 ], vertexCount * 3 ).slice(),
+			uvs: uvs.length > 0 ? new Float32Array( buffer, starts[ 2 ], vertexCount * 2 ).slice() : null,
+			indices: new Uint32Array( buffer, starts[ 3 ], indexCount ).slice()
+		};
 
 	} finally {
 
-		_dealloc( exp, ptrCounts, 8 );
+		_dealloc( exp, ptr, length * 4 );
 
 	}
 
 }
 
 /**
- * Rust/WASM accelerated Taubin (1995) non-shrinking Laplacian mesh smoothing (`modeling.rs`).
+ * Taubin (1995) non-shrinking Laplacian mesh smoothing (Schrimp, `smp/modeling.smp`).
  *
  * @param {Float32Array} positions - Flat vertex positions (`vCount * 3`).
  * @param {Uint32Array} indices - Flat triangle indices (`iCount`).
  * @param {number} iterations - Number of `(lambda, mu)` fairing passes.
  * @param {number} lambda - Positive smoothing factor.
  * @param {number} mu - Negative inflation factor.
+ * @param {boolean} [preserveBoundary=true] - Keep the vertices of open edges where they are.
+ * @param {?Object} [exp] - The exports of the WASM module to use instead of the own one.
  * @return {?Float32Array} Smoothed vertex positions or `null`.
  */
-function wasmSmoothTaubinMesh( positions, indices, iterations, lambda, mu ) {
+function wasmSmoothTaubinMesh( positions, indices, iterations, lambda, mu, preserveBoundary = true, exp = _getExports() ) {
 
-	const exp = _getExports();
-	if ( ! exp || typeof exp.smooth_taubin_mesh !== 'function' ) return null;
-
-	const vCount = ( positions.length / 3 ) | 0;
-	const iCount = indices.length;
-	const posBytes = vCount * 3 * 4;
-	const idxBytes = iCount * 4;
-
-	const ptrPos = _alloc( exp, posBytes );
-	const ptrIdx = _alloc( exp, idxBytes );
-
-	try {
-
-		new Float32Array( exp.memory.buffer, ptrPos, vCount * 3 ).set( positions );
-		new Uint32Array( exp.memory.buffer, ptrIdx, iCount ).set( indices );
-
-		exp.smooth_taubin_mesh( ptrPos, vCount, ptrIdx, iCount, iterations >>> 0, lambda, mu );
-
-		const out = new Float32Array( vCount * 3 );
-		out.set( new Float32Array( exp.memory.buffer, ptrPos, vCount * 3 ) );
-		return out;
-
-	} finally {
-
-		_dealloc( exp, ptrIdx, idxBytes );
-		_dealloc( exp, ptrPos, posBytes );
-
-	}
+	const result = new Float32Array( positions );
+	return _runOnArrays( exp, 'smooth_taubin', [ result, indices ], [ result ], iterations >>> 0, lambda, mu, preserveBoundary ? 1 : 0 ) === 1 ? result : null;
 
 }
 
 /**
- * Rust/WASM accelerated deterministic 3D fBm normal displacement (`modeling.rs`).
+ * Deterministic 3D fBm normal displacement (Schrimp, `smp/modeling.smp`).
  *
  * @param {Float32Array} positions - Flat vertex positions (`vCount * 3`).
  * @param {Float32Array} normals - Flat unit vertex normals (`vCount * 3`).
@@ -1251,77 +1223,28 @@ function wasmSmoothTaubinMesh( positions, indices, iterations, lambda, mu ) {
  * @param {number} frequency - Base 3D spatial frequency.
  * @param {number} octaves - Number of fBm octaves.
  * @param {number} seed - Unsigned 32-bit deterministic seed.
+ * @param {?Object} [exp] - The exports of the WASM module to use instead of the own one.
  * @return {?Float32Array} Displaced vertex positions or `null`.
  */
-function wasmDisplaceMeshFbm( positions, normals, strength, frequency, octaves, seed ) {
+function wasmDisplaceMeshFbm( positions, normals, strength, frequency, octaves, seed, exp = _getExports() ) {
 
-	const exp = _getExports();
-	if ( ! exp || typeof exp.displace_mesh_fbm !== 'function' ) return null;
-
-	const vCount = ( positions.length / 3 ) | 0;
-	const bytes = vCount * 3 * 4;
-	const ptrPos = _alloc( exp, bytes );
-	const ptrNorm = _alloc( exp, bytes );
-
-	try {
-
-		new Float32Array( exp.memory.buffer, ptrPos, vCount * 3 ).set( positions );
-		new Float32Array( exp.memory.buffer, ptrNorm, vCount * 3 ).set( normals );
-
-		exp.displace_mesh_fbm( ptrPos, ptrNorm, vCount, strength, frequency, octaves >>> 0, seed >>> 0 );
-
-		const out = new Float32Array( vCount * 3 );
-		out.set( new Float32Array( exp.memory.buffer, ptrPos, vCount * 3 ) );
-		return out;
-
-	} finally {
-
-		_dealloc( exp, ptrNorm, bytes );
-		_dealloc( exp, ptrPos, bytes );
-
-	}
+	const result = new Float32Array( positions );
+	return _runOnArrays( exp, 'displace_fbm', [ result, normals ], [ result ], strength, frequency, octaves >>> 0, seed >>> 0 ) === 1 ? result : null;
 
 }
 
 /**
- * Rust/WASM accelerated area-weighted smooth vertex normal computation (`modeling.rs`).
+ * Area-weighted smooth vertex normal computation (Schrimp, `smp/modeling.smp`).
  *
  * @param {Float32Array} positions - Flat vertex positions (`vCount * 3`).
  * @param {Uint32Array} indices - Flat triangle indices (`iCount`).
+ * @param {?Object} [exp] - The exports of the WASM module to use instead of the own one.
  * @return {?Float32Array} Smooth unit vertex normals or `null`.
  */
-function wasmRecomputeSmoothNormals( positions, indices ) {
+function wasmRecomputeSmoothNormals( positions, indices, exp = _getExports() ) {
 
-	const exp = _getExports();
-	if ( ! exp || typeof exp.recompute_smooth_normals !== 'function' ) return null;
-
-	const vCount = ( positions.length / 3 ) | 0;
-	const iCount = indices.length;
-	const posBytes = vCount * 3 * 4;
-	const idxBytes = iCount * 4;
-
-	const ptrPos = _alloc( exp, posBytes );
-	const ptrIdx = _alloc( exp, idxBytes );
-	const ptrNorm = _alloc( exp, posBytes );
-
-	try {
-
-		new Float32Array( exp.memory.buffer, ptrPos, vCount * 3 ).set( positions );
-		new Uint32Array( exp.memory.buffer, ptrIdx, iCount ).set( indices );
-
-		exp.recompute_smooth_normals( ptrPos, vCount, ptrIdx, iCount, ptrNorm );
-
-		const out = new Float32Array( vCount * 3 );
-		out.set( new Float32Array( exp.memory.buffer, ptrNorm, vCount * 3 ) );
-		return out;
-
-	} finally {
-
-		_dealloc( exp, ptrNorm, posBytes );
-		_dealloc( exp, ptrIdx, idxBytes );
-		_dealloc( exp, ptrPos, posBytes );
-
-	}
+	const result = new Float32Array( positions.length );
+	return _runOnArrays( exp, 'smooth_normals', [ positions, indices, result ], [ result ] ) === 1 ? result : null;
 
 }
 
@@ -3769,7 +3692,7 @@ export {
 	wasmEncodeWavPCM16Stereo,
 	wasmPoissonDiskSample2D,
 	wasmGenerateTerrainHeightfield,
-	wasmSubdivideLoopMesh,
+	wasmSubdivideMesh,
 	wasmSmoothTaubinMesh,
 	wasmDisplaceMeshFbm,
 	wasmRecomputeSmoothNormals,
