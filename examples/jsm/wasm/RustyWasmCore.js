@@ -53,7 +53,7 @@ const KERNEL_NAMES = Object.freeze( [
 	'match_colours',
 	'sort_by_depth',
 	'pack_splats',
-	'bake_smart_material_maps',
+	'smart_maps',
 	'step_fluid_smoke_2d',
 	'build_bvh_sah',
 	'synthesize_micro_pbr',
@@ -1890,69 +1890,28 @@ function wasmLoadSplats( splats ) {
 }
 
 /**
- * Rust/WASM accelerated Substance Painter–style Smart Material layered PBR baker (`vfx.rs`).
+ * Paints dirt, rust and worn edges over a base coat (Schrimp, `smp/smart.smp`), for `SmartMaterialBaker.js`.
  *
  * @param {number} width - Texture width.
  * @param {number} height - Texture height.
- * @param {?Uint8Array} aoRGBA - Optional baked AO RGBA buffer (`null` = uniform 255).
- * @param {?Uint8Array} curvRGBA - Optional baked curvature RGBA buffer (`null` = neutral 128).
- * @param {Float32Array} params21 - 21-float Smart Material layer parameters.
+ * @param {?Uint8Array} aoRGBA - Baked ambient occlusion, or `null` for none.
+ * @param {?Uint8Array} curvRGBA - Baked curvature, or `null` for a flat surface.
+ * @param {Float32Array} params21 - The 21 parameters of the layers.
  * @param {number} [seed=42] - Deterministic noise seed.
- * @return {?{ albedoRGBA: Uint8Array, roughRGBA: Uint8Array, metalRGBA: Uint8Array, ormRGBA: Uint8Array }} Baked 4-map PBR set or `null`.
+ * @return {?{ albedoRGBA: Uint8Array, roughRGBA: Uint8Array, metalRGBA: Uint8Array, ormRGBA: Uint8Array }} The four
+ * maps, or `null` when JavaScript must make them.
  */
 function wasmBakeSmartMaterialMaps( width, height, aoRGBA, curvRGBA, params21, seed = 42 ) {
 
-	const exp = _getExports();
-	if ( ! exp || typeof exp.bake_smart_material_maps !== 'function' ) return null;
+	const count = width * height, exp = _getExports();
+	if ( exp === null || ! ( count > 0 ) || ! params21 || params21.length < 21 ) return null;
 
-	const w = width >>> 0;
-	const h = height >>> 0;
-	const bytes = w * h * 4;
-	if ( w === 0 || h === 0 || ! params21 || params21.length < 21 ) return null;
+	const [ ao, curvature ] = [ aoRGBA, curvRGBA ].map( ( map ) => map && map.length >= count * 4 ? _asPixels( map, count ) : new Uint32Array( 0 ) );
+	const maps = Array.from( { length: 4 }, () => new Uint32Array( count ) );
+	if ( _runOnArrays( exp, 'smart_maps', [ ao, curvature, new Float32Array( params21 ).subarray( 0, 21 ), ...maps ], maps, width, height, seed ) !== 1 ) return null;
 
-	const hasAo = Boolean( aoRGBA && aoRGBA.length >= bytes );
-	const hasCurv = Boolean( curvRGBA && curvRGBA.length >= bytes );
-	const paramBytes = 21 * 4;
-
-	const pAo = hasAo ? _alloc( exp, bytes ) : 0;
-	const pCurv = hasCurv ? _alloc( exp, bytes ) : 0;
-	const pParams = _alloc( exp, paramBytes );
-	const pAlb = _alloc( exp, bytes );
-	const pRough = _alloc( exp, bytes );
-	const pMetal = _alloc( exp, bytes );
-	const pOrm = _alloc( exp, bytes );
-
-	try {
-
-		if ( hasAo ) new Uint8Array( exp.memory.buffer, pAo, bytes ).set( aoRGBA.subarray ? aoRGBA.subarray( 0, bytes ) : aoRGBA );
-		if ( hasCurv ) new Uint8Array( exp.memory.buffer, pCurv, bytes ).set( curvRGBA.subarray ? curvRGBA.subarray( 0, bytes ) : curvRGBA );
-		new Float32Array( exp.memory.buffer, pParams, 21 ).set( params21.subarray ? params21.subarray( 0, 21 ) : params21 );
-
-		const ok = exp.bake_smart_material_maps( w, h, pAo, pCurv, pParams, seed >>> 0, pAlb, pRough, pMetal, pOrm );
-		if ( ! ok ) return null;
-
-		const albedoRGBA = new Uint8Array( bytes );
-		const roughRGBA = new Uint8Array( bytes );
-		const metalRGBA = new Uint8Array( bytes );
-		const ormRGBA = new Uint8Array( bytes );
-
-		albedoRGBA.set( new Uint8Array( exp.memory.buffer, pAlb, bytes ) );
-		roughRGBA.set( new Uint8Array( exp.memory.buffer, pRough, bytes ) );
-		metalRGBA.set( new Uint8Array( exp.memory.buffer, pMetal, bytes ) );
-		ormRGBA.set( new Uint8Array( exp.memory.buffer, pOrm, bytes ) );
-		return { albedoRGBA, roughRGBA, metalRGBA, ormRGBA };
-
-	} finally {
-
-		_dealloc( exp, pOrm, bytes );
-		_dealloc( exp, pMetal, bytes );
-		_dealloc( exp, pRough, bytes );
-		_dealloc( exp, pAlb, bytes );
-		_dealloc( exp, pParams, paramBytes );
-		if ( pCurv ) _dealloc( exp, pCurv, bytes );
-		if ( pAo ) _dealloc( exp, pAo, bytes );
-
-	}
+	const [ albedoRGBA, roughRGBA, metalRGBA, ormRGBA ] = maps.map( ( map ) => new Uint8Array( map.buffer ) );
+	return { albedoRGBA, roughRGBA, metalRGBA, ormRGBA };
 
 }
 

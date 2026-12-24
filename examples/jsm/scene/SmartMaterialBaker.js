@@ -9,8 +9,8 @@
  * - `metalRGBA` / `metalTexture` (`NoColorSpace`, linear)
  * - `ormRGBA` / `ormTexture` (glTF / UE5 channel-packed `R = AO`, `G = Roughness`, `B = Metalness`, linear)
  *
- * Automatically dispatches to Rust/WASM (`RustyWasm.wasmBakeSmartMaterialMaps`, `vfx.rs` Kernel #33)
- * when available, with a numerically equivalent pure-JS fallback (within `<= 2` per byte).
+ * Automatically dispatches to WebAssembly (`RustyWasm.wasmBakeSmartMaterialMaps`)
+ * when available, with a pure-JS fallback that differs by at most one in a few bytes.
  *
  * 100% WebGL + WebGPU safe (imports strictly from `'three'`, `'../wasm/RustyWasmCore.js'`,
  * and `'./MeshTextureBaker.js'`).
@@ -146,7 +146,7 @@ export const SMART_MATERIAL_PRESETS = Object.freeze( {
 } );
 
 /**
- * Sets or clears a custom Rust/WASM bridge for Smart Material baking (`null` forces pure JS fallback).
+ * Sets or clears a custom WASM bridge for Smart Material baking (`null` forces pure JS fallback).
  *
  * @param {?Function} fn - WASM bridge `( width, height, aoRGBA, curvatureRGBA, params21, seed ) => Object|null`, or `null`.
  */
@@ -184,7 +184,7 @@ function _clamp( v, lo, hi ) {
 }
 
 /**
- * Smoothstep interpolation matching `smoothstep_f32` in `vfx.rs`.
+ * Smoothstep interpolation.
  *
  * @private
  * @param {number} e0 - Lower edge.
@@ -194,13 +194,13 @@ function _clamp( v, lo, hi ) {
  */
 function _smoothstep( e0, e1, x ) {
 
-	const t = _clamp( ( x - e0 ) / Math.max( 1e-6, e1 - e0 ), 0.0, 1.0 );
+	const t = _clamp( ( x - e0 ) / ( e1 - e0 ), 0.0, 1.0 );
 	return t * t * ( 3.0 - 2.0 * t );
 
 }
 
 /**
- * Deterministic 2D integer hash matching `hash2_u32` in `vfx.rs`.
+ * Deterministic 2D integer hash.
  *
  * @private
  * @param {number} ix - Integer X cell coordinate.
@@ -210,86 +210,83 @@ function _smoothstep( e0, e1, x ) {
  */
 function _hash2U32( ix, iy, seed ) {
 
-	let h = (
-		Math.imul( ix | 0, 374761393 ) +
-		Math.imul( iy | 0, 668265263 ) +
-		Math.imul( seed >>> 0, 1442695041 )
-	) >>> 0;
-	h = Math.imul( h ^ ( h >>> 13 ), 1274126177 ) >>> 0;
-	h = ( h ^ ( h >>> 16 ) ) >>> 0;
-	return ( h & 0x00FFFFFF ) * ( 1.0 / 16777215.0 );
+	let h = Math.imul( ix, 374761393 ) + Math.imul( iy, 668265263 ) + Math.imul( seed, 1442695041 ) | 0;
+	h = Math.imul( h ^ ( h >>> 13 ), 1274126177 );
+	return ( ( h ^ ( h >>> 16 ) ) & 0x00FFFFFF ) / 16777215;
 
 }
 
 /**
- * Seamless periodic value noise matching `tileable_value_noise` in `vfx.rs`.
+ * Creates a function that computes seamless value noise of four octaves for one row of a map after the other.
  *
  * @private
- * @param {number} u - Horizontal UV in `[ 0, 1 ]`.
- * @param {number} v - Vertical UV in `[ 0, 1 ]`.
- * @param {number} period - Integer tiling period (`>= 1`).
+ * @param {number} width - Columns of the map.
+ * @param {number} height - Rows of the map.
+ * @param {number} period - Lattice cells of the first octave along each side.
  * @param {number} seed - Unsigned 32-bit seed.
- * @return {number} Noise value in `[ 0, 1 ]`.
+ * @return {function(number): Float64Array} Gives the noise of a row, from 0 to 1, in an array that is used again.
  */
-function _tileableValueNoise( u, v, period, seed ) {
+function _createNoiseRows( width, height, period, seed ) {
 
-	const p = Math.max( 1, period | 0 );
-	const x = u * p;
-	const y = v * p;
-	const ix = Math.floor( x ) | 0;
-	const iy = Math.floor( y ) | 0;
-	const fx = x - ix;
-	const fy = y - iy;
-	const sx = fx * fx * ( 3.0 - 2.0 * fx );
-	const sy = fy * fy * ( 3.0 - 2.0 * fy );
+	const octaves = [];
 
-	const x0 = ( ( ix % p ) + p ) % p;
-	const y0 = ( ( iy % p ) + p ) % p;
-	const x1 = ( x0 + 1 ) % p;
-	const y1 = ( y0 + 1 ) % p;
+	for ( let i = 0, size = Math.max( 2, period ); i < 4; i ++, size = Math.min( 256, size * 2 ) ) {
 
-	const n00 = _hash2U32( x0, y0, seed );
-	const n10 = _hash2U32( x1, y0, seed );
-	const n01 = _hash2U32( x0, y1, seed );
-	const n11 = _hash2U32( x1, y1, seed );
-	const nx0 = n00 + ( n10 - n00 ) * sx;
-	const nx1 = n01 + ( n11 - n01 ) * sx;
-	return nx0 + ( nx1 - nx0 ) * sy;
+		const cells = new Uint16Array( width ), shares = new Float64Array( width );
 
-}
+		for ( let x = 0; x < width; x ++ ) {
 
-/**
- * 4-octave seamless fBm matching `tileable_fbm` in `vfx.rs`.
- *
- * @private
- * @param {number} u - Horizontal UV in `[ 0, 1 ]`.
- * @param {number} v - Vertical UV in `[ 0, 1 ]`.
- * @param {number} basePeriod - Base integer tiling period.
- * @param {number} seed - Unsigned 32-bit seed.
- * @return {number} Normalized fBm value in `[ 0, 1 ]`.
- */
-function _tileableFbm( u, v, basePeriod, seed ) {
+			const at = ( x + 0.5 ) / width * size;
+			cells[ x ] = Math.floor( at );
+			shares[ x ] = _smoothstep( 0, 1, at - cells[ x ] );
 
-	let sum = 0.0;
-	let amp = 0.5;
-	let norm = 0.0;
-	let p = Math.max( 2, basePeriod | 0 );
+		}
 
-	for ( let oct = 0; oct < 4; oct ++ ) {
-
-		sum += amp * _tileableValueNoise( u, v, p, ( seed + Math.imul( oct, 97 ) ) >>> 0 );
-		norm += amp;
-		amp *= 0.5;
-		p = Math.min( 256, p * 2 );
+		octaves.push( { size, seed: seed + i * 97, cells, shares, cell: - 2, upper: new Float64Array( width ), lower: new Float64Array( width ) } );
 
 	}
 
-	return sum / Math.max( 1e-6, norm );
+	const sum = new Float64Array( width );
+
+	return ( y ) => {
+
+		sum.fill( 0 );
+
+		for ( const [ i, octave ] of octaves.entries() ) {
+
+			const { size, seed, cells, shares } = octave;
+			const at = ( y + 0.5 ) / height * size, cell = Math.floor( at );
+
+			// The lattice rows above and below, stretched to the width of the map, stay the same for many rows
+			while ( octave.cell < cell ) {
+
+				octave.cell = Math.max( octave.cell + 1, cell - 1 );
+				[ octave.upper, octave.lower ] = [ octave.lower, octave.upper ];
+
+				for ( let x = 0; x < width; x ++ ) {
+
+					const line = ( octave.cell + 1 ) % size;
+					const a = _hash2U32( cells[ x ] % size, line, seed ), b = _hash2U32( ( cells[ x ] + 1 ) % size, line, seed );
+					octave.lower[ x ] = a + ( b - a ) * shares[ x ];
+
+				}
+
+			}
+
+			const { upper, lower } = octave;
+			const share = _smoothstep( 0, 1, at - cell ), part = 8 / 15 / 2 ** i;
+			for ( let x = 0; x < width; x ++ ) sum[ x ] += ( upper[ x ] + ( lower[ x ] - upper[ x ] ) * share ) * part;
+
+		}
+
+		return sum;
+
+	};
 
 }
 
 /**
- * Pure-JS Smart Material layered PBR baker matching `bake_smart_material_maps` in `vfx.rs`.
+ * Pure-JS Smart Material layered PBR baker with the formulas of `rust/rusty3js-wasm/smp/smart.smp`.
  *
  * @private
  * @param {number} width - Output width in pixels.
@@ -302,139 +299,69 @@ function _tileableFbm( u, v, basePeriod, seed ) {
  */
 function _jsBakeSmartMaterialMaps( width, height, aoBuf, curvBuf, params, seed ) {
 
-	const n = width * height;
-	const bytes = n * 4;
-	const albedoRGBA = new Uint8Array( bytes );
-	const roughRGBA = new Uint8Array( bytes );
-	const metalRGBA = new Uint8Array( bytes );
-	const ormRGBA = new Uint8Array( bytes );
+	const bytes = width * height * 4;
+	const albedoRGBA = new Uint8Array( bytes ).fill( 255 );
+	const roughRGBA = new Uint8Array( bytes ).fill( 255 );
+	const metalRGBA = new Uint8Array( bytes ).fill( 255 );
+	const ormRGBA = new Uint8Array( bytes ).fill( 255 );
 
 	const hasAo = Boolean( aoBuf && aoBuf.length >= bytes );
 	const hasCurv = Boolean( curvBuf && curvBuf.length >= bytes );
 
-	const baseR = params[ 0 ];
-	const baseG = params[ 1 ];
-	const baseB = params[ 2 ];
 	const baseRough = _clamp( params[ 3 ], 0.02, 1.0 );
 	const baseMetal = _clamp( params[ 4 ], 0.0, 1.0 );
-
-	const edgeR = params[ 5 ];
-	const edgeG = params[ 6 ];
-	const edgeB = params[ 7 ];
 	const edgeRough = _clamp( params[ 8 ], 0.02, 1.0 );
 	const edgeMetal = _clamp( params[ 9 ], 0.0, 1.0 );
 	const edgeStr = _clamp( params[ 10 ], 0.0, 1.0 );
-
-	const dirtR = params[ 11 ];
-	const dirtG = params[ 12 ];
-	const dirtB = params[ 13 ];
 	const dirtRough = _clamp( params[ 14 ], 0.05, 1.0 );
 	const dirtStr = _clamp( params[ 15 ], 0.0, 1.0 );
-
-	const rustR = params[ 16 ];
-	const rustG = params[ 17 ];
-	const rustB = params[ 18 ];
 	const rustStr = _clamp( params[ 19 ], 0.0, 1.0 );
-	const basePeriod = _clamp( Math.round( params[ 20 ] ), 2, 32 ) | 0;
-	const finePeriod = Math.min( 64, basePeriod * 2 );
-	const fineSeed = ( seed + 733 ) >>> 0;
+	const basePeriod = _clamp( Math.round( params[ 20 ] ), 2, 32 ) || 2;
 
-	const invW = 1.0 / width;
-	const invH = 1.0 / height;
-	const inv255 = 1.0 / 255.0;
+	const grungeRow = _createNoiseRows( width, height, basePeriod, seed );
+	const fineRow = _createNoiseRows( width, height, basePeriod * 2, seed + 733 );
 
-	for ( let y = 0; y < height; y ++ ) {
+	for ( let y = 0, o = 0; y < height; y ++ ) {
 
-		const v = ( y + 0.5 ) * invH;
-		const row = y * width;
+		const grunges = grungeRow( y ), fines = fineRow( y ), drip = ( y + 0.5 ) / height * 0.28;
 
-		for ( let x = 0; x < width; x ++ ) {
+		for ( let x = 0; x < width; x ++, o += 4 ) {
 
-			const u = ( x + 0.5 ) * invW;
-			const o = ( row + x ) * 4;
+			const grunge = grunges[ x ], fine = fines[ x ];
+			const crevice = hasAo ? 1.0 - aoBuf[ o ] / 255 : 0.0;
+			const curv = hasCurv ? curvBuf[ o ] / 255 : 0.5;
 
-			const ao = hasAo ? aoBuf[ o ] * inv255 : 1.0;
-			const curv = hasCurv ? curvBuf[ o ] * inv255 : 0.5;
+			// Dirt gathers in crevices, rust and moss run down from the top, and convex edges are worn
+			const dirt = _smoothstep( 0.14, 0.78, crevice * ( 0.65 + 0.75 * grunge ) + grunge * 0.18 ) * dirtStr;
+			const rust = _smoothstep( 0.46, 0.76, grunge * 0.72 + fine * 0.28 + crevice * 0.35 - drip ) * rustStr;
+			const edge = _smoothstep( 0.54, 0.82, curv + ( fine - 0.5 ) * 0.28 ) * edgeStr;
+			const tone = 0.90 + 0.20 * fine;
 
-			const grunge = _tileableFbm( u, v, basePeriod, seed );
-			const fine = _tileableFbm( u, v, finePeriod, fineSeed );
+			for ( let c = 0; c < 3; c ++ ) {
 
-			// 1. Subtle micro surface tone variation on base coat
-			const variation = 0.90 + 0.20 * fine;
-			let r = _clamp( baseR * variation, 0.0, 1.0 );
-			let g = _clamp( baseG * variation, 0.0, 1.0 );
-			let b = _clamp( baseB * variation, 0.0, 1.0 );
+				let v = _clamp( params[ c ] * tone, 0.0, 1.0 );
+				v += ( params[ 11 + c ] - v ) * dirt;
+				v += ( params[ 16 + c ] - v ) * rust;
+				v += ( params[ 5 + c ] - v ) * edge;
+				albedoRGBA[ o + c ] = _clamp( v, 0.0, 1.0 ) * 255 + 0.5;
+
+			}
+
 			let rough = _clamp( baseRough + ( grunge - 0.5 ) * 0.16, 0.04, 1.0 );
-			let metal = baseMetal;
+			rough += ( dirtRough - rough ) * dirt;
+			rough += ( 0.88 - rough ) * rust;
+			rough += ( edgeRough - rough ) * edge;
 
-			// 2. Crevice Dirt / Grime driven by inverted baked AO + grunge breakup
-			const crevice = Math.max( 0.0, 1.0 - ao );
-			const dirtMask = _smoothstep( 0.14, 0.78, crevice * ( 0.65 + 0.75 * grunge ) + grunge * 0.18 ) * dirtStr;
+			let metal = baseMetal * ( 1.0 - dirt * 0.85 ) * ( 1.0 - rust * 0.92 );
+			metal += ( edgeMetal - metal ) * edge;
 
-			if ( dirtMask > 0.001 ) {
-
-				r = r + ( dirtR - r ) * dirtMask;
-				g = g + ( dirtG - g ) * dirtMask;
-				b = b + ( dirtB - b ) * dirtMask;
-				rough = rough + ( dirtRough - rough ) * dirtMask;
-				metal *= 1.0 - dirtMask * 0.85;
-
-			}
-
-			// 3. Height-biased Rust / Moss streaks driven by vertical drip + grunge + crevices
-			const rustSig = grunge * 0.72 + fine * 0.28 + crevice * 0.35 - v * 0.28;
-			const rustMask = _smoothstep( 0.46, 0.76, rustSig ) * rustStr;
-
-			if ( rustMask > 0.001 ) {
-
-				r = r + ( rustR - r ) * rustMask;
-				g = g + ( rustG - g ) * rustMask;
-				b = b + ( rustB - b ) * rustMask;
-				rough = rough + ( 0.88 - rough ) * rustMask;
-				metal *= 1.0 - rustMask * 0.92;
-
-			}
-
-			// 4. Chipped Convex Edge Wear driven by baked curvature + grunge chipping
-			const edgeSig = curv + ( fine - 0.5 ) * 0.28;
-			const edgeMask = _smoothstep( 0.54, 0.82, edgeSig ) * edgeStr;
-
-			if ( edgeMask > 0.001 ) {
-
-				r = r + ( edgeR - r ) * edgeMask;
-				g = g + ( edgeG - g ) * edgeMask;
-				b = b + ( edgeB - b ) * edgeMask;
-				rough = rough + ( edgeRough - rough ) * edgeMask;
-				metal = metal + ( edgeMetal - metal ) * edgeMask;
-
-			}
-
-			const rb = ( _clamp( r, 0.0, 1.0 ) * 255.0 + 0.5 ) | 0;
-			const gb = ( _clamp( g, 0.0, 1.0 ) * 255.0 + 0.5 ) | 0;
-			const bb = ( _clamp( b, 0.0, 1.0 ) * 255.0 + 0.5 ) | 0;
-			const roughB = ( _clamp( rough, 0.0, 1.0 ) * 255.0 + 0.5 ) | 0;
-			const metalB = ( _clamp( metal, 0.0, 1.0 ) * 255.0 + 0.5 ) | 0;
-			const aoB = ( _clamp( ao, 0.0, 1.0 ) * 255.0 + 0.5 ) | 0;
-
-			albedoRGBA[ o ] = rb;
-			albedoRGBA[ o + 1 ] = gb;
-			albedoRGBA[ o + 2 ] = bb;
-			albedoRGBA[ o + 3 ] = 255;
-
-			roughRGBA[ o ] = roughB;
-			roughRGBA[ o + 1 ] = roughB;
-			roughRGBA[ o + 2 ] = roughB;
-			roughRGBA[ o + 3 ] = 255;
-
-			metalRGBA[ o ] = metalB;
-			metalRGBA[ o + 1 ] = metalB;
-			metalRGBA[ o + 2 ] = metalB;
-			metalRGBA[ o + 3 ] = 255;
-
-			ormRGBA[ o ] = aoB;
+			const roughB = _clamp( rough, 0.0, 1.0 ) * 255 + 0.5 | 0;
+			const metalB = _clamp( metal, 0.0, 1.0 ) * 255 + 0.5 | 0;
+			roughRGBA[ o ] = roughRGBA[ o + 1 ] = roughRGBA[ o + 2 ] = roughB;
+			metalRGBA[ o ] = metalRGBA[ o + 1 ] = metalRGBA[ o + 2 ] = metalB;
+			if ( hasAo ) ormRGBA[ o ] = aoBuf[ o ];
 			ormRGBA[ o + 1 ] = roughB;
 			ormRGBA[ o + 2 ] = metalB;
-			ormRGBA[ o + 3 ] = 255;
 
 		}
 
@@ -561,7 +488,7 @@ function _resolvePreset( preset ) {
 }
 
 /**
- * Packs a Smart Material preset + overrides into the exact 21-float `Float32Array` expected by `vfx.rs`.
+ * Packs a Smart Material preset + overrides into the 21-float `Float32Array` that the bakers take.
  *
  * @private
  * @param {Object} basePreset - Resolved base preset.
@@ -1076,8 +1003,8 @@ function _bakeGeometryCurvatureRGBA( geometry, width, height, dilationPx = 4 ) {
  * Bakes a 4-map Substance Painter–style Smart Material PBR texture set (`albedo`, `rough`, `metal`,
  * and channel-packed `orm`) driven by optional baked AO + Curvature maps and procedural weathering.
  *
- * Dispatches automatically to Rust/WASM (`RustyWasm.wasmBakeSmartMaterialMaps`) when available,
- * with a bit/numerically equivalent pure-JS fallback (`<= 2` max byte delta).
+ * Dispatches automatically to WebAssembly (`RustyWasm.wasmBakeSmartMaterialMaps`) when available,
+ * with a pure-JS fallback that differs by at most one in a few bytes.
  *
  * @param {(Object|string)} [options={}] - Smart Material bake options or preset key string.
  * @param {(string|Object)} [options.preset='PAINTED_CHIPPED_METAL'] - Key in {@link SMART_MATERIAL_PRESETS} or custom preset object.
@@ -1088,7 +1015,7 @@ function _bakeGeometryCurvatureRGBA( geometry, width, height, dilationPx = 4 ) {
  * @param {?(Uint8Array|Uint8ClampedArray|DataTexture)} [options.aoRGBA=null] - Optional baked AO RGBA buffer or `DataTexture`.
  * @param {?(Uint8Array|Uint8ClampedArray|DataTexture)} [options.curvatureRGBA=null] - Optional baked curvature RGBA buffer or `DataTexture`.
  * @param {number} [options.seed=42] - Deterministic noise seed.
- * @param {boolean} [options.useWasm=true] - Allow Rust/WASM acceleration when available.
+ * @param {boolean} [options.useWasm=true] - Allow WASM acceleration when available.
  * @return {{
  *   albedoRGBA: Uint8Array,
  *   roughRGBA: Uint8Array,
@@ -1202,7 +1129,7 @@ export function bakeSmartMaterialMaps( options = {} ) {
  * @param {?(Uint8Array|Uint8ClampedArray|DataTexture)} [options.aoRGBA=null] - Pre-baked AO buffer to skip AO baking.
  * @param {?(Uint8Array|Uint8ClampedArray|DataTexture)} [options.curvatureRGBA=null] - Pre-baked curvature buffer to skip curvature baking.
  * @param {number} [options.seed=42] - Deterministic noise seed.
- * @param {boolean} [options.useWasm=true] - Allow Rust/WASM acceleration.
+ * @param {boolean} [options.useWasm=true] - Allow WASM acceleration.
  * @return {{ material: MeshStandardMaterial, baked: Object, dispose: Function }} Bound PBR material, baked maps, and cleanup handle.
  */
 export function applySmartMaterialToMesh( mesh, presetName = 'PAINTED_CHIPPED_METAL', options = {} ) {

@@ -12,7 +12,6 @@ mod pathtrace;
 mod probes;
 mod procedural;
 mod smp;
-mod vfx;
 
 use std::alloc::{alloc, dealloc, Layout};
 
@@ -22,7 +21,6 @@ pub use music::*;
 pub use pathtrace::*;
 pub use probes::*;
 pub use procedural::*;
-pub use vfx::*;
 
 /// ABI version returned to JavaScript bridge for compatibility checks.
 #[no_mangle]
