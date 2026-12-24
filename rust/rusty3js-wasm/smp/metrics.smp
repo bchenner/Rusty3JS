@@ -46,7 +46,7 @@ pub fn compare_frames(a: []u8, b: []u8, mut out: []f64, threshold: u32, alpha: u
 fn gap(a: u8, b: u8) u32 { ret if a > b { (a - b) as u32 } else { (b - a) as u32 }; }
 
 // Shows the largest difference of each pixel in one of 256 colours.
-pub fn difference_map(a: []u8, b: []u8, mut out: []u32, colours: []u32) u32 {
+pub fn difference_map(a: []u8, b: []u8, colours: []u32, mut out: []u32) u32 {
   if a.len != b.len || a.len != 4 * out.len || colours.len != 256 { ret 0; }
   for i in 0..out.len {
     let most: u32 = max_u32(gap(a[4 * i], b[4 * i]), max_u32(gap(a[4 * i + 1], b[4 * i + 1]), gap(a[4 * i + 2], b[4 * i + 2])));

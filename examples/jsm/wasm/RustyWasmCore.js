@@ -438,7 +438,7 @@ function wasmComputeDiffHeatmap( rgbaA, rgbaB, colours ) {
 	const a = _asBytes( rgbaA, rgbaA.length ), b = _asBytes( rgbaB, rgbaA.length );
 	if ( a === null || b === null ) return null;
 	const out = new Uint32Array( a.length / 4 );
-	return _runOnArrays( _getExports(), 'difference_map', [ a, b, out, new Uint32Array( colours.buffer, colours.byteOffset, 256 ) ], [ out ] ) === 1 ? new Uint8ClampedArray( out.buffer ) : null;
+	return _runInto( _getExports(), 'difference_map', [ a, b, new Uint32Array( colours.buffer, colours.byteOffset, 256 ) ], [ out ] ) === 1 ? new Uint8ClampedArray( out.buffer ) : null;
 
 }
 
@@ -767,7 +767,7 @@ function wasmDisplaceMeshFbm( positions, normals, strength, frequency, octaves, 
 function wasmRecomputeSmoothNormals( positions, indices, exp = _getExports() ) {
 
 	const result = new Float32Array( positions.length );
-	return _runOnArrays( exp, 'smooth_normals', [ positions, indices, result ], [ result ] ) === 1 ? result : null;
+	return _runInto( exp, 'smooth_normals', [ positions, indices ], [ result ] ) === 1 ? result : null;
 
 }
 
@@ -926,7 +926,7 @@ function wasmSdfSampleGrid( ops, opCount, minX, minY, minZ, maxX, maxY, maxZ, nx
 	if ( ! exp || ! ( total > 0 && opCount > 0 ) || ! ( ops instanceof Float32Array ) ) return null;
 
 	const result = new Float32Array( total );
-	const ran = _runOnArrays( exp, 'sdf_sample_grid', [ ops.subarray( 0, opCount * 16 ), _sdfTurns( ops, opCount ), result ], [ result ],
+	const ran = _runInto( exp, 'sdf_sample_grid', [ ops.subarray( 0, opCount * 16 ), _sdfTurns( ops, opCount ) ], [ result ],
 		minX, minY, minZ, maxX, maxY, maxZ, nx, ny, nz ) === 1;
 
 	return ran ? result : null;
@@ -1292,7 +1292,7 @@ function wasmExtractSubjectMatte( currRGBA, prevRGBA, width, height, sensitivity
 
 	const matte = new Uint32Array( count );
 	const before = prevRGBA && prevRGBA.length >= count * 4 ? _asPixels( prevRGBA, count ) : new Uint32Array( 0 );
-	const answer = _runOnArrays( _getExports(), 'subject_matte', [ _asPixels( currRGBA, count ), before, matte ], [ matte ], width, height, Number( sensitivity ) || 1.0 );
+	const answer = _runInto( _getExports(), 'subject_matte', [ _asPixels( currRGBA, count ), before ], [ matte ], width, height, Number( sensitivity ) || 1.0 );
 	return answer > 0 ? { matteRGBA: new Uint8Array( matte.buffer ), foregroundPixels: answer - 1 } : null;
 
 }
@@ -1408,7 +1408,7 @@ function wasmSortSplatsByDepth( positions, count, camX, camY, camZ, fwdX, fwdY, 
 
 	const points = positions instanceof Float32Array ? positions.subarray( 0, count * 3 ) : Float32Array.from( positions ).subarray( 0, count * 3 );
 	const sorted = order && order.length >= count ? order.subarray( 0, count ) : new Uint32Array( count );
-	return _runOnArrays( _getExports(), 'sort_by_depth', [ points, sorted ], [ sorted ], camX, camY, camZ, fwdX, fwdY, fwdZ ) === 1 ? sorted : null;
+	return _runInto( _getExports(), 'sort_by_depth', [ points ], [ sorted ], camX, camY, camZ, fwdX, fwdY, fwdZ ) === 1 ? sorted : null;
 
 }
 
@@ -1527,7 +1527,7 @@ function wasmBakeSmartMaterialMaps( width, height, aoRGBA, curvRGBA, params21, s
 
 	const [ ao, curvature ] = [ aoRGBA, curvRGBA ].map( ( map ) => map && map.length >= count * 4 ? _asPixels( map, count ) : new Uint32Array( 0 ) );
 	const maps = Array.from( { length: 4 }, () => new Uint32Array( count ) );
-	if ( _runOnArrays( exp, 'smart_maps', [ ao, curvature, new Float32Array( params21 ).subarray( 0, 21 ), ...maps ], maps, width, height, seed ) !== 1 ) return null;
+	if ( _runInto( exp, 'smart_maps', [ ao, curvature, new Float32Array( params21 ).subarray( 0, 21 ) ], maps, width, height, seed ) !== 1 ) return null;
 
 	const [ albedoRGBA, roughRGBA, metalRGBA, ormRGBA ] = maps.map( ( map ) => new Uint8Array( map.buffer ) );
 	return { albedoRGBA, roughRGBA, metalRGBA, ormRGBA };
