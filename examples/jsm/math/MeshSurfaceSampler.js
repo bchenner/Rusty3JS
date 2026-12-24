@@ -67,6 +67,7 @@ class MeshSurfaceSampler {
 		this.weightAttribute = null;
 
 		this.distribution = null;
+		this._firstFaces = null;
 
 	}
 
@@ -176,7 +177,20 @@ class MeshSurfaceSampler {
 
 		}
 
+		// The first face that can be the answer, for each of as many equal parts of the total as there are faces
+
+		const firstFaces = new Uint32Array( distribution.length );
+
+		for ( let i = 0, face = 0; i < firstFaces.length; i ++ ) {
+
+			const x = i / firstFaces.length * cumulativeTotal;
+			while ( face < distribution.length - 1 && distribution[ face ] <= x ) face ++;
+			firstFaces[ i ] = face;
+
+		}
+
 		this.distribution = distribution;
+		this._firstFaces = firstFaces;
 		return this;
 
 	}
@@ -217,41 +231,20 @@ class MeshSurfaceSampler {
 	_sampleFaceIndex() {
 
 		const cumulativeTotal = this.distribution[ this.distribution.length - 1 ];
-		return this._binarySearch( this.randomFunction() * cumulativeTotal );
+		return this._findFace( this.randomFunction() * cumulativeTotal );
 
 	}
 
-	_binarySearch( x ) {
+	_findFace( x ) {
 
-		const dist = this.distribution;
-		let start = 0;
-		let end = dist.length - 1;
+		const { distribution, _firstFaces } = this, last = distribution.length - 1;
+		if ( ! ( x < distribution[ last ] ) ) return last;
 
-		let index = - 1;
+		let face = _firstFaces[ Math.min( last, Math.floor( x / distribution[ last ] * distribution.length ) ) ];
+		while ( distribution[ face ] <= x ) face ++;
+		while ( face > 0 && distribution[ face - 1 ] > x ) face --;
 
-		while ( start <= end ) {
-
-			const mid = Math.ceil( ( start + end ) / 2 );
-
-			if ( mid === 0 || dist[ mid - 1 ] <= x && dist[ mid ] > x ) {
-
-				index = mid;
-
-				break;
-
-			} else if ( x < dist[ mid ] ) {
-
-				end = mid - 1;
-
-			} else {
-
-				start = mid + 1;
-
-			}
-
-		}
-
-		return index;
+		return face;
 
 	}
 
