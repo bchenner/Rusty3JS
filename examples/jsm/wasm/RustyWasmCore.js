@@ -49,7 +49,8 @@ const KERNEL_NAMES = Object.freeze( [
 	'track_points',
 	'subject_matte',
 	'fracture_box',
-	'match_frame_color_rgba',
+	'colour_stats',
+	'match_colours',
 	'sort_splats_by_depth',
 	'bake_smart_material_maps',
 	'step_fluid_smoke_2d',
@@ -1729,49 +1730,41 @@ function wasmFractureVoronoiBox( sx, sy, sz, seeds, seedCount ) {
 }
 
 /**
- * Rust/WASM accelerated Reinhard statistical color transfer (`vfx.rs`).
+ * Measures the colours of a frame (Schrimp, `smp/colours.smp`), for `ColorMatcher.js`.
+ *
+ * @param {Uint8Array|Uint8ClampedArray} rgba - RGBA frame buffer.
+ * @param {number} count - Number of pixels.
+ * @return {?Float64Array} `[ meanL, meanA, meanB, stdL, stdA, stdB ]`, or `null` when JavaScript must do it.
+ */
+function wasmColorStats( rgba, count ) {
+
+	if ( ! _isU8Buffer( rgba ) || rgba.length < count * 4 ) return null;
+
+	const stats = new Float64Array( 6 );
+	return _runOnArrays( _getExports(), 'colour_stats', [ _asPixels( rgba, count ), stats ], [ stats ] ) === 1 ? stats : null;
+
+}
+
+/**
+ * Gives a frame the colours of another one (Schrimp, `smp/colours.smp`), for `ColorMatcher.js`.
  *
  * @param {Uint8Array|Uint8ClampedArray} srcRGBA - Source RGBA frame buffer.
- * @param {Float32Array|Array<number>} targetStats6 - Target `[meanL, meanA, meanB, stdL, stdA, stdB]`.
+ * @param {Float32Array|Array<number>} targetStats6 - Target `[ meanL, meanA, meanB, stdL, stdA, stdB ]`.
  * @param {number} width - Frame width.
  * @param {number} height - Frame height.
- * @param {number} [strength=0.85] - Blend factor `[0, 1]`.
- * @return {?Uint8Array} Color-matched RGBA buffer or `null`.
+ * @param {number} [strength=0.85] - How far to move the colours, from 0 to 1.
+ * @param {?Float64Array} [sourceStats=null] - Receives the six statistics of the source frame.
+ * @return {?Uint8Array} The new RGBA frame, or `null` when JavaScript must do it.
  */
-function wasmMatchFrameColor( srcRGBA, targetStats6, width, height, strength = 0.85 ) {
+function wasmMatchFrameColor( srcRGBA, targetStats6, width, height, strength = 0.85, sourceStats = null ) {
 
-	const exp = _getExports();
-	if ( ! exp || typeof exp.match_frame_color_rgba !== 'function' ) return null;
+	const count = width * height, exp = _getExports();
+	if ( exp === null || ! _isU8Buffer( srcRGBA ) || srcRGBA.length < count * 4 || ! targetStats6 || targetStats6.length < 6 ) return null;
 
-	const w = width >>> 0;
-	const h = height >>> 0;
-	const bytes = w * h * 4;
-	if ( w === 0 || h === 0 || ! srcRGBA || srcRGBA.length < bytes || ! targetStats6 || targetStats6.length < 6 ) return null;
-
-	const statBytes = 6 * 4;
-	const pSrc = _alloc( exp, bytes );
-	const pStats = _alloc( exp, statBytes );
-	const pOut = _alloc( exp, bytes );
-
-	try {
-
-		new Uint8Array( exp.memory.buffer, pSrc, bytes ).set( srcRGBA.subarray ? srcRGBA.subarray( 0, bytes ) : srcRGBA );
-		new Float32Array( exp.memory.buffer, pStats, 6 ).set( targetStats6.subarray ? targetStats6.subarray( 0, 6 ) : targetStats6 );
-
-		const ok = exp.match_frame_color_rgba( pSrc, w, h, pStats, Number( strength ), pOut );
-		if ( ! ok ) return null;
-
-		const out = new Uint8Array( bytes );
-		out.set( new Uint8Array( exp.memory.buffer, pOut, bytes ) );
-		return out;
-
-	} finally {
-
-		_dealloc( exp, pOut, bytes );
-		_dealloc( exp, pStats, statBytes );
-		_dealloc( exp, pSrc, bytes );
-
-	}
+	const frame = _asPixels( srcRGBA, count ).slice();
+	const stats = sourceStats || new Float64Array( 6 );
+	const amount = Math.min( 1, Math.max( 0, Number( strength ) ) );
+	return _runOnArrays( exp, 'match_colours', [ frame, new Float32Array( targetStats6 ).subarray( 0, 6 ), stats ], [ frame, stats ], amount ) === 1 ? new Uint8Array( frame.buffer ) : null;
 
 }
 
@@ -3300,6 +3293,7 @@ export {
 	wasmTrackPoints,
 	wasmExtractSubjectMatte,
 	wasmFractureVoronoiBox,
+	wasmColorStats,
 	wasmMatchFrameColor,
 	wasmSortSplatsByDepth,
 	wasmBakeSmartMaterialMaps,

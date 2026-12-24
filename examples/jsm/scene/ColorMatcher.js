@@ -6,8 +6,7 @@
  * plates share cohesive cinematic color grading — inspired by DaVinci Resolve Shot Match.
  *
  * - 100% WebGL + WebGPU + Node CLI safe (zero `'three'` dependency).
- * - Automatically dispatches to Rust/WASM (`RustyWasm.wasmMatchFrameColor`) when available,
- *   with a numerically equivalent pure-JS fallback (within `<= 2` per byte).
+ * - Uses WebAssembly (`RustyWasm.wasmMatchFrameColor`) when available, and JavaScript that gives the same bytes otherwise.
  *
  * @module ColorMatcher
  */
@@ -17,9 +16,9 @@ import * as RustyWasm from '../wasm/RustyWasmCore.js';
 let _bridgeOverride = undefined;
 
 /**
- * Sets or clears a custom Rust/WASM bridge for color matching (`null` forces pure JS fallback).
+ * Sets or clears a custom WASM bridge for color matching (`null` forces pure JS fallback).
  *
- * @param {?Function} fn - WASM bridge function `( srcRGBA, targetStats6Float32, width, height, strength ) => Uint8Array|null`, or `null`.
+ * @param {?Function} fn - WASM bridge function `( srcRGBA, targetStats6Float32, width, height, strength, sourceStats6Float64 ) => Uint8Array|null`, or `null`.
  */
 export function setColorMatchWasmBridge( fn ) {
 
@@ -86,58 +85,54 @@ export function computeColorStats( rgba, width, height ) {
 
 	}
 
-	const inv255 = 1.0 / 255.0;
-	let sumL = 0.0;
-	let sumA = 0.0;
-	let sumB = 0.0;
+	return _namedStats( RustyWasm.wasmColorStats( rgba, pixelCount ) || _colorStatsJS( rgba, pixelCount ) );
 
-	for ( let i = 0; i < pixelCount; i ++ ) {
+}
 
-		const o = i * 4;
-		const r = rgba[ o ] * inv255;
-		const g = rgba[ o + 1 ] * inv255;
-		const b = rgba[ o + 2 ] * inv255;
+/**
+ * Gives the six statistics their names.
+ *
+ * @private
+ * @param {ArrayLike<number>} stats - `[ meanL, meanA, meanB, stdL, stdA, stdB ]`.
+ * @return {{ meanL: number, meanA: number, meanB: number, stdL: number, stdA: number, stdB: number }} The statistics.
+ */
+function _namedStats( [ meanL, meanA, meanB, stdL, stdA, stdB ] ) {
 
-		sumL += 0.299 * r + 0.587 * g + 0.114 * b;
-		sumA += r - g;
-		sumB += 0.5 * ( r + g ) - b;
+	return { meanL, meanA, meanB, stdL, stdA, stdB };
 
-	}
+}
 
-	const invN = 1.0 / pixelCount;
-	const meanL = sumL * invN;
-	const meanA = sumA * invN;
-	const meanB = sumB * invN;
+/**
+ * Computes the statistics of a frame from the sums of its colours and of their products, which are exact. Gives the
+ * same numbers as `rust/rusty3js-wasm/smp/colours.smp`.
+ *
+ * @private
+ * @param {ArrayLike<number>} rgba - RGBA pixels.
+ * @param {number} pixelCount - Total pixel count.
+ * @return {Array<number>} `[ meanL, meanA, meanB, stdL, stdA, stdB ]`.
+ */
+function _colorStatsJS( rgba, pixelCount ) {
 
-	let varL = 0.0;
-	let varA = 0.0;
-	let varB = 0.0;
+	let r = 0, g = 0, b = 0, rr = 0, gg = 0, bb = 0, rg = 0, rb = 0, gb = 0;
 
-	for ( let i = 0; i < pixelCount; i ++ ) {
+	for ( let i = 0; i < pixelCount * 4; i += 4 ) {
 
-		const o = i * 4;
-		const r = rgba[ o ] * inv255;
-		const g = rgba[ o + 1 ] * inv255;
-		const b = rgba[ o + 2 ] * inv255;
-
-		const dL = ( 0.299 * r + 0.587 * g + 0.114 * b ) - meanL;
-		const dA = ( r - g ) - meanA;
-		const dB = ( 0.5 * ( r + g ) - b ) - meanB;
-
-		varL += dL * dL;
-		varA += dA * dA;
-		varB += dB * dB;
+		const x = rgba[ i ], y = rgba[ i + 1 ], z = rgba[ i + 2 ];
+		r += x; g += y; b += z;
+		rr += x * x; gg += y * y; bb += z * z;
+		rg += x * y; gb += y * z; rb += z * x;
 
 	}
 
-	return {
-		meanL,
-		meanA,
-		meanB,
-		stdL: Math.sqrt( varL * invN ),
-		stdA: Math.sqrt( varA * invN ),
-		stdB: Math.sqrt( varB * invN )
-	};
+	const n = 255 * pixelCount, nn = 255 * n;
+	const l1 = ( 0.299 * r + 0.587 * g + 0.114 * b ) / n;
+	const a1 = ( r - g ) / n;
+	const b1 = ( 0.5 * ( r + g ) - b ) / n;
+	const l2 = ( 0.089401 * rr + 0.344569 * gg + 0.012996 * bb + 0.351026 * rg + 0.068172 * rb + 0.133836 * gb ) / nn;
+	const a2 = ( rr + gg - 2 * rg ) / nn;
+	const b2 = ( 0.25 * ( rr + gg ) + bb + 0.5 * rg - rb - gb ) / nn;
+
+	return [ l1, a1, b1, Math.sqrt( Math.max( 0, l2 - l1 * l1 ) ), Math.sqrt( Math.max( 0, a2 - a1 * a1 ) ), Math.sqrt( Math.max( 0, b2 - b1 * b1 ) ) ];
 
 }
 
@@ -186,65 +181,69 @@ function _resolveTargetStats( refStatsOrRGBA, fallbackWidth, fallbackHeight ) {
 }
 
 /**
- * Pure-JS Reinhard (2001) decorrelated opponent-space mean-std color transfer matching the
- * exact inverse transform of `( L, A, B )`:
+ * How much to stretch the colours along one axis. The limits keep the noise of nearly flat frames down.
+ *
+ * @private
+ * @param {number} from - Standard deviation of the source.
+ * @param {number} to - Standard deviation of the target.
+ * @return {number} The factor.
+ */
+function _scale( from, to ) {
+
+	return _clamp( to / Math.max( from, 0.015 ), 0.25, 3 );
+
+}
+
+/**
+ * Reinhard (2001) transfer in JavaScript, with the inverse transform of `( L, A, B )`:
  * - `R = L + 0.644 * A + 0.114 * B`
  * - `G = L - 0.356 * A + 0.114 * B`
  * - `B = L + 0.144 * A - 0.886 * B`
  *
+ * All steps together are three weighted sums of red, green, blue and 1. Gives the same bytes as
+ * `rust/rusty3js-wasm/smp/colours.smp`.
+ *
  * @private
- * @param {(Uint8Array|Uint8ClampedArray)} srcRGBA - Source RGBA pixels.
+ * @param {ArrayLike<number>} srcRGBA - Source RGBA pixels.
  * @param {number} pixelCount - Total pixel count (`width * height`).
- * @param {Object} srcStats - Source statistics.
- * @param {Object} dstStats - Target statistics.
+ * @param {ArrayLike<number>} stats - The six source statistics.
+ * @param {Float32Array} target - The six target statistics.
  * @param {number} strength - Blend strength in `[ 0, 1 ]`.
  * @return {Uint8Array} Matched RGBA output buffer.
  */
-function _matchFrameColorJS( srcRGBA, pixelCount, srcStats, dstStats, strength ) {
+function _matchFrameColorJS( srcRGBA, pixelCount, stats, target, strength ) {
 
-	const out = new Uint8Array( pixelCount * 4 );
+	const sl = strength * _scale( stats[ 3 ], target[ 3 ] );
+	const sa = strength * _scale( stats[ 4 ], target[ 4 ] );
+	const sb = strength * _scale( stats[ 5 ], target[ 5 ] );
+	const lr = 0.299 * sl, lg = 0.587 * sl, lb = 0.114 * sl;
+	const l1 = strength * target[ 0 ] - stats[ 0 ] * sl;
+	const a1 = strength * target[ 1 ] - stats[ 1 ] * sa;
+	const b1 = strength * target[ 2 ] - stats[ 2 ] * sb;
+	const keep = 1 - strength, half = 0.5 * sb;
 
-	if ( pixelCount === 0 ) return out;
+	const weights = new Float32Array( [
+		keep + lr + 0.644 * sa + 0.114 * half, lg - 0.644 * sa + 0.114 * half, lb - 0.114 * sb, 255 * ( l1 + 0.644 * a1 + 0.114 * b1 ) + 0.5,
+		lr - 0.356 * sa + 0.114 * half, keep + lg + 0.356 * sa + 0.114 * half, lb - 0.114 * sb, 255 * ( l1 - 0.356 * a1 + 0.114 * b1 ) + 0.5,
+		lr + 0.144 * sa - 0.886 * half, lg - 0.144 * sa - 0.886 * half, keep + lb + 0.886 * sb, 255 * ( l1 + 0.144 * a1 - 0.886 * b1 ) + 0.5
+	] );
 
-	const sMeanL = srcStats.meanL;
-	const sMeanA = srcStats.meanA;
-	const sMeanB = srcStats.meanB;
-	const tMeanL = dstStats.meanL;
-	const tMeanA = dstStats.meanA;
-	const tMeanB = dstStats.meanB;
+	const out = new Uint8Array( pixelCount * 4 ), f = Math.fround;
 
-	const scaleL = srcStats.stdL > 1e-5 ? ( dstStats.stdL / srcStats.stdL ) : 1.0;
-	const scaleA = srcStats.stdA > 1e-5 ? ( dstStats.stdA / srcStats.stdA ) : 1.0;
-	const scaleB = srcStats.stdB > 1e-5 ? ( dstStats.stdB / srcStats.stdB ) : 1.0;
+	for ( let c = 0; c < 3; c ++ ) {
 
-	const inv255 = 1.0 / 255.0;
-	const invStr = 1.0 - strength;
+		const x = weights[ c * 4 ], y = weights[ c * 4 + 1 ], z = weights[ c * 4 + 2 ], w = weights[ c * 4 + 3 ];
 
-	for ( let i = 0; i < pixelCount; i ++ ) {
+		for ( let i = 0; i < pixelCount * 4; i += 4 ) {
 
-		const o = i * 4;
-		const r = srcRGBA[ o ] * inv255;
-		const g = srcRGBA[ o + 1 ] * inv255;
-		const b = srcRGBA[ o + 2 ] * inv255;
+			const sum = f( f( f( f( srcRGBA[ i ] * x ) + f( srcRGBA[ i + 1 ] * y ) ) + f( srcRGBA[ i + 2 ] * z ) ) + w );
+			out[ i + c ] = sum < 0 ? 0 : sum > 255 ? 255 : sum;
 
-		const l = 0.299 * r + 0.587 * g + 0.114 * b;
-		const a = r - g;
-		const bb = 0.5 * ( r + g ) - b;
-
-		const nL = ( l - sMeanL ) * scaleL + tMeanL;
-		const nA = ( a - sMeanA ) * scaleA + tMeanA;
-		const nB = ( bb - sMeanB ) * scaleB + tMeanB;
-
-		const mR = _clamp( nL + 0.644 * nA + 0.114 * nB, 0.0, 1.0 );
-		const mG = _clamp( nL - 0.356 * nA + 0.114 * nB, 0.0, 1.0 );
-		const mB = _clamp( nL + 0.144 * nA - 0.886 * nB, 0.0, 1.0 );
-
-		out[ o ] = Math.round( _clamp( r * invStr + mR * strength, 0.0, 1.0 ) * 255.0 );
-		out[ o + 1 ] = Math.round( _clamp( g * invStr + mG * strength, 0.0, 1.0 ) * 255.0 );
-		out[ o + 2 ] = Math.round( _clamp( b * invStr + mB * strength, 0.0, 1.0 ) * 255.0 );
-		out[ o + 3 ] = srcRGBA[ o + 3 ];
+		}
 
 	}
+
+	for ( let i = 3; i < pixelCount * 4; i += 4 ) out[ i ] = srcRGBA[ i ];
 
 	return out;
 
@@ -255,8 +254,8 @@ function _matchFrameColorJS( srcRGBA, pixelCount, srcStats, dstStats, strength )
  * target statistics or a reference `{ rgba, width, height }` frame using Reinhard (2001)
  * mean-standard-deviation transfer.
  *
- * Dispatches to Rust/WASM (`RustyWasm.wasmMatchFrameColor` or bridge registered via
- * {@link setColorMatchWasmBridge}) when available, falling back seamlessly to exact pure JS.
+ * Uses WebAssembly (`RustyWasm.wasmMatchFrameColor` or the bridge registered via {@link setColorMatchWasmBridge})
+ * when available, and JavaScript otherwise.
  *
  * @param {(Uint8Array|Uint8ClampedArray)} srcRGBA - Source RGBA frame buffer.
  * @param {(Object|Uint8Array|Uint8ClampedArray)} refStatsOrRGBA - Precomputed stats from {@link computeColorStats} or `{ rgba, width, height }` buffer.
@@ -264,7 +263,7 @@ function _matchFrameColorJS( srcRGBA, pixelCount, srcStats, dstStats, strength )
  * @param {number} height - Source frame height in pixels.
  * @param {Object} [options={}] - Transfer options.
  * @param {number} [options.strength=0.85] - Blend strength in `[ 0, 1 ]` (`0` = identity, `1` = full match).
- * @param {boolean} [options.useWasm=true] - Allow Rust/WASM acceleration when available.
+ * @param {boolean} [options.useWasm=true] - Allow WASM acceleration when available.
  * @return {{ rgba: Uint8Array, width: number, height: number, sourceStats: Object, targetStats: Object, backend: string }} Matched frame payload and diagnostics.
  */
 export function matchFrameColor( srcRGBA, refStatsOrRGBA, width, height, options = {} ) {
@@ -293,56 +292,39 @@ export function matchFrameColor( srcRGBA, refStatsOrRGBA, width, height, options
 
 	}
 
+	const target = new Float32Array( [
+		targetStats.meanL,
+		targetStats.meanA,
+		targetStats.meanB,
+		targetStats.stdL,
+		targetStats.stdA,
+		targetStats.stdB
+	] );
+
 	const bridge = allowWasm ? getColorMatchWasmBridge() : null;
+	const measured = new Float64Array( 6 ).fill( - 1 );
+	let rgba = bridge ? bridge( srcRGBA, target, w, h, strength, measured ) : null;
+	let backend = 'wasm';
 
-	if ( bridge ) {
+	if ( ( rgba instanceof Uint8Array || rgba instanceof Uint8ClampedArray ) && rgba.length >= byteLength ) {
 
-		const targetStats6 = new Float32Array( [
-			targetStats.meanL,
-			targetStats.meanA,
-			targetStats.meanB,
-			targetStats.stdL,
-			targetStats.stdA,
-			targetStats.stdB
-		] );
+		rgba = new Uint8Array( rgba.buffer, rgba.byteOffset, byteLength );
 
-		const wasmResult = bridge( srcRGBA, targetStats6, w, h, strength );
+	} else {
 
-		if ( wasmResult && ( wasmResult instanceof Uint8Array || wasmResult instanceof Uint8ClampedArray ) && wasmResult.length >= byteLength ) {
-
-			const rgbaOut = wasmResult instanceof Uint8Array
-				? ( wasmResult.length === byteLength ? wasmResult : wasmResult.subarray( 0, byteLength ) )
-				: new Uint8Array( wasmResult.buffer, wasmResult.byteOffset, byteLength );
-
-			let cachedSourceStats = null;
-			return {
-				rgba: rgbaOut,
-				width: w,
-				height: h,
-				get sourceStats() {
-
-					if ( ! cachedSourceStats ) cachedSourceStats = computeColorStats( srcRGBA, w, h );
-					return cachedSourceStats;
-
-				},
-				targetStats,
-				backend: 'wasm'
-			};
-
-		}
+		measured.set( _colorStatsJS( srcRGBA, pixelCount ) );
+		rgba = _matchFrameColorJS( srcRGBA, pixelCount, measured, target, strength );
+		backend = 'js';
 
 	}
-
-	const sourceStats = computeColorStats( srcRGBA, w, h );
-	const rgba = _matchFrameColorJS( srcRGBA, pixelCount, sourceStats, targetStats, strength );
 
 	return {
 		rgba,
 		width: w,
 		height: h,
-		sourceStats,
+		sourceStats: measured[ 3 ] < 0 ? computeColorStats( srcRGBA, w, h ) : _namedStats( measured ), // a custom bridge may not measure
 		targetStats,
-		backend: 'js'
+		backend
 	};
 
 }

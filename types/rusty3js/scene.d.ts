@@ -2944,7 +2944,8 @@ export type ColorMatchWasmBridgeFn = (
 	targetStats6: Float32Array,
 	width: number,
 	height: number,
-	strength: number
+	strength: number,
+	sourceStats6: Float64Array
 ) => Uint8Array | null;
 
 export declare function setColorMatchWasmBridge( fn: ColorMatchWasmBridgeFn | null ): void;
@@ -2957,8 +2958,6 @@ export interface FrameColorStats {
 	stdL: number;
 	stdA: number;
 	stdB: number;
-	packed: Float32Array;
-	pixelCount: number;
 }
 
 export declare function computeColorStats(
@@ -2970,8 +2969,6 @@ export declare function computeColorStats(
 export interface MatchFrameColorOptions {
 	strength?: number;
 	useWasm?: boolean;
-	refWidth?: number;
-	refHeight?: number;
 }
 
 export interface MatchFrameColorResult {
@@ -2983,7 +2980,7 @@ export interface MatchFrameColorResult {
 
 export declare function matchFrameColor(
 	srcRGBA: Uint8Array | Uint8ClampedArray,
-	refStatsOrRGBA: FrameColorStats | Uint8Array | Uint8ClampedArray,
+	refStatsOrRGBA: FrameColorStats | Uint8Array | Uint8ClampedArray | { rgba: Uint8Array | Uint8ClampedArray; width?: number; height?: number },
 	width: number,
 	height: number,
 	options?: MatchFrameColorOptions

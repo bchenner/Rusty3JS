@@ -535,12 +535,15 @@ export declare function wasmFractureVoronoiBox(
 	seedCount: number
 ): WasmVoronoiFractureResult | null;
 
+export declare function wasmColorStats( rgba: RGBAByteBuffer, count: number ): Float64Array | null;
+
 export declare function wasmMatchFrameColor(
 	srcRGBA: RGBAByteBuffer,
 	targetStats6: Float32Array | ArrayLike<number>,
 	width: number,
 	height: number,
-	strength?: number
+	strength?: number,
+	sourceStats?: Float64Array | null
 ): Uint8Array | null;
 
 export declare function wasmSortSplatsByDepth(
