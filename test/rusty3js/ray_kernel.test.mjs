@@ -119,4 +119,14 @@ describe( 'Ray kernel (Schrimp)', () => {
 
 	} );
 
+	it( 'bakes light probes with every triangle of a large scene', () => {
+
+		const scene = new Scene();
+		scene.add( new Mesh( new PlaneGeometry( 4, 4, 240, 240 ).rotateX( - Math.PI / 2 ), new MeshStandardMaterial( { color: 0xffffff } ) ) );
+
+		const volume = new IrradianceProbeVolume( { resolution: [ 2, 2, 2 ] } );
+		assert.equal( volume.bakeFromScene( scene, { raysPerProbe: 8, bounces: 1 } ).triangleCount, 115200 );
+
+	} );
+
 } );

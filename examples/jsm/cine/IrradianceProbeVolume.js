@@ -309,14 +309,14 @@ function _extractMaterialRadiometry( mat, outAlbedo, outEmissive ) {
  *
  * @param {Object3D} scene - Three.js `Scene` or root `Object3D`.
  * @param {Object} [options={}] - Extraction options.
- * @param {number} [options.maxTriangles=100000] - Maximum triangle budget before uniform subsampling.
+ * @param {number} [options.maxTriangles=1000000] - Maximum number of triangles. Above it, triangles are left out evenly, which lets light through surfaces.
  * @param {any} [options.skyTopColor=null] - Explicit linear/sRGB sky zenith color override.
  * @param {any} [options.skyBottomColor=null] - Explicit linear/sRGB ground nadir color override.
  * @return {{triPositions:Float32Array,triColors:Float32Array,triEmissives:Float32Array,triCount:number,dirLights:Float32Array,dirCount:number,pointLights:Float32Array,pointCount:number,skyTop:Float32Array,skyBottom:Float32Array}} Flat scene buffers for probe baking.
  */
 function extractSceneForProbeBake( scene, options = {} ) {
 
-	const maxTriangles = Math.max( 1, Math.floor( options.maxTriangles !== undefined ? options.maxTriangles : 100000 ) );
+	const maxTriangles = Math.max( 1, Math.floor( options.maxTriangles !== undefined ? options.maxTriangles : 1000000 ) );
 
 	if ( scene && typeof scene.updateMatrixWorld === 'function' ) {
 
@@ -2165,7 +2165,7 @@ class IrradianceProbeVolume {
 	 * @param {number} [options.bounces=2] - Number of diffuse bounce passes (`1` = direct bounce, `2` = 2nd-bounce probe-grid feedback).
 	 * @param {any} [options.skyTopColor=null] - Optional sky zenith linear/sRGB color override.
 	 * @param {any} [options.skyBottomColor=null] - Optional ground nadir linear/sRGB color override.
-	 * @param {number} [options.maxTriangles=100000] - Maximum triangle budget before uniform subsampling.
+	 * @param {number} [options.maxTriangles=1000000] - Maximum number of triangles. Above it, triangles are left out evenly, which lets light through surfaces.
 	 * @param {boolean} [options.autoFitBounds=false] - Whether to automatically fit `this.bounds` from `scene` before baking.
 	 * @param {boolean} [options.useWasm=true] - Allow Rust/WASM dispatch when a bridge is registered via `setProbesWasmBridge`.
 	 * @param {boolean} [options.dilateInvalidProbes=true] - Inpaint occluded/inside-wall probes from valid neighbors when packing GPU textures.
