@@ -5,19 +5,18 @@
  * environmental lyrics (`DiegeticLyric3D`) physically lock to walls, streets, and horizons
  * instead of floating flatly on screen — inspired by After Effects 3D Camera Tracker & Mocha AE.
  *
- * Accelerated via Rust/WASM (`rust/rusty3js-wasm/src/tracker.rs`) with numerically equivalent
+ * Accelerated via WASM (Schrimp, `rust/rusty3js-wasm/smp/tracker.smp`) with numerically equivalent
  * pure-JS fallback. 100% browser + Node compatible.
  *
  * @module VideoMotionTracker
  */
 
 import {
-	wasmExtractScenePalette,
 	wasmExtractSubjectMatte,
-	wasmTrackFrameMotion
+	wasmTrackPoints
 } from '../wasm/RustyWasmCore.js';
 
-let _trackerWasmBridge = wasmTrackFrameMotion;
+let _trackerWasmBridge = _trackFrameMotionWasm;
 
 /**
  * Sets or clears the Rust/WASM bridge for optical-flow frame tracking (`null` forces pure JS).
@@ -307,10 +306,18 @@ function _lkTrackLevel( prev, curr, w, h, px, py, initUx, initUy ) {
 
 }
 
-function _trackFrameMotionJS( prevRGBA, currRGBA, width, height, maxFeatures = 96 ) {
+function _trackFrameMotionWasm( prevRGBA, currRGBA, width, height, maxFeatures ) {
 
-	const neutral = { dx: 0, dy: 0, scale: 1, rot: 0, inliers: 0, tracked: 0, confidence: 0, meanFlowPx: 0, backend: 'js' };
-	if ( width < 32 || height < 32 ) return neutral;
+	const flows = wasmTrackPoints( prevRGBA, currRGBA, width, height, maxFeatures );
+	return flows !== null ? _solveMotion( flows, width, height ) : null;
+
+}
+
+// Finds corners in the first frame and follows them to the second one: four numbers for each corner that is found
+// again, where it was and how far it moved.
+function _trackPoints( prevRGBA, currRGBA, width, height, maxFeatures ) {
+
+	if ( width < 32 || height < 32 ) return [];
 
 	const g0P = _rgbaToGray( prevRGBA, width, height );
 	const g0C = _rgbaToGray( currRGBA, width, height );
@@ -319,13 +326,9 @@ function _trackFrameMotionJS( prevRGBA, currRGBA, width, height, maxFeatures = 9
 	const l2P = _downsample2x( l1P.img, l1P.w, l1P.h );
 	const l2C = _downsample2x( l1C.img, l1C.w, l1C.h );
 
-	const corners = _selectStratifiedCorners( g0P, width, height, Math.min( 192, Math.max( 16, maxFeatures ) ) );
-	if ( corners.length < 4 ) return neutral;
-
-	const cx = width * 0.5;
-	const cy = height * 0.5;
-	const maxFlow = Math.max( width, height ) * 0.22;
-	const matches = [];
+	const corners = _selectStratifiedCorners( g0P, width, height, maxFeatures );
+	const flows = [];
+	if ( corners.length < 4 ) return flows;
 
 	for ( let i = 0; i < corners.length; i ++ ) {
 
@@ -356,11 +359,27 @@ function _trackFrameMotionJS( prevRGBA, currRGBA, width, height, maxFeatures = 9
 
 		const r0 = _lkTrackLevel( g0P, g0C, width, height, px, py, ux, uy );
 
-		if ( r0 && Math.hypot( r0[ 0 ], r0[ 1 ] ) <= maxFlow ) {
+		if ( r0 ) flows.push( px, py, r0[ 0 ], r0[ 1 ] );
 
-			matches.push( [ px - cx, py - cy, ( px + r0[ 0 ] ) - cx, ( py + r0[ 1 ] ) - cy ] );
+	}
 
-		}
+	return flows;
+
+}
+
+// The movement of the camera that fits most of the flows (RANSAC with a fixed seed), then fitted to all of those.
+function _solveMotion( flows, width, height ) {
+
+	const neutral = { dx: 0, dy: 0, scale: 1, rot: 0, inliers: 0, tracked: 0, confidence: 0, meanFlowPx: 0 };
+	const cx = width * 0.5;
+	const cy = height * 0.5;
+	const maxFlow = Math.max( width, height ) * 0.22;
+	const matches = [];
+
+	for ( let i = 0; i < flows.length; i += 4 ) {
+
+		const x = flows[ i ], y = flows[ i + 1 ], ux = flows[ i + 2 ], uy = flows[ i + 3 ];
+		if ( Math.hypot( ux, uy ) <= maxFlow ) matches.push( [ x - cx, y - cy, x + ux - cx, y + uy - cy ] );
 
 	}
 
@@ -481,8 +500,7 @@ function _trackFrameMotionJS( prevRGBA, currRGBA, width, height, maxFeatures = 9
 		inliers: k,
 		tracked: nM,
 		confidence: Math.min( 1, Math.max( 0, k / nM ) ),
-		meanFlowPx: flowSum / k,
-		backend: 'js'
+		meanFlowPx: flowSum / k
 	};
 
 }
@@ -510,7 +528,7 @@ function _trackFrameMotionJS( prevRGBA, currRGBA, width, height, maxFeatures = 9
  */
 export function trackFrameMotion( prevRGBA, currRGBA, width, height, options = {} ) {
 
-	const maxFeatures = ( options && options.maxFeatures ) || 96;
+	const maxFeatures = Math.max( 16, Math.min( 192, Math.floor( ( options && options.maxFeatures ) || 96 ) ) );
 	const allowWasm = options.useWasm !== false;
 
 	if ( allowWasm && _trackerWasmBridge ) {
@@ -525,7 +543,7 @@ export function trackFrameMotion( prevRGBA, currRGBA, width, height, options = {
 
 	}
 
-	return _trackFrameMotionJS( prevRGBA, currRGBA, width, height, maxFeatures );
+	return Object.assign( { backend: 'js' }, _solveMotion( _trackPoints( prevRGBA, currRGBA, width, height, maxFeatures ), width, height ) );
 
 }
 
@@ -756,7 +774,6 @@ export function extractSubjectMatte( currRGBA, prevRGBA, width, height, options 
  * @param {Uint8Array|Uint8ClampedArray} rgba - Input RGBA frame buffer.
  * @param {number} width - Frame width.
  * @param {number} height - Frame height.
- * @param {Object} [options={}] - `{ useWasm = true }`.
  * @return {{
  *   dominant: [number, number, number],
  *   primaryAccent: [number, number, number],
@@ -767,30 +784,11 @@ export function extractSubjectMatte( currRGBA, prevRGBA, width, height, options 
  *   secondaryAccentHex: string,
  *   inkHex: string,
  *   meanLuma: number,
- *   backend: ('wasm'|'js')
+ *   backend: 'js'
  * }} Harmonized scene color palette.
  */
-export function extractScenePalette( rgba, width, height, options = {} ) {
+export function extractScenePalette( rgba, width, height ) {
 
-	if ( options.useWasm !== false ) {
-
-		const wRes = wasmExtractScenePalette( rgba, width, height );
-
-		if ( wRes ) {
-
-			return Object.assign( {}, wRes, {
-				dominantHex: _rgbToHex( wRes.dominant ),
-				primaryAccentHex: _rgbToHex( wRes.primaryAccent ),
-				secondaryAccentHex: _rgbToHex( wRes.secondaryAccent ),
-				inkHex: _rgbToHex( wRes.ink ),
-				backend: 'wasm'
-			} );
-
-		}
-
-	}
-
-	// Pure-JS quantized 64-bin fallback
 	const n = width * height;
 	const binCount = new Uint32Array( 64 );
 	const binR = new Float64Array( 64 );

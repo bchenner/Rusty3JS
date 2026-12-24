@@ -2740,14 +2740,13 @@ export interface ScenePaletteResult {
 	secondaryAccentHex: string;
 	inkHex: string;
 	meanLuma: number;
-	backend: 'wasm' | 'js';
+	backend: 'js';
 }
 
 export declare function extractScenePalette(
 	rgba: Uint8Array | Uint8ClampedArray,
 	width: number,
-	height: number,
-	options?: { useWasm?: boolean }
+	height: number
 ): ScenePaletteResult;
 
 // ---------------------------------------------------------------------------

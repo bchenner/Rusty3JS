@@ -326,7 +326,7 @@ describe( 'Rusty3JS v0.7.0 — Environmental Diegetic Lyric Integration Suite', 
 			assert.ok( track.frames.length >= 18, `Expected >= 18 tracked frames, got ${ track.frames.length }` );
 
 			const pal = extractVideoPalette( testMp4, { sampleTime: 0.25 } );
-			assert.equal( pal.backend, 'wasm' );
+			assert.equal( pal.backend, 'js' );
 			assert.ok( /^#[0-9a-f]{6}$/i.test( pal.primaryAccentHex ) );
 
 			const matteDir = path.join( tmpDir, 'mattes' );

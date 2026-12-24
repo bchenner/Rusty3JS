@@ -1,0 +1,392 @@
+mod tracker;
+
+// What examples/jsm/scene/VideoMotionTracker.js finds in the frames of a video: the subject in front of the background
+// (`subject_matte`), and how points move from one frame to the next (`track_points`). A pixel is a number with red in
+// the lowest byte.
+
+fn f4(x: f32) F32x4 { ret F32x4::splat(x); }
+
+fn between(x: F32x4, low: f32, high: f32) F32x4 { ret x.max(f4(low)).min(f4(high)); }
+
+// Four pixels. Behind the last one there is black.
+fn read(frame: []u32, at: usize) U32x4 {
+  if at + 4 <= frame.len { ret U32x4::load(frame, at); }
+  let mut p = U32x4::splat(0);
+  for i in at..frame.len { p = p.with_lane(i - at, frame[i]); }
+  ret p;
+}
+
+struct Colours { r: F32x4, g: F32x4, b: F32x4 }
+
+fn byte(p: U32x4) F32x4 { ret p.and(U32x4::splat(255)).to_i32().to_f32(); }
+
+fn colours(p: U32x4) Colours { ret Colours { r: byte(p), g: byte(p.shr(8)), b: byte(p.shr(16)) }; }
+
+// ---- Matte ----
+
+// The sum of a colour and of its square, for each colour.
+fn add_colours(frame: []u32, from: usize, to: usize, mut sums: Vec[f64]) {
+  for channel in 0..3 {
+    let mut sum = U32x4::splat(0); let mut squares = U32x4::splat(0);
+    let mut i: usize = from;
+    while i < to {
+      let mut p = read(frame, i).shr(8 * channel as u32).and(U32x4::splat(255));
+      for j in (to - i)..4 { p = p.with_lane(j, 0); }
+      sum = sum.add(p); squares = squares.add(p.mul(p));
+      i += 4;
+    }
+    sums[2 * channel] += sum.hsum() as f64;
+    for j in 0..4 { sums[2 * channel + 1] += squares.lane(j) as f64; }
+  }
+}
+
+// The usual colour of the background and how far it varies, from the pixels at the left, right and upper edge.
+fn background(frame: []u32, w: usize, h: usize) Vec[f32] {
+  let side: usize = max_u32(w as u32 / 10, 2) as usize; let top: usize = max_u32(h as u32 / 10, 2) as usize;
+  let mut sums: Vec[f64] = vec_filled(0.0, 6);
+  add_colours(frame, 0, top * w, mut sums);
+  for y in top..h {
+    add_colours(frame, y * w, y * w + side, mut sums);
+    add_colours(frame, y * w + w - side, y * w + w, mut sums);
+  }
+  let count: f64 = (top * w + (h - top) * 2 * side) as f64;
+  let mut found: Vec[f32] = vec_new();
+  for channel in 0..3 {
+    let mean: f32 = (sums[2 * channel] / (255.0 * count)) as f32;
+    found.push(mean);
+    found.push(sqrt_f64(max_f64(sums[2 * channel + 1] / (65025.0 * count) - mean as f64 * mean as f64, 0.012)) as f32);
+  }
+  ret found;
+}
+
+fn squared(x: F32x4) F32x4 { ret x.mul(x); }
+
+fn unlike(colour: F32x4, usual: []f32, channel: usize) F32x4 { ret squared(colour.div(f4(255.0)).sub(f4(usual[2 * channel])).div(f4(usual[2 * channel + 1]))); }
+
+fn moved(p: F32x4, q: F32x4) F32x4 { ret p.div(f4(255.0)).sub(q.div(f4(255.0))).abs(); }
+
+// A bell around the middle of the frame, where a subject usually is.
+fn bell(at: usize, size: usize, middle: f32, scale: f32) f32 {
+  let d: f32 = (at as f32 * (1.0 / size as f32) - middle) * scale;
+  ret exp_f32(-(d * d) * 1.35);
+}
+
+// Fills the gap between two parts of the subject, below the parts that are higher up.
+fn close_gap(mut row: []f32, start: usize, seen: []f32, from: usize, to: usize) {
+  for x in from..to { if seen[x] > 0.0 { row[start + x] = 1.0; } }
+}
+
+// Each row of the mask is made from its pixels, then closed and, once the row below is known, smoothed. `rows` holds
+// the last three, with a cell more at both ends.
+pub fn subject_matte(frame: []u32, before: []u32, mut matte: []u32, w: u32, h: u32, sensitivity: f32) u32 {
+  let w: usize = w as usize; let h: usize = h as usize;
+  if w < 8 || h < 8 || w > 65535 || h > 65535 || frame.len != w * h || matte.len != w * h || (before.len > 0 && before.len != w * h) { ret 0; }
+  let usual = background(frame, w, h);
+  let s: usize = (w + 3) / 4 * 4 + 4;
+  let widest: usize = max_u32(w as u32 * 34 / 100, 8) as usize;
+  let gain = f4(max_f32(0.4, min_f32(2.5, sensitivity)));
+  let mut across: Vec[f32] = vec_filled(0.0, s); let mut seen: Vec[f32] = vec_filled(0.0, s);
+  for x in 0..w { across[x] = bell(x, w, 0.5, 1.95); }
+  let mut rows: Vec[f32] = vec_filled(0.0, 3 * s);
+  let mut count: u32 = 0;
+  for y in 0..h {
+    let start: usize = y % 3 * s + 1;
+    let down = f4(bell(y, h, 0.56, 1.45));
+    let mut last: usize = 0; let mut any: bool = false; // the last pixel of the subject in this row
+    let mut x: usize = 0;
+    while x < w {
+      let c = colours(read(frame, y * w + x));
+      let distance = unlike(c.r, usual, 0).add(unlike(c.g, usual, 1)).add(unlike(c.b, usual, 2)).mul(f4(0.3333)).sqrt();
+      let mut score = between(distance.sub(f4(0.55)).div(f4(1.45)), 0.0, 1.0).mul(f4(0.72));
+      if before.len > 0 {
+        let b = colours(read(before, y * w + x));
+        score = score.add(between(moved(c.r, b.r).add(moved(c.g, b.g)).add(moved(c.b, b.b)).mul(f4(2.4)), 0.0, 1.0).mul(f4(0.35)));
+      }
+      let sum = score.mul(f4(0.28).add(f4(0.92).mul(F32x4::load(across, x).mul(down)))).mul(gain);
+      let soft = between(sum.sub(f4(0.32)).div(f4(0.34)), 0.0, 1.0);
+      let mask = soft.mul(soft).mul(f4(3.0).sub(f4(2.0).mul(soft)));
+      let inside = mask.ge(f4(0.55));
+      inside.and(mask.lt(f4(0.98))).select(f4(1.0), mask).store(mut rows, start + x);
+      inside.select(f4(1.0), F32x4::load(seen, x)).store(mut seen, x);
+      let bits: u32 = inside.bitmask();
+      if bits == 15 && any && last + 1 == x && x + 4 <= w { last = x + 3; }
+      else if bits != 0 {
+        for i in x..min_u32(w as u32, x as u32 + 4) as usize {
+          if inside.lane(i - x) {
+            if any && i - last <= widest { close_gap(mut rows, start, seen, last + 1, i); }
+            last = i; any = true;
+          }
+        }
+      }
+      x += 4;
+    }
+    rows[start - 1] = rows[start]; rows[start + w] = rows[start + w - 1];
+    if y == 1 { count += smooth(rows, 0, 0, s, w, mut matte, 0); }
+    if y > 1 { count += smooth(rows, (y - 2) % 3 * s, (y - 1) % 3 * s, y % 3 * s, w, mut matte, (y - 1) * w); }
+  }
+  let end: usize = (h - 1) % 3 * s;
+  ret 1 + count + smooth(rows, (h - 2) % 3 * s, end, end, w, mut matte, (h - 1) * w);
+}
+
+// Writes a row of the matte from three rows of the mask and counts the pixels of the subject.
+fn smooth(rows: []f32, up: usize, here: usize, down: usize, w: usize, mut matte: []u32, at: usize) u32 {
+  let mut count = I32x4::splat(0);
+  let mut x: usize = 0;
+  while x < w {
+    let sum = F32x4::load(rows, up + x).add(F32x4::load(rows, up + x + 1)).add(F32x4::load(rows, up + x + 2))
+      .add(F32x4::load(rows, here + x)).add(F32x4::load(rows, here + x + 1).mul(f4(2.0))).add(F32x4::load(rows, here + x + 2))
+      .add(F32x4::load(rows, down + x)).add(F32x4::load(rows, down + x + 1)).add(F32x4::load(rows, down + x + 2));
+    let level = between(sum.mul(f4(0.1)), 0.0, 1.0).mul(f4(255.0)).add(f4(0.5)).to_i32();
+    let grey = level.to_u32().mul(U32x4::splat(65793)).or(U32x4::splat(4278190080));
+    if x + 4 <= w {
+      grey.store(mut matte, at + x);
+      count = count.add(level.shr(7));
+    } else { for i in x..w { matte[at + i] = grey.lane(i - x); count = count.add(I32x4::new(level.lane(i - x) / 128, 0, 0, 0)); } }
+    x += 4;
+  }
+  ret count.hsum() as u32;
+}
+
+// ---- Movement ----
+
+fn brightness(c: Colours, part: f32) F32x4 { ret f4(0.2126).mul(c.r).add(f4(0.7152).mul(c.g)).add(f4(0.0722).mul(c.b)).mul(f4(part)); }
+
+// The brightness of a small copy of a frame, with room to read a little more than its pixels. For the frame itself
+// `of` is empty.
+struct Image { of: Vec[f32], w: usize, h: usize }
+
+fn empty_image(w: usize, h: usize) Image { ret Image { of: vec_filled(0.0, w * (h + 1) + 8), w: w, h: h }; }
+
+fn four(image: []f32, frame: []u32, at: usize) F32x4 {
+  if image.len > 0 { ret F32x4::load(image, at); }
+  ret brightness(colours(read(frame, at)), 1.0 / 255.0);
+}
+
+// Half the size: the sums of each two pixels, with red and blue in one number.
+fn pairs(p: U32x4, q: U32x4) U32x4 { ret p.shuffle(q, 0, 2, 4, 6).add(p.shuffle(q, 1, 3, 5, 7)); }
+
+fn half_frame(frame: []u32, w: usize, h: usize) Image {
+  let mut half: Image = empty_image(w / 2, h / 2);
+  let red_blue = U32x4::splat(16711935); let green = U32x4::splat(255); let low = U32x4::splat(65535);
+  for y in 0..half.h {
+    let mut x: usize = 0;
+    while x < half.w {
+      let at: usize = 2 * (y * w + x);
+      let a = read(frame, at); let b = read(frame, at + 4); let c = read(frame, at + w); let d = read(frame, at + w + 4);
+      let rb = pairs(a.and(red_blue), b.and(red_blue)).add(pairs(c.and(red_blue), d.and(red_blue)));
+      let g = pairs(a.shr(8).and(green), b.shr(8).and(green)).add(pairs(c.shr(8).and(green), d.shr(8).and(green)));
+      brightness(Colours { r: rb.and(low).to_i32().to_f32(), g: g.to_i32().to_f32(), b: rb.shr(16).to_i32().to_f32() }, 0.25 / 255.0).store(mut half.of, y * half.w + x);
+      x += 4;
+    }
+  }
+  ret half;
+}
+
+fn half_image(image: Image) Image {
+  let w: usize = image.w / 2;
+  let mut half: Image = empty_image(w, image.h / 2);
+  for y in 0..half.h {
+    let from: usize = 2 * y * image.w;
+    let mut x: usize = 0;
+    while x < w {
+      let a = F32x4::load(image.of, from + 2 * x); let b = F32x4::load(image.of, from + 2 * x + 4);
+      let c = F32x4::load(image.of, from + image.w + 2 * x); let d = F32x4::load(image.of, from + image.w + 2 * x + 4);
+      a.shuffle(b, 0, 2, 4, 6).add(a.shuffle(b, 1, 3, 5, 7)).add(c.shuffle(d, 0, 2, 4, 6)).add(c.shuffle(d, 1, 3, 5, 7)).mul(f4(0.25)).store(mut half.of, y * w + x);
+      x += 4;
+    }
+  }
+  ret half;
+}
+
+// The squares and the product of the slopes along row `y`, in the middle of three rows of brightness.
+fn slopes(lights: []f32, y: usize, w: usize, mut out: []f32) {
+  let s: usize = w + 4;
+  let up: usize = (y - 1) % 3 * s; let here: usize = y % 3 * s; let down: usize = (y + 1) % 3 * s; let start: usize = y % 3 * 3 * s;
+  let mut x: usize = 4;
+  while x + 4 < w {
+    let gx = F32x4::load(lights, here + x + 1).sub(F32x4::load(lights, here + x - 1)).mul(f4(0.5));
+    let gy = F32x4::load(lights, down + x).sub(F32x4::load(lights, up + x)).mul(f4(0.5));
+    gx.mul(gx).store(mut out, start + x); gy.mul(gy).store(mut out, start + s + x); gx.mul(gy).store(mut out, start + 2 * s + x);
+    x += 4;
+  }
+}
+
+fn three(xs: []f32, at: usize, step: usize) F32x4 { ret F32x4::load(xs, at).add(F32x4::load(xs, at + step)).add(F32x4::load(xs, at + 2 * step)); }
+
+// How well a point can be followed in any direction, from the sums of three rows of slopes.
+fn score_row(sums: []f32, w: usize, mut scores: []f32) {
+  let s: usize = w + 4;
+  let mut x: usize = 5;
+  while x + 5 < w {
+    let xx = three(sums, x - 1, 1); let yy = three(sums, s + x - 1, 1); let xy = three(sums, 2 * s + x - 1, 1);
+    let apart = xx.sub(yy);
+    xx.add(yy).sub(apart.mul(apart).add(f4(4.0).mul(xy).mul(xy)).sqrt()).mul(f4(0.5)).store(mut scores, x);
+    x += 4;
+  }
+}
+
+fn add_rows(rows: []f32, mut sums: []f32) { for i in 0..sums.len / 4 { three(rows, 4 * i, sums.len).store(mut sums, 4 * i); } }
+
+struct Corner { score: f32, x: usize, y: usize }
+
+// Puts a corner among the best of its cell, unless a better one is near.
+fn keep(mut best: Vec[Corner], most: usize, score: f32, x: usize, y: usize) {
+  for i in 0..best.len {
+    let dx: i32 = best[i].x as i32 - x as i32; let dy: i32 = best[i].y as i32 - y as i32;
+    if dx * dx + dy * dy < 25 { ret; }
+  }
+  best.push(Corner { score: score, x: x, y: y });
+  let mut i: usize = best.len - 1;
+  while i > 0 && best[i - 1].score < score {
+    let better: f32 = best[i - 1].score; let bx: usize = best[i - 1].x; let by: usize = best[i - 1].y;
+    best[i] = Corner { score: better, x: bx, y: by };
+    i -= 1;
+  }
+  best[i] = Corner { score: score, x: x, y: y };
+  if best.len > most { best.pop(); }
+}
+
+fn cell_start(cell: usize, cells: usize, size: usize) usize { ret 6 + (cell as f32 * ((size - 12) as f32 / cells as f32)) as usize; }
+
+// Corners after Shi and Tomasi, "Good Features to Track" (CVPR 1994), the best few of each of 8 x 6 cells.
+fn find_corners(frame: []u32, w: usize, h: usize, most: usize) Vec[Corner] {
+  let step: usize = 3 * (w + 4);
+  let of_cell: usize = max_u32(1, min_u32(4, most as u32 / 48)) as usize;
+  let mut lights: Vec[f32] = vec_filled(0.0, step); let mut slopes_of: Vec[f32] = vec_filled(0.0, 3 * step); // of the last three rows
+  let mut sums: Vec[f32] = vec_filled(0.0, step);
+  let mut known: usize = 4; // the next row to read
+  let mut scores: Vec[f32] = vec_filled(0.0, w + 12);
+  let mut corners: Vec[Corner] = vec_new();
+  for row in 0..6 {
+    let first: usize = cell_start(row, 6, h); let end: usize = cell_start(row + 1, 6, h);
+    let mut cells: Vec[Vec[Corner]] = vec_new();
+    let mut y: usize = first;
+    while y < end {
+      while known < y + 3 {
+        let mut x: usize = 0;
+        while x < w { brightness(colours(read(frame, known * w + x)), 1.0 / 255.0).store(mut lights, known % 3 * (w + 4) + x); x += 4; }
+        if known > 5 { slopes(lights, known - 1, w, mut slopes_of); }
+        known += 1;
+      }
+      add_rows(slopes_of, mut sums);
+      score_row(sums, w, mut scores);
+      for column in 0..8 {
+        if y == first { cells.push(vec_new()); }
+        let mut x: usize = cell_start(column, 8, w); let to: usize = cell_start(column + 1, 8, w);
+        let mut least: f32 = if cells[column].len == of_cell { cells[column][of_cell - 1].score } else { 0.0004 };
+        while x < to {
+          let score = F32x4::load(scores, x).shuffle(F32x4::load(scores, x + 4), 0, 2, 4, 6);
+          if score.gt(f4(least)).any() {
+            for i in 0..4 { if x + 2 * i < to && score.lane(i) > least { keep(mut cells[column], of_cell, score.lane(i), x + 2 * i, y); } }
+            if cells[column].len == of_cell { least = cells[column][of_cell - 1].score; }
+          }
+          x += 8;
+        }
+      }
+      y += 2;
+    }
+    for column in 0..cells.len { for i in 0..cells[column].len { if corners.len < most { corners.push(Corner { score: cells[column][i].score, x: cells[column][i].x, y: cells[column][i].y }); } } }
+  }
+  ret corners;
+}
+
+// Eight brightness values between pixels, in a row: from (x, y) to the right, as far below and to the right as `fx` and `fy`.
+struct Eight { a: F32x4, b: F32x4 }
+
+fn mixed(image: Image, frame: []u32, at: usize, fx: F32x4, fy: F32x4) F32x4 {
+  let a = four(image.of, frame, at); let b = four(image.of, frame, at + image.w);
+  let top = a.add(four(image.of, frame, at + 1).sub(a).mul(fx));
+  let low = b.add(four(image.of, frame, at + image.w + 1).sub(b).mul(fx));
+  ret top.add(low.sub(top).mul(fy));
+}
+
+fn eight(image: Image, frame: []u32, at: usize, fx: F32x4, fy: F32x4) Eight { ret Eight { a: mixed(image, frame, at, fx, fy), b: mixed(image, frame, at + 4, fx, fy) }; }
+
+// The surroundings of a point, 7 x 7 values in rows of eight, and their slopes.
+struct Patch { value: Vec[F32x4], right: Vec[F32x4], down: Vec[F32x4] }
+
+struct Flow { x: f32, y: f32, found: bool }
+
+fn lost() Flow { ret Flow { x: 0.0, y: 0.0, found: false }; }
+
+fn seven(x: F32x4) F32x4 { ret x.with_lane(3, 0.0); }
+
+// Follows a point from one image to the next, after Lucas and Kanade (IJCAI 1981), from where it is expected.
+fn follow(from: Image, to: Image, before: []u32, after: []u32, mut patch: Patch, px: f32, py: f32, ux: f32, uy: f32) Flow {
+  let w: usize = from.w; let right: f32 = w as f32; let bottom: f32 = from.h as f32;
+  if px < 4.0 || py < 4.0 || px > right - 5.0 || py > bottom - 5.0 { ret lost(); }
+  let column: usize = px as usize; let row: usize = py as usize;
+  let fx = f4(px - column as f32); let fy = f4(py - row as f32);
+  let mut xx = f4(0.0); let mut yy = f4(0.0); let mut xy = f4(0.0);
+  let mut above: Eight = eight(from, before, (row - 4) * w + column - 3, fx, fy);
+  let mut here: Eight = eight(from, before, (row - 3) * w + column - 3, fx, fy);
+  for j in 0..7 {
+    let at: usize = (row + j - 3) * w + column - 3;
+    let below: Eight = eight(from, before, at + w, fx, fy);
+    let gxa = here.a.shuffle(here.b, 1, 2, 3, 4).sub(here.a.shuffle(mixed(from, before, at - 1, fx, fy), 4, 0, 1, 2)).mul(f4(0.5));
+    let gxb = seven(mixed(from, before, at + 5, fx, fy).sub(mixed(from, before, at + 3, fx, fy)).mul(f4(0.5)));
+    let gya = below.a.sub(above.a).mul(f4(0.5)); let gyb = seven(below.b.sub(above.b).mul(f4(0.5)));
+    patch.value[2 * j] = here.a; patch.value[2 * j + 1] = here.b;
+    patch.right[2 * j] = gxa; patch.right[2 * j + 1] = gxb;
+    patch.down[2 * j] = gya; patch.down[2 * j + 1] = gyb;
+    xx = xx.add(gxa.mul(gxa)).add(gxb.mul(gxb)); yy = yy.add(gya.mul(gya)).add(gyb.mul(gyb)); xy = xy.add(gxa.mul(gya)).add(gxb.mul(gyb));
+    above = Eight { a: here.a, b: here.b };
+    here = below;
+  }
+  let gxx: f32 = xx.hsum(); let gyy: f32 = yy.hsum(); let gxy: f32 = xy.hsum();
+  let det: f32 = gxx * gyy - gxy * gxy;
+  if det.abs() < 1e-7 { ret lost(); }
+
+  let mut ux: f32 = ux; let mut uy: f32 = uy;
+  let mut step: usize = 0; let mut done: bool = false;
+  while true {
+    let cx: f32 = px + ux; let cy: f32 = py + uy;
+    if !(cx >= 3.0 && cy >= 3.0 && cx <= right - 4.0 && cy <= bottom - 4.0) { ret lost(); }
+    let column: usize = cx as usize; let row: usize = cy as usize;
+    let fx = f4(cx - column as f32); let fy = f4(cy - row as f32);
+    let mut bx = f4(0.0); let mut by = f4(0.0); let mut error = f4(0.0);
+    for j in 0..7 {
+      let now: Eight = eight(to, after, (row + j - 3) * w + column - 3, fx, fy);
+      let da = patch.value[2 * j].sub(now.a); let db = seven(patch.value[2 * j + 1].sub(now.b));
+      bx = bx.add(da.mul(patch.right[2 * j])).add(db.mul(patch.right[2 * j + 1]));
+      by = by.add(da.mul(patch.down[2 * j])).add(db.mul(patch.down[2 * j + 1]));
+      error = error.add(da.abs()).add(db.abs());
+    }
+    if done { ret Flow { x: ux, y: uy, found: error.hsum() / 49.0 <= 0.18 }; }
+    let sx: f32 = (gyy * bx.hsum() - gxy * by.hsum()) / det; let sy: f32 = (gxx * by.hsum() - gxy * bx.hsum()) / det;
+    ux += sx; uy += sy;
+    step += 1;
+    done = step == 5 || sx * sx + sy * sy < 1e-4;
+  }
+  ret lost();
+}
+
+// Finds corners in the first frame and follows them to the second one, first in small copies of the frames. `flows`
+// gets four numbers for each corner that is found again: where it was, and how far it moved.
+pub fn track_points(before: []u32, after: []u32, mut flows: []f32, w: u32, h: u32) u32 {
+  let w: usize = w as usize; let h: usize = h as usize;
+  if w < 32 || h < 32 || w > 65535 || h > 65535 || before.len != w * h || after.len != w * h { ret 0; }
+  let corners = find_corners(before, w, h, flows.len / 4);
+  if corners.len < 4 { ret 1; }
+  let whole: Image = Image { of: vec_new(), w: w, h: h };
+  let old2 = half_frame(before, w, h); let new2 = half_frame(after, w, h);
+  let old4 = half_image(old2); let new4 = half_image(new2);
+  let mut patch: Patch = Patch { value: vec_filled(f4(0.0), 14), right: vec_filled(f4(0.0), 14), down: vec_filled(f4(0.0), 14) };
+  let mut count: usize = 0;
+  for i in 0..corners.len {
+    let x: f32 = corners[i].x as f32; let y: f32 = corners[i].y as f32;
+    let mut ux: f32 = 0.0; let mut uy: f32 = 0.0;
+    if old4.w >= 16 && old4.h >= 16 {
+      let flow: Flow = follow(old4, new4, before, after, mut patch, x * 0.25, y * 0.25, 0.0, 0.0);
+      if flow.found { ux = 2.0 * flow.x; uy = 2.0 * flow.y; }
+    }
+    let flow: Flow = follow(old2, new2, before, after, mut patch, x * 0.5, y * 0.5, ux, uy);
+    if flow.found { ux = 2.0 * flow.x; uy = 2.0 * flow.y; }
+    let flow: Flow = follow(whole, whole, before, after, mut patch, x, y, ux, uy);
+    if flow.found {
+      F32x4::new(x, y, flow.x, flow.y).store(mut flows, 4 * count);
+      count += 1;
+    }
+  }
+  ret 1 + count as u32;
+}

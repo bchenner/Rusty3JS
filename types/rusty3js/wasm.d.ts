@@ -518,24 +518,13 @@ export declare function wasmAnalyzeBeatGrid(
 	options?: WasmBeatGridOptions
 ): WasmBeatGridResult | null;
 
-export interface WasmFrameMotionResult {
-	dx: number;
-	dy: number;
-	scale: number;
-	rot: number;
-	inliers: number;
-	tracked: number;
-	confidence: number;
-	meanFlowPx: number;
-}
-
-export declare function wasmTrackFrameMotion(
+export declare function wasmTrackPoints(
 	prevRGBA: RGBAByteBuffer,
 	currRGBA: RGBAByteBuffer,
 	width: number,
 	height: number,
 	maxFeatures?: number
-): WasmFrameMotionResult | null;
+): Float32Array | null;
 
 export declare function wasmExtractSubjectMatte(
 	currRGBA: RGBAByteBuffer,
@@ -544,20 +533,6 @@ export declare function wasmExtractSubjectMatte(
 	height: number,
 	sensitivity?: number
 ): { matteRGBA: Uint8Array; foregroundPixels: number } | null;
-
-export interface WasmScenePaletteResult {
-	dominant: [ number, number, number ];
-	primaryAccent: [ number, number, number ];
-	secondaryAccent: [ number, number, number ];
-	ink: [ number, number, number ];
-	meanLuma: number;
-}
-
-export declare function wasmExtractScenePalette(
-	rgba: RGBAByteBuffer,
-	width: number,
-	height: number
-): WasmScenePaletteResult | null;
 
 export interface WasmVoronoiFractureResult {
 	positions: Float32Array;

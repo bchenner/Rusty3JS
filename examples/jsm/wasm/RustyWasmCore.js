@@ -47,9 +47,8 @@ const KERNEL_NAMES = Object.freeze( [
 	'bake_high_to_low_normal',
 	'generate_seamless_pbr_maps',
 	'analyze_beat_grid_f32',
-	'track_frame_motion_rgba',
-	'extract_subject_matte_rgba',
-	'extract_scene_palette_rgba',
+	'track_points',
+	'subject_matte',
 	'fracture_voronoi_box',
 	'match_frame_color_rgba',
 	'sort_splats_by_depth',
@@ -1902,62 +1901,45 @@ function wasmAnalyzeBeatGrid( pcm, sampleRate, params = {} ) {
 }
 
 /**
- * Rust/WASM accelerated Pyramidal Lucas-Kanade Optical Flow & RANSAC camera motion estimator (`tracker.rs`).
+ * The pixels of a frame as numbers.
  *
- * @param {Uint8Array|Uint8ClampedArray} prevRGBA - Previous RGBA frame buffer.
- * @param {Uint8Array|Uint8ClampedArray} currRGBA - Current RGBA frame buffer.
- * @param {number} width - Frame width in pixels (`>= 32`).
- * @param {number} height - Frame height in pixels (`>= 32`).
- * @param {number} [maxFeatures=96] - Maximum spatially stratified corner tracks.
- * @return {?{ dx: number, dy: number, scale: number, rot: number, inliers: number, tracked: number, confidence: number, meanFlowPx: number }} Camera motion delta or `null`.
+ * @private
+ * @param {Uint8Array|Uint8ClampedArray} rgba - Red, green, blue and alpha of each pixel.
+ * @param {number} count - Number of pixels.
+ * @return {Uint32Array} A view of the pixels, or a copy of them if they do not start at a multiple of four bytes.
  */
-function wasmTrackFrameMotion( prevRGBA, currRGBA, width, height, maxFeatures = 96 ) {
+function _asPixels( rgba, count ) {
 
-	const exp = _getExports();
-	if ( ! exp || typeof exp.track_frame_motion_rgba !== 'function' ) return null;
+	if ( ArrayBuffer.isView( rgba ) && rgba.byteOffset % 4 === 0 ) return new Uint32Array( rgba.buffer, rgba.byteOffset, count );
 
-	const w = width >>> 0;
-	const h = height >>> 0;
-	const bytes = w * h * 4;
-	if ( w < 32 || h < 32 || ! prevRGBA || ! currRGBA || prevRGBA.length < bytes || currRGBA.length < bytes ) return null;
-
-	const outBytes = 8 * 4;
-	const pPrev = _alloc( exp, bytes );
-	const pCurr = _alloc( exp, bytes );
-	const pOut = _alloc( exp, outBytes );
-
-	try {
-
-		const buf = exp.memory.buffer;
-		new Uint8Array( buf, pPrev, bytes ).set( prevRGBA.subarray ? prevRGBA.subarray( 0, bytes ) : prevRGBA );
-		new Uint8Array( buf, pCurr, bytes ).set( currRGBA.subarray ? currRGBA.subarray( 0, bytes ) : currRGBA );
-
-		exp.track_frame_motion_rgba( pPrev, pCurr, w, h, Math.max( 16, Math.min( 192, maxFeatures >>> 0 ) ), pOut );
-
-		const out = new Float32Array( exp.memory.buffer, pOut, 8 );
-		return {
-			dx: out[ 0 ],
-			dy: out[ 1 ],
-			scale: out[ 2 ],
-			rot: out[ 3 ],
-			inliers: Math.round( out[ 4 ] ),
-			tracked: Math.round( out[ 5 ] ),
-			confidence: out[ 6 ],
-			meanFlowPx: out[ 7 ]
-		};
-
-	} finally {
-
-		_dealloc( exp, pOut, outBytes );
-		_dealloc( exp, pCurr, bytes );
-		_dealloc( exp, pPrev, bytes );
-
-	}
+	return new Uint32Array( new Uint8Array( rgba ).buffer, 0, count );
 
 }
 
 /**
- * Rust/WASM accelerated automatic foreground subject matte extractor (`tracker.rs`).
+ * Follows corners from one frame of a video to the next (Schrimp, `smp/tracker.smp`), for `VideoMotionTracker.js`.
+ *
+ * @param {Uint8Array|Uint8ClampedArray} prevRGBA - Previous RGBA frame.
+ * @param {Uint8Array|Uint8ClampedArray} currRGBA - Current RGBA frame.
+ * @param {number} width - Frame width in pixels (`>= 32`).
+ * @param {number} height - Frame height in pixels (`>= 32`).
+ * @param {number} [maxFeatures=96] - The most corners to follow.
+ * @return {?Float32Array} Four numbers for each corner that is found again, its x and y and how far it moved along x
+ * and y; or `null` when the JavaScript version must run.
+ */
+function wasmTrackPoints( prevRGBA, currRGBA, width, height, maxFeatures = 96 ) {
+
+	const count = width * height;
+	if ( ! prevRGBA || ! currRGBA || prevRGBA.length < count * 4 || currRGBA.length < count * 4 ) return null;
+
+	const flows = new Float32Array( maxFeatures * 4 );
+	const answer = _runOnArrays( _getExports(), 'track_points', [ _asPixels( prevRGBA, count ), _asPixels( currRGBA, count ), flows ], [ flows ], width, height );
+	return answer > 0 ? flows.subarray( 0, ( answer - 1 ) * 4 ) : null;
+
+}
+
+/**
+ * Finds the subject in front of the background of a frame (Schrimp, `smp/tracker.smp`), for `VideoMotionTracker.js`.
  *
  * @param {Uint8Array|Uint8ClampedArray} currRGBA - Current RGBA frame buffer.
  * @param {?Uint8Array|Uint8ClampedArray} prevRGBA - Optional previous frame RGBA for motion saliency.
@@ -1968,82 +1950,13 @@ function wasmTrackFrameMotion( prevRGBA, currRGBA, width, height, maxFeatures = 
  */
 function wasmExtractSubjectMatte( currRGBA, prevRGBA, width, height, sensitivity = 1.0 ) {
 
-	const exp = _getExports();
-	if ( ! exp || typeof exp.extract_subject_matte_rgba !== 'function' ) return null;
+	const count = width * height;
+	if ( ! currRGBA || currRGBA.length < count * 4 ) return null;
 
-	const w = width >>> 0;
-	const h = height >>> 0;
-	const bytes = w * h * 4;
-	if ( w < 8 || h < 8 || ! currRGBA || currRGBA.length < bytes ) return null;
-
-	const hasPrev = Boolean( prevRGBA && prevRGBA.length >= bytes );
-	const pCurr = _alloc( exp, bytes );
-	const pPrev = hasPrev ? _alloc( exp, bytes ) : 0;
-	const pOut = _alloc( exp, bytes );
-
-	try {
-
-		const buf = exp.memory.buffer;
-		new Uint8Array( buf, pCurr, bytes ).set( currRGBA.subarray ? currRGBA.subarray( 0, bytes ) : currRGBA );
-		if ( hasPrev ) new Uint8Array( buf, pPrev, bytes ).set( prevRGBA.subarray ? prevRGBA.subarray( 0, bytes ) : prevRGBA );
-
-		const fgCount = exp.extract_subject_matte_rgba( pCurr, pPrev, w, h, Number( sensitivity ) || 1.0, pOut );
-
-		const matteRGBA = new Uint8Array( bytes );
-		matteRGBA.set( new Uint8Array( exp.memory.buffer, pOut, bytes ) );
-		return { matteRGBA, foregroundPixels: fgCount >>> 0 };
-
-	} finally {
-
-		_dealloc( exp, pOut, bytes );
-		if ( pPrev ) _dealloc( exp, pPrev, bytes );
-		_dealloc( exp, pCurr, bytes );
-
-	}
-
-}
-
-/**
- * Rust/WASM accelerated scene color-palette extractor (`tracker.rs`).
- *
- * @param {Uint8Array|Uint8ClampedArray} rgba - Input RGBA frame buffer.
- * @param {number} width - Frame width.
- * @param {number} height - Frame height.
- * @return {?{ dominant: [number, number, number], primaryAccent: [number, number, number], secondaryAccent: [number, number, number], ink: [number, number, number], meanLuma: number }} Palette or `null`.
- */
-function wasmExtractScenePalette( rgba, width, height ) {
-
-	const exp = _getExports();
-	if ( ! exp || typeof exp.extract_scene_palette_rgba !== 'function' ) return null;
-
-	const w = width >>> 0;
-	const h = height >>> 0;
-	const bytes = w * h * 4;
-	if ( w === 0 || h === 0 || ! rgba || rgba.length < bytes ) return null;
-
-	const outBytes = 12 * 4;
-	const pIn = _alloc( exp, bytes );
-	const pOut = _alloc( exp, outBytes );
-
-	try {
-
-		new Uint8Array( exp.memory.buffer, pIn, bytes ).set( rgba.subarray ? rgba.subarray( 0, bytes ) : rgba );
-		const meanLuma = exp.extract_scene_palette_rgba( pIn, w, h, pOut );
-		const f = new Float32Array( exp.memory.buffer, pOut, 12 );
-		return {
-			dominant: [ f[ 0 ], f[ 1 ], f[ 2 ] ],
-			primaryAccent: [ f[ 3 ], f[ 4 ], f[ 5 ] ],
-			secondaryAccent: [ f[ 6 ], f[ 7 ], f[ 8 ] ],
-			ink: [ f[ 9 ], f[ 10 ], f[ 11 ] ],
-			meanLuma
-		};
-
-	} finally {
-
-		_dealloc( exp, pOut, outBytes );
-		_dealloc( exp, pIn, bytes );
-
-	}
+	const matte = new Uint32Array( count );
+	const before = prevRGBA && prevRGBA.length >= count * 4 ? _asPixels( prevRGBA, count ) : new Uint32Array( 0 );
+	const answer = _runOnArrays( _getExports(), 'subject_matte', [ _asPixels( currRGBA, count ), before, matte ], [ matte ], width, height, Number( sensitivity ) || 1.0 );
+	return answer > 0 ? { matteRGBA: new Uint8Array( matte.buffer ), foregroundPixels: answer - 1 } : null;
 
 }
 
@@ -3705,9 +3618,8 @@ export {
 	wasmBakeHighToLowNormal,
 	wasmGenerateSeamlessPBRMaps,
 	wasmAnalyzeBeatGrid,
-	wasmTrackFrameMotion,
+	wasmTrackPoints,
 	wasmExtractSubjectMatte,
-	wasmExtractScenePalette,
 	wasmFractureVoronoiBox,
 	wasmMatchFrameColor,
 	wasmSortSplatsByDepth,
