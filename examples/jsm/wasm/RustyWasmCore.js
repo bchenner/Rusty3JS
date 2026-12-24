@@ -31,8 +31,8 @@ const KERNEL_NAMES = Object.freeze( [
 	'analyze_pcm_envelope_f32',
 	'generate_synth_track_f32',
 	'encode_wav_pcm16_stereo',
-	'poisson_disk_sample_2d',
-	'generate_terrain_heightfield',
+	'spread_points',
+	'terrain',
 	'subdivide',
 	'smooth_taubin',
 	'displace_fbm',
@@ -679,155 +679,59 @@ function wasmEncodeWavPCM16Stereo( left, right, targetBytes, byteOffset ) {
 }
 
 /**
- * Rust/WASM accelerated Bridson 2D Poisson-disk sampler returning flat `Float64Array` `[x0, z0, ...]`.
+ * Spreads points that keep a distance from each other over a rectangle (Schrimp, `smp/scatter.smp`), for
+ * `poissonDiskSample()` in `ProceduralScatter.js`.
  *
- * @param {number} minX - Domain min X.
- * @param {number} maxX - Domain max X.
- * @param {number} minZ - Domain min Z.
- * @param {number} maxZ - Domain max Z.
- * @param {number} minDistance - Minimum Euclidean separation.
- * @param {number} maxPoints - Maximum output point count.
- * @param {number} k - Annulus candidates per active point.
+ * @param {number} minX - Lowest x.
+ * @param {number} maxX - Highest x.
+ * @param {number} minZ - Lowest z.
+ * @param {number} maxZ - Highest z.
+ * @param {number} minDistance - The distance to keep.
+ * @param {number} maxPoints - The most points to make, or `Infinity`.
+ * @param {number} k - How many places to try around a point.
  * @param {number} seed - Unsigned 32-bit seed.
- * @return {?Float64Array} Flat coordinate array of length `count * 2` or `null`.
+ * @return {?Float64Array} x and z of each point, or `null`.
  */
 function wasmPoissonDiskSample2D( minX, maxX, minZ, maxZ, minDistance, maxPoints, k, seed ) {
 
-	const exp = _getExports();
-	if ( ! exp ) return null;
+	// More points than fit into the area
+	const room = Math.ceil( ( maxX - minX ) * ( maxZ - minZ ) / ( minDistance * minDistance ) * 1.35 ) + 64;
+	const most = Math.min( Math.floor( maxPoints ), room );
+	if ( ! ( most > 0 && most <= 2000000 ) ) return null;
 
-	// Upper-bound capacity using hexagonal packing bound so unbounded `Infinity` requests stay compact
-	const area = Math.max( 0, ( maxX - minX ) * ( maxZ - minZ ) );
-	const hexBound = Math.ceil( ( area / ( minDistance * minDistance ) ) * 1.35 ) + 64;
-	const cap = Number.isFinite( maxPoints ) ? Math.min( Math.floor( maxPoints ), Math.max( 64, hexBound ) ) : Math.max( 64, hexBound );
-
-	// Guard against pathological allocations
-	if ( cap > 2000000 ) return null;
-
-	const outBytes = cap * 2 * 8;
-	const ptrOut = _alloc( exp, outBytes );
-
-	try {
-
-		const count = exp.poisson_disk_sample_2d( minX, maxX, minZ, maxZ, minDistance, cap, k, seed >>> 0, ptrOut );
-		const result = new Float64Array( count * 2 );
-		result.set( new Float64Array( exp.memory.buffer, ptrOut, count * 2 ) );
-		return result;
-
-	} finally {
-
-		_dealloc( exp, ptrOut, outBytes );
-
-	}
+	const points = new Float64Array( most * 2 );
+	const count = _runInto( _getExports(), 'spread_points', [], [ points ], minX, minZ, maxX, maxZ, minDistance, k, seed );
+	return count > 0 ? points.slice( 0, count * 2 ) : null;
 
 }
 
 /**
- * Rust/WASM accelerated full procedural terrain synthesis (heightfield + vertex normals +
- * altitudes + slopes + biome vertex colors).
+ * Makes the points, normals and colors of a terrain (Schrimp, `smp/terrain.smp`), for `TerrainGenerator.js`.
  *
- * @param {Object} params - Terrain generation parameters.
- * @return {?{ heights: Float32Array, positions: Float32Array, normals: Float32Array, uvs: Float32Array, altitudes: Float32Array, slopes: Float32Array, colors: ?Float32Array, minHeight: number, maxHeight: number }} Terrain buffers or `null`.
+ * @param {Object} params - The settings of `buildTerrain()` with all defaults filled in, the three seeds and `palette`,
+ * six linear RGB colors from deep water to snow.
+ * @return {?{ heights: Float32Array, positions: Float32Array, normals: Float32Array, uvs: Float32Array, altitudes: Float32Array, slopes: Float32Array, colors: ?Float32Array, minHeight: number, maxHeight: number, radius: number }}
+ * The surface, or `null`. `radius` is the distance of the farthest point from the middle of the bounding box.
  */
 function wasmGenerateTerrainHeightfield( params ) {
 
-	const exp = _getExports();
-	if ( ! exp ) return null;
+	const cols = params.segmentsX + 1, rows = params.segmentsZ + 1, count = cols * rows;
+	const colors = params.vertexColors && params.palette ? new Float32Array( count * 3 ) : null;
+	const [ heights, positions, normals, uvs, altitudes, slopes ] = [ 1, 3, 3, 2, 1, 1 ].map( ( size ) => new Float32Array( count * size ) );
+	const range = new Float64Array( 3 );
+	const settings = Float64Array.of(
+		params.width, params.depth, params.heightScale, params.frequency, params.lacunarity, params.gain, params.ridgeWeight,
+		params.terraceSteps, params.terraceSharpness, params.plinthFlatness, params.plinthRadius, params.islandFalloff, params.seaLevel,
+		params.rockSlopeStart, params.rockSlopeEnd, params.snowAltStart, params.snowAltEnd
+	);
 
-	const cols = params.segmentsX + 1;
-	const rows = params.segmentsZ + 1;
-	const vertexCount = cols * rows;
-	const doColors = Boolean( params.vertexColors && params.palette && params.palette.length === 18 );
+	const ran = _runInto(
+		_getExports(), 'terrain', [ settings, params.palette ?? new Float32Array( 0 ) ],
+		[ heights, positions, normals, uvs, altitudes, slopes, colors ?? new Float32Array( 0 ), range ],
+		cols, rows, params.octaves, params.baseSeed, params.ridgeSeed, params.detailSeed
+	);
 
-	const hBytes = vertexCount * 4;
-	const pBytes = vertexCount * 3 * 4;
-	const nBytes = vertexCount * 3 * 4;
-	const uvBytes = vertexCount * 2 * 4;
-	const altBytes = vertexCount * 4;
-	const slpBytes = vertexCount * 4;
-	const colBytes = doColors ? vertexCount * 3 * 4 : 0;
-	const palBytes = doColors ? 18 * 4 : 0;
-	const mmBytes = 16;
-
-	const ptrH = _alloc( exp, hBytes );
-	const ptrP = _alloc( exp, pBytes );
-	const ptrN = _alloc( exp, nBytes );
-	const ptrUV = _alloc( exp, uvBytes );
-	const ptrAlt = _alloc( exp, altBytes );
-	const ptrSlp = _alloc( exp, slpBytes );
-	const ptrCol = doColors ? _alloc( exp, colBytes ) : 0;
-	const ptrPal = doColors ? _alloc( exp, palBytes ) : 0;
-	const ptrMM = _alloc( exp, mmBytes );
-
-	try {
-
-		if ( doColors ) {
-
-			new Float32Array( exp.memory.buffer, ptrPal, 18 ).set( params.palette );
-
-		}
-
-		exp.generate_terrain_heightfield(
-			params.width, params.depth, params.segmentsX, params.segmentsZ,
-			params.heightScale, params.frequency, params.octaves, params.lacunarity, params.gain,
-			params.ridgeWeight, params.terraceSteps, params.terraceSharpness,
-			params.plinthFlatness, params.plinthRadius, params.islandFalloff, params.seaLevel,
-			params.rockSlopeStart, params.rockSlopeEnd, params.snowAltStart, params.snowAltEnd,
-			params.baseSeed >>> 0, params.ridgeSeed >>> 0, params.detailSeed >>> 0,
-			doColors ? 1 : 0, ptrPal,
-			ptrH, ptrP, ptrN, ptrUV, ptrAlt, ptrSlp, ptrCol, ptrMM
-		);
-
-		const buf = exp.memory.buffer;
-		const heights = new Float32Array( vertexCount );
-		const positions = new Float32Array( vertexCount * 3 );
-		const normals = new Float32Array( vertexCount * 3 );
-		const uvs = new Float32Array( vertexCount * 2 );
-		const altitudes = new Float32Array( vertexCount );
-		const slopes = new Float32Array( vertexCount );
-		heights.set( new Float32Array( buf, ptrH, vertexCount ) );
-		positions.set( new Float32Array( buf, ptrP, vertexCount * 3 ) );
-		normals.set( new Float32Array( buf, ptrN, vertexCount * 3 ) );
-		uvs.set( new Float32Array( buf, ptrUV, vertexCount * 2 ) );
-		altitudes.set( new Float32Array( buf, ptrAlt, vertexCount ) );
-		slopes.set( new Float32Array( buf, ptrSlp, vertexCount ) );
-
-		let colors = null;
-
-		if ( doColors ) {
-
-			colors = new Float32Array( vertexCount * 3 );
-			colors.set( new Float32Array( buf, ptrCol, vertexCount * 3 ) );
-
-		}
-
-		const mm = new Float64Array( buf, ptrMM, 2 );
-
-		return {
-			heights,
-			positions,
-			normals,
-			uvs,
-			altitudes,
-			slopes,
-			colors,
-			minHeight: mm[ 0 ],
-			maxHeight: mm[ 1 ]
-		};
-
-	} finally {
-
-		_dealloc( exp, ptrMM, mmBytes );
-		if ( ptrPal !== 0 ) _dealloc( exp, ptrPal, palBytes );
-		if ( ptrCol !== 0 ) _dealloc( exp, ptrCol, colBytes );
-		_dealloc( exp, ptrSlp, slpBytes );
-		_dealloc( exp, ptrAlt, altBytes );
-		_dealloc( exp, ptrUV, uvBytes );
-		_dealloc( exp, ptrN, nBytes );
-		_dealloc( exp, ptrP, pBytes );
-		_dealloc( exp, ptrH, hBytes );
-
-	}
+	return ran === 1 ? { heights, positions, normals, uvs, altitudes, slopes, colors, minHeight: range[ 0 ], maxHeight: range[ 1 ], radius: range[ 2 ] } : null;
 
 }
 
@@ -3185,6 +3089,42 @@ function _runChart( name, positions, triangles, uv, run ) {
  */
 function _runOnArrays( exp, name, arrays, results, ...settings ) {
 
+	return _runKernel( exp, name, arrays, arrays, results, settings );
+
+}
+
+/**
+ * Like `_runOnArrays()`, for a kernel that fills its last arrays completely, so that they need not be copied into WASM
+ * memory first.
+ *
+ * @private
+ * @param {?Object} exp - The exports of the WASM module.
+ * @param {string} name - The name of the kernel.
+ * @param {Array<TypedArray>} inputs - The arrays that the kernel reads, its first parameters.
+ * @param {Array<TypedArray>} outputs - The arrays that the kernel fills, its next parameters.
+ * @param {...number} settings - The numbers that the kernel takes after the arrays.
+ * @return {number} What the kernel returns, or 0 when it did not run.
+ */
+function _runInto( exp, name, inputs, outputs, ...settings ) {
+
+	return _runKernel( exp, name, [ ...inputs, ...outputs ], inputs, outputs, settings );
+
+}
+
+/**
+ * Runs a kernel for `_runOnArrays()` and `_runInto()`.
+ *
+ * @private
+ * @param {?Object} exp - The exports of the WASM module.
+ * @param {string} name - The name of the kernel.
+ * @param {Array<TypedArray>} arrays - All of its arrays.
+ * @param {Array<TypedArray>} inputs - Those to copy into WASM memory.
+ * @param {Array<TypedArray>} results - Those to copy back.
+ * @param {Array<number>} settings - Its other parameters.
+ * @return {number} What the kernel returns, or 0 when it did not run.
+ */
+function _runKernel( exp, name, arrays, inputs, results, settings ) {
+
 	const bytes = arrays.reduce( ( sum, array ) => sum + ( array.byteLength + 7 & ~ 7 ), 0 );
 	if ( ! exp || typeof exp[ name ] !== 'function' || bytes === 0 || bytes > MAX_KERNEL_FLOATS * 8 ) return 0;
 
@@ -3196,7 +3136,7 @@ function _runOnArrays( exp, name, arrays, results, ...settings ) {
 
 		for ( const array of arrays ) {
 
-			new array.constructor( exp.memory.buffer, next, array.length ).set( array );
+			if ( inputs.includes( array ) ) new array.constructor( exp.memory.buffer, next, array.length ).set( array );
 			starts.push( next );
 			next += array.byteLength + 7 & ~ 7;
 

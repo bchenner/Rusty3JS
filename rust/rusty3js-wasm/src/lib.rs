@@ -9,7 +9,6 @@ mod audio;
 mod baking;
 mod music;
 mod probes;
-mod procedural;
 mod smp;
 
 use std::alloc::{alloc, dealloc, Layout};
@@ -18,7 +17,6 @@ pub use audio::*;
 pub use baking::*;
 pub use music::*;
 pub use probes::*;
-pub use procedural::*;
 
 /// ABI version returned to JavaScript bridge for compatibility checks.
 #[no_mangle]

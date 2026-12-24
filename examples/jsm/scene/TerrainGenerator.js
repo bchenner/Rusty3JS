@@ -7,21 +7,16 @@
  */
 
 import {
+	Box3,
+	BufferAttribute,
 	BufferGeometry,
 	Color,
-	Float32BufferAttribute,
 	Mesh,
 	MeshStandardMaterial,
-	Uint16BufferAttribute,
-	Uint32BufferAttribute,
+	Sphere,
 	Vector3
 } from 'three';
 
-import {
-	createNoise2D,
-	fbm2D,
-	valueNoise2D
-} from './ProceduralScatter.js';
 import { wasmGenerateTerrainHeightfield } from '../wasm/RustyWasmCore.js';
 
 // Module-scoped scratch objects for zero-allocation queries & vertex coloring
@@ -33,7 +28,6 @@ const _cMeadow = /*@__PURE__*/ new Color();
 const _cHighland = /*@__PURE__*/ new Color();
 const _cRock = /*@__PURE__*/ new Color();
 const _cSnow = /*@__PURE__*/ new Color();
-const _cOut = /*@__PURE__*/ new Color();
 
 /**
  * Recursively freezes a plain object or array.
@@ -125,64 +119,327 @@ function _smoothstep( edge0, edge1, x ) {
 }
 
 /**
- * Evaluates multi-octave ridged multifractal 2D noise normalized to `[ 0, 1 ]`.
+ * Computes a random number from 0 to 1 for a point of a lattice, like `valueNoise2D()` in `ProceduralScatter.js`.
  *
  * @private
- * @param {number} x - World X coordinate.
- * @param {number} z - World Z coordinate.
- * @param {number} octaves - Number of octaves.
- * @param {number} frequency - Base frequency.
- * @param {number} lacunarity - Frequency multiplier per octave.
- * @param {number} gain - Amplitude multiplier per octave.
- * @param {number} seed - Unsigned integer base seed.
- * @return {number} Ridged noise value in `[ 0, 1 ]`.
+ * @param {number} x - Integer x.
+ * @param {number} z - Integer z.
+ * @param {number} seed - The seed.
+ * @return {number} The number.
  */
-function _ridgedFbm2D( x, z, octaves, frequency, lacunarity, gain, seed ) {
+function _knot( x, z, seed ) {
 
-	let freq = frequency;
-	let amp = 1.0;
-	let weight = 1.0;
-	let sum = 0.0;
-	let norm = 0.0;
-
-	for ( let o = 0; o < octaves; o ++ ) {
-
-		const n = valueNoise2D( x * freq, z * freq, ( seed + Math.imul( o, 1013904223 ) ) >>> 0 );
-		let signal = 1.0 - Math.abs( n * 2.0 - 1.0 );
-		signal *= signal;
-		signal *= weight;
-		weight = Math.max( 0.2, Math.min( 1.0, signal * 1.8 ) );
-
-		sum += signal * amp;
-		norm += amp;
-		freq *= lacunarity;
-		amp *= gain;
-
-	}
-
-	return norm > 0.0 ? Math.max( 0.0, Math.min( 1.0, sum / norm ) ) : 0.0;
+	let h = ( Math.imul( x, 374761393 ) + Math.imul( z, 668265263 ) + Math.imul( seed, 1442695041 ) ) | 0;
+	h = Math.imul( h ^ ( h >>> 13 ), 1274126177 );
+	return ( ( h ^ ( h >>> 16 ) ) >>> 0 ) / 4294967295;
 
 }
 
 /**
- * Applies smooth geological mesa terracing to a normalized `[ 0, 1 ]` elevation value.
+ * Prepares the octaves of `fbm2D()` for rows of points with the same x coordinates. Each octave keeps two rows of its
+ * lattice, already stretched over the points, so that most rows only need to mix those two.
  *
  * @private
- * @param {number} h - Input normalized elevation in `[ 0, 1 ]`.
- * @param {number} steps - Number of strata bands.
- * @param {number} sharpness - Terrace blend strength in `[ 0, 1 ]`.
- * @return {number} Terraced elevation in `[ 0, 1 ]`.
+ * @param {Float64Array} places - The x coordinates.
+ * @param {number} frequency - Frequency of the first octave.
+ * @param {number} octaves - Number of octaves.
+ * @param {number} lacunarity - Frequency multiplier per octave.
+ * @param {number} gain - Amplitude multiplier per octave.
+ * @param {number} seed - The seed.
+ * @return {Array<Object>} The octaves.
  */
-function _applyTerracing( h, steps, sharpness ) {
+function _createOctaves( places, frequency, octaves, lacunarity, gain, seed ) {
 
-	if ( steps <= 0 || sharpness <= 0 ) return h;
+	const list = [];
+	let step = frequency, part = 1;
 
-	const scaled = Math.max( 0.0, Math.min( 1.0, h ) ) * steps;
-	const band = Math.floor( scaled );
-	const frac = scaled - band;
-	const riser = _smoothstep( 0.52, 0.94, frac );
-	const terraced = Math.min( 1.0, ( band + riser ) / steps );
-	return h + ( terraced - h ) * sharpness;
+	for ( let o = 0; o < octaves; o ++ ) {
+
+		const cells = new Int32Array( places.length ), shares = new Float64Array( places.length );
+
+		for ( let x = 0; x < places.length; x ++ ) {
+
+			const at = places[ x ] * step;
+			cells[ x ] = Math.floor( at );
+			shares[ x ] = _smoothstep( 0, 1, at - Math.floor( at ) );
+
+		}
+
+		list.push( { step, part, seed: seed + Math.imul( o, 1013904223 ), cells, shares, upper: new Float64Array( places.length ), lower: new Float64Array( places.length ), held: null } );
+		step *= lacunarity;
+		part *= gain;
+
+	}
+
+	return list;
+
+}
+
+/**
+ * Finds the two rows of the lattice of an octave around a row of points.
+ *
+ * @private
+ * @param {Object} octave - An octave of `_createOctaves()`.
+ * @param {number} z - The z coordinate of the points.
+ * @return {number} How far the points are from the upper row to the lower one, eased.
+ */
+function _moveOctave( octave, z ) {
+
+	const at = z * octave.step, cell = Math.floor( at );
+
+	if ( octave.held !== cell ) {
+
+		[ octave.upper, octave.lower ] = [ octave.lower, octave.upper ];
+		if ( octave.held === null || octave.held + 1 !== cell ) _stretchRow( octave, cell, octave.upper );
+		_stretchRow( octave, cell + 1, octave.lower );
+		octave.held = cell;
+
+	}
+
+	return _smoothstep( 0, 1, at - cell );
+
+}
+
+/**
+ * Computes the noise of an octave on one row of its lattice.
+ *
+ * @private
+ * @param {Object} octave - An octave of `_createOctaves()`.
+ * @param {number} row - The row of the lattice.
+ * @param {Float64Array} line - Receives the noise at each point.
+ */
+function _stretchRow( { cells, shares, seed }, row, line ) {
+
+	let cell = cells[ 0 ], a = _knot( cell, row, seed ), b = _knot( cell + 1, row, seed );
+
+	for ( let x = 0; x < line.length; x ++ ) {
+
+		if ( cells[ x ] !== cell ) {
+
+			cell = cells[ x ];
+			a = _knot( cell, row, seed );
+			b = _knot( cell + 1, row, seed );
+
+		}
+
+		line[ x ] = a + ( b - a ) * shares[ x ];
+
+	}
+
+}
+
+/**
+ * Adds up the octaves for a row of points, like `fbm2D()`.
+ *
+ * @private
+ * @param {Array<Object>} octaves - The octaves of `_createOctaves()`.
+ * @param {number} z - The z coordinate of the points.
+ * @param {Float64Array} sums - Receives a value from 0 to 1 for each point.
+ * @param {Float64Array} [weights] - Room for as many numbers. If given, the noise is folded into sharp ridges, and
+ * where an octave is low the finer ones count less.
+ */
+function _addOctaves( octaves, z, sums, weights ) {
+
+	let whole = 0;
+	sums.fill( 0 );
+	if ( weights ) weights.fill( 1 );
+
+	for ( const octave of octaves ) {
+
+		const down = _moveOctave( octave, z ), { upper, lower, part } = octave;
+		whole += part;
+
+		for ( let x = 0; x < sums.length; x ++ ) {
+
+			let v = upper[ x ] + ( lower[ x ] - upper[ x ] ) * down;
+
+			if ( weights ) {
+
+				v = 1 - Math.abs( v * 2 - 1 );
+				v *= v * weights[ x ];
+				weights[ x ] = Math.max( 0.2, Math.min( 1, v * 1.8 ) );
+
+			}
+
+			sums[ x ] += v * part;
+
+		}
+
+	}
+
+	for ( let x = 0; x < sums.length; x ++ ) sums[ x ] /= whole;
+
+}
+
+/**
+ * Makes the points, normals and colors of a terrain, with the formulas of the kernel in `smp/terrain.smp`.
+ *
+ * @private
+ * @param {Object} params - The parameters of `wasmGenerateTerrainHeightfield()`.
+ * @return {Object} What `wasmGenerateTerrainHeightfield()` returns.
+ */
+function _buildSurface( params ) {
+
+	const { width, depth, segmentsX, segmentsZ, heightScale, frequency, octaves, lacunarity, gain, ridgeWeight, terraceSteps, terraceSharpness, plinthFlatness, plinthRadius, islandFalloff, seaLevel, palette } = params;
+	const cols = segmentsX + 1, rows = segmentsZ + 1, count = cols * rows;
+	const heights = new Float32Array( count ), positions = new Float32Array( count * 3 ), normals = new Float32Array( count * 3 ), uvs = new Float32Array( count * 2 );
+	const altitudes = new Float32Array( count ), slopes = new Float32Array( count ), colors = params.vertexColors && palette ? new Float32Array( count * 3 ) : null;
+
+	const places = Float64Array.from( { length: cols }, ( _, x ) => ( x / segmentsX - 0.5 ) * width );
+	const detailScale = Math.max( 1e-4, frequency * 2.4 );
+	const base = _createOctaves( places, frequency, octaves, lacunarity, gain, params.baseSeed );
+	const sharp = _createOctaves( places, frequency, octaves, lacunarity, gain, params.ridgeSeed );
+	const detail = _createOctaves( places.map( ( x ) => x * detailScale ), 1, 3, 2, 0.5, params.detailSeed );
+	const noise = new Float64Array( cols ), ridges = new Float64Array( cols ), weights = new Float64Array( cols ), micro = new Float64Array( cols );
+	const falloff = Math.min( 1, islandFalloff );
+	let minHeight = Infinity, maxHeight = - Infinity;
+
+	for ( let iz = 0; iz < rows; iz ++ ) {
+
+		const v = iz / segmentsZ, z = ( v - 0.5 ) * depth, rz = z / ( depth * 0.5 );
+		_addOctaves( base, z, noise );
+		if ( ridgeWeight > 0 ) _addOctaves( sharp, z, ridges, weights );
+		if ( islandFalloff > 0 ) _addOctaves( detail, z * detailScale, micro );
+
+		for ( let ix = 0; ix < cols; ix ++ ) {
+
+			const rx = places[ ix ] / ( width * 0.5 ), r = Math.sqrt( rx * rx + rz * rz ), i = iz * cols + ix;
+			let h = noise[ ix ];
+
+			if ( ridgeWeight > 0 ) h = h * ( 1 - ridgeWeight ) + Math.max( 0, Math.min( 1, ridges[ ix ] ) ) * ridgeWeight;
+
+			if ( terraceSteps > 0 && terraceSharpness > 0 ) {
+
+				const scaled = Math.max( 0, Math.min( 1, h ) ) * terraceSteps, band = Math.floor( scaled );
+				h += ( Math.min( 1, ( band + _smoothstep( 0.52, 0.94, scaled - band ) ) / terraceSteps ) - h ) * terraceSharpness;
+
+			}
+
+			if ( plinthFlatness > 0 ) h *= 1 - plinthFlatness + plinthFlatness * _smoothstep( plinthRadius * 0.6, Math.min( 1, plinthRadius + 0.38 ), r );
+
+			if ( islandFalloff > 0 ) {
+
+				const outside = _smoothstep( 0.14, 0.98, r );
+				const lift = ( 0.3 * falloff + ( 1 - 0.3 * falloff ) * h ) * ( 1 - falloff * outside );
+				h = lift - ( 0.24 + ( micro[ ix ] - 0.5 ) * 0.04 ) * falloff * outside;
+
+			}
+
+			heights[ i ] = seaLevel + h * heightScale;
+			minHeight = Math.min( minHeight, heights[ i ] );
+			maxHeight = Math.max( maxHeight, heights[ i ] );
+			positions[ i * 3 ] = places[ ix ];
+			positions[ i * 3 + 1 ] = heights[ i ];
+			positions[ i * 3 + 2 ] = z;
+			uvs[ i * 2 ] = ix / segmentsX;
+			uvs[ i * 2 + 1 ] = 1 - v;
+
+		}
+
+	}
+
+	const dx = width / segmentsX, dz = depth / segmentsZ;
+	const span = maxHeight - minHeight, perSpan = span > 1e-6 ? 1 / span : 0;
+	const middleX = ( positions[ 0 ] + positions[ segmentsX * 3 ] ) * 0.5, middleY = ( minHeight + maxHeight ) * 0.5, middleZ = ( positions[ 2 ] + positions[ count * 3 - 1 ] ) * 0.5;
+	const shore = Math.max( 0.25, heightScale * 0.22 ), beach = seaLevel + 0.08 * Math.max( 1, heightScale );
+	let farthest = 0;
+
+	for ( let iz = 0; iz < rows; iz ++ ) {
+
+		if ( colors ) _addOctaves( detail, ( iz / segmentsZ - 0.5 ) * depth * detailScale, micro );
+
+		for ( let ix = 0; ix < cols; ix ++ ) {
+
+			// The normal is the sum of those of the triangles around the point; there are none outside of the grid
+			const i = iz * cols + ix, y = heights[ i ];
+			const north = iz > 0, south = iz < segmentsZ, west = ix > 0, east = ix < segmentsX;
+			const e = east ? heights[ i + 1 ] - y : 0, w = west ? y - heights[ i - 1 ] : 0, n = north ? y - heights[ i - cols ] : 0, s = south ? heights[ i + cols ] - y : 0;
+			let nx = 0, ny = 0, nz = 0;
+
+			if ( south && east ) {
+
+				nx += e; nz += s; ny += 1;
+
+			}
+
+			if ( south && west ) {
+
+				nx += w + ( heights[ i + cols ] - heights[ i + cols - 1 ] ); nz += heights[ i + cols - 1 ] - ( y - w ) + s; ny += 2;
+
+			}
+
+			if ( north && east ) {
+
+				nx += heights[ i - cols + 1 ] - heights[ i - cols ] + e; nz += n + ( y + e - heights[ i - cols + 1 ] ); ny += 2;
+
+			}
+
+			if ( north && west ) {
+
+				nx += w; nz += n; ny += 1;
+
+			}
+
+			nx *= - dz; ny *= dx * dz; nz *= - dx;
+			const length = Math.sqrt( nx * nx + ny * ny + nz * nz );
+			ny /= length;
+			normals[ i * 3 ] = nx / length;
+			normals[ i * 3 + 1 ] = ny;
+			normals[ i * 3 + 2 ] = nz / length;
+
+			const slope = _steepness( ny );
+			slopes[ i ] = slope;
+			altitudes[ i ] = ( y - minHeight ) * perSpan;
+
+			const px = positions[ ix * 3 ] - middleX, pz = positions[ i * 3 + 2 ] - middleZ;
+			farthest = Math.max( farthest, px * px + ( y - middleY ) * ( y - middleY ) + pz * pz );
+
+			if ( ! colors ) continue;
+
+			const altitude = Math.max( 0, Math.min( 1, ( y - minHeight ) * perSpan + ( micro[ ix ] - 0.5 ) * 0.06 ) );
+			const wet = islandFalloff > 0 && y < beach;
+			const shallow = wet ? _smoothstep( seaLevel - shore, seaLevel + shore * 0.35, y ) : 0;
+			const grass = wet ? 0 : _smoothstep( 0.06, 0.22, altitude ), highland = wet ? 0 : _smoothstep( 0.32, 0.66, altitude );
+
+			// Steep cliffs and upper mountain faces are bare rock; snow lies on high ground that is not too steep
+			const rock = Math.max( _smoothstep( params.rockSlopeStart, params.rockSlopeEnd, slope ), _smoothstep( 0.64, 0.84, altitude ) * 0.62 );
+			const snow = _smoothstep( params.snowAltStart, params.snowAltEnd, altitude ) * ( 1 - _smoothstep( 0.52, 0.8, slope ) );
+			const shade = 0.94 + micro[ ix ] * 0.12;
+
+			for ( let k = 0; k < 3; k ++ ) {
+
+				let c = palette[ 3 + k ];
+				if ( wet ) c = palette[ k ] + ( c - palette[ k ] ) * shallow;
+				else c += ( palette[ 6 + k ] - c ) * grass;
+				if ( ! wet ) c += ( palette[ 9 + k ] - c ) * highland;
+				c += ( palette[ 12 + k ] - c ) * rock;
+				c += ( palette[ 15 + k ] - c ) * snow;
+				colors[ i * 3 + k ] = Math.max( 0, Math.min( 1, c * shade ) );
+
+			}
+
+		}
+
+	}
+
+	return { heights, positions, normals, uvs, altitudes, slopes, colors, minHeight, maxHeight, radius: Math.sqrt( farthest ) };
+
+}
+
+/**
+ * Tells how steep a surface is, from 0 to 1: `2 / PI * acos( up )`, with the formula of the kernel.
+ *
+ * @private
+ * @param {number} up - How much its normal points up.
+ * @return {number} The steepness.
+ */
+function _steepness( up ) {
+
+	const flat = up >= 0.5, z = flat ? 0.5 - up * 0.5 : up * up;
+	const p = z * ( z * ( z * ( z * ( z * ( z * 0.00003479331075960212 + 0.0007915349942898145 ) - 0.04005553450067941 ) + 0.20121253213486293 ) - 0.3255658186224009 ) + 0.16666666666666666 );
+	const q = z * ( z * ( z * ( z * 0.07703815055590194 - 0.6882839716054533 ) + 2.0209457602335057 ) - 2.403394911734414 ) + 1;
+	const s = flat ? Math.sqrt( z ) : up, turn = s + s * ( p / q );
+	return ( flat ? turn + turn : 1.5707963267948966 - turn ) * 0.6366197723675814;
 
 }
 
@@ -656,27 +913,10 @@ export function buildTerrain( options = {} ) {
 	const cols = segmentsX + 1;
 	const rows = segmentsZ + 1;
 	const vertexCount = cols * rows;
-	const halfW = width * 0.5;
-	const halfD = depth * 0.5;
 
 	const baseSeed = _deriveSeed( seed, 1 );
 	const ridgeSeed = _deriveSeed( seed, 2 );
 	const detailSeed = _deriveSeed( seed, 3 );
-
-	const detailNoise = createNoise2D( detailSeed, {
-		scale: Math.max( 1e-4, frequency * 2.4 ),
-		octaves: 3,
-		lacunarity: 2.0,
-		gain: 0.5
-	} );
-
-	const fbmOptions = {
-		octaves,
-		frequency,
-		lacunarity,
-		gain,
-		seed: baseSeed
-	};
 
 	const userPal = opts.palette || {};
 	const basePal = preset.palette;
@@ -702,17 +942,7 @@ export function buildTerrain( options = {} ) {
 
 	}
 
-	let positions;
-	let uvs;
-	let heights;
-	let normals;
-	let altitudes;
-	let slopes;
-	let colors;
-	let minHeight = Infinity;
-	let maxHeight = - Infinity;
-
-	const wasmTerrain = wasmGenerateTerrainHeightfield( {
+	const params = {
 		width,
 		depth,
 		segmentsX,
@@ -738,106 +968,10 @@ export function buildTerrain( options = {} ) {
 		detailSeed,
 		vertexColors,
 		palette: paletteFloats
-	} );
+	};
 
-	if ( wasmTerrain !== null ) {
-
-		heights = wasmTerrain.heights;
-		positions = wasmTerrain.positions;
-		normals = wasmTerrain.normals;
-		uvs = wasmTerrain.uvs;
-		altitudes = wasmTerrain.altitudes;
-		slopes = wasmTerrain.slopes;
-		colors = wasmTerrain.colors;
-		minHeight = wasmTerrain.minHeight;
-		maxHeight = wasmTerrain.maxHeight;
-
-	} else {
-
-		positions = new Float32Array( vertexCount * 3 );
-		uvs = new Float32Array( vertexCount * 2 );
-		heights = new Float32Array( vertexCount );
-
-		const falloffClamped = Math.min( 1.0, islandFalloff );
-
-		for ( let iz = 0; iz < rows; iz ++ ) {
-
-			const v = iz / segmentsZ;
-			const z = ( v - 0.5 ) * depth;
-			const rz = halfD > 0 ? z / halfD : 0.0;
-			const rowOffset = iz * cols;
-
-			for ( let ix = 0; ix < cols; ix ++ ) {
-
-				const u = ix / segmentsX;
-				const x = ( u - 0.5 ) * width;
-				const rx = halfW > 0 ? x / halfW : 0.0;
-				const idx = rowOffset + ix;
-
-				const baseFbm = fbm2D( x, z, fbmOptions );
-				let h = baseFbm;
-
-				if ( ridgeWeight > 0.0 ) {
-
-					const ridged = _ridgedFbm2D( x, z, octaves, frequency, lacunarity, gain, ridgeSeed );
-					h = baseFbm * ( 1.0 - ridgeWeight ) + ridged * ridgeWeight;
-
-				}
-
-				if ( terraceSteps > 0 && terraceSharpness > 0.0 ) {
-
-					h = _applyTerracing( h, terraceSteps, terraceSharpness );
-
-				}
-
-				if ( plinthFlatness > 0.0 ) {
-
-					const rPlinth = Math.hypot( rx, rz );
-					const rimStart = plinthRadius * 0.6;
-					const rimEnd = Math.min( 1.0, plinthRadius + 0.38 );
-					const stageBlend = _smoothstep( rimStart, rimEnd, rPlinth );
-					h = h * ( ( 1.0 - plinthFlatness ) + plinthFlatness * stageBlend );
-
-				}
-
-				let y;
-
-				if ( islandFalloff > 0.0 ) {
-
-					const r = Math.hypot( rx, rz );
-					const radialMask = 1.0 - _smoothstep( 0.14, 0.98, r );
-					const effMask = 1.0 - falloffClamped * ( 1.0 - radialMask );
-					const peakLift = ( 0.30 * falloffClamped + ( 1.0 - 0.30 * falloffClamped ) * h ) * effMask;
-					const seabedRipple = ( detailNoise( x, z ) - 0.5 ) * 0.04;
-					const submerge = ( 0.24 + seabedRipple ) * falloffClamped * ( 1.0 - radialMask );
-					y = seaLevel + ( peakLift - submerge ) * heightScale;
-
-				} else {
-
-					y = seaLevel + h * heightScale;
-
-				}
-
-				heights[ idx ] = y;
-
-				const pIdx = idx * 3;
-				positions[ pIdx ] = x;
-				positions[ pIdx + 1 ] = y;
-				positions[ pIdx + 2 ] = z;
-
-				const uvIdx = idx * 2;
-				uvs[ uvIdx ] = u;
-				uvs[ uvIdx + 1 ] = 1.0 - v;
-
-				const actualY = heights[ idx ];
-				if ( actualY < minHeight ) minHeight = actualY;
-				if ( actualY > maxHeight ) maxHeight = actualY;
-
-			}
-
-		}
-
-	}
+	const surface = wasmGenerateTerrainHeightfield( params ) ?? _buildSurface( params );
+	const { heights, positions, normals, minHeight, maxHeight } = surface;
 
 	// Build triangle index buffer with upward (+Y) right-handed winding: (a, c, b) and (c, d, b)
 	const quadCount = segmentsX * segmentsZ;
@@ -871,98 +1005,16 @@ export function buildTerrain( options = {} ) {
 	}
 
 	const geometry = new BufferGeometry();
-	geometry.setIndex( vertexCount > 65535 ? new Uint32BufferAttribute( indices, 1 ) : new Uint16BufferAttribute( indices, 1 ) );
-	geometry.setAttribute( 'position', new Float32BufferAttribute( positions, 3 ) );
-	geometry.setAttribute( 'uv', new Float32BufferAttribute( uvs, 2 ) );
+	geometry.setIndex( new BufferAttribute( indices, 1 ) );
+	geometry.setAttribute( 'position', new BufferAttribute( positions, 3 ) );
+	geometry.setAttribute( 'uv', new BufferAttribute( surface.uvs, 2 ) );
+	geometry.setAttribute( 'normal', new BufferAttribute( normals, 3 ) );
+	geometry.setAttribute( 'altitude', new BufferAttribute( surface.altitudes, 1 ) );
+	geometry.setAttribute( 'slope', new BufferAttribute( surface.slopes, 1 ) );
+	if ( surface.colors ) geometry.setAttribute( 'color', new BufferAttribute( surface.colors, 3 ) );
 
-	if ( wasmTerrain !== null ) {
-
-		geometry.setAttribute( 'normal', new Float32BufferAttribute( normals, 3 ) );
-
-	} else {
-
-		geometry.computeVertexNormals();
-
-		const normalAttr = geometry.getAttribute( 'normal' );
-		normals = normalAttr.array;
-
-		// Compute normalized altitude [0..1], slope [0..1], and optional biome vertex colors
-		altitudes = new Float32Array( vertexCount );
-		slopes = new Float32Array( vertexCount );
-		colors = vertexColors ? new Float32Array( vertexCount * 3 ) : null;
-
-		const heightSpan = maxHeight - minHeight;
-		const invHeightSpan = heightSpan > 1e-6 ? 1.0 / heightSpan : 0.0;
-		const invHalfPi = 2.0 / Math.PI;
-
-		for ( let i = 0; i < vertexCount; i ++ ) {
-
-			const y = heights[ i ];
-			const alt = invHeightSpan > 0.0 ? Math.max( 0.0, Math.min( 1.0, ( y - minHeight ) * invHeightSpan ) ) : 0.0;
-			altitudes[ i ] = alt;
-
-			const ny = Math.max( 0.0, Math.min( 1.0, normals[ i * 3 + 1 ] ) );
-			const slope = Math.max( 0.0, Math.min( 1.0, Math.acos( ny ) * invHalfPi ) );
-			slopes[ i ] = slope;
-
-			if ( colors ) {
-
-				const px = positions[ i * 3 ];
-				const pz = positions[ i * 3 + 2 ];
-				const micro = detailNoise( px, pz );
-				const altNoisy = Math.max( 0.0, Math.min( 1.0, alt + ( micro - 0.5 ) * 0.06 ) );
-
-				if ( islandFalloff > 0.0 && y < seaLevel + 0.08 * Math.max( 1.0, heightScale ) ) {
-
-					const shoreBand = Math.max( 0.25, heightScale * 0.22 );
-					const shoreT = _smoothstep( seaLevel - shoreBand, seaLevel + shoreBand * 0.35, y );
-					_cOut.copy( _cDeep ).lerp( _cSand, shoreT );
-
-				} else {
-
-					const grassT = _smoothstep( 0.06, 0.22, altNoisy );
-					_cOut.copy( _cSand ).lerp( _cMeadow, grassT );
-
-					const highlandT = _smoothstep( 0.32, 0.66, altNoisy );
-					_cOut.lerp( _cHighland, highlandT );
-
-				}
-
-				// Steep cliffs and upper mountain faces expose bedrock
-				const slopeRockT = _smoothstep( preset.rockSlopeStart, preset.rockSlopeEnd, slope );
-				const altRockT = _smoothstep( 0.64, 0.84, altNoisy ) * 0.62;
-				const rockBlend = Math.max( slopeRockT, altRockT );
-				_cOut.lerp( _cRock, rockBlend );
-
-				// Snow / pale cap settles on high elevations where slope is not sheer vertical
-				const snowAltT = _smoothstep( preset.snowAltStart, preset.snowAltEnd, altNoisy );
-				const snowSlopeHold = 1.0 - _smoothstep( 0.52, 0.80, slope );
-				_cOut.lerp( _cSnow, snowAltT * snowSlopeHold );
-
-				// Subtle organic luminance micro-variation
-				const shade = 0.94 + micro * 0.12;
-				const cIdx = i * 3;
-				colors[ cIdx ] = Math.max( 0.0, Math.min( 1.0, _cOut.r * shade ) );
-				colors[ cIdx + 1 ] = Math.max( 0.0, Math.min( 1.0, _cOut.g * shade ) );
-				colors[ cIdx + 2 ] = Math.max( 0.0, Math.min( 1.0, _cOut.b * shade ) );
-
-			}
-
-		}
-
-	}
-
-	geometry.setAttribute( 'altitude', new Float32BufferAttribute( altitudes, 1 ) );
-	geometry.setAttribute( 'slope', new Float32BufferAttribute( slopes, 1 ) );
-
-	if ( colors ) {
-
-		geometry.setAttribute( 'color', new Float32BufferAttribute( colors, 3 ) );
-
-	}
-
-	geometry.computeBoundingBox();
-	geometry.computeBoundingSphere();
+	geometry.boundingBox = new Box3( new Vector3( positions[ 0 ], minHeight, positions[ 2 ] ), new Vector3( positions[ segmentsX * 3 ], maxHeight, positions[ vertexCount * 3 - 1 ] ) );
+	geometry.boundingSphere = new Sphere( geometry.boundingBox.getCenter( new Vector3() ), surface.radius );
 
 	const ownsMaterial = ! opts.material;
 	const material = opts.material || new MeshStandardMaterial( {

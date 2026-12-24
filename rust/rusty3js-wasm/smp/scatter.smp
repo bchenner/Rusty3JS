@@ -1,0 +1,184 @@
+mod scatter;
+
+// Bridson's sampling: spreads points that keep a distance from each other over a rectangle, for poissonDiskSample() in
+// examples/jsm/scene/ProceduralScatter.js. JavaScript finds the same points.
+
+fn all(v: f64) F64x2 { ret F64x2::splat(v); }
+
+// Four numbers of Mulberry32 after `state`, starting with the one after `skip` others
+fn numbers(state: u32, skip: u32) U32x4 {
+  let a = U32x4::splat(state.wrapping_add(skip.wrapping_mul(1831565813))).add(U32x4::new(1831565813, 3663131626, 1199730143, 3031295956));
+  let t = a.xor(a.shr(15)).mul(a.or(U32x4::splat(1)));
+  let u = t.add(t.xor(t.shr(7)).mul(t.or(U32x4::splat(61)))).xor(t);
+  ret u.xor(u.shr(14));
+}
+
+struct Turn { sin: F64x2, cos: F64x2 }
+
+// Sine and cosine of angles from 0 to 2 pi
+fn turn(angle: F64x2) Turn {
+  let half: f64 = 1.5707963267948966;
+  let left = angle.gt(all(half)).and(angle.le(all(3.0 * half)));
+  let y = left.select(all(2.0 * half).sub(angle), angle.le(all(half)).select(angle, angle.sub(all(4.0 * half))));
+  let up = y.abs();
+  let steep = up.gt(all(0.5 * half));
+  let r = steep.select(all(half).sub(up), up);
+  let q = r.mul(r);
+  let s = q.mul(all(-0.00000002505210838544172)).add(all(0.0000027557319223985893)).mul(q).sub(all(0.0001984126984126984)).mul(q).add(all(0.008333333333333333)).mul(q).sub(all(0.16666666666666666)).mul(q).add(all(1.0)).mul(r);
+  let c = q.mul(all(0.00000000208767569878681)).sub(all(0.0000002755731922398589)).mul(q).add(all(0.0000248015873015873)).mul(q).sub(all(0.001388888888888889)).mul(q).add(all(0.041666666666666664)).mul(q).sub(all(0.5)).mul(q).add(all(1.0));
+  let sin = steep.select(c, s); let cos = steep.select(s, c);
+  ret Turn { sin: y.lt(all(0.0)).select(sin.neg(), sin), cos: left.select(cos.neg(), cos) };
+}
+
+fn four(v: f32) F32x4 { ret F32x4::splat(v); }
+
+// The same for four numbers from 0 to 1 instead of angles, less exact
+fn rough_turn(share: F32x4, mut out: Vec[F32x4]) {
+  let left = share.gt(four(0.25)).and(share.le(four(0.75)));
+  let y = left.select(four(0.5).sub(share), share.le(four(0.25)).select(share, share.sub(four(1.0))));
+  let steep = y.abs().gt(four(0.125));
+  let r = steep.select(four(0.25).sub(y.abs()), y.abs()).mul(four(6.2831855));
+  let q = r.mul(r);
+  let s = q.mul(four(-0.00019515296)).add(four(0.008332161)).mul(q).sub(four(0.16666655)).mul(q).add(four(1.0)).mul(r);
+  let c = q.mul(four(0.000024433157)).sub(four(0.0013887316)).mul(q).add(four(0.041666646)).mul(q).sub(four(0.5)).mul(q).add(four(1.0));
+  let sin = steep.select(c, s); let cos = steep.select(s, c);
+  out[0] = left.select(cos.neg(), cos);
+  out[1] = y.lt(four(0.0)).select(sin.neg(), sin);
+}
+
+// The points near a place. `x` and `z` are where the point of a cell is in it, in cells.
+struct Near { x: Vec[f32], z: Vec[f32], xs: Vec[F32x4], zs: Vec[F32x4], count: usize, line: usize }
+
+// Collects the points that are less than three times the distance from the point of a cell, relative to it.
+fn collect(mut n: Near, cell: usize) {
+  let x = four(n.x[cell]); let z = four(n.z[cell]);
+  let mut count: usize = 0;
+  for row in 0..11 {
+    let dz = four(row as f32 - 5.0).sub(z);
+    for part in 0..3 {
+      let at: usize = cell + row * n.line + part * 4 - 5 * n.line - 5;
+      let xs = F32x4::load(n.x, at).add(F32x4::new(-5.0, -4.0, -3.0, -2.0).add(four(part as f32 * 4.0)).sub(x));
+      let zs = F32x4::load(n.z, at).add(dz);
+      let m = xs.mul(xs).add(zs.mul(zs)).lt(four(18.001)).bitmask();
+      n.xs[count] = xs.swizzle(0, 0, 0, 0); n.zs[count] = zs.swizzle(0, 0, 0, 0); count += (m & 1) as usize;
+      n.xs[count] = xs.swizzle(1, 1, 1, 1); n.zs[count] = zs.swizzle(1, 1, 1, 1); count += (shr_u32(m, 1) & 1) as usize;
+      n.xs[count] = xs.swizzle(2, 2, 2, 2); n.zs[count] = zs.swizzle(2, 2, 2, 2); count += (shr_u32(m, 2) & 1) as usize;
+      n.xs[count] = xs.swizzle(3, 3, 3, 3); n.zs[count] = zs.swizzle(3, 3, 3, 3); count += (shr_u32(m, 3) & 1) as usize;
+    }
+  }
+  n.count = count;
+}
+
+// Which of four places are surely too near to one of these points
+fn blocked(xs: Vec[F32x4], zs: Vec[F32x4], count: usize, x: F32x4, z: F32x4) M32x4 {
+  let mut hit = M32x4::splat(false);
+  for k in 0..count {
+    let dx = xs[k].sub(x); let dz = zs[k].sub(z);
+    hit = hit.or(dx.mul(dx).add(dz.mul(dz)).lt(four(1.9998)));
+  }
+  ret hit;
+}
+
+// Whether no point of the cells around is nearer than the square root of `limit`. `near` are the cells to look at as seen
+// from the one that is two rows and two columns before, the own cell first
+fn free(cells: Vec[F64x2], near: Vec[usize], middle: usize, cell: usize, place: F64x2, limit: f64) bool {
+  for o in 0..near.len {
+    let d = cells[cell + near[o] - middle].sub(place);
+    if d.mul(d).hsum() < limit { ret false; }
+  }
+  ret true;
+}
+
+// Fills `points` with x and z of the points and gives their number, or 0 when it cannot run. `tries` is the number of
+// places to try around a point before giving it up.
+pub fn spread_points(mut points: []f64, min_x: f64, min_z: f64, max_x: f64, max_z: f64, distance: f64, tries: u32, seed: u32) u32 {
+  let most: usize = points.len / 2;
+  let width: f64 = max_x - min_x; let depth: f64 = max_z - min_z;
+  let size: f64 = distance / 1.4142135623730951; let per: f64 = 1.0 / size;
+  let wide: f64 = max_f64(1.0, ceil_f64(width / size)); let high: f64 = max_f64(1.0, ceil_f64(depth / size));
+  if !(distance > 0.0 && width > 0.0 && depth > 0.0 && (wide + 12.0) * (high + 12.0) < 16777216.0) || most == 0 || tries == 0 { ret 0; }
+
+  // At most one point fits in a cell; six empty cells are around the grid
+  let line: usize = wide as usize + 12;
+  let mut cells: Vec[F64x2] = vec_filled(all(1.0e200), line * (high as usize + 12));
+  let mut n = Near { x: vec_filled(1.0e6, cells.len), z: vec_filled(1.0e6, cells.len), xs: vec_filled(four(0.0), 140), zs: vec_filled(four(0.0), 140), count: 0, line: line };
+  let mut out: Vec[F32x4] = vec_filled(four(0.0), 2);
+  let last_x: f64 = wide - 1.0; let last_z: f64 = high - 1.0;
+  let mut near: Vec[usize] = vec_new();
+  for ring in 0..4 {
+    for z in 0..5 {
+      for x in 0..5 {
+        let far: i32 = (x as i32 - 2) * (x as i32 - 2) + (z as i32 - 2) * (z as i32 - 2);
+        if (ring == 0 && far == 0) || (ring == 1 && far == 1) || (ring == 2 && far == 2) || (ring == 3 && far > 2 && far < 8) { near.push(z as usize * line + x as usize); }
+      }
+    }
+  }
+
+  let limit: f64 = distance * distance;
+  let mut state: u32 = seed;
+  let first = numbers(state, 0);
+  state = state.wrapping_add(3663131626);
+  let mut place = F64x2::new(min_x + first.lane(0) as f64 / 4294967296.0 * width, min_z + first.lane(1) as f64 / 4294967296.0 * depth);
+  let mut active: Vec[u32] = vec_new();
+  let mut count: usize = 0;
+  let mut cell: usize = cell_of(place, min_x, min_z, per, last_x, last_z, line);
+  let mut found: bool = true;
+  let mut pick: usize = 0;
+
+  // The random numbers only depend on how many were taken before, so four places can be looked at at once. Those that are
+  // surely outside or too near to a point need no exact look
+  while true {
+    if found {
+      cells[cell] = place;
+      n.x[cell] = ((place.lane(0) - min_x) * per - ((cell % line) as f64 - 6.0)) as f32;
+      n.z[cell] = ((place.lane(1) - min_z) * per - ((cell / line) as f64 - 6.0)) as f32;
+      points[2 * count] = place.lane(0); points[2 * count + 1] = place.lane(1);
+      active.push(count as u32);
+      count += 1;
+    } else {
+      active[pick] = active[active.len - 1];
+      active.pop();
+    }
+    if active.len == 0 || count >= most { break; }
+
+    pick = (numbers(state, 0).lane(0) as f64 / 4294967296.0 * active.len as f64) as usize;
+    state = state.wrapping_add(1831565813);
+    let from: usize = active[pick] as usize;
+    let origin = F64x2::new(points[2 * from], points[2 * from + 1]);
+    let low_x = four(((min_x - origin.lane(0)) * per) as f32 - 0.001); let high_x = four(((max_x - origin.lane(0)) * per) as f32 + 0.001);
+    let low_z = four(((min_z - origin.lane(1)) * per) as f32 - 0.001); let high_z = four(((max_z - origin.lane(1)) * per) as f32 + 0.001);
+    found = false;
+    let mut at: u32 = 0;
+    let mut rest: u32 = 0; // which of the next places are to be looked at exactly
+    collect(mut n, cell_of(origin, min_x, min_z, per, last_x, last_z, line));
+    while at < tries && !found {
+      if at % 4 == 0 {
+        let a = numbers(state, 2 * at); let b = numbers(state, 2 * at + 4);
+        rough_turn(a.shuffle(b, 0, 2, 4, 6).shr(1).to_i32().to_f32().mul(four(0.0000000004656613)), mut out);
+        let reach = a.shuffle(b, 1, 3, 5, 7).shr(1).to_i32().to_f32().mul(four(0.0000000027939677)).add(four(2.0)).sqrt();
+        let x = out[0].mul(reach); let z = out[1].mul(reach);
+        let outside = x.lt(low_x).or(x.gt(high_x)).or(z.lt(low_z)).or(z.gt(high_z));
+        rest = 15 - outside.or(blocked(n.xs, n.zs, n.count, x, z)).bitmask();
+        if rest == 0 { at += 4; cont; }
+      }
+      if (rest & 1) == 1 {
+        let r = numbers(state, 2 * at);
+        let t = turn(all(r.lane(0) as f64 / 4294967296.0 * 6.283185307179586));
+        let reach = all(distance * sqrt_f64(1.0 + 3.0 * (r.lane(1) as f64 / 4294967296.0)));
+        place = origin.add(t.cos.shuffle(t.sin, 0, 2).mul(reach));
+        if place.lane(0) >= min_x && place.lane(0) <= max_x && place.lane(1) >= min_z && place.lane(1) <= max_z {
+          cell = cell_of(place, min_x, min_z, per, last_x, last_z, line);
+          found = free(cells, near, 2 * line + 2, cell, place, limit);
+        }
+      }
+      rest = shr_u32(rest, 1);
+      at += 1;
+    }
+    state = state.wrapping_add((2 * min_u32(at, tries)).wrapping_mul(1831565813));
+  }
+  ret count as u32;
+}
+
+fn cell_of(place: F64x2, min_x: f64, min_z: f64, per: f64, last_x: f64, last_z: f64, line: usize) usize {
+  ret (min_f64((place.lane(1) - min_z) * per, last_z) as usize + 6) * line + min_f64((place.lane(0) - min_x) * per, last_x) as usize + 6;
+}

@@ -128,6 +128,7 @@ export interface WasmTerrainResult {
 	colors: Float32Array | null;
 	minHeight: number;
 	maxHeight: number;
+	radius: number;
 }
 
 export declare const KERNEL_NAMES: ReadonlyArray<string>;
