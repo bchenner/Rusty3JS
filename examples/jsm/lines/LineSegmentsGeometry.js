@@ -5,9 +5,9 @@ import {
 	InstancedInterleavedBuffer,
 	InterleavedBufferAttribute,
 	Sphere,
-	Vector3,
-	WireframeGeometry
+	Vector3
 } from 'three';
+import { createWireframeGeometry } from '../utils/FastEdges.js';
 
 const _box = new Box3();
 const _vector = new Vector3();
@@ -212,7 +212,7 @@ class LineSegmentsGeometry extends InstancedBufferGeometry {
 	 */
 	fromMesh( mesh ) {
 
-		this.fromWireframeGeometry( new WireframeGeometry( mesh.geometry ) );
+		this.fromWireframeGeometry( createWireframeGeometry( mesh.geometry ) );
 
 		// set colors, maybe
 

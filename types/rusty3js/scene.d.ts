@@ -375,6 +375,15 @@ export declare class SceneLayerStack {
 }
 
 // ---------------------------------------------------------------------------
+// FastEdges (`examples/jsm/utils/FastEdges.js`)
+// ---------------------------------------------------------------------------
+
+/** The same as `new EdgesGeometry( geometry, thresholdAngle )`, about 20 times faster. */
+export declare function createEdgesGeometry( geometry: BufferGeometryLike, thresholdAngle?: number ): BufferGeometryLike;
+/** The same as `new WireframeGeometry( geometry )`, about 20 times faster. */
+export declare function createWireframeGeometry( geometry: BufferGeometryLike ): BufferGeometryLike;
+
+// ---------------------------------------------------------------------------
 // TreeRaycaster (`examples/jsm/utils/TreeRaycaster.js`)
 // ---------------------------------------------------------------------------
 
