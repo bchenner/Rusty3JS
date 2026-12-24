@@ -1100,7 +1100,7 @@ function _float32ToFloat16( value ) {
 	}
 
 	if ( exp >= 31 ) return sign | 0x7bff;
-	return sign | ( exp << 10 ) | ( ( frac + 0x1000 ) >>> 13 );
+	return sign | ( ( exp << 10 ) + ( ( frac + 0x1000 ) >>> 13 ) ); // + because rounding up can reach the next exponent
 
 }
 
@@ -1187,42 +1187,61 @@ function buildEnvMapImportanceData( envTexture, options = {} ) {
 	const halfFloatRGBA = new Uint16Array( dstW * dstH * 4 );
 	const linRGB = new Float32Array( dstW * dstH * 3 );
 
-	function readChannel( idx ) {
+	// Clamp extreme single-texel solar spikes safely inside float16 finite headroom
+	const readChannel = ( value ) => {
 
-		if ( isFloat ) return Math.max( 0.0, _finiteOr( src[ idx ], 0.0 ) );
-		if ( isU16 ) return Math.max( 0.0, float16ToFloat32( src[ idx ] ) );
-		const s = _clamp( src[ idx ] / 255.0, 0.0, 1.0 );
+		if ( isFloat ) return _clamp( _finiteOr( value, 0.0 ), 0.0, 5000.0 );
+		if ( isU16 ) return _clamp( Math.max( 0.0, float16ToFloat32( value ) ), 0.0, 5000.0 );
+		const s = _clamp( value / 255.0, 0.0, 1.0 );
 		return s <= 0.04045 ? s / 12.92 : Math.pow( ( s + 0.055 ) / 1.055, 2.4 );
+
+	};
+
+	// Integers have few enough values to convert each of them only once
+	const count = isFloat ? 0 : 2 ** ( 8 * src.BYTES_PER_ELEMENT );
+	const linears = new Float32Array( count );
+	const halves = new Uint16Array( count );
+	const columns = new Uint32Array( dstW );
+	const one = _float32ToFloat16( 1.0 );
+
+	for ( let i = 0; i < count; i ++ ) {
+
+		linears[ i ] = readChannel( i );
+		halves[ i ] = _float32ToFloat16( linears[ i ] );
 
 	}
 
+	for ( let x = 0; x < dstW; x ++ ) columns[ x ] = _clamp( Math.floor( ( x + 0.5 ) / dstW * srcW ), 0, srcW - 1 ) * stride;
+
 	// Resample HDRI so row y=0 is zenith (+Y sky) and row y=dstH-1 is nadir (-Y ground)
-	for ( let y = 0; y < dstH; y ++ ) {
+	for ( let y = 0, di3 = 0, di4 = 0; y < dstH; y ++ ) {
 
 		const v = ( y + 0.5 ) / dstH;
-		const sy = _clamp( Math.floor( ( flipY ? ( 1.0 - v ) : v ) * srcH ), 0, srcH - 1 );
+		const row = _clamp( Math.floor( ( flipY ? ( 1.0 - v ) : v ) * srcH ), 0, srcH - 1 ) * srcW * stride;
 
-		for ( let x = 0; x < dstW; x ++ ) {
+		for ( let x = 0; x < dstW; x ++, di4 ++ ) {
 
-			const u = ( x + 0.5 ) / dstW;
-			const sx = _clamp( Math.floor( u * srcW ), 0, srcW - 1 );
-			const si = ( sy * srcW + sx ) * stride;
+			const si = row + columns[ x ];
 
-			// Clamp extreme single-texel solar spikes safely inside float16 finite headroom
-			const r = _clamp( readChannel( si ), 0.0, 5000.0 );
-			const g = _clamp( readChannel( si + 1 ), 0.0, 5000.0 );
-			const b = _clamp( readChannel( si + 2 ), 0.0, 5000.0 );
+			for ( let c = 0; c < 3; c ++, di3 ++, di4 ++ ) {
 
-			const di3 = ( y * dstW + x ) * 3;
-			linRGB[ di3 ] = r;
-			linRGB[ di3 + 1 ] = g;
-			linRGB[ di3 + 2 ] = b;
+				const value = src[ si + c ];
 
-			const di4 = ( y * dstW + x ) * 4;
-			halfFloatRGBA[ di4 ] = _float32ToFloat16( r );
-			halfFloatRGBA[ di4 + 1 ] = _float32ToFloat16( g );
-			halfFloatRGBA[ di4 + 2 ] = _float32ToFloat16( b );
-			halfFloatRGBA[ di4 + 3 ] = _float32ToFloat16( 1.0 );
+				if ( isFloat ) {
+
+					linRGB[ di3 ] = readChannel( value );
+					halfFloatRGBA[ di4 ] = _float32ToFloat16( linRGB[ di3 ] );
+
+				} else {
+
+					linRGB[ di3 ] = linears[ value ];
+					halfFloatRGBA[ di4 ] = halves[ value ];
+
+				}
+
+			}
+
+			halfFloatRGBA[ di4 ] = one;
 
 		}
 

@@ -6,6 +6,7 @@ import {
 	BoxGeometry,
 	Color,
 	DataTexture,
+	DataUtils,
 	FloatType,
 	Mesh,
 	MeshPhysicalMaterial,
@@ -242,6 +243,34 @@ describe( 'Rusty3JS v0.11.0 Modern Lighting — Path Tracer Textures, 360° HDRI
 		assert.ok( pt.envMapData !== null );
 		pt.setEnvironmentMap( null );
 		assert.equal( pt.envMapData, null );
+
+	} );
+
+	it( 'keeps the brightness of every pixel of an HDRI, from floats, half floats and bytes', () => {
+
+		const size = { width: 64, height: 32 };
+		const bright = ( i ) => i % 7 === 0 ? 2 ** ( i % 9 - 3 ) * 0.9999 : 0.001 * 1.013 ** ( i % 1000 );
+		const floats = Float32Array.from( { length: 64 * 32 * 4 }, ( _, i ) => bright( i ) );
+		const half = buildEnvMapImportanceData( { image: { data: Uint16Array.from( floats, DataUtils.toHalfFloat ), ...size }, flipY: true } );
+		const float = buildEnvMapImportanceData( { image: { data: floats, ...size }, flipY: true } );
+
+		for ( let i = 0; i < floats.length; i ++ ) {
+
+			const { width } = size, x = i >> 2 & width - 1, y = 31 - Math.floor( i / 4 / width );
+			const at = ( y * width + x ) * 4 + i % 4, expected = i % 4 === 3 ? 1 : floats[ i ];
+
+			for ( const { halfFloatRGBA } of [ half, float ] ) {
+
+				const value = DataUtils.fromHalfFloat( halfFloatRGBA[ at ] );
+				assert.ok( Math.abs( value / expected - 1 ) < 0.002, `${ expected } became ${ value }` );
+
+			}
+
+		}
+
+		const bytes = buildEnvMapImportanceData( { image: { data: new Uint8Array( 64 * 32 * 3 ).fill( 128 ), ...size } } );
+		assert.ok( Math.abs( DataUtils.fromHalfFloat( bytes.halfFloatRGBA[ 0 ] ) - 0.2158605 ) < 0.0002 );
+		assert.equal( bytes.halfFloatRGBA[ 3 ], 15360 );
 
 	} );
 
