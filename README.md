@@ -18,7 +18,7 @@ Every subpath ships matching TypeScript `.d.ts` declarations in `types/rusty3js/
 
 | Subsystem | Import Subpath | Key Capabilities |
 |---|---|---|
-| **Offline Capture, MRQ & QA** | `rusty3js/offline`<br>`rusty3js/offline/webgpu` | GPU-direct `WebCodecsRecorder` (HW H.264/HEVC), `CaptureServer`, `OfflineAccumulator` & `OfflineAccumulatorWebGPU` (`N_temporal × N_spatial` linear-HDR Halton/R2 MRQ accumulation), `ShotManifest` (**UE5 MRQ `warmUpFrames`**), `VideoFrameBridge`, **`VisualRegressionQA` (`rusty3js-qa regress`)** (automated baseline-vs-candidate PSNR/SSIM/MAE + lighting diff heatmaps + interactive HTML report), **`SpatialAudioMixer`** (3D stereo panning, acoustic Doppler pitch-shift, inverse/linear/exp attenuation, air absorption & Schroeder room reverb), `PreflightShotQA`, `RenderQueue`, `RenderFarmScheduler`, `EXRSequenceWriter`, `AudioTrackMuxer`, `SoundFXSynth`, `BlueprintAudioScorer`, `CaptionBurner`, `FrameQualityMetrics`, `RenderProfiler`, and `HeadlessRunner`. |
+| **Offline Capture, MRQ & QA** | `rusty3js/offline`<br>`rusty3js/offline/webgpu` | GPU-direct `WebCodecsRecorder` (HW H.264/HEVC), `CaptureServer`, `OfflineAccumulator` & `OfflineAccumulatorWebGPU` (`N_temporal × N_spatial` linear-HDR Halton/R2 MRQ accumulation), `ShotManifest` (**UE5 MRQ `warmUpFrames`**), `VideoFrameBridge`, **`VisualRegressionQA` (`rusty3js-qa regress`)** (automated baseline-vs-candidate PSNR/SSIM/MAE + lighting diff heatmaps + interactive HTML report), **`SpatialAudioMixer`** (3D stereo panning, acoustic Doppler pitch-shift, inverse/linear/exp attenuation, air absorption & Schroeder room reverb), `PreflightShotQA`, `RenderQueue`, `RenderFarmScheduler`, `EXRSequenceWriter`, `AudioTrackMuxer`, `SoundFXSynth`, `BlueprintAudioScorer`, `CaptionBurner`, `FrameQualityMetrics` (with `compareFrames` for all measures in one pass), `RenderProfiler`, and `HeadlessRunner`. |
 | **Cinema Optics, Blocking & Lookdev** | `rusty3js/cine` | **`WebGPUPathTracer`** (native WGSL compute Monte Carlo BVH path tracer with real 2D PBR texture arrays `map`/`normalMap`/`roughnessMap`/`aoMap`/`metalnessMap`, Lengyel tangent-frame normal mapping, real 360° HDRI + exact 2D CDF Multiple Importance Sampling, physical `SpotLight` + `RectAreaLight` + camera-invisible negative-fill `LightBlocker` flags, alpha-cutout & `emissiveMap` 2D OLED decals, GGX VNDF, Beer-Lambert crystal glass + chromatic dispersion, thin-lens DoF, **albedo-demodulated** 4-pass À-Trous denoiser & pure Blender 4.x AgX), **`ModernLightingRig`** (5 Kelvin-calibrated architectural/editorial/noir 2026 softbox + negative-fill presets with sub-sample softbox shadow jitter), `CineCamera` (6 physical sensor gates, focus breathing, Frostbite EV100), `CameraRig`, `DirectorPresets` (7 cinema moves), `CameraBlockingRig` (180-degree line-of-action solver + 10 standard dialogue shots), `MultiCamSwitcher` (N-camera EDL director + audio-beat `autoCutToAudio` + `ShotManifest` compiler), `TimelineWidget`, `LensPresetLibrary`, `CameraShakeController`, `StudioLightRig`, `GoboLightProjector`, `AutoLightingTuner`, `StudioHDRIEnvironment`, `AreaLightShadowRig`, `LightBlocker`, 32-bit `LightLinkingManager`, `IrradianceProbeVolume` (Rust/WASM BVH 2-bounce 3D SH bounce-light probes), `AutoExposureController`, `Storyboarder`, `CubeLUTLoader`, `ColorGradingScopes`, `LightingMetrics`, `CinemaSlateGenerator`, `StudioDebugInspector`, and glare-free calibrated `LOOK_PRESETS` (`MODERN_PHYSICAL`, `ARCHVIZ_DAYLIGHT`, plus 6 filmic presets). |
 | **WebGPU GI, Post, Sky, VFX & Compositing** | `rusty3js/cine/webgpu` | One-call `CinemaPipeline` (with glare-free `cleanPhysical` Blender AgX mode, automatic primary key-light discovery for contact shadows, and automatic `ModernLightingRig`/`AreaLightShadowRig` sub-sample soft-shadow jitter), **`CinematicGI`** (Jimenez 2016 Multi-Bounce Colored GTAO + direct-light/emissive AO protection + Lagarde 2014 Frostbite Specular Occlusion + SSGI + glossy Fresnel SSR + SVGF), **`ScreenSpaceContactShadowsNode`** (screen-space geometric normal back-face guard + slope-scaled bias, zero wall halos), **`HexTilingNode`** (Heitz-Neyret / Mikkelsen histogram-preserving stochastic hex-tiling + Parallax Occlusion Mapping), **`RaymarchedFireVolumeNode`** (true single-box 3D raymarched blackbody fire & Beer-Powder self-shadowed smoke with 5 presets), **`GPUParticleSystem`** (UE5 Niagara-style WebGPU compute particles up to 65k with divergence-free curl noise, floor-bounce collision & velocity-stretched streaks), `VolumetricFireSmokeNode`, `HeroCharacterShaders`, `VideoCompositorNode`, `ShadowCatcherHoldout`, `EnvironmentalLyricNode`, `MusicVideoFXNode`, `BlueNoiseSTBN`, UE5 Substrate `LayeredMaterialNode`, Blender 4.x `AgXColorNode` + `kullaContyEnergyCompensation`, `PCSSShadowNode`, `AOVPipeline`, `PhysicalSkyNode`, `VolumetricCloudsNode`, `VolumetricFogNode`, `ScreenSpaceSunShaftsNode`, `BokehDoFNode`, `AnamorphicFlareNode`, `LensEffectsNode`, `CinePostNode`, `LUTPostNode`, `TransitionNode`, 14 `STUDIO_MATERIAL_PRESETS`, `WaterSurfaceNode`, `ClothFlutterNode`, `FoliageWindNode`, `GlassRefractionNode`, `HologramShaderNode`, `TriplanarBlendNode`, `RainPuddleRipplesNode`, and `SnowAccumulationNode`. |
 | **Deterministic Animation, Hero Characters & Grooming** | `rusty3js/animation` | **`HeroCharacterStudio`** (`4 HERO_ARCHETYPES`, sculpted organic faces/hands/shoes, **`6 OUTFIT_PRESETS`** layered 3D wardrobe, **`6 ACCESSORY_PRESETS`**), **3-Layer VRoid/Blender `StylizedHairBuilder`** (**10 hairstyles** with base hair volume shell, zonal layered clumps, curls/braids & flyaways), **`VRMCharacterLoader`** (zero-dependency **VRM 0.x & VRM 1.0 VRoid Studio / Mixamo GLB** adapter with auto humanoid bone mapping, expressions/visemes & deterministic `SpringChain` hair physics), **`MeshDeformer` & `Lattice3D`** (Barr Bend/Twist/Taper/Stretch, Sederberg FFD Lattice & Spider-Verse Smear Motion), pure-time `Sequencer`, `BoneMask`, `IKRig`, `Constraints`, `SpringChain`, `SecondaryMotionPresets`, `StylizedCharacterBuilder`, `CharacterLocomotion`, `ExpressiveGazeRig`, `WalkCycleGenerator`, `PoseLibrary`, `RigRetargeter`, `FacialRig`, `LipSyncTrack`, `AudioLipSyncAnalyzer`, `DialogueChoreographer`, `VehicleRig`, `SquashStretchModifier`, `MotionCurves`, `TimeRemapper`, `CrowdInstancer`, and `CrowdDirector`. |
@@ -27,7 +27,7 @@ Every subpath ships matching TypeScript `.d.ts` declarations in `types/rusty3js/
 | **Deterministic FX, Collisions, Destruction & Fluids** | `rusty3js/fx` | **`SceneCollisionSystem`** (toggleable deterministic 3D collision physics — OFF by default — with per-object toggle, 16-bit layer/mask filtering, 15-axis OBB SAT + sphere + capsule + floor solver, kinematic anti-phasing, camera spring-arm `resolveCameraCollision` & pure-time `evaluate(t)`), `VoronoiFracture`, `ActionVFXRig`, `FluidSmokeGrid`, `BeatGridAnalyzer`, `attachCharacterCloth`, `PhysicsWorld` (`ClothBody`, `SoftBody`, `RigidBody`), `DeterministicParticles`, `AudioReactiveDriver`, and `MotionRibbon`. |
 | **3D Motion Graphics, Solid 3D Text & Lyric Videos** | `rusty3js/mograph` | **`ExtrudedText3D`** (zero-asset solid beveled 3D glyphs, 6 PBR presets, 5 animations), **`MetaphorTypography3D`** (10 semantic visual metaphors + through-the-letter camera portals & word morphs), `LyricVideoDirector` (14 styles), `DiegeticLyric3D`, `AudioSpectrumVisualizer`, Cinema 4D–style `Cloner` + Effectors, `AnimatedSplineTube`, `ProgressArc3D`, `Callout3D`, `BarChart3D`, `TitleCard3D`, and `KineticText3D`. |
 | **Native 2D, 2D-on-3D Faces & Roto Masking** | `rusty3js/2d`<br>`rusty3js/2d/webgpu` | **`Surface2DAnimation`** (conformal spherical/ellipsoidal/cylindrical/flat 2D animations, flipbooks & live `Stage2D` projected onto any 3D object), **`Animated2DFaceRig`** (`5` studio 2D face styles, `12` expressions, all `15` Oculus/Preston-Blair lip-sync visemes, 3D `lookAtWorld` gaze & deterministic `autoBlink` + `attach2DFaceToCharacter`), `BezierMask2D`, `Stage2D`, `Camera2D`, `ParallaxLayer2D`, WebGPU TSL `SDFShape2D`, W3C `parseSVGPathData`, `StrokePath2D`, `createArrow2D`, `createSVGIcon2D`, `RichText2D`, `FlexContainer2D`, `FlowDiagram2D`, and `Puppet2D`. |
-| **Rust/WebAssembly CPU Kernels** | `rusty3js/wasm` | Zero-dependency Rust crate (`rust/rusty3js-wasm/`, compiled to `examples/jsm/wasm/rusty3js_core.wasm`, 435 KB, `+simd128`, ABI v1000) transparently accelerating **37 measured CPU hot paths** including **`decompose_image_to_pbr`** (Chord-inspired 5-map photo-to-PBR decomposer), **`build_bvh_sah`** (12-bin SAH binary BVH for `WebGPUPathTracer`), **`synthesize_micro_pbr`** (`14.2×` speedup, Substance-grade 4-map PBR synthesis), `SmartMaterialBaker`, `FluidSmokeGrid`, `GaussianSplatCloud`, `VoronoiFracture`, `ColorMatcher`, `VideoMotionTracker`, `BeatGridAnalyzer`, `MeshTextureBaker`, `SDFSculptor`, `PhysicsWorld`, `IrradianceProbeVolume`, `GeometryModifiers`, `FrameQualityMetrics`, `ColorGradingScopes`, `LightingMetrics`, `AudioReactiveDriver`, `AudioTrackMuxer`, `ProceduralScatter`, `PCGScatterVolume`, and `TerrainGenerator` — auto-loaded synchronously in Node.js, async `initRustyWasm()` in browsers, with automatic pure-JS fallback. |
+| **WebAssembly CPU Kernels in Schrimp** | `rusty3js/wasm` | The heavy CPU loops, written in [Schrimp](https://github.com/bchenner/schrimp) (`rust/rusty3js-wasm/smp/`) and compiled through Rust to one zero-dependency module, `examples/jsm/wasm/rusty3js_core.wasm` (about 1 MB, `+simd128`). They serve image QA, scopes, camera tracking, mattes, color matching, soundtracks, spatial audio, beat and lip-sync analysis, PBR synthesis, texture and light-probe baking, the path tracer's BVH, terrain, scatter, SDF sculpting, fracture, smoke, cloth, rigid bodies, Gaussian splats and mesh modifiers, and the Three.js addons `OBJLoader`, `STLLoader`, `PCDLoader`, `XYZLoader`, `VOXLoader`, `EXRLoader`, `EXRExporter`, `FBXLoader`, `NRRDLoader`, `SPZLoader`, `BufferGeometryUtils`, `ConvexHull`, `EdgeSplitModifier` and `unwrapUVs`. Loaded synchronously in Node.js and with `await initRustyWasm()` in browsers; without the module everything runs in JavaScript. See [`rust/rusty3js-wasm/README.md`](./rust/rusty3js-wasm/README.md). |
 
 ---
 
@@ -68,42 +68,75 @@ All benchmarks were executed strictly one GPU instance at a time on real headles
 | `PhysicalSky` + `VolumetricClouds` (16 steps) | **23.2 fps** | 43.20 ms |
 | `CinematicGI` `STUDIO` (full-res GTAO + SSGI + Fresnel SSR + SVGF) | **15.2 fps** | 65.82 ms |
 
-### 4. Rust/WebAssembly CPU Kernels (`rust/rusty3js-wasm/` `+simd128` vs Pure JS V8 Node 24)
+### 4. CPU Kernels (Schrimp, WebAssembly `+simd128`, Node 24)
 
-| CPU-Bound Workload | Pure JS (V8) | Rust/WASM (`+simd128`) | Speedup |
-|---|---:|---:|---:|
-| `15s generateSynthTrack` (`CINEMA_PULSE` quadrature synth) | 372.52 ms | **39.67 ms** | **9.39×** |
-| `1080p evaluateLightingQuality` (O(N) Quickselect quantiles) | 416.96 ms | **49.19 ms** | **8.48×** |
-| `XPBD Rigid Bodies` (40 colliding spheres/boxes, 60 frames) | 63.91 ms | **7.83 ms** | **8.17×** |
-| `1080p computeDiffHeatmapRGBA` | 54.22 ms | **8.65 ms** | **6.27×** |
-| `15s encodeWavBuffer` (stereo 16-bit PCM) | 30.80 ms | **5.76 ms** | **5.35×** |
-| `1080p analyzeColorScopes` (fused 4-scope pass) | 332.77 ms | **84.91 ms** | **3.92×** |
-| `SDFSculptor` Dual Surface Nets (`SCIFI_HELMET`, `48³` all-quad) | 71.48 ms | **22.70 ms** | **3.15×** |
-| `1080p detectBlankOrCorruptFrame` | 23.13 ms | **7.51 ms** | **3.08×** |
-| `SDFSculptor` `bakeSDFVolume` (`64³` `Data3DTexture`) | 73.22 ms | **24.52 ms** | **2.99×** |
-| `VideoMotionTracker` Pyramidal LK + RANSAC (`120f` @ `256×144`) | 401.60 ms | **146.90 ms** | **2.73×** |
-| `BeatGridAnalyzer` 3-Min Full Song (`180s` @ `44.1kHz`, FFT+DP+Drops) | 369.47 ms | **156.02 ms** | **2.37×** |
-| `30s AudioReactiveDriver` FFT (`60 fps`, `1024`-pt) | 56.71 ms | **24.39 ms** | **2.33×** |
-| `BeatGridAnalyzer` 1-Min Song (`60s` @ `44.1kHz`, FFT+DP+Drops) | 113.54 ms | **50.48 ms** | **2.25×** |
-| `3D Bounce-Light Irradiance Probes` (144 probes, 64 rays, 2 bounces) | 120.64 ms | **52.69 ms** | **2.29×** |
-| `1080p computeSSIM` (`8×8`, `stride=4`) | 63.03 ms | **27.79 ms** | **2.27×** |
-| `SDFSculptor` Dual Surface Nets (`SCIFI_HELMET`, `64³` all-quad) | 137.27 ms | **61.27 ms** | **2.24×** |
-| `Taubin Non-Shrinking Smooth` (20,480 tris, 10 passes) | 15.36 ms | **7.20 ms** | **2.13×** |
-| `MeshTextureBaker` UV AO + Bent Normal + Thickness (`256²`, 2.36M BVH rays) | 9,547.86 ms | **4,615.41 ms** | **2.07×** |
-| `1080p computeMAE` / `computeMSE` | 13.60 / 6.07 ms | **7.03 / 3.83 ms** | **1.93× / 1.58×** |
-| `XPBD Cloth` (30×30 grid, 60 frames, 4 substeps) | 205.10 ms | **118.30 ms** | **1.73×** |
-| `TerrainGenerator` `256×256` (`ALPINE_RIDGE` full mesh) | 61.70 ms | **36.56 ms** | **1.69×** |
-| `ProceduralScatter` Bridson Poisson-disk (5,000 pts) | 25.07 ms | **15.16 ms** | **1.65×** |
-| `3D fBm Mesh Displacement` (20,480 tris, 4 octaves) | 5.25 ms | **3.22 ms** | **1.63×** |
-| `MeshTextureBaker` High->Low Cage Normal Map (`256²` BVH) | 55.87 ms | **41.90 ms** | **1.33×** |
-| `MeshTextureBaker` Seamless 4-Map PBR Texture Set (`512²` `BRICK_STONE`) | 34.30 ms | **27.78 ms** | **1.23×** |
-| `VideoMotionTracker` Auto Subject Matte (`120f` @ `320×180`, interior closure) | 573.40 ms | **362.60 ms** | **1.58×** |
-| `VideoMotionTracker` 64-Bin Scene Palette Harmonizer (`120f` @ `320×180`) | 53.30 ms | **44.90 ms** | **1.19×** |
-| `SmartMaterialBaker` 4-Map PBR+ORM Bake (`512²` AO+Curv+Grunge) | 53.69 ms | **16.97 ms** | **3.16×** |
-| `FluidSmokeGrid` Navier-Stokes + Vorticity (`128²`, 30 steps) | 71.62 ms | **35.97 ms** | **1.99×** |
-| `GaussianSplatCloud` 16-bit LSD Radix Depth Sort (100k splats) | 1.51 ms | **0.83 ms** | **1.83×** |
-| `VoronoiFracture` Exact 3D Sutherland-Hodgman Box Shatter (64 shards) | 9.90 ms | **5.96 ms** | **1.66×** |
-| `ColorMatcher` Reinhard Opponent Color Transfer (`1280×720` HD) | 17.40 ms | **11.70 ms** | **1.49×** |
+Shortest time in milliseconds of the public function, called with the same input. **v0.11.0** is that release with its WASM module, and for the Three.js addons the original addon. **JavaScript** is what now runs without the module. Print the last two columns with:
+
+```sh
+node --import ./test/rusty3js/loader.mjs examples/rusty3js_kernel_benchmark.mjs
+```
+
+| Video and image | v0.11.0 | JavaScript | Kernel | Kernel vs v0.11.0 |
+|---|---:|---:|---:|---:|
+| 1080p `analyzeColorScopes` | 23 | 84 | **7.2** | **3.2×** |
+| 1080p `evaluateLightingQuality` | 13 | 87 | **8.9** | **1.4×** |
+| 1080p `computeDiffHeatmapRGBA` | 6.7 | 62 | **5.1** | **1.3×** |
+| 1080p `computeSSIM` | 19 | 43 | **7.1** | **2.7×** |
+| 1080p `computeMAE` | 11 | 21 | **2.3** | **4.8×** |
+| 1080p `detectBlankOrCorruptFrame` | 4.6 | 18 | **1.9** | **2.4×** |
+| 1080p `matchFrameColor` | 33 | 45 | **7.7** | **4.3×** |
+| 1080p `trackFrameMotion` | 17 | 40 | **9.3** | **1.8×** |
+| 1080p `extractSubjectMatte` | 84 | 128 | **17** | **4.8×** |
+
+| Sound | v0.11.0 | JavaScript | Kernel | Kernel vs v0.11.0 |
+|---|---:|---:|---:|---:|
+| 60 s `generateSynthTrack` | 159 | 536 | **69** | **2.3×** |
+| 60 s `encodeWavBuffer` | 30 | 16 | **13** | **2.2×** |
+| 60 s `analyzeBeatGrid` | 48 | 66 | **12** | **4.0×** |
+| 60 s `analyzePCMToEnvelope` | 48 | 44 | **8.1** | **5.9×** |
+| 60 s `analyzeVoiceoverToLipSync` | 213 | 102 | **40** | **5.4×** |
+| 60 s `mixSpatialAudioScene`, 3 sources | 446 | 266 | **118** | **3.8×** |
+
+| Materials and light | v0.11.0 | JavaScript | Kernel | Kernel vs v0.11.0 |
+|---|---:|---:|---:|---:|
+| 512² `decomposeImageToPBR` | 114 | 195 | **22** | **5.3×** |
+| 512² `synthesizeMicroPBRMaps` | 229 | 304 | **37** | **6.2×** |
+| 512² `generateSeamlessPBRTextureSet` | 36 | 21 | **3.8** | **9.6×** |
+| 1024² `bakeSmartMaterialMaps` | 69 | 53 | **18** | **3.9×** |
+| 256² `bakeMeshMaps` | 4680 | 6728 | **797** | **5.9×** |
+| 8³ light probes, 64 rays, 2 bounces | 91 | 89 | **27** | **3.3×** |
+| 50k triangles, tree of the path tracer | 78 | 157 | **17** | **4.6×** |
+
+| Worlds and physics | v0.11.0 | JavaScript | Kernel | Kernel vs v0.11.0 |
+|---|---:|---:|---:|---:|
+| 256² `buildTerrain` | 35 | 16 | **7.9** | **4.5×** |
+| `poissonDiskSample`, 10k points | 29 | 33 | **11** | **2.6×** |
+| 64³ `SDFSculptor`, helmet | 44 | 153 | **11** | **3.8×** |
+| `fractureBoxVoronoi`, 200 shards | 45 | 31 | **12** | **3.8×** |
+| 128² `FluidSmokeGrid`, 30 steps | 43 | 89 | **21** | **2.1×** |
+| 30 × 30 `ClothBody`, 60 frames | 66 | 120 | **34** | **1.9×** |
+| 40 `RigidBody`, 60 frames | 3.0 | 5.8 | **3.1** | **1.0×** |
+| 200k `GaussianSplatCloud`, load | 40 | 71 | **27** | **1.5×** |
+| 200k `GaussianSplatCloud`, sort | 37 | 33 | **8.2** | **4.6×** |
+
+| Meshes | v0.11.0 | JavaScript | Kernel | Kernel vs v0.11.0 |
+|---|---:|---:|---:|---:|
+| 20k triangles, `subdivideMesh` | 25 | 23 | **12** | **2.0×** |
+| 20k triangles, `smoothMesh`, 10 passes | 25 | 17 | **9.9** | **2.5×** |
+| 20k triangles, `displaceMesh` | 13 | 20 | **12** | **1.1×** |
+
+| three.js addons | v0.11.0 | JavaScript | Kernel | Kernel vs v0.11.0 |
+|---|---:|---:|---:|---:|
+| 50k triangles, `mergeVertices` | 17 | 18 | **9.6** | **1.8×** |
+| 50k triangles, `toCreasedNormals` | 13 | 11 | **8.9** | **1.4×** |
+| 50k triangles, `EdgeSplitModifier` | 23 | 26 | **8.7** | **2.6×** |
+| 25k points, `ConvexHull` | 8.0 | 8.7 | **6.2** | **1.3×** |
+| 50k faces, `OBJLoader` | 119 | 127 | **21** | **5.8×** |
+| 50k faces, `STLLoader`, ASCII | 74 | 77 | **29** | **2.5×** |
+| 200k points, `PCDLoader`, ASCII | 77 | 87 | **33** | **2.3×** |
+| 128³ `NRRDLoader`, gzip | 65 | 57 | **45** | **1.5×** |
+| 1024² `EXRLoader`, ZIP | 72 | 57 | **23** | **3.2×** |
+| 1024² `EXRExporter`, ZIP | 320 | 118 | **70** | **4.5×** |
 
 ---
 
@@ -148,7 +181,8 @@ import { initRustyWasm, getRustyWasmInfo } from 'rusty3js/wasm';
 
 ### Three.js Addon Compatibility & Vendoring Notes
 
-- **All 496 built-in Three.js addons (`examples/jsm/*`)** are preserved unmodified under `rusty3js/addons`, `rusty3js/addons/*`, and `rusty3js/examples/jsm/*` (`src/` has zero modifications vs upstream `r188dev`).
+- **All 496 built-in Three.js addons (`examples/jsm/*`)** keep their API under `rusty3js/addons`, `rusty3js/addons/*`, and `rusty3js/examples/jsm/*` (`src/` has zero modifications vs upstream `r188dev`). About 40 loaders, exporters and geometry addons are faster inside; golden tests in `test/rusty3js/` hold them to the results of the originals.
+- **New addons for large meshes:** `utils/FastEdges.js` (`createEdgesGeometry` and `createWireframeGeometry` replace `EdgesGeometry` and `WireframeGeometry`, 6 to 28 times faster) and `utils/TreeRaycaster.js` (a `Raycaster` that finds hits with a tree).
 - **Third-party npm Three.js addons** (e.g., `three-mesh-bvh`, `camera-controls`, `troika-three-text`, `@react-three/drei`) import bare `'three'`. Alias `'three'` to `'rusty3js'` (or `'rusty3js/webgpu'` in WebGPU apps) in your bundler (`esbuild`, `Vite`, `Rollup`, `webpack`) or install `"three": "npm:rusty3js@..."` so every addon shares a single Three.js runtime instance. Note that legacy WebGL-only GLSL `EffectComposer` passes remain for `WebGLRenderer`; `WebGPURenderer` scenes use TSL `NodeMaterial` and `PostProcessing` passes.
 - **Vendoring `build/` files:** When running `npm run build` to vendor compiled bundles into another app (such as PatchWork Animate), copy **`build/three.nodes.js`** alongside `build/three.module.js`, `build/three.core.js`, `build/three.webgpu.js`, and `build/three.tsl.js` (because `r188dev` `three.webgpu.js` and `three.tsl.js` import `./three.nodes.js`). On Windows, pass `-c core.autocrlf=false` when exporting a clean LF archive via `git -c core.autocrlf=false archive ...`.
 
@@ -211,10 +245,10 @@ Launch a local dev server (`npm run preview` or any static server from repo root
 # Install devDependencies (set PUPPETEER_SKIP_DOWNLOAD=1 to use system Chrome)
 npm install
 
-# Rebuild Rust/WASM acceleration kernels (requires rustup + wasm32-unknown-unknown target)
+# Rebuild the WASM kernels (requires rustup + wasm32-unknown-unknown target; see rust/rusty3js-wasm/README.md)
 npm run build-wasm
 
-# Run all 704 Rusty3JS Node unit, Rust/WASM parity, WGSL shader compilation, game-deprecation, and strict TypeScript 6 declaration tests
+# Run all Rusty3JS Node unit, WASM parity, WGSL shader compilation, game-deprecation, and strict TypeScript 6 declaration tests
 node --import ./test/rusty3js/loader.mjs --test test/rusty3js/*.test.mjs
 
 # Lint core, addons, editor, CLIs, showcases, and tests
