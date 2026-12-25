@@ -2,7 +2,7 @@
 
 **Offline cinematic 3D & 2D video-creation engine built on Three.js (WebGPU / WebGL) + Rust/WebAssembly SIMD128.**
 
-> Forked from [mrdoob/three.js](https://github.com/mrdoob/three.js) (`r188dev`, commit `2d050a4b7`) under the MIT License. Upstream Three.js `src/` remains 100% unmodified for drop-in addon compatibility, while strictly game/XR-only addons are formally deprecated ([DEPRECATED.md](./DEPRECATED.md)).
+> Forked from [mrdoob/three.js](https://github.com/mrdoob/three.js) (`r188`) under the MIT License. Upstream Three.js `src/` remains 100% unmodified for drop-in addon compatibility, while strictly game/XR-only addons are formally deprecated ([DEPRECATED.md](./DEPRECATED.md)).
 
 📖 **Deep-Dive Documentation:** [ENGINE_INTERNALS.md](./ENGINE_INTERNALS.md) (WebGL/WebGPU frame trace, TSL->WGSL compilation, capture bottleneck analysis) · [RESEARCH_ARXIV_STUDIOS.md](./RESEARCH_ARXIV_STUDIOS.md) (arXiv & animation studio research, 3D topology mastery, Tripo3D/TRELLIS AI integration) · [DEPRECATED.md](./DEPRECATED.md) (video-only scope & deprecated game/XR modules) · [ROADMAP.md](./ROADMAP.md)
 
@@ -183,10 +183,10 @@ import { initRustyWasm, getRustyWasmInfo } from 'rusty3js/wasm';
 
 ### Three.js Addon Compatibility & Vendoring Notes
 
-- **All 496 built-in Three.js addons (`examples/jsm/*`)** keep their API under `rusty3js/addons`, `rusty3js/addons/*`, and `rusty3js/examples/jsm/*` (`src/` has zero modifications vs upstream `r188dev`). About 40 loaders, exporters and geometry addons are faster inside; golden tests in `test/rusty3js/` hold them to the results of the originals.
+- **All 488 built-in Three.js addons (`examples/jsm/*`)** keep their API under `rusty3js/addons`, `rusty3js/addons/*`, and `rusty3js/examples/jsm/*` (`src/` has zero modifications vs upstream `r188`). About 40 loaders, exporters and geometry addons are faster inside; golden tests in `test/rusty3js/` hold them to the results of the originals.
 - **New addons for large meshes:** `utils/FastEdges.js` (`createEdgesGeometry` and `createWireframeGeometry` replace `EdgesGeometry` and `WireframeGeometry`, 6 to 28 times faster) and `utils/TreeRaycaster.js` (a `Raycaster` that finds hits with a tree).
 - **Third-party npm Three.js addons** (e.g., `three-mesh-bvh`, `camera-controls`, `troika-three-text`, `@react-three/drei`) import bare `'three'`. Alias `'three'` to `'rusty3js'` (or `'rusty3js/webgpu'` in WebGPU apps) in your bundler (`esbuild`, `Vite`, `Rollup`, `webpack`) or install `"three": "npm:rusty3js@..."` so every addon shares a single Three.js runtime instance. Note that legacy WebGL-only GLSL `EffectComposer` passes remain for `WebGLRenderer`; `WebGPURenderer` scenes use TSL `NodeMaterial` and `PostProcessing` passes.
-- **Vendoring `build/` files:** When running `npm run build` to vendor compiled bundles into another app (such as PatchWork Animate), copy **`build/three.nodes.js`** alongside `build/three.module.js`, `build/three.core.js`, `build/three.webgpu.js`, and `build/three.tsl.js` (because `r188dev` `three.webgpu.js` and `three.tsl.js` import `./three.nodes.js`). On Windows, pass `-c core.autocrlf=false` when exporting a clean LF archive via `git -c core.autocrlf=false archive ...`.
+- **Vendoring `build/` files:** When running `npm run build` to vendor compiled bundles into another app (such as PatchWork Animate), copy **`build/three.nodes.js`** alongside `build/three.module.js`, `build/three.core.js`, `build/three.webgpu.js`, and `build/three.tsl.js` (because `three.webgpu.js` and `three.tsl.js` import `./three.nodes.js`). On Windows, pass `-c core.autocrlf=false` when exporting a clean LF archive via `git -c core.autocrlf=false archive ...`.
 
 ### Four Studio CLIs (`rusty3js-render`, `rusty3js-musicvideo`, `rusty3js-init`, `rusty3js-qa`)
 
