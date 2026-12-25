@@ -1888,8 +1888,11 @@ function extractSceneForPathTracing( scene, options = {} ) {
 
 	}
 
+	const isLight = new Uint8Array( triCount );
+
 	strongest.forEach( ( { triangle, emission }, i ) => {
 
+		isLight[ triangle ] = 1;
 		const [ ax, ay, az, bx, by, bz, cx, cy, cz ] = points.subarray( triangle * 9, triangle * 9 + 9 );
 
 		lightList.push( {
@@ -1942,6 +1945,7 @@ function extractSceneForPathTracing( scene, options = {} ) {
 		triPos[ pBase + 4 ] = points[ vp + 3 ] - v0x;
 		triPos[ pBase + 5 ] = points[ vp + 4 ] - v0y;
 		triPos[ pBase + 6 ] = points[ vp + 5 ] - v0z;
+		triPos[ pBase + 7 ] = isLight[ src ];
 		triPos[ pBase + 8 ] = points[ vp + 6 ] - v0x;
 		triPos[ pBase + 9 ] = points[ vp + 7 ] - v0y;
 		triPos[ pBase + 10 ] = points[ vp + 8 ] - v0z;
@@ -3219,6 +3223,20 @@ fn misPowerHeuristic( pdfA: f32, pdfB: f32 ) -> f32 {
 	return a2 / max( a2 + b2, 1e-12 );
 }
 
+// Weight of a light that a ray hit, so that together with the light samples of the last corner it counts once.
+// pdfBSDF is negative when that corner did not sample the lights, and 0 when its light samples also went this way
+// through glass.
+fn hitWeight( pdfBSDF: f32, pdfLight: f32 ) -> f32 {
+	if ( pdfBSDF < 0.0 ) {
+		return 1.0;
+	}
+	return misPowerHeuristic( pdfBSDF, pdfLight );
+}
+
+fn sunSolidAngle( cosDisk: f32 ) -> f32 {
+	return TWO_PI * max( 1.0 - cosDisk, 1e-6 );
+}
+
 // ============================================================================
 // Main Compute Path Tracer Kernel
 // ============================================================================
@@ -3273,24 +3291,20 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 		var throughput = vec3<f32>( 1.0 );
 		var radiance = vec3<f32>( 0.0 );
-		var prevSpecular = true;
-		var prevPdfBSDF: f32 = 1.0;
+		var prevPdfBSDF: f32 = - 1.0; // see hitWeight()
 		var heroChannel: i32 = - 1;
 
 		for ( var bounce: u32 = 0u; bounce <= u.maxBounces; bounce = bounce + 1u ) {
 			let dim = 1u + bounce * 7u;
+			// Light that is found right after the first corner is as direct as the light samples of that corner
+			let lightClamp = select( u.indirectClamp, 1e5, bounce == 0u || ( bounce == 1u && prevPdfBSDF > 0.0 ) );
 			let hit = traceBVHClosest( rayOrig, rayDir, 1e-4, 1e30, bounce == 0u );
 			let lightHit = intersectAreaLights( rayOrig, rayDir, select( 1e30, hit.t, hit.hit ) );
 
 			// Direct hit on analytic RectAreaLight softbox
 			if ( lightHit.hit ) {
-				var misW = 1.0;
-				if ( ! prevSpecular && u.lightCount > 0u ) {
-					let pdfLightPick = lightHit.pdfSolidAngle / f32( u.lightCount );
-					misW = misPowerHeuristic( prevPdfBSDF, pdfLightPick );
-				}
-				let contrib = throughput * lightHit.emission * misW;
-				radiance = radiance + select( sanitizeVec3( contrib, u.indirectClamp ), sanitizeVec3( contrib, 1e5 ), bounce == 0u );
+				let contrib = throughput * lightHit.emission * hitWeight( prevPdfBSDF, lightHit.pdfSolidAngle / f32( u.lightCount ) );
+				radiance = radiance + sanitizeVec3( contrib, lightClamp );
 				break;
 			}
 
@@ -3301,25 +3315,30 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 					envCol = evalEnvMapDir( rayDir );
 					if ( bounce == 0u ) {
 						envCol = envCol * u.envBgIntensity;
-					} else if ( ! prevSpecular ) {
-						let pdfEnv = evalEnvMapPdf( rayDir );
-						envCol = envCol * misPowerHeuristic( prevPdfBSDF, pdfEnv );
+					} else {
+						envCol = envCol * hitWeight( prevPdfBSDF, evalEnvMapPdf( rayDir ) );
 					}
 				} else {
-					envCol = evalEnvironment( rayDir, prevSpecular );
-					if ( ! prevSpecular && u.hasSceneSun == 0u && dot( u.sunRadiance, u.sunRadiance ) > 1e-6 ) {
-						let sunD = safeNormalize( u.sunDir );
+					envCol = evalEnvironment( rayDir, prevPdfBSDF < 0.0 );
+					if ( prevPdfBSDF > 0.0 && u.hasSceneSun == 0u ) {
 						let cosDisk = cos( max( u.sunAngularRadius, 0.002 ) );
-						if ( dot( rayDir, sunD ) >= cosDisk ) {
-							let solidAngle = TWO_PI * max( 1.0 - cosDisk, 1e-6 );
-							let pdfSun = 1.0 / solidAngle;
-							let wMIS = misPowerHeuristic( prevPdfBSDF, pdfSun );
-							envCol = envCol + ( u.sunRadiance / max( solidAngle, 1e-4 ) ) * wMIS;
+						if ( dot( rayDir, safeNormalize( u.sunDir ) ) >= cosDisk ) {
+							let pdfSun = 1.0 / sunSolidAngle( cosDisk );
+							envCol = envCol + u.sunRadiance * pdfSun * hitWeight( prevPdfBSDF, pdfSun );
 						}
 					}
 				}
-				let contrib = throughput * envCol;
-				radiance = radiance + select( sanitizeVec3( contrib, u.indirectClamp ), sanitizeVec3( contrib, 1e5 ), bounce == 0u );
+				if ( prevPdfBSDF > 0.0 ) {
+					for ( var i: u32 = 0u; i < u.lightCount; i = i + 1u ) {
+						let l = lights[ i ];
+						let cosDisk = cos( max( l.uAxisRadius.w, 0.002 ) );
+						if ( u32( l.posKind.w + 0.5 ) == 1u && dot( rayDir, safeNormalize( l.uAxisRadius.xyz ) ) >= cosDisk ) {
+							let pdfSun = 1.0 / sunSolidAngle( cosDisk );
+							envCol = envCol + l.colorAux.xyz * pdfSun * hitWeight( prevPdfBSDF, pdfSun / f32( u.lightCount ) );
+						}
+					}
+				}
+				radiance = radiance + sanitizeVec3( throughput * envCol, lightClamp );
 				break;
 			}
 
@@ -3437,8 +3456,13 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 			// Emissive surface contribution
 			if ( dot( emissive, emissive ) > 1e-6 ) {
-				let emContrib = throughput * emissive;
-				radiance = radiance + select( sanitizeVec3( emContrib, u.indirectClamp ), sanitizeVec3( emContrib, 1e5 ), bounce == 0u );
+				if ( tp.e1Pad.w > 0.5 ) {
+					// One of the lights
+					let pdfLight = hit.t * hit.t / max( max( ts.uvExtra.w, 1e-5 ) * abs( dot( ngRaw, rayDir ) ) * f32( u.lightCount ), 1e-12 );
+					radiance = radiance + sanitizeVec3( throughput * emissive * hitWeight( prevPdfBSDF, pdfLight ), lightClamp );
+				} else {
+					radiance = radiance + sanitizeVec3( throughput * emissive, select( u.indirectClamp, 1e5, bounce == 0u ) );
+				}
 			}
 
 			// ----------------------------------------------------------------
@@ -3498,23 +3522,24 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 						rayDir = reflDir;
 					}
 					rayOrig = hitPos + ng * rayEps;
+					prevPdfBSDF = - 1.0;
 				} else {
 					// Snell refraction across glass boundary
 					let refrDir = refract( rayDir, microN, eta );
 					if ( dot( refrDir, refrDir ) < 1e-6 ) {
 						rayDir = safeNormalize( reflect( rayDir, ng ) );
 						rayOrig = hitPos + ng * rayEps;
+						prevPdfBSDF = - 1.0;
 					} else {
 						rayDir = safeNormalize( refrDir );
 						rayOrig = hitPos - ng * rayEps;
+						prevPdfBSDF = min( prevPdfBSDF, 0.0 );
 						if ( frontFace ) {
 							throughput = throughput * mix( vec3<f32>( 1.0 ), albedo, 0.35 );
 						}
 					}
 				}
 
-				prevSpecular = true;
-				prevPdfBSDF = 1e6;
 				continue;
 			}
 
@@ -3567,7 +3592,8 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 						let bsdf = evalOpaqueBSDF( ns, V, L, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity );
 						let vis = traceShadowTransmittance( shadowOrigin, L, rayEps, 1e20 );
 						if ( dot( vis, vis ) > 1e-6 ) {
-							let direct = throughput * l.colorAux.xyz * bsdf.f * NoL * vis * lightScale;
+							let wMIS = misPowerHeuristic( 1.0 / ( sunSolidAngle( cosMax ) * lightScale ), bsdf.pdf );
+							let direct = throughput * l.colorAux.xyz * bsdf.f * NoL * vis * ( lightScale * wMIS );
 							radiance = radiance + select( sanitizeVec3( direct, u.indirectClamp ), sanitizeVec3( direct, 1e5 ), bounce == 0u );
 						}
 					}
@@ -3676,9 +3702,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 					let bsdf = evalOpaqueBSDF( ns, V, L, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity );
 					let vis = traceShadowTransmittance( shadowOrigin, L, rayEps, 1e20 );
 					if ( dot( vis, vis ) > 1e-6 ) {
-						let solidAngle = TWO_PI * max( 1.0 - cosMax, 1e-6 );
-						let pdfSun = 1.0 / solidAngle;
-						let wMIS = misPowerHeuristic( pdfSun, bsdf.pdf );
+						let wMIS = misPowerHeuristic( 1.0 / sunSolidAngle( cosMax ), bsdf.pdf );
 						let direct = throughput * u.sunRadiance * bsdf.f * NoL * vis * wMIS;
 						radiance = radiance + select( sanitizeVec3( direct, u.indirectClamp ), sanitizeVec3( direct, 1e5 ), bounce == 0u );
 					}
@@ -3715,8 +3739,6 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 				let Fc = fresnelSchlick( VoH, vec3<f32>( 0.04 ) ).x;
 				let G2overG1 = g2HeightCorrelated( NoV, lLoc.z, alphaC ) / max( g1GGX( NoV, alphaC ), 1e-5 );
 				throughput = throughput * vec3<f32>( ( clearcoat * Fc * G2overG1 ) / max( pCoat, 1e-4 ) );
-				prevSpecular = clearcoatRoughness < 0.08;
-				prevPdfBSDF = ( dGGX( max( hLoc.z, 1e-4 ), alphaC ) * g1GGX( NoV, alphaC ) / max( 4.0 * NoV, 1e-5 ) ) * pCoat;
 			} else {
 				if ( pCoat > 0.0 ) {
 					let coatAtten = 1.0 - clearcoat * fresnelSchlick( NoV, vec3<f32>( 0.04 ) ).x;
@@ -3738,16 +3760,12 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 					let F = fresnelSchlick( VoH, f0 );
 					let G2overG1 = g2HeightCorrelated( NoV, lLoc.z, alpha ) / max( g1GGX( NoV, alpha ), 1e-5 );
 					throughput = throughput * ( F * G2overG1 / max( pSpec, 1e-4 ) );
-					prevSpecular = roughness < 0.08;
-					prevPdfBSDF = ( dGGX( max( hLoc.z, 1e-4 ), alpha ) * g1GGX( NoV, alpha ) / max( 4.0 * NoV, 1e-5 ) ) * pSpec * ( 1.0 - pCoat );
 				} else {
 					// Diffuse Lambertian cosine-weighted hemisphere lobe
 					let lLoc = sampleCosineHemisphere( xi.x, xi.y );
 					nextDir = safeNormalize( toWorld( basis, lLoc ) );
 					let diffWeight = albedo * ( 1.0 - metalness ) * ( vec3<f32>( 1.0 ) - fView ) / max( 1.0 - pSpec, 1e-4 );
 					throughput = throughput * diffWeight;
-					prevSpecular = false;
-					prevPdfBSDF = ( lLoc.z * INV_PI ) * ( 1.0 - pSpec ) * ( 1.0 - pCoat );
 				}
 			}
 
@@ -3757,6 +3775,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 			rayOrig = shadowOrigin;
 			rayDir = nextDir;
+			prevPdfBSDF = evalOpaqueBSDF( ns, V, nextDir, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity ).pdf;
 
 			// Russian Roulette path termination after bounce 3
 			if ( bounce >= 3u ) {
