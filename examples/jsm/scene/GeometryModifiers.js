@@ -1108,7 +1108,7 @@ function _evalRationalArc( a, c, b, wArc, t ) {
  * @param {number} [options.width=0.04] - Bevel inset width in world units.
  * @param {number} [options.segments=2] - Bevel profile subdivisions (`1` = flat chamfer, `>= 2` = curved fillet).
  * @param {number} [options.angleThreshold=30] - Dihedral angle threshold in degrees above which edges are beveled.
- * @param {boolean} [options.clampOverlap=true] - Clamps bevel inset to avoid overlapping adjacent edges.
+ * @param {boolean} [options.clampOverlap=true] - Clamps bevel inset to avoid overlapping adjacent edges. Each edge keeps a tenth of its length.
  * @param {number} [options.weldTolerance=1e-5] - Spatial vertex weld tolerance.
  * @return {BufferGeometry} Beveled geometry with smooth normals and bounds.
  */
@@ -1273,6 +1273,7 @@ export function bevelMesh( geometry, options = {} ) {
 	triVertCorner.fill( - 1 );
 
 	const vertFanRings = new Array( vCount );
+	const roomy = new Map(); // vertices with a clamped inset that have room for a wider one
 
 	for ( let v = 0; v < vCount; v ++ ) {
 
@@ -1429,6 +1430,9 @@ export function bevelMesh( geometry, options = {} ) {
 
 		// Compute inset vertex position for each smooth fan around `v`
 		const fanInfos = [];
+		let room = clampOverlap && isClosedRing ? width : 0; // the widest inset that leaves each edge a tenth of its length
+		let least = Infinity; // the insets in use, as widths
+		let most = 0;
 
 		for ( let fi = 0; fi < fans.length; fi ++ ) {
 
@@ -1553,6 +1557,9 @@ export function bevelMesh( geometry, options = {} ) {
 			let ox = 0;
 			let oy = 0;
 			let oz = 0;
+			let ux = 0; // the same for a width of 1, without a clamp
+			let uy = 0;
+			let uz = 0;
 
 			const denom = dEx * nSx + dEy * nSy + dEz * nSz;
 
@@ -1575,6 +1582,9 @@ export function bevelMesh( geometry, options = {} ) {
 				ox = alpha * dSx + beta * dEx;
 				oy = alpha * dSy + beta * dEy;
 				oz = alpha * dSz + beta * dEz;
+				ux = dSx / denom2 + dEx / denom;
+				uy = dSy / denom2 + dEy / denom;
+				uz = dSz / denom2 + dEz / denom;
 
 			} else {
 
@@ -1602,6 +1612,9 @@ export function bevelMesh( geometry, options = {} ) {
 					ox = ix * inv;
 					oy = iy * inv;
 					oz = iz * inv;
+					ux = ix / iLen;
+					uy = iy / iLen;
+					uz = iz / iLen;
 
 				}
 
@@ -1624,6 +1637,22 @@ export function bevelMesh( geometry, options = {} ) {
 
 			}
 
+			const uLen = Math.sqrt( ux * ux + uy * uy + uz * uz );
+			const taken = uLen > 0 ? Math.sqrt( ox * ox + oy * oy + oz * oz ) / uLen : width;
+			least = Math.min( least, taken );
+			most = Math.max( most, taken );
+
+			for ( let j = 0; j <= fanTris.length; j ++ ) {
+
+				const nbr = ( j < fanTris.length ? fanTris[ j ].a : endNbr ) * 3;
+				const ex = pos[ nbr ] - px;
+				const ey = pos[ nbr + 1 ] - py;
+				const ez = pos[ nbr + 2 ] - pz;
+				const along = ux * ex + uy * ey + uz * ez; // times the length of the edge
+				if ( along > 0 ) room = Math.min( room, 0.45 * ( ex * ex + ey * ey + ez * ez ) / along );
+
+			}
+
 			const vid = pushVert( px + ox, py + oy, pz + oz );
 
 			for ( let j = 0; j < fanTris.length; j ++ ) {
@@ -1640,6 +1669,7 @@ export function bevelMesh( geometry, options = {} ) {
 				vid,
 				normal: [ nx, ny, nz ],
 				pos: [ px + ox, py + oy, pz + oz ],
+				inset: [ ux, uy, uz ],
 				triangle: fanTris[ 0 ].t,
 				exitEdge: eEnd
 			} );
@@ -1652,7 +1682,11 @@ export function bevelMesh( geometry, options = {} ) {
 			origPos: [ px, py, pz ]
 		};
 
+		if ( room > least * ( 1 + 1e-6 ) && room >= most * ( 1 - 1e-6 ) ) roomy.set( v, room );
+
 	}
+
+	if ( roomy.size > 0 ) _widenInsets( roomy, vertFanRings, vertTris, idx, triVertCorner, triNormals, triAreas, outPos );
 
 	const outIdx = [];
 	const outSource = []; // the corner of the source triangles that has the texture of each output corner
@@ -2164,6 +2198,76 @@ function _joinTexture( texture, indices, paint ) {
 	}
 
 	return { layout: [ { name: 'uv', itemSize: 2 }, ...layout ], size: size + 2, values: joined, materials };
+
+}
+
+/**
+ * Moves the corners of a bevel to a wider inset, except where that would fold a triangle.
+ *
+ * @private
+ * @param {Map<number, number>} roomy - The width for each vertex that has room.
+ * @param {Array<?Object>} rings - The smooth fans around each vertex. Their positions are updated.
+ * @param {Array<Array<Object>>} vertTris - The triangles around each vertex.
+ * @param {Uint32Array} idx - The source triangles.
+ * @param {Int32Array} corners - The inset corner for each corner of the source triangles.
+ * @param {Float64Array} normals - The normals of the source triangles.
+ * @param {Float64Array} areas - The areas of the source triangles.
+ * @param {Array<number>} outPos - The points of the beveled mesh, which are updated.
+ */
+function _widenInsets( roomy, rings, vertTris, idx, corners, normals, areas, outPos ) {
+
+	function place( { vid, pos }, x, y, z ) {
+
+		pos[ 0 ] = outPos[ vid * 3 ] = x;
+		pos[ 1 ] = outPos[ vid * 3 + 1 ] = y;
+		pos[ 2 ] = outPos[ vid * 3 + 2 ] = z;
+
+	}
+
+	const clamped = new Map();
+	const open = new Set(); // the triangles to look at
+
+	for ( const [ v, width ] of roomy ) {
+
+		const { fans, origPos } = rings[ v ];
+		clamped.set( v, fans.map( ( { pos } ) => pos.slice() ) );
+		for ( const fan of fans ) place( fan, origPos[ 0 ] + fan.inset[ 0 ] * width, origPos[ 1 ] + fan.inset[ 1 ] * width, origPos[ 2 ] + fan.inset[ 2 ] * width );
+		for ( const { t } of vertTris[ v ] ) open.add( t );
+
+	}
+
+	for ( const t of open ) {
+
+		open.delete( t );
+
+		const b = t * 3;
+		const p = corners[ b ] * 3;
+		const q = corners[ b + 1 ] * 3;
+		const r = corners[ b + 2 ] * 3;
+		const abx = outPos[ q ] - outPos[ p ];
+		const aby = outPos[ q + 1 ] - outPos[ p + 1 ];
+		const abz = outPos[ q + 2 ] - outPos[ p + 2 ];
+		const acx = outPos[ r ] - outPos[ p ];
+		const acy = outPos[ r + 1 ] - outPos[ p + 1 ];
+		const acz = outPos[ r + 2 ] - outPos[ p + 2 ];
+		const area = 0.5 * ( ( aby * acz - abz * acy ) * normals[ b ] + ( abz * acx - abx * acz ) * normals[ b + 1 ] + ( abx * acy - aby * acx ) * normals[ b + 2 ] );
+
+		// A tenth of each edge is a hundredth of the area
+		if ( area >= 0.009 * areas[ t ] ) continue;
+
+		for ( let k = 0; k < 3; k ++ ) {
+
+			const v = idx[ b + k ];
+			const before = clamped.get( v );
+			if ( before === undefined ) continue;
+
+			clamped.delete( v );
+			rings[ v ].fans.forEach( ( fan, i ) => place( fan, before[ i ][ 0 ], before[ i ][ 1 ], before[ i ][ 2 ] ) );
+			for ( const { t: other } of vertTris[ v ] ) open.add( other );
+
+		}
+
+	}
 
 }
 
