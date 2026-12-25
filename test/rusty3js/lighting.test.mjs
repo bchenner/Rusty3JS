@@ -17,6 +17,7 @@ import {
 	PointLight,
 	RGBAFormat,
 	Scene,
+	SpotLight,
 	Vector3,
 	Vector4,
 	WebGPUCoordinateSystem
@@ -325,6 +326,20 @@ describe( 'PCSSShadowNode & createPCSSFilter', () => {
 
 		assert.ok( wgslReversed.includes( 'textureLoad(' ) );
 		assert.ok( wgslReversed.includes( 'textureSampleCompare(' ) );
+
+		// The depth of a spot light is not a distance, so its filter needs the planes of the shadow camera
+		const spot = new SpotLight( 0xffffff, 2 );
+		const wgslSpot = generateCode( () => customFilter( {
+			depthTexture,
+			shadowCoord: vec3( 0.5, 0.5, 0.4 ),
+			shadow: spot.shadow,
+			depthLayer: 0
+		} ), 'wgsl', createWGSLRenderer( false ) );
+
+		// near * far / ( far - depth * ( far - near ) ), for the receiver and for every blocker
+		const distance = /\( render\.(\w+) \* render\.(\w+) \) \/ \( render\.\2 - \( .+? \* \( render\.\2 - render\.\1 \)/g;
+		assert.equal( wgslSpot.match( distance )?.length, 2 );
+		assert.equal( wgslStandard.match( distance ), null );
 
 	} );
 
