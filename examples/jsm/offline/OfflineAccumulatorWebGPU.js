@@ -214,8 +214,7 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 		const height = Math.max( 1, Math.round( _size.height ) );
 		this._ensureTargets( width, height );
 
-		const plan = this.getFramePlan( frameIndex, camera );
-		const { samples, apertureRadius, focusDistance } = plan;
+		const { samples } = this.getFramePlan( frameIndex, camera );
 		const deltaTime = 1 / ( this.fps * samples.length );
 
 		const prevTarget = renderer.getRenderTarget();
@@ -265,11 +264,12 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 			if ( i === 0 && scene ) useSampledShadows( scene, renderer );
 			sampleIndex.value = i;
 
+			const lens = this._readLens( camera );
 			const camState = applyCameraJitter(
 				camera, width, height,
 				sample.jitterX, sample.jitterY,
 				sample.apertureX, sample.apertureY,
-				apertureRadius, focusDistance
+				lens.apertureRadius, lens.focusDistance
 			);
 
 			renderer.autoClear = true;
@@ -314,8 +314,7 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 		return {
 			samples: samples.length,
 			renderMs: performance.now() - t0,
-			apertureRadius,
-			focusDistance
+			...this._readLens( camera )
 		};
 
 	}
@@ -343,8 +342,7 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 		const height = Math.max( 1, Math.round( _size.height ) );
 		this._ensureTargets( width, height );
 
-		const plan = this.getFramePlan( frameIndex, camera );
-		const { samples, apertureRadius, focusDistance } = plan;
+		const { samples } = this.getFramePlan( frameIndex, camera );
 		const deltaTime = 1 / ( this.fps * samples.length );
 
 		const prevTarget = renderer.getRenderTarget();
@@ -381,11 +379,12 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 			if ( i === 0 && scene ) useSampledShadows( scene, renderer );
 			sampleIndex.value = i;
 
+			const lens = this._readLens( camera );
 			const camState = applyCameraJitter(
 				camera, width, height,
 				sample.jitterX, sample.jitterY,
 				sample.apertureX, sample.apertureY,
-				apertureRadius, focusDistance
+				lens.apertureRadius, lens.focusDistance
 			);
 
 			renderer.autoClear = true;
@@ -421,8 +420,7 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 		return {
 			samples: samples.length,
 			renderMs: performance.now() - t0,
-			apertureRadius,
-			focusDistance
+			...this._readLens( camera )
 		};
 
 	}
