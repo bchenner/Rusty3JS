@@ -11,7 +11,7 @@
  *   procedural micro-detail materials (`TRAVERTINE_ASHLAR`, `BOARD_CONCRETE`, `BRUSHED_METAL`,
  *   `DARK_WALNUT`, `HAMMERED_BRONZE`, `CARBON_TWILL`, `CHECKER_MARBLE`, `STANDARD`).
  * - Native WebGPU WGSL Compute Path Tracer (`@workgroup_size(8, 8)`) with near-child-first BVH
- *   traversal, R2 + PCG32 stratified anti-aliasing, thin-lens optical DoF bokeh, Heitz 2018 GGX
+ *   traversal, Owen-scrambled Sobol sampling, R2 anti-aliasing, thin-lens optical DoF bokeh, Heitz 2018 GGX
  *   VNDF specular & clearcoat, dielectric glass with Beer-Lambert volume absorption and optional
  *   hero-wavelength chromatic dispersion, and Next Event Estimation (NEE) with Power-Heuristic MIS.
  * - Multi-pass edge-preserving Albedo / Normal / Depth / Luminance À-Trous Wavelet Denoiser.
@@ -1888,11 +1888,11 @@ function extractSceneForPathTracing( scene, options = {} ) {
 
 	}
 
-	const isLight = new Uint8Array( triCount );
+	const lightNumbers = new Uint8Array( triCount );
 
 	strongest.forEach( ( { triangle, emission }, i ) => {
 
-		isLight[ triangle ] = 1;
+		lightNumbers[ triangle ] = lightList.length + 1;
 		const [ ax, ay, az, bx, by, bz, cx, cy, cz ] = points.subarray( triangle * 9, triangle * 9 + 9 );
 
 		lightList.push( {
@@ -1945,7 +1945,7 @@ function extractSceneForPathTracing( scene, options = {} ) {
 		triPos[ pBase + 4 ] = points[ vp + 3 ] - v0x;
 		triPos[ pBase + 5 ] = points[ vp + 4 ] - v0y;
 		triPos[ pBase + 6 ] = points[ vp + 5 ] - v0z;
-		triPos[ pBase + 7 ] = isLight[ src ];
+		triPos[ pBase + 7 ] = lightNumbers[ src ];
 		triPos[ pBase + 8 ] = points[ vp + 6 ] - v0x;
 		triPos[ pBase + 9 ] = points[ vp + 7 ] - v0y;
 		triPos[ pBase + 10 ] = points[ vp + 8 ] - v0z;
@@ -2080,7 +2080,7 @@ function extractSceneForPathTracing( scene, options = {} ) {
  * Generates the native WebGPU WGSL Compute Path Tracer shader source (`@workgroup_size(8, 8)`).
  *
  * Implements:
- * - PCG32 + R2 quasirandom stratified sub-pixel AA jitter & thin-lens concentric disk DoF
+ * - Owen-scrambled Sobol points for every decision of a path, R2 sub-pixel AA jitter & thin-lens concentric disk DoF
  * - Near-child-first iterative SAH-BVH traversal (`array<u32, 64>`) + Möller-Trumbore intersection
  * - Smooth barycentric normal interpolation + geometric normal offset (shadow-terminator safe)
  * - 8 world-space 3D procedural micro-detail materials (`TRAVERTINE_ASHLAR`, `BOARD_CONCRETE`,
@@ -3051,10 +3051,11 @@ struct LightHit {
 	t: f32,
 	emission: vec3<f32>,
 	pdfSolidAngle: f32,
+	index: u32,
 };
 
 fn intersectAreaLights( orig: vec3<f32>, dir: vec3<f32>, maxT: f32 ) -> LightHit {
-	var res = LightHit( false, maxT, vec3<f32>( 0.0 ), 0.0 );
+	var res = LightHit( false, maxT, vec3<f32>( 0.0 ), 0.0, 0u );
 	for ( var i: u32 = 0u; i < u.lightCount; i = i + 1u ) {
 		let l = lights[ i ];
 		let kind = u32( l.posKind.w + 0.5 );
@@ -3089,6 +3090,7 @@ fn intersectAreaLights( orig: vec3<f32>, dir: vec3<f32>, maxT: f32 ) -> LightHit
 			res.t = t;
 			res.emission = l.colorAux.xyz;
 			res.pdfSolidAngle = ( t * t ) / ( area * cosL );
+			res.index = i;
 		}
 	}
 	return res;
@@ -3233,6 +3235,36 @@ fn hitWeight( pdfBSDF: f32, pdfLight: f32 ) -> f32 {
 	return misPowerHeuristic( pdfBSDF, pdfLight );
 }
 
+// About how much light a point gets from light i, to choose the light to sample. Never 0.
+fn lightPower( i: u32, pos: vec3<f32>, n: vec3<f32> ) -> f32 {
+	let l = lights[ i ];
+	let kind = u32( l.posKind.w + 0.5 );
+	let power = luminance( l.colorAux.xyz );
+	if ( kind == 1u ) {
+		return power * ( max( dot( n, l.uAxisRadius.xyz ), 0.0 ) + 0.05 );
+	}
+
+	let center = l.posKind.xyz + select( vec3<f32>( 0.0 ), ( l.uAxisRadius.xyz + l.vAxisArea.xyz ) / 3.0, kind == 3u );
+	let toL = center - pos;
+	let dist2 = max( dot( toL, toL ), 1e-6 );
+	let dir = toL * inverseSqrt( dist2 );
+	var strength = power;
+	var size = l.uAxisRadius.w * l.uAxisRadius.w;
+	var facing = 1.0;
+	if ( kind == 4u ) {
+		facing = smoothstep( l.vAxisArea.x, max( l.vAxisArea.y, l.vAxisArea.x + 1e-4 ), - dot( dir, l.uAxisRadius.xyz ) );
+	} else if ( kind != 2u ) {
+		size = max( l.vAxisArea.w, 1e-5 );
+		strength = power * size;
+		let cosL = - dot( dir, safeNormalize( cross( l.uAxisRadius.xyz, l.vAxisArea.xyz ) ) );
+		facing = select( max( cosL, 0.0 ), abs( cosL ), kind == 3u || l.colorAux.w > 0.5 );
+	}
+
+	// A wide light also reaches points that its center does not
+	let spread = min( size / dist2, 1.0 );
+	return strength * min( facing + spread + 0.02, 1.0 ) * min( max( dot( n, dir ), 0.0 ) + spread + 0.05, 1.0 ) / max( dist2, size );
+}
+
 fn sunSolidAngle( cosDisk: f32 ) -> f32 {
 	return TWO_PI * max( 1.0 - cosDisk, 1e-6 );
 }
@@ -3292,6 +3324,8 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 		var throughput = vec3<f32>( 1.0 );
 		var radiance = vec3<f32>( 0.0 );
 		var prevPdfBSDF: f32 = - 1.0; // see hitWeight()
+		var prevNormal = vec3<f32>( 0.0 );
+		var prevLightPower = 1.0;
 		var heroChannel: i32 = - 1;
 
 		for ( var bounce: u32 = 0u; bounce <= u.maxBounces; bounce = bounce + 1u ) {
@@ -3303,7 +3337,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 			// Direct hit on analytic RectAreaLight softbox
 			if ( lightHit.hit ) {
-				let contrib = throughput * lightHit.emission * hitWeight( prevPdfBSDF, lightHit.pdfSolidAngle / f32( u.lightCount ) );
+				let contrib = throughput * lightHit.emission * hitWeight( prevPdfBSDF, lightHit.pdfSolidAngle * lightPower( lightHit.index, rayOrig, prevNormal ) / prevLightPower );
 				radiance = radiance + sanitizeVec3( contrib, lightClamp );
 				break;
 			}
@@ -3334,7 +3368,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 						let cosDisk = cos( max( l.uAxisRadius.w, 0.002 ) );
 						if ( u32( l.posKind.w + 0.5 ) == 1u && dot( rayDir, safeNormalize( l.uAxisRadius.xyz ) ) >= cosDisk ) {
 							let pdfSun = 1.0 / sunSolidAngle( cosDisk );
-							envCol = envCol + l.colorAux.xyz * pdfSun * hitWeight( prevPdfBSDF, pdfSun / f32( u.lightCount ) );
+							envCol = envCol + l.colorAux.xyz * pdfSun * hitWeight( prevPdfBSDF, pdfSun * lightPower( i, rayOrig, prevNormal ) / prevLightPower );
 						}
 					}
 				}
@@ -3458,7 +3492,8 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 			if ( dot( emissive, emissive ) > 1e-6 ) {
 				if ( tp.e1Pad.w > 0.5 ) {
 					// One of the lights
-					let pdfLight = hit.t * hit.t / max( max( ts.uvExtra.w, 1e-5 ) * abs( dot( ngRaw, rayDir ) ) * f32( u.lightCount ), 1e-12 );
+					let pdfPick = lightPower( u32( tp.e1Pad.w + 0.5 ) - 1u, rayOrig, prevNormal ) / prevLightPower;
+					let pdfLight = pdfPick * hit.t * hit.t / max( max( ts.uvExtra.w, 1e-5 ) * abs( dot( ngRaw, rayDir ) ), 1e-12 );
 					radiance = radiance + sanitizeVec3( throughput * emissive * hitWeight( prevPdfBSDF, pdfLight ), lightClamp );
 				} else {
 					radiance = radiance + sanitizeVec3( throughput * emissive, select( u.indirectClamp, 1e5, bounce == 0u ) );
@@ -3550,11 +3585,26 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 			// 1. Sample 1 scene light (RectAreaLight / DirectionalLight / PointLight / EmissiveTri)
 			if ( u.lightCount > 0u ) {
-				let pickIdx = min( u32( sample2D( dim + 2u ).x * f32( u.lightCount ) ), u.lightCount - 1u );
+				var pickIdx = 0u;
+				var pickPower = 1.0;
+				var roll = sample2D( dim + 2u ).x;
+				prevLightPower = 0.0;
+				for ( var i: u32 = 0u; i < u.lightCount; i = i + 1u ) {
+					let power = lightPower( i, shadowOrigin, ns );
+					prevLightPower = prevLightPower + power;
+					let p = power / prevLightPower;
+					if ( roll < p ) {
+						pickIdx = i;
+						pickPower = power;
+						roll = roll / p;
+					} else {
+						roll = ( roll - p ) / ( 1.0 - p );
+					}
+				}
 				let xi = sample2D( dim + 3u );
 				let l = lights[ pickIdx ];
 				let kind = u32( l.posKind.w + 0.5 );
-				let lightScale = f32( u.lightCount );
+				let lightScale = prevLightPower / pickPower;
 
 				if ( kind == 0u ) {
 					// RectAreaLight softbox
@@ -3775,6 +3825,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 			rayOrig = shadowOrigin;
 			rayDir = nextDir;
+			prevNormal = ns;
 			prevPdfBSDF = evalOpaqueBSDF( ns, V, nextDir, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity ).pdf;
 
 			// Russian Roulette path termination after bounce 3

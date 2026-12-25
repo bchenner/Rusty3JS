@@ -171,6 +171,18 @@ test( 'path tracer: parts of a mesh, hidden materials and the strongest emissive
 	assert.deepEqual( data.lightList.slice( 1, 3 ).map( ( light ) => light.area ), [ 3, 3 ], 'the side of the box is brightest' );
 	for ( let i = 2; i < 32; i ++ ) assert.ok( data.lightList[ i ].area <= data.lightList[ i - 1 ].area );
 
+	// A triangle that is a light has the number of its light, for the weight of rays that hit it
+	const numbered = [ ...Array( data.triCount ).keys() ].filter( ( k ) => data.triPos[ k * 12 + 7 ] > 0 );
+	assert.equal( numbered.length, 31 );
+
+	for ( const k of numbered ) {
+
+		const light = data.lightList[ data.triPos[ k * 12 + 7 ] - 1 ];
+		assert.deepEqual( [ ...data.triPos.subarray( k * 12, k * 12 + 3 ) ], light.position );
+		assert.equal( data.triShade[ k * 16 + 15 ], light.area );
+
+	}
+
 	const js = withoutWasm( read );
 	assert.deepEqual( data.triPos, js.triPos );
 	assert.deepEqual( data.triShade, js.triShade );
