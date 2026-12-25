@@ -14,6 +14,13 @@ const PLASTIC = 1.32471795724474602596;
 const R2_A1 = 1.0 / PLASTIC;
 const R2_A2 = 1.0 / ( PLASTIC * PLASTIC );
 
+const GOLDEN = 0.6180339887498949;
+
+// How finely the inverse of a reconstruction filter is stored
+const FILTER_BINS = 128;
+const _filterTables = new Map();
+const _latticeShifts = new Map();
+
 /**
  * Deterministic 32-bit PRNG (Mulberry32). Returns values in [0, 1).
  *
@@ -77,6 +84,46 @@ function r2Sequence( index, target = [ 0, 0 ] ) {
 }
 
 /**
+ * One of `count` points that are spread evenly over [0, 1)^2, also when only a few of them are used.
+ * Their mean is the center, so a single point is the center.
+ * Points of sets with a different `step` can be paired, for example a lens point with a light point.
+ *
+ * @param {number} index - 0-based sample index, below `count`.
+ * @param {number} count - Number of points of the set.
+ * @param {number} [step=1] - Order of the points. The next higher step without a common divisor with `count` is used.
+ * @param {Array<number>} [target] - Optional 2-element output array.
+ * @return {Array<number>} 2D sample [u, v] in [0, 1).
+ */
+function latticeSample( index, count, step = 1, target = [ 0, 0 ] ) {
+
+	while ( _greatestCommonDivisor( step, count ) !== 1 ) step ++;
+
+	let shift = _latticeShifts.get( count );
+
+	if ( shift === undefined ) {
+
+		shift = 0.5;
+		for ( let i = 0; i < count; i ++ ) shift -= ( ( i + 0.5 ) * GOLDEN ) % 1 / count;
+		_latticeShifts.set( count, shift );
+
+	}
+
+	const i = ( index * step ) % count + 0.5;
+
+	target[ 0 ] = i / count;
+	target[ 1 ] = Math.min( Math.max( ( i * GOLDEN ) % 1 + shift, 0 ), 1 - 1e-9 );
+
+	return target;
+
+}
+
+function _greatestCommonDivisor( a, b ) {
+
+	return b === 0 ? a : _greatestCommonDivisor( b, a % b );
+
+}
+
+/**
  * 1D Blackman-Harris window evaluated at normalized distance r in [0, 1].
  *
  * @param {number} r - Normalized radial distance from pixel center (0 at center, >= 1 outside support).
@@ -121,6 +168,86 @@ function reconstructionWeight( dx, dy, filter = 'blackman-harris', radius = 0.75
 	// Default: Blackman-Harris
 	const r = dist / Math.max( 1e-4, radius );
 	return Math.max( 1e-4, blackmanHarris1D( Math.min( r, 0.999 ) ) );
+
+}
+
+/**
+ * Sub-pixel offset for a uniform 2D sample. Offsets are as dense as the reconstruction filter is high, so all
+ * samples count the same. Weights would leave most of the picture to the few samples near the pixel center.
+ *
+ * @param {number} u - First uniform coordinate in [0, 1).
+ * @param {number} v - Second uniform coordinate in [0, 1).
+ * @param {string} [filter='blackman-harris'] - 'blackman-harris' | 'gaussian' | 'box'.
+ * @param {number} [radius=0.75] - Filter support radius in pixels.
+ * @param {number} [scale=1] - Width of the square the offsets lie in, in pixels.
+ * @param {Array<number>} [target] - Optional 2-element output array.
+ * @return {Array<number>} Offset [x, y] in pixels.
+ */
+function sampleReconstructionFilter( u, v, filter = 'blackman-harris', radius = 0.75, scale = 1, target = [ 0, 0 ] ) {
+
+	const key = `${ filter } ${ radius } ${ scale }`;
+	let table = _filterTables.get( key );
+
+	if ( table === undefined ) {
+
+		table = _createFilterTable( filter, radius, scale );
+		_filterTables.set( key, table );
+
+	}
+
+	const column = _invert( table.columns, 0, u );
+	const row = _invert( table.rows, Math.min( FILTER_BINS - 1, Math.floor( column ) ) * ( FILTER_BINS + 1 ), v );
+
+	target[ 0 ] = ( column / FILTER_BINS - 0.5 ) * scale;
+	target[ 1 ] = ( row / FILTER_BINS - 0.5 ) * scale;
+
+	return target;
+
+}
+
+// The sums of the filter over the columns of the square, and over the rows of each column
+function _createFilterTable( filter, radius, scale ) {
+
+	const n = FILTER_BINS;
+	const columns = new Float64Array( n + 1 );
+	const rows = new Float64Array( n * ( n + 1 ) );
+
+	for ( let x = 0; x < n; x ++ ) {
+
+		const o = x * ( n + 1 );
+
+		for ( let y = 0; y < n; y ++ ) {
+
+			rows[ o + y + 1 ] = rows[ o + y ] + reconstructionWeight( ( ( x + 0.5 ) / n - 0.5 ) * scale, ( ( y + 0.5 ) / n - 0.5 ) * scale, filter, radius );
+
+		}
+
+		columns[ x + 1 ] = columns[ x ] + rows[ o + n ];
+
+	}
+
+	return { columns, rows };
+
+}
+
+// Position in bins where a list of growing sums reaches the given share of its total
+function _invert( sums, offset, share ) {
+
+	const value = share * sums[ offset + FILTER_BINS ];
+	let low = 0;
+	let high = FILTER_BINS;
+
+	while ( high - low > 1 ) {
+
+		const middle = ( low + high ) >> 1;
+
+		if ( sums[ offset + middle ] <= value ) low = middle; else high = middle;
+
+	}
+
+	const start = sums[ offset + low ];
+
+	return low + ( value - start ) / ( sums[ offset + high ] - start );
 
 }
 
@@ -356,42 +483,41 @@ function buildSampleSchedule( options = {} ) {
 
 			const idx1 = sampleIndex + 1;
 
-			// Sub-pixel jitter via R2 sequence (disabled cleanly at 1 sample to prevent camera drift)
+			// In this order the samples of one shutter step are spread evenly too
+			const point = s * temporalSamples + t;
+
+			// Sub-pixel jitter (disabled cleanly at 1 sample to prevent camera drift)
 			let jitterX = 0;
 			let jitterY = 0;
 
 			if ( totalSamples > 1 && jitterScale > 0 ) {
 
-				r2Sequence( idx1, tmp2 );
-				const u = ( tmp2[ 0 ] + cpX ) % 1;
-				const v = ( tmp2[ 1 ] + cpY ) % 1;
-				jitterX = ( u - 0.5 ) * jitterScale;
-				jitterY = ( v - 0.5 ) * jitterScale;
+				latticeSample( point, totalSamples, 1, tmp2 );
+				sampleReconstructionFilter( ( tmp2[ 0 ] + cpX ) % 1, ( tmp2[ 1 ] + cpY ) % 1, filter, filterRadius, jitterScale, tmp2 );
+				jitterX = tmp2[ 0 ];
+				jitterY = tmp2[ 1 ];
 
 			}
 
-			const fw = totalSamples === 1 ? 1 : reconstructionWeight( jitterX, jitterY, filter, filterRadius );
-
-			// Aperture sample via Halton(5, 7) — strictly (0, 0) at 1 sample so single-sample renders stay pinhole-locked
+			// Aperture sample — strictly (0, 0) at 1 sample so single-sample renders stay pinhole-locked
 			let apertureX = 0;
 			let apertureY = 0;
 
 			if ( totalSamples > 1 ) {
 
-				const apU = ( halton( idx1, 5 ) + cpApU ) % 1;
-				const apV = ( halton( idx1, 7 ) + cpApV ) % 1;
-				sampleAperture( apU, apV, apertureOpts, ap2 );
+				latticeSample( point, totalSamples, 5, tmp2 );
+				sampleAperture( ( tmp2[ 0 ] + cpApU ) % 1, ( tmp2[ 1 ] + cpApV ) % 1, apertureOpts, ap2 );
 				apertureX = ap2[ 0 ];
 				apertureY = ap2[ 1 ];
 
 			}
 
-			// Area light jitter via Halton(11, 13)
-			const lightU = ( halton( idx1, 11 ) + cpLightU ) % 1;
-			const lightV = ( halton( idx1, 13 ) + cpLightV ) % 1;
+			// Mirrored from frame to frame: a shift would move the center of the light
+			latticeSample( point, totalSamples, 7, tmp2 );
+			const lightU = cpLightU < 0.5 ? tmp2[ 0 ] : 1 - tmp2[ 0 ];
+			const lightV = cpLightV < 0.5 ? tmp2[ 1 ] : 1 - tmp2[ 1 ];
 
-			const rawWeight = sw * fw;
-			weightSum += rawWeight;
+			weightSum += sw;
 
 			samples.push( {
 				sampleIndex,
@@ -399,8 +525,8 @@ function buildSampleSchedule( options = {} ) {
 				spatialIndex: s,
 				frameOffset,
 				shutterWeight: sw,
-				filterWeight: fw,
-				weight: rawWeight,
+				filterWeight: 1,
+				weight: sw,
 				jitterX,
 				jitterY,
 				apertureX,
@@ -463,8 +589,10 @@ export {
 	mulberry32,
 	halton,
 	r2Sequence,
+	latticeSample,
 	blackmanHarris1D,
 	reconstructionWeight,
+	sampleReconstructionFilter,
 	sampleDiskConcentric,
 	sampleAperture,
 	shutterWeight,

@@ -15,7 +15,9 @@ import {
 	sampleDiskConcentric,
 	sampleAperture,
 	shutterWeight,
-	buildSampleSchedule
+	buildSampleSchedule,
+	latticeSample,
+	sampleReconstructionFilter
 } from '../../examples/jsm/offline/Sampling.js';
 import {
 	OfflineAccumulatorBase,
@@ -133,6 +135,95 @@ describe( 'Rusty3JS Offline Sampling', () => {
 		for ( const s of s1 ) {
 
 			assert.ok( s.frameOffset >= - 0.25 && s.frameOffset <= 0.25 );
+
+		}
+
+	} );
+
+	// The largest step of a soft edge: how far the share of the samples on one side of a line is from the area on that side
+	function edgeError( points, weights ) {
+
+		const side = 40;
+		let worst = 0;
+
+		for ( let d = 0; d < 24; d ++ ) {
+
+			const c = Math.cos( d / 24 * Math.PI );
+			const s = Math.sin( d / 24 * Math.PI );
+			const area = [];
+
+			for ( let i = 0; i < side * side; i ++ ) area.push( ( ( i % side + 0.5 ) / side - 0.5 ) * c + ( ( Math.floor( i / side ) + 0.5 ) / side - 0.5 ) * s );
+
+			for ( let o = - 0.6; o <= 0.6; o += 0.05 ) {
+
+				const drawn = points.reduce( ( sum, p, i ) => sum + ( ( p[ 0 ] - 0.5 ) * c + ( p[ 1 ] - 0.5 ) * s < o ? weights[ i ] : 0 ), 0 );
+				worst = Math.max( worst, Math.abs( drawn - area.filter( ( a ) => a < o ).length / area.length ) );
+
+			}
+
+		}
+
+		return worst;
+
+	}
+
+	it( 'spreads lamp points over the whole lamp and gives every sample the same share', () => {
+
+		for ( const [ temporalSamples, spatialSamples, limit ] of [[ 1, 4, 0.45 ], [ 2, 2, 0.45 ], [ 1, 8, 0.3 ], [ 2, 4, 0.3 ], [ 4, 4, 0.2 ], [ 1, 16, 0.2 ]] ) {
+
+			for ( let frameIndex = 0; frameIndex < 4; frameIndex ++ ) {
+
+				const samples = buildSampleSchedule( { temporalSamples, spatialSamples, frameIndex, shutterCurve: 'uniform' } );
+				const error = edgeError( samples.map( ( s ) => [ s.lightU, s.lightV ] ), samples.map( ( s ) => s.weight ) );
+
+				assert.ok( samples.every( ( s ) => Math.abs( s.weight - 1 / samples.length ) < 1e-12 ) );
+				assert.ok( error < limit, `${ temporalSamples } x ${ spatialSamples }, frame ${ frameIndex }: ${ error }` );
+
+			}
+
+		}
+
+	} );
+
+	it( 'latticeSample gives different points in every step order', () => {
+
+		for ( const count of [ 1, 2, 5, 7, 12, 35 ] ) for ( const step of [ 1, 5, 7 ] ) {
+
+			const points = Array.from( { length: count }, ( _, i ) => latticeSample( i, count, step ) );
+
+			assert.equal( new Set( points.map( ( p ) => p[ 0 ].toFixed( 9 ) ) ).size, count );
+			assert.ok( points.flat().every( ( v ) => v >= 0 && v < 1 ) );
+
+			for ( const axis of [ 0, 1 ] ) assert.ok( Math.abs( points.reduce( ( sum, p ) => sum + p[ axis ], 0 ) / count - 0.5 ) < 1e-9 );
+
+		}
+
+	} );
+
+	it( 'sampleReconstructionFilter puts the offsets where the filter is high', () => {
+
+		for ( const [ filter, radius, scale ] of [[ 'blackman-harris', 0.75, 1 ], [ 'gaussian', 0.75, 1 ], [ 'box', 0.75, 1 ], [ 'blackman-harris', 1.5, 2 ]] ) {
+
+			const count = 4096;
+			let weights = 0;
+			let weighted = 0;
+			let placed = 0;
+
+			for ( let i = 0; i < count; i ++ ) {
+
+				const [ u, v ] = latticeSample( i, count );
+				const x = ( u - 0.5 ) * scale;
+				const y = ( v - 0.5 ) * scale;
+				const w = reconstructionWeight( x, y, filter, radius );
+				const offset = sampleReconstructionFilter( u, v, filter, radius, scale );
+
+				weights += w;
+				weighted += w * ( x * x + 2 * y * y );
+				placed += offset[ 0 ] ** 2 + 2 * offset[ 1 ] ** 2;
+
+			}
+
+			assert.ok( Math.abs( placed / count / ( weighted / weights ) - 1 ) < 0.005, `${ filter }: ${ placed / count } instead of ${ weighted / weights }` );
 
 		}
 

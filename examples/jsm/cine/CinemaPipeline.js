@@ -25,7 +25,9 @@ import { applyLookPreset } from './LookPresets.js';
 import { applyCinemaLens } from './LensPresetLibrary.js';
 import { FrameClock } from '../offline/FrameClock.js';
 import { OfflineAccumulatorWebGPU } from '../offline/OfflineAccumulatorWebGPU.js';
+import { latticeSample } from '../offline/Sampling.js';
 
+const _lightSample = [ 0, 0 ];
 let _ltcInitialized = false;
 
 /**
@@ -695,6 +697,10 @@ class CinemaPipeline {
 
 					// Auto-jitter physical AreaLightShadowRig / ModernLightingRig softboxes per sub-sample for butter-soft area penumbras
 					const totalSamples = Math.max( 1, ( sample && sample.totalSamples ) || ( this.accumulator ? this.accumulator.totalSamples : 1 ) );
+					// In this order every shutter step sees the whole emitter
+					const lightIdx = sample && sample.spatialIndex !== undefined && this.accumulator
+						? ( sample.spatialIndex * this.accumulator.temporalSamples + sample.temporalIndex ) % totalSamples
+						: sampleIdx % totalSamples;
 
 					if ( this.scene && typeof this.scene.traverse === 'function' ) {
 
@@ -704,14 +710,12 @@ class CinemaPipeline {
 
 							if ( obj.isModernLightingRig === true && typeof obj.applySubSampleJitter === 'function' ) {
 
-								obj.applySubSampleJitter( sampleIdx, totalSamples );
+								obj.applySubSampleJitter( lightIdx, totalSamples );
 
 							} else if ( obj.isAreaLightShadowRig === true && typeof obj.applySubSample === 'function' ) {
 
-								// Low-discrepancy R2 jitter across emitter rectangle [0, 1]^2
-								const uJ = ( ( sampleIdx + 1 ) * 0.7548776662 ) % 1;
-								const vJ = ( ( sampleIdx + 1 ) * 0.5698402910 ) % 1;
-								obj.applySubSample( uJ, vJ );
+								latticeSample( lightIdx, totalSamples, 7, _lightSample );
+								obj.applySubSample( _lightSample[ 0 ], _lightSample[ 1 ] );
 
 							}
 
