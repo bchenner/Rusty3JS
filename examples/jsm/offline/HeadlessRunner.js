@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { concatMp4Chunks, createFileIngest, remuxAnnexBToMp4 } from './CaptureServer.js';
+import { mulberry32 } from './Sampling.js';
 
 const MIME_TYPES = {
 	'.html': 'text/html; charset=utf-8',
@@ -308,6 +309,9 @@ async function launchHeadlessChrome( options = {} ) {
 
 	await send( 'Runtime.enable' );
 	await send( 'Page.enable' );
+
+	// the same random numbers in every page: a second render, or another part of the video, gets the same noise, flakes and scatter
+	await send( 'Page.addScriptToEvaluateOnNewDocument', { source: `Math.random = ( ${ mulberry32 } )( 1 );` } );
 
 	return {
 		send,
