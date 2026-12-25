@@ -858,7 +858,7 @@ class PLYLoader extends Loader {
 
 		// Reads all vertices, one property after the other. Same result as handleElement() for each vertex.
 		// Returns the size of the vertices, or -1 when they must be read one by one.
-		function readBinaryVertices( buffer, { properties, count }, attributeDescriptor, body, start ) {
+		function readBinaryVertices( buffer, { properties, count }, attributeDescriptor, body, start, FloatArray ) {
 
 			const { position, normal, uv, color, custom } = attributeDescriptor;
 			const customNames = Object.keys( custom );
@@ -868,7 +868,7 @@ class PLYLoader extends Loader {
 			for ( const property of properties ) {
 
 				if ( property.type === 'list' ) return - 1;
-				offsets[ property.name ] = { offset: stride, reader: property.valueReader };
+				offsets[ property.name ] = { offset: stride, reader: property.valueReader, isFloat: isFloatType( property.type ) };
 				stride += property.valueReader.size;
 
 			}
@@ -876,10 +876,29 @@ class PLYLoader extends Loader {
 			const isShared = customNames.some( ( name ) => [ 'indices', 'vertices', 'normals', 'uvs', 'faceVertexUvs', 'colors', 'faceVertexColors', 'descriptors' ].includes( name ) );
 			if ( isShared || buffer.vertices.length > 0 || ! ( count > 0 && start + count * stride <= body.byteLength ) ) return - 1;
 
+			// The same bytes as an array of floats, when all of them are at whole words
+			const wordSize = FloatArray ? FloatArray.BYTES_PER_ELEMENT : 0;
+			const first = body.byteOffset + start;
+			const words = FloatArray && stride % wordSize === 0 ? ( first % wordSize === 0 ? new FloatArray( body.buffer, first, count * stride / wordSize ) : new FloatArray( body.buffer.slice( first, first + count * stride ) ) ) : null;
+
 			const read = ( names, type ) => {
 
 				const itemSize = names.length;
 				const { array } = new ( getBufferAttributeClass( type ) )( count * itemSize, itemSize );
+
+				if ( words !== null && names.every( ( name ) => offsets[ name ] && offsets[ name ].isFloat && offsets[ name ].reader.size === wordSize && offsets[ name ].offset % wordSize === 0 ) ) {
+
+					const columns = Int32Array.from( names, ( name ) => offsets[ name ].offset / wordSize );
+
+					for ( let row = 0, o = 0; o < array.length; row += stride / wordSize ) {
+
+						for ( let k = 0; k < itemSize; k ++ ) array[ o ++ ] = words[ row + columns[ k ] ];
+
+					}
+
+					return array;
+
+				}
 
 				// blocks of rows keep the bytes in the cache while all columns read them
 				for ( let from = 0; from < count; from += 1024 ) {
@@ -988,7 +1007,7 @@ class PLYLoader extends Loader {
 				setPropertyBinaryReaders( properties, body, little_endian, ascii );
 
 				let size = - 1;
-				if ( elementDesc.name === 'vertex' ) size = readBinaryVertices( buffer, elementDesc, attributeDescriptor, body, loc );
+				if ( elementDesc.name === 'vertex' ) size = readBinaryVertices( buffer, elementDesc, attributeDescriptor, body, loc, ascii ? Float64Array : little_endian ? Float32Array : null );
 				else if ( elementDesc.name === 'face' ) size = readBinaryFaces( buffer, elementDesc, attributeDescriptor, body, loc );
 
 				if ( size !== - 1 ) {
