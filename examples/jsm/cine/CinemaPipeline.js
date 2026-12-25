@@ -700,10 +700,8 @@ class CinemaPipeline {
 
 					// Auto-jitter physical AreaLightShadowRig / ModernLightingRig softboxes per sub-sample for butter-soft area penumbras
 					const totalSamples = Math.max( 1, ( sample && sample.totalSamples ) || ( this.accumulator ? this.accumulator.totalSamples : 1 ) );
-					// In this order every shutter step sees the whole emitter
-					const lightIdx = sample && sample.spatialIndex !== undefined && this.accumulator
-						? ( sample.spatialIndex * this.accumulator.temporalSamples + sample.temporalIndex ) % totalSamples
-						: sampleIdx % totalSamples;
+					// In this order every part of the shutter time sees the whole emitter
+					const lightIdx = sample && sample.latticeIndex !== undefined ? sample.latticeIndex : sampleIdx % totalSamples;
 
 					if ( this.scene && typeof this.scene.traverse === 'function' ) {
 

@@ -140,6 +140,35 @@ describe( 'Rusty3JS Offline Sampling', () => {
 
 	} );
 
+	it( 'gives every sample a time of its own, dense where the shutter is open', () => {
+
+		for ( const shutterCurve of [ 'uniform', 'triangle', 'trapezoid', 'gaussian' ] ) for ( const [ temporalSamples, spatialSamples ] of [[ 2, 8 ], [ 4, 4 ], [ 16, 1 ], [ 3, 4 ]] ) {
+
+			const samples = buildSampleSchedule( { temporalSamples, spatialSamples, shutterAngle: 360, shutterTiming: 'start', shutterCurve } );
+			const n = samples.length;
+
+			assert.equal( new Set( samples.map( ( s ) => s.latticeIndex ) ).size, n );
+			assert.ok( samples.every( ( s, i ) => i === 0 || s.frameOffset > samples[ i - 1 ].frameOffset ) );
+
+			// The share of the light before each sample
+			let before = 0;
+			let sum = 0;
+			for ( let k = 0; k < 10000; k ++ ) sum += shutterWeight( ( k + 0.5 ) / 10000, shutterCurve );
+
+			samples.forEach( ( s, i ) => {
+
+				const from = i === 0 ? 0 : samples[ i - 1 ].frameOffset;
+				for ( let k = Math.round( from * 10000 ); k < Math.round( s.frameOffset * 10000 ); k ++ ) before += shutterWeight( ( k + 0.5 ) / 10000, shutterCurve ) / sum;
+				assert.ok( Math.abs( before - ( i + 0.5 ) / n ) < 0.002, `${ shutterCurve } ${ i }: ${ before }` );
+
+			} );
+
+		}
+
+		assert.ok( buildSampleSchedule( { temporalSamples: 1, spatialSamples: 8 } ).every( ( s ) => s.frameOffset === 0 ) );
+
+	} );
+
 	// The largest step of a soft edge: how far the share of the samples on one side of a line is from the area on that side
 	function edgeError( points, weights ) {
 

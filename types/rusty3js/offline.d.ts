@@ -139,6 +139,8 @@ export interface SampleDescriptor {
 	sampleIndex: number;
 	temporalIndex: number;
 	spatialIndex: number;
+	/** Number of the point in `latticeSample()`, for lamps of your own. */
+	latticeIndex: number;
 	frameOffset: number;
 	shutterWeight: number;
 	filterWeight: number;

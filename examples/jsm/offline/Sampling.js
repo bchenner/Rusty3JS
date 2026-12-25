@@ -16,9 +16,10 @@ const R2_A2 = 1.0 / ( PLASTIC * PLASTIC );
 
 const GOLDEN = 0.6180339887498949;
 
-// How finely the inverse of a reconstruction filter is stored
+// How finely the inverse of a reconstruction filter or a shutter curve is stored
 const FILTER_BINS = 128;
 const _filterTables = new Map();
+const _shutterTables = new Map();
 const _latticeShifts = new Map();
 
 /**
@@ -388,13 +389,32 @@ function shutterWeight( s, curve = 'uniform' ) {
 
 }
 
+// When the given share of the light has passed the shutter. Samples at these times all count the same.
+function _shutterTime( share, curve ) {
+
+	if ( curve === 'uniform' ) return share;
+
+	let sums = _shutterTables.get( curve );
+
+	if ( sums === undefined ) {
+
+		sums = new Float64Array( FILTER_BINS + 1 );
+		for ( let i = 0; i < FILTER_BINS; i ++ ) sums[ i + 1 ] = sums[ i ] + shutterWeight( ( i + 0.5 ) / FILTER_BINS, curve );
+		_shutterTables.set( curve, sums );
+
+	}
+
+	return _invert( sums, 0, share ) / FILTER_BINS;
+
+}
+
 /**
  * Generates a deterministic UE5 Movie Render Queue style N_temporal x N_spatial sample schedule
- * for one output frame. All sample weights are normalized so their sum equals exactly 1.
+ * for one output frame. All samples have the same weight, and their sum equals 1.
  *
  * @param {Object} [options] - Schedule configuration.
- * @param {number} [options.temporalSamples=1] - Sub-frame steps across the shutter interval.
- * @param {number} [options.spatialSamples=1] - Spatial AA / DoF / shadow samples per temporal step.
+ * @param {number} [options.temporalSamples=1] - Sub-frame steps across the shutter interval. `1` gives no motion blur.
+ * @param {number} [options.spatialSamples=1] - Spatial AA / DoF / shadow samples per temporal step. They are spread over the time of the step.
  * @param {number} [options.shutterAngle=180] - Shutter angle in degrees (180 = half-frame exposure; 0 = no motion blur).
  * @param {string} [options.shutterTiming='center'] - 'center' ([-0.5, +0.5]*shutter) | 'start' ([0, +1]) | 'end' ([-1, 0]).
  * @param {string} [options.shutterCurve='trapezoid'] - 'uniform' | 'triangle' | 'trapezoid' | 'gaussian'.
@@ -434,7 +454,6 @@ function buildSampleSchedule( options = {} ) {
 	const samples = [];
 	const tmp2 = [ 0, 0 ];
 	const ap2 = [ 0, 0 ];
-	let weightSum = 0;
 
 	// Per-frame decorrelation for area lights and shader seeds; camera AA/aperture jitter stays
 	// frame-stable by default (`stabilizeCameraSamples = true`) so tripod shots never wobble.
@@ -451,102 +470,73 @@ function buildSampleSchedule( options = {} ) {
 	const cpApU = stabilizeCameraSamples ? 0 : rawCpApU;
 	const cpApV = stabilizeCameraSamples ? 0 : rawCpApV;
 
-	let sampleIndex = 0;
+	// Neighbours in time are not neighbours in the picture, on the lens or on a lamp
+	const step = totalSamples % 3 === 0 ? 1 : 3;
 
-	for ( let t = 0; t < temporalSamples; t ++ ) {
+	for ( let i = 0; i < totalSamples; i ++ ) {
 
-		// Stratified position in [0, 1] across the shutter open window
-		const sNorm = temporalSamples === 1 ? 0.5 : ( t + 0.5 ) / temporalSamples;
+		// Every sample has a time of its own, so that moving things do not show as `temporalSamples` separate copies
 		let frameOffset = 0;
 
 		if ( temporalSamples > 1 && shutterFraction > 0 ) {
 
-			if ( shutterTiming === 'start' ) {
+			const time = _shutterTime( ( i + 0.5 ) / totalSamples, shutterCurve );
+			const start = shutterTiming === 'start' ? 0 : shutterTiming === 'end' ? 1 : 0.5;
 
-				frameOffset = sNorm * shutterFraction;
-
-			} else if ( shutterTiming === 'end' ) {
-
-				frameOffset = ( sNorm - 1 ) * shutterFraction;
-
-			} else {
-
-				frameOffset = ( sNorm - 0.5 ) * shutterFraction;
-
-			}
+			frameOffset = ( time - start ) * shutterFraction;
 
 		}
 
-		const sw = temporalSamples === 1 ? 1 : shutterWeight( sNorm, shutterCurve );
+		const latticeIndex = i * step % totalSamples;
 
-		for ( let s = 0; s < spatialSamples; s ++ ) {
+		// Sub-pixel jitter (disabled cleanly at 1 sample to prevent camera drift)
+		let jitterX = 0;
+		let jitterY = 0;
 
-			const idx1 = sampleIndex + 1;
+		if ( totalSamples > 1 && jitterScale > 0 ) {
 
-			// In this order the samples of one shutter step are spread evenly too
-			const point = s * temporalSamples + t;
-
-			// Sub-pixel jitter (disabled cleanly at 1 sample to prevent camera drift)
-			let jitterX = 0;
-			let jitterY = 0;
-
-			if ( totalSamples > 1 && jitterScale > 0 ) {
-
-				latticeSample( point, totalSamples, 1, tmp2 );
-				sampleReconstructionFilter( ( tmp2[ 0 ] + cpX ) % 1, ( tmp2[ 1 ] + cpY ) % 1, filter, filterRadius, jitterScale, tmp2 );
-				jitterX = tmp2[ 0 ];
-				jitterY = tmp2[ 1 ];
-
-			}
-
-			// Aperture sample — strictly (0, 0) at 1 sample so single-sample renders stay pinhole-locked
-			let apertureX = 0;
-			let apertureY = 0;
-
-			if ( totalSamples > 1 ) {
-
-				latticeSample( point, totalSamples, 5, tmp2 );
-				sampleAperture( ( tmp2[ 0 ] + cpApU ) % 1, ( tmp2[ 1 ] + cpApV ) % 1, apertureOpts, ap2 );
-				apertureX = ap2[ 0 ];
-				apertureY = ap2[ 1 ];
-
-			}
-
-			// Mirrored from frame to frame: a shift would move the center of the light
-			latticeSample( point, totalSamples, 7, tmp2 );
-			const lightU = cpLightU < 0.5 ? tmp2[ 0 ] : 1 - tmp2[ 0 ];
-			const lightV = cpLightV < 0.5 ? tmp2[ 1 ] : 1 - tmp2[ 1 ];
-
-			weightSum += sw;
-
-			samples.push( {
-				sampleIndex,
-				temporalIndex: t,
-				spatialIndex: s,
-				frameOffset,
-				shutterWeight: sw,
-				filterWeight: 1,
-				weight: sw,
-				jitterX,
-				jitterY,
-				apertureX,
-				apertureY,
-				lightU,
-				lightV,
-				seed: ( baseSeed ^ Math.imul( frameIndex + 1, 0x85EBCA6B ) ^ Math.imul( idx1, 0xC2B2AE35 ) ) >>> 0
-			} );
-
-			sampleIndex ++;
+			latticeSample( latticeIndex, totalSamples, 1, tmp2 );
+			sampleReconstructionFilter( ( tmp2[ 0 ] + cpX ) % 1, ( tmp2[ 1 ] + cpY ) % 1, filter, filterRadius, jitterScale, tmp2 );
+			jitterX = tmp2[ 0 ];
+			jitterY = tmp2[ 1 ];
 
 		}
 
-	}
+		// Aperture sample — strictly (0, 0) at 1 sample so single-sample renders stay pinhole-locked
+		let apertureX = 0;
+		let apertureY = 0;
 
-	const invSum = weightSum > 0 ? 1 / weightSum : 1 / totalSamples;
+		if ( totalSamples > 1 ) {
 
-	for ( let i = 0; i < samples.length; i ++ ) {
+			latticeSample( latticeIndex, totalSamples, 5, tmp2 );
+			sampleAperture( ( tmp2[ 0 ] + cpApU ) % 1, ( tmp2[ 1 ] + cpApV ) % 1, apertureOpts, ap2 );
+			apertureX = ap2[ 0 ];
+			apertureY = ap2[ 1 ];
 
-		samples[ i ].weight *= invSum;
+		}
+
+		// Mirrored from frame to frame: a shift would move the center of the light
+		latticeSample( latticeIndex, totalSamples, 7, tmp2 );
+		const lightU = cpLightU < 0.5 ? tmp2[ 0 ] : 1 - tmp2[ 0 ];
+		const lightV = cpLightV < 0.5 ? tmp2[ 1 ] : 1 - tmp2[ 1 ];
+
+		samples.push( {
+			sampleIndex: i,
+			temporalIndex: Math.floor( i / spatialSamples ),
+			spatialIndex: i % spatialSamples,
+			latticeIndex,
+			frameOffset,
+			shutterWeight: 1,
+			filterWeight: 1,
+			weight: 1 / totalSamples,
+			jitterX,
+			jitterY,
+			apertureX,
+			apertureY,
+			lightU,
+			lightV,
+			seed: ( baseSeed ^ Math.imul( frameIndex + 1, 0x85EBCA6B ) ^ Math.imul( i + 1, 0xC2B2AE35 ) ) >>> 0
+		} );
 
 	}
 
