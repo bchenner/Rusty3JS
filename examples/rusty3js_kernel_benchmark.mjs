@@ -294,14 +294,6 @@ const TASKS = [
 	[ 'three.js addons', '50k triangles, `generateTangents` of MikkTSpace', 'libs/mikktspace.module', ( m ) => m.generateTangents( looseKnot().attributes.position.array, looseKnot().attributes.normal.array, looseKnot().attributes.uv.array ) ],
 	[ 'three.js addons', '50k triangles, `EdgeSplitModifier`', 'modifiers/EdgeSplitModifier', ( m ) => new m.EdgeSplitModifier().modify( knot(), 0.3 ) ],
 	[ 'three.js addons', '25k points, `ConvexHull`', 'math/ConvexHull', ( m ) => new m.ConvexHull().setFromPoints( hullPoints() ) ],
-	[ 'three.js addons', '100³ `MarchingCubes`, 10 balls', 'objects/MarchingCubes', ( m ) => {
-
-		cubes ??= new m.MarchingCubes( 100, new MeshStandardMaterial(), false, false, 100000 );
-		cubes.reset();
-		for ( let i = 0; i < 10; i ++ ) cubes.addBall( 0.5 + 0.27 * Math.sin( i * 2 ), 0.15 + 0.07 * i, 0.5 + 0.27 * Math.cos( i * 3 ), 0.8, 12 );
-		cubes.update();
-
-	} ],
 	[ 'three.js addons', '50k faces, `OBJLoader`', 'loaders/OBJLoader', ( m ) => new m.OBJLoader().parse( objText() ) ],
 	[ 'three.js addons', '50k faces, `STLLoader`, ASCII', 'loaders/STLLoader', ( m ) => new m.STLLoader().parse( stlText() ) ],
 	[ 'three.js addons', '200k points, `PCDLoader`, ASCII', 'loaders/PCDLoader', ( m ) => new m.PCDLoader().parse( pcdText() ) ],
@@ -314,7 +306,7 @@ const TASKS = [
 
 const bodyGeometry = new SphereGeometry( 0.5, 12, 8 ), camera = new PerspectiveCamera( 40, 16 / 9 );
 const lazyFrame512 = lazy( () => createFrame( 512, 512 ) ), knotSmall = lazy( () => new TorusKnotGeometry( 1, 0.3, 100, 16 ) );
-let cloud = null, cubes = null, turn = 0;
+let cloud = null, turn = 0;
 
 const hullPoints = lazy( () => {
 

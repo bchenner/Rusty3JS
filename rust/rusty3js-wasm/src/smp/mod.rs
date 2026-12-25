@@ -11,7 +11,6 @@ pub mod hull;
 pub mod inflate;
 pub mod lighting;
 pub mod materials;
-pub mod metaballs;
 pub mod metrics;
 pub mod mixer;
 pub mod modeling;

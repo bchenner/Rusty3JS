@@ -139,7 +139,6 @@ node --import ./test/rusty3js/loader.mjs examples/rusty3js_kernel_benchmark.mjs
 | 1024² `EXRLoader`, ZIP | 72 | 57 | **23** | **3.2×** |
 | 1024² `EXRExporter`, ZIP | 320 | 118 | **70** | **4.5×** |
 | 2k `HDRLoader` | 213 | 40 | **17** | **12.3×** |
-| 100³ `MarchingCubes`, 10 balls | 65 | 29 | **23** | **2.8×** |
 
 ---
 
