@@ -12,6 +12,7 @@ import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
 import { TGALoader } from 'three/addons/loaders/TGALoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { IESLoader } from 'three/addons/loaders/IESLoader.js';
+import { setRustyWasmEnabled } from 'three/addons/wasm/RustyWasmCore.js';
 
 const ROOT = path.resolve( path.dirname( fileURLToPath( import.meta.url ) ), '../..' );
 
@@ -1353,6 +1354,55 @@ describe( 'HDRLoader golden parity', () => {
 			() => badTypeLoader.parse( buildHDR( { w: 5, h: 3, rle: false } ) ),
 			{ message: 'THREE.HDRLoader: Unsupported type: 9999' }
 		);
+
+	} );
+
+	it( 'gives the same picture or the same error with and without WASM for cut off and damaged files', () => {
+
+		const whole = new Uint8Array( buildHDR( { w: 19, h: 4, rle: true } ) );
+		const start = new TextDecoder().decode( whole ).indexOf( '+X 19\n' ) + 6;
+		let pictures = 0, errors = 0;
+
+		const read = ( file, type, enabled ) => {
+
+			setRustyWasmEnabled( enabled );
+
+			try {
+
+				return new HDRLoader().setDataType( type ).parse( file.slice().buffer ).data;
+
+			} catch ( error ) {
+
+				return error.message;
+
+			} finally {
+
+				setRustyWasmEnabled( true );
+
+			}
+
+		};
+
+		for ( let i = start; i < whole.length; i ++ ) {
+
+			const damaged = whole.slice();
+			damaged[ i ] ^= 1 + i * 37 % 255;
+
+			for ( const file of [ whole.subarray( 0, i ), damaged ] ) {
+
+				for ( const type of [ HalfFloatType, FloatType ] ) {
+
+					const expected = read( file, type, false );
+					assert.deepEqual( read( file, type, true ), expected );
+					if ( typeof expected === 'string' ) errors ++; else pictures ++;
+
+				}
+
+			}
+
+		}
+
+		assert.ok( pictures > 0 && errors > 0, `${ pictures } pictures, ${ errors } errors` );
 
 	} );
 

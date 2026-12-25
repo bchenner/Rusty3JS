@@ -644,3 +644,20 @@ export declare function wasmTurnNormals(
 	restNormals: Float32Array,
 	normals: Float32Array
 ): boolean;
+
+export declare function wasmBlurField( field: Float32Array, size: number, intensity: number ): boolean;
+
+export declare function wasmHdrRows(
+	data: Uint8Array,
+	table: Uint16Array | Float32Array,
+	out: Uint16Array | Float32Array,
+	width: number
+): boolean;
+
+export declare function wasmMarchCubes(
+	inputs: [ field: Float32Array, palette: Float32Array, edges: Int32Array, corners: Int32Array ],
+	outputs: [ positions: Float32Array, normals: Float32Array, colors: Float32Array, uvs: Float32Array ],
+	size: number,
+	isolation: number,
+	flat: boolean
+): number;

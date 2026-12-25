@@ -6,9 +6,11 @@ import {
 	LinearFilter,
 	LinearSRGBColorSpace
 } from 'three';
+import { wasmHdrRows } from '../wasm/RustyWasmCore.js';
 
 let _rgbeExpScale = null;
 let _rgbeHalfLUT = null;
+let _rgbeFloatLUT = null;
 
 function getRGBEExpScale() {
 
@@ -51,6 +53,21 @@ function getRGBEHalfLUT() {
 	}
 
 	return _rgbeHalfLUT;
+
+}
+
+function getRGBEFloatLUT() {
+
+	if ( _rgbeFloatLUT === null ) {
+
+		const expScale = getRGBEExpScale();
+		_rgbeFloatLUT = new Float32Array( 65536 );
+
+		for ( let i = 0; i < 65536; i ++ ) _rgbeFloatLUT[ i ] = ( i & 255 ) * expScale[ i >> 8 ];
+
+	}
+
+	return _rgbeFloatLUT;
 
 }
 
@@ -350,6 +367,10 @@ class HDRLoader extends DataTextureLoader {
 				}
 
 				const out = destArray;
+
+				// a damaged file is read again below, which reports the error
+				if ( out !== null && wasmHdrRows( buffer, isHalfFloat ? getRGBEHalfLUT() : getRGBEFloatLUT(), out, scanline_width ) ) return out;
+
 				const expScale = isHalfFloat ? null : getRGBEExpScale();
 				const halfLUT = isHalfFloat ? getRGBEHalfLUT() : null;
 

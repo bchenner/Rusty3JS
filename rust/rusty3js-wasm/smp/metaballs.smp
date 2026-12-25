@@ -1,0 +1,174 @@
+mod metaballs;
+
+// Kernels behind examples/jsm/objects/MarchingCubes.js, with the same results. A field has `size` cells along x, y and z.
+
+fn f2(x: f64) F64x2 { ret F64x2::splat(x); }
+
+// The smallest f32 that is not below `x`: an f32 is below `x` when it is below this one.
+fn not_below(x: f64) f32 {
+  let near: f32 = x as f32;
+  if !((near as f64) < x) { ret near; }
+  if near == 0.0 { ret f32::from_bits(1); }
+  ret f32::from_bits(if near > 0.0 { near.to_bits() + 1 } else { near.to_bits() - 1 });
+}
+
+// Moves every cell towards its eight diagonal neighbors, one after the other.
+pub fn blur_field(mut field: []f32, size: u32, intensity: f64) u32 {
+  let s: usize = size as usize;
+  if s < 2 || field.len / s / s != s || field.len != s * s * s { ret 0; }
+  let mut old: Vec[f32] = vec_filled(0.0, field.len);
+  for i in 0..field.len { old[i] = field[i]; }
+  let mut rows: Vec[usize] = vec_filled(0, 4); // up to four other rows have such neighbors
+  let force = f2(intensity);
+
+  for z in 0..s { for y in 0..s {
+    let mut n: usize = 0;
+    for j in 0..2 { for k in 0..2 {
+      if (j == 1 || y > 0) && (j == 0 || y + 1 < s) && (k == 1 || z > 0) && (k == 0 || z + 1 < s) {
+        rows[n] = (z + 2 * k - 1) * s * s + (y + 2 * j - 1) * s;
+        n += 1;
+      }
+    } }
+    let row: usize = (z * s + y) * s;
+    let mut x: usize = 0;
+    while x < s {
+      if x > 0 && x + 4 < s {
+        let here = F32x4::load(old, row + x);
+        let mut low = here.widen_lo(); let mut high = here.widen_hi();
+        for i in 0..2 * n {
+          let there = F32x4::load(old, if i < n { rows[i] + x - 1 } else { rows[i - n] + x + 1 });
+          let count = f2((i + 2) as f64);
+          low = low.add(force.mul(there.widen_lo().sub(low)).div(count));
+          high = high.add(force.mul(there.widen_hi().sub(high)).div(count));
+        }
+        F32x4::narrow(low, high).store(mut field, row + x);
+        x += 4;
+      } else {
+        let mut value: f64 = old[row + x] as f64;
+        let mut count: f64 = 1.0;
+        if x > 0 { for i in 0..n { count += 1.0; value += intensity * (old[rows[i] + x - 1] as f64 - value) / count; } }
+        if x + 1 < s { for i in 0..n { count += 1.0; value += intensity * (old[rows[i] + x + 1] as f64 - value) / count; } }
+        field[row + x] = value as f32;
+        x += 1;
+      }
+    }
+  } }
+  ret 1;
+}
+
+// A bit for each of the five cells from `i` on whose value is below the limit: the corners of four cubes in a row.
+fn below(field: []f32, i: usize, limit: F32x4) u32 {
+  ret F32x4::load(field, i).lt(limit).bitmask() + (F32x4::load(field, i + 1).lt(limit).bitmask() & 8) * 2;
+}
+
+// Places, normals and colors of the points on the twelve edges of a cube.
+struct Cube { points: Vec[f32], normals: Vec[f32], colors: Vec[f32] }
+
+// How the field falls at a cell.
+fn slope(field: []f32, i: usize, step: usize) f64 { ret (field[i - step] - field[i + step]) as f64; }
+
+fn between(a: f64, b: f64, t: f64) f32 { ret (a + (b - a) * t) as f32; }
+
+// The point where the surface cuts an edge from cell `a` to cell `b`.
+fn cut(field: []f32, palette: []f32, mut cube: Cube, edge: usize, axis: usize, x: f64, y: f64, z: f64, a: usize, b: usize, s: usize, level: f64) {
+  let start: f64 = field[a] as f64;
+  let part: f64 = (level - start) / (field[b] as f64 - start);
+  let along: f64 = part * (2.0 / s as f64);
+  let o: usize = 3 * edge;
+  cube.points[o] = (if axis == 0 { x + along } else { x }) as f32;
+  cube.points[o + 1] = (if axis == 1 { y + along } else { y }) as f32;
+  cube.points[o + 2] = (if axis == 2 { z + along } else { z }) as f32;
+  cube.normals[o] = between(slope(field, a, 1), slope(field, b, 1), part);
+  cube.normals[o + 1] = between(slope(field, a, s), slope(field, b, s), part);
+  cube.normals[o + 2] = between(slope(field, a, s * s), slope(field, b, s * s), part);
+  if palette.len > 0 {
+    for k in 0..3 { cube.colors[o + k] = between(palette[3 * a + k] as f64, palette[3 * b + k] as f64, part); }
+  }
+}
+
+// The triangles of the surface where the field has the value `level`. `edges` and `corners` are the tables of
+// MarchingCubes.js. Colors and texture coordinates are left out when their arrays are empty. Returns one more than the
+// number of vertices, also of those that did not fit.
+pub fn march_cubes(
+  field: []f32, palette: []f32, edges: []i32, corners: []i32,
+  mut positions: []f32, mut normals: []f32, mut colors: []f32, mut uvs: []f32, size: u32, level: f64, flat: u32
+) u32 {
+  let s: usize = size as usize;
+  if s < 1 || field.len / s / s != s || field.len != s * s * s || edges.len != 256 || corners.len != 4096 { ret 0; }
+  let room: usize = positions.len / 9 * 3; // vertices
+  if normals.len < 3 * room || (palette.len > 0 && (palette.len != 3 * field.len || colors.len < 3 * room)) { ret 0; }
+  if uvs.len > 0 && uvs.len < 2 * room { ret 0; }
+  if s < 4 { ret 1; }
+
+  let up: usize = s; let back: usize = s * s;
+  let half: f64 = size as f64 / 2.0; let step: f64 = 2.0 / size as f64;
+  let limit = F32x4::splat(not_below(level));
+  let mut cube: Cube = Cube { points: vec_filled(0.0, 36), normals: vec_filled(0.0, 36), colors: vec_filled(0.0, 36) };
+  let mut count: usize = 0;
+
+  for z in 1..s - 2 { for y in 1..s - 2 {
+    let row: usize = z * back + y * up;
+    let fy: f64 = (y as f64 - half) / half; let fz: f64 = (z as f64 - half) / half;
+    let fy2: f64 = fy + step; let fz2: f64 = fz + step;
+    let mut x0: usize = 1;
+    while x0 < s - 2 {
+      let i: usize = row + x0;
+      let a: u32 = below(field, i, limit); let b: u32 = below(field, i + up, limit);
+      let c: u32 = below(field, i + back, limit); let d: u32 = below(field, i + up + back, limit);
+      let first: usize = x0;
+      x0 += 4;
+      if (a | b | c | d) == 0 || (a & b & c & d) == 31 { cont; }
+
+      for k in 0..4 {
+        let x: usize = first + k;
+        let a2: u32 = a.wrapping_shr(k as u32) & 3; let b2: u32 = b.wrapping_shr(k as u32) & 3;
+        let c2: u32 = c.wrapping_shr(k as u32) & 3; let d2: u32 = d.wrapping_shr(k as u32) & 3;
+        let kind: usize = (a2 + (b2 & 1) * 8 + (b2 & 2) * 2 + c2 * 16 + (d2 & 1) * 128 + (d2 & 2) * 32) as usize;
+        if kind == 0 || kind == 255 || x >= s - 2 { cont; }
+        let bits: i32 = edges[kind];
+        let q: usize = row + x; let q1: usize = q + 1;
+        let qy: usize = q + up; let q1y: usize = q1 + up; let qz: usize = q + back; let q1z: usize = q1 + back;
+        let qyz: usize = qy + back; let q1yz: usize = q1y + back;
+        let fx: f64 = (x as f64 - half) / half; let fx2: f64 = fx + step;
+
+        if (bits & 1) != 0 { cut(field, palette, mut cube, 0, 0, fx, fy, fz, q, q1, s, level); }
+        if (bits & 2) != 0 { cut(field, palette, mut cube, 1, 1, fx2, fy, fz, q1, q1y, s, level); }
+        if (bits & 4) != 0 { cut(field, palette, mut cube, 2, 0, fx, fy2, fz, qy, q1y, s, level); }
+        if (bits & 8) != 0 { cut(field, palette, mut cube, 3, 1, fx, fy, fz, q, qy, s, level); }
+        if (bits & 16) != 0 { cut(field, palette, mut cube, 4, 0, fx, fy, fz2, qz, q1z, s, level); }
+        if (bits & 32) != 0 { cut(field, palette, mut cube, 5, 1, fx2, fy, fz2, q1z, q1yz, s, level); }
+        if (bits & 64) != 0 { cut(field, palette, mut cube, 6, 0, fx, fy2, fz2, qyz, q1yz, s, level); }
+        if (bits & 128) != 0 { cut(field, palette, mut cube, 7, 1, fx, fy, fz2, qz, qyz, s, level); }
+        if (bits & 256) != 0 { cut(field, palette, mut cube, 8, 2, fx, fy, fz, q, qz, s, level); }
+        if (bits & 512) != 0 { cut(field, palette, mut cube, 9, 2, fx2, fy, fz, q1, q1z, s, level); }
+        if (bits & 1024) != 0 { cut(field, palette, mut cube, 10, 2, fx2, fy2, fz, q1y, q1yz, s, level); }
+        if (bits & 2048) != 0 { cut(field, palette, mut cube, 11, 2, fx, fy2, fz, qy, qyz, s, level); }
+
+        let mut t: usize = 16 * kind;
+        while corners[t] >= 0 {
+          if count + 3 <= room {
+            for j in 0..3 {
+              let from: usize = 3 * (corners[t + j] as usize); let to: usize = 3 * (count + j);
+              for m in 0..3 {
+                positions[to + m] = cube.points[from + m];
+                normals[to + m] = cube.normals[from + m];
+                if palette.len > 0 { colors[to + m] = cube.colors[from + m]; }
+              }
+              if uvs.len > 0 { uvs[2 * (count + j)] = cube.points[from]; uvs[2 * (count + j) + 1] = cube.points[from + 2]; }
+            }
+            if flat != 0 {
+              for m in 0..3 {
+                let o: usize = 3 * count + m;
+                let mean: f32 = ((normals[o] as f64 + normals[o + 3] as f64 + normals[o + 6] as f64) / 3.0) as f32;
+                normals[o] = mean; normals[o + 3] = mean; normals[o + 6] = mean;
+              }
+            }
+          }
+          count += 3;
+          t += 3;
+        }
+      }
+    }
+  } }
+  ret count as u32 + 1;
+}

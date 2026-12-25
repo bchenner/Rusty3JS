@@ -90,7 +90,10 @@ const KERNEL_NAMES = Object.freeze( [
 	'turn_normals',
 	'group_links',
 	'group_points',
-	'weld_points'
+	'weld_points',
+	'blur_field',
+	'march_cubes',
+	'hdr_rows'
 ] );
 
 /**
@@ -3128,6 +3131,87 @@ function wasmTangents( position, normal, uv ) {
 
 }
 
+/**
+ * Blurs the field of a `MarchingCubes` (Schrimp, `smp/metaballs.smp`).
+ *
+ * @param {Float32Array} field - The value of each cell, changed in place.
+ * @param {number} size - Cells along x, y and z.
+ * @param {number} intensity - The intensity of the blur.
+ * @return {boolean} Whether the kernel ran.
+ */
+function wasmBlurField( field, size, intensity ) {
+
+	return _runOnArrays( _getExports(), 'blur_field', [ field ], [ field ], size, intensity ) === 1;
+
+}
+
+/**
+ * Makes the triangles of a `MarchingCubes` (Schrimp, `smp/metaballs.smp`).
+ *
+ * @param {Array<TypedArray>} inputs - The value of each cell, their colors or an empty array, and the two tables.
+ * @param {Array<Float32Array>} outputs - Receive positions, normals, colors and texture coordinates. The last two can be
+ * empty.
+ * @param {number} size - Cells along x, y and z.
+ * @param {number} isolation - The value at the surface.
+ * @param {boolean} flat - Whether the corners of a triangle share one normal.
+ * @return {number} The number of vertices, also of those that did not fit, or - 1 when the kernel did not run.
+ */
+function wasmMarchCubes( inputs, outputs, size, isolation, flat ) {
+
+	const exp = _getExports();
+	const arrays = [ ...inputs, ...outputs ];
+	const bytes = arrays.reduce( ( sum, array ) => sum + array.byteLength, 0 );
+	if ( ! exp || typeof exp.march_cubes !== 'function' || bytes > MAX_KERNEL_FLOATS * 8 ) return - 1;
+
+	const ptr = _alloc( exp, bytes );
+	const starts = [];
+	let next = ptr;
+
+	try {
+
+		for ( const array of arrays ) {
+
+			if ( inputs.includes( array ) ) new array.constructor( exp.memory.buffer, next, array.length ).set( array );
+			starts.push( next );
+			next += array.byteLength;
+
+		}
+
+		const count = exp.march_cubes( ...arrays.flatMap( ( array, i ) => [ starts[ i ], array.length ] ), size, isolation, flat ? 1 : 0 ) - 1;
+
+		outputs.forEach( ( array, i ) => {
+
+			const length = Math.min( array.length, Math.max( count, 0 ) * ( i < 3 ? 3 : 2 ) );
+			array.set( new Float32Array( exp.memory.buffer, starts[ inputs.length + i ], length ) );
+
+		} );
+
+		return count;
+
+	} finally {
+
+		_dealloc( exp, ptr, bytes );
+
+	}
+
+}
+
+/**
+ * Opens the rows of a Radiance `.hdr` picture (Schrimp, `smp/hdr.smp`), for `HDRLoader.js`.
+ *
+ * @param {Uint8Array} data - The picture without its header, run length encoded.
+ * @param {Uint16Array|Float32Array} table - The value of each pair of exponent and mantissa.
+ * @param {Uint16Array|Float32Array} out - Receives RGBA, of the same type as the table.
+ * @param {number} width - Pixels in a row.
+ * @return {boolean} Whether the kernel read all rows.
+ */
+function wasmHdrRows( data, table, out, width ) {
+
+	const half = out instanceof Uint16Array, none = new Uint16Array( 0 ), never = new Float32Array( 0 );
+	return _runInto( _getExports(), 'hdr_rows', [ data, half ? table : none, half ? never : table ], half ? [ out, never ] : [ none, out ], width ) === 1;
+
+}
+
 export {
 	KERNEL_NAMES,
 	initRustyWasm,
@@ -3196,5 +3280,8 @@ export {
 	wasmLatticeDeform,
 	wasmTangents,
 	wasmPointNormals,
-	wasmTurnNormals
+	wasmTurnNormals,
+	wasmBlurField,
+	wasmMarchCubes,
+	wasmHdrRows
 };

@@ -133,6 +133,29 @@ const stlText = lazy( () => {
 
 } );
 
+const hdrFile = lazy( () => {
+
+	const file = [ ...new TextEncoder().encode( '#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1024 +X 2048\n' ) ];
+
+	for ( let y = 0; y < 1024; y ++ ) {
+
+		file.push( 2, 2, 8, 0 );
+
+		for ( let x = 0; x < 6144; x ++ ) {
+
+			if ( x % 128 === 0 ) file.push( 128 );
+			file.push( Math.floor( 128 + 90 * Math.sin( x * 0.003 + y * 0.01 ) + random() * 9 ) );
+
+		}
+
+		for ( let x = 0; x < 32; x ++ ) file.push( 192, 124 + ( x + y ) % 9 );
+
+	}
+
+	return new Uint8Array( file ).buffer;
+
+} );
+
 const pcdText = lazy( () => {
 
 	const count = 200000, lines = [ '# .PCD v.7', 'VERSION .7', 'FIELDS x y z', 'SIZE 4 4 4', 'TYPE F F F', 'COUNT 1 1 1', `WIDTH ${ count }`, 'HEIGHT 1', 'VIEWPOINT 0 0 0 1 0 0 0', `POINTS ${ count }`, 'DATA ascii' ];
@@ -271,10 +294,19 @@ const TASKS = [
 	[ 'three.js addons', '50k triangles, `generateTangents` of MikkTSpace', 'libs/mikktspace.module', ( m ) => m.generateTangents( looseKnot().attributes.position.array, looseKnot().attributes.normal.array, looseKnot().attributes.uv.array ) ],
 	[ 'three.js addons', '50k triangles, `EdgeSplitModifier`', 'modifiers/EdgeSplitModifier', ( m ) => new m.EdgeSplitModifier().modify( knot(), 0.3 ) ],
 	[ 'three.js addons', '25k points, `ConvexHull`', 'math/ConvexHull', ( m ) => new m.ConvexHull().setFromPoints( hullPoints() ) ],
+	[ 'three.js addons', '100³ `MarchingCubes`, 10 balls', 'objects/MarchingCubes', ( m ) => {
+
+		cubes ??= new m.MarchingCubes( 100, new MeshStandardMaterial(), false, false, 100000 );
+		cubes.reset();
+		for ( let i = 0; i < 10; i ++ ) cubes.addBall( 0.5 + 0.27 * Math.sin( i * 2 ), 0.15 + 0.07 * i, 0.5 + 0.27 * Math.cos( i * 3 ), 0.8, 12 );
+		cubes.update();
+
+	} ],
 	[ 'three.js addons', '50k faces, `OBJLoader`', 'loaders/OBJLoader', ( m ) => new m.OBJLoader().parse( objText() ) ],
 	[ 'three.js addons', '50k faces, `STLLoader`, ASCII', 'loaders/STLLoader', ( m ) => new m.STLLoader().parse( stlText() ) ],
 	[ 'three.js addons', '200k points, `PCDLoader`, ASCII', 'loaders/PCDLoader', ( m ) => new m.PCDLoader().parse( pcdText() ) ],
 	[ 'three.js addons', '128³ `NRRDLoader`, gzip', 'loaders/NRRDLoader', ( m ) => new m.NRRDLoader().parse( nrrdFile() ) ],
+	[ 'three.js addons', '2k `HDRLoader`', 'loaders/HDRLoader', ( m ) => new m.HDRLoader().parse( hdrFile() ) ],
 	[ 'three.js addons', '1024² `EXRLoader`, ZIP', 'loaders/EXRLoader', async ( m ) => new m.EXRLoader().parse( await exrFile() ) ],
 	[ 'three.js addons', '1024² `EXRExporter`, ZIP', 'exporters/EXRExporter', ( m ) => new m.EXRExporter().parse( depthTexture() ), 6 ]
 
@@ -282,7 +314,7 @@ const TASKS = [
 
 const bodyGeometry = new SphereGeometry( 0.5, 12, 8 ), camera = new PerspectiveCamera( 40, 16 / 9 );
 const lazyFrame512 = lazy( () => createFrame( 512, 512 ) ), knotSmall = lazy( () => new TorusKnotGeometry( 1, 0.3, 100, 16 ) );
-let cloud = null, turn = 0;
+let cloud = null, cubes = null, turn = 0;
 
 const hullPoints = lazy( () => {
 
