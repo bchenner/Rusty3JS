@@ -3,8 +3,10 @@ import {
 	HalfFloatType,
 	RGBAFormat,
 	DataUtils,
+	warn,
 } from 'three';
 import * as fflate from '../libs/fflate.module.js';
+import { wasmEncodeEXRBlock } from '../wasm/RustyWasmCore.js';
 
 const textEncoder = new TextEncoder();
 
@@ -24,6 +26,13 @@ const SHORT_ZEROCODE_RUN = 59;
 const LONG_ZEROCODE_RUN = 63;
 const SHORTEST_LONG_RUN = 2 + LONG_ZEROCODE_RUN - SHORT_ZEROCODE_RUN;
 const LONGEST_LONG_RUN = 255 + SHORTEST_LONG_RUN;
+
+const BLOCK_RAW = 0;
+const BLOCK_PREDICTED = 1;
+const BLOCK_PIZ = 2;
+
+// Blocks deflated at the same time. Node runs them on its thread pool.
+const DEFLATE_JOBS = 8;
 
 /**
  * An exporter for EXR.
@@ -71,8 +80,7 @@ class EXRExporter {
 
 			const info = buildInfoRTT( renderTarget, options ),
 				dataBuffer = await getPixelData( renderer, renderTarget, info ),
-				rawContentBuffer = reorganizeDataBuffer( dataBuffer, info ),
-				chunks = compressData( rawContentBuffer, info );
+				chunks = await compressData( dataBuffer, info );
 
 			return fillData( chunks, info );
 
@@ -84,8 +92,7 @@ class EXRExporter {
 
 			const info = buildInfoDT( texture, options ),
 				dataBuffer = texture.image.data,
-				rawContentBuffer = reorganizeDataBuffer( dataBuffer, info ),
-				chunks = compressData( rawContentBuffer, info );
+				chunks = await compressData( dataBuffer, info );
 
 			return fillData( chunks, info );
 
@@ -316,71 +323,111 @@ function reorganizeDataBuffer( inBuffer, info ) {
 
 }
 
-function compressData( inBuffer, info ) {
+async function compressData( dataBuffer, info ) {
 
-	let compress,
-		tmpBuffer,
-		sum = 0;
+	const chunks = { data: new Array( info.numBlocks ), totalSize: 0 },
+		getBlock = createBlockReader( dataBuffer, info ),
+		jobs = ( info.compression === ZIP_COMPRESSION || info.compression === ZIPS_COMPRESSION ) ? DEFLATE_JOBS : 1;
 
-	const chunks = { data: new Array(), totalSize: 0 },
-		size = info.width * info.numOutputChannels * info.blockLines * info.dataSize;
+	let next = 0;
 
-	switch ( info.compression ) {
+	const run = async () => {
 
-		case 0:
-			compress = compressNONE;
-			break;
+		while ( next < info.numBlocks ) {
 
-		case 1:
-			compress = compressRLE;
-			break;
+			const i = next ++;
+			const block = await compressBlock( getBlock, i, info );
 
-		case 2:
-		case 3:
-			compress = compressZIP;
-			break;
+			chunks.data[ i ] = { dataChunk: block, size: block.length };
+			chunks.totalSize += block.length;
 
-		case 4:
-			compress = compressPIZ;
-			break;
+		}
 
-	}
+	};
 
-	if ( info.compression !== 0 ) {
-
-		tmpBuffer = new Uint8Array( size );
-
-	}
-
-	for ( let i = 0; i < info.numBlocks; ++ i ) {
-
-		const arr = inBuffer.subarray( size * i, size * ( i + 1 ) );
-
-		let block = compress( arr, tmpBuffer, info );
-
-		if ( block.length >= arr.length ) block = arr;
-
-		sum += block.length;
-
-		chunks.data.push( { dataChunk: block, size: block.length } );
-
-	}
-
-	chunks.totalSize = sum;
+	await Promise.all( Array.from( { length: jobs }, run ) );
 
 	return chunks;
 
 }
 
-function compressNONE( data ) {
+async function compressBlock( getBlock, i, info ) {
 
-	return data;
+	const lines = Math.min( info.blockLines, info.height - i * info.blockLines ),
+		rawSize = info.width * info.numOutputChannels * info.dataSize * lines;
+
+	let block = null;
+
+	switch ( info.compression ) {
+
+		case RLE_COMPRESSION:
+			block = compressRLE( getBlock( i, BLOCK_PREDICTED ) );
+			break;
+
+		case ZIPS_COMPRESSION:
+		case ZIP_COMPRESSION:
+			block = await compressZIP( getBlock( i, BLOCK_PREDICTED ) );
+			break;
+
+		case PIZ_COMPRESSION:
+			block = getBlock( i, BLOCK_PIZ );
+			break;
+
+	}
+
+	return ( block !== null && block.length < rawSize ) ? block : getBlock( i, BLOCK_RAW );
+
+}
+
+/**
+ * Returns a function that gives the bytes of a block after one of the `BLOCK_*` steps. PIZ gives
+ * `null` when it does not make the block smaller. Uses the WASM kernel when it is available.
+ *
+ * @private
+ * @param {(Float32Array|Uint16Array)} dataBuffer - The RGBA pixels, bottom row first.
+ * @param {Object} info - The export info.
+ * @return {function(number, number): ?Uint8Array} The block reader.
+ */
+function createBlockReader( dataBuffer, info ) {
+
+	const lineSize = info.width * info.numOutputChannels * info.dataSize;
+
+	let rawBuffer = null, warned = false;
+
+	return ( i, step ) => {
+
+		const firstLine = i * info.blockLines,
+			lines = Math.min( info.blockLines, info.height - firstLine );
+
+		const result = rawBuffer === null ? wasmEncodeEXRBlock( dataBuffer, info.width, info.height, firstLine, lines, info.dataType === 1, step ) : null;
+
+		if ( result !== null ) {
+
+			if ( result.clamped > 0 && warned === false ) {
+
+				warn( 'EXRExporter: Values outside the half-float range were clamped.' );
+				warned = true;
+
+			}
+
+			return result.data;
+
+		}
+
+		if ( rawBuffer === null ) rawBuffer = reorganizeDataBuffer( dataBuffer, info );
+
+		const data = rawBuffer.subarray( firstLine * lineSize, ( firstLine + lines ) * lineSize );
+
+		if ( step === BLOCK_PREDICTED ) return reorderAndPredict( data, new Uint8Array( data.length ) );
+		if ( step === BLOCK_PIZ ) return compressPIZ( data, info );
+
+		return data;
+
+	};
 
 }
 
 function reorderAndPredict( data, tmpBuffer ) {
-
-	tmpBuffer = tmpBuffer.subarray( 0, data.length );
 
 	//
 	// Reorder the pixel data.
@@ -420,9 +467,7 @@ function reorderAndPredict( data, tmpBuffer ) {
 
 }
 
-function compressRLE( data, tmpBuffer ) {
-
-	tmpBuffer = reorderAndPredict( data, tmpBuffer );
+function compressRLE( tmpBuffer ) {
 
 	const out = new Uint8Array( tmpBuffer.length * 2 );
 	const end = tmpBuffer.length;
@@ -475,17 +520,17 @@ function compressRLE( data, tmpBuffer ) {
 
 }
 
-function compressZIP( data, tmpBuffer ) {
+async function compressZIP( data ) {
 
-	tmpBuffer = reorderAndPredict( data, tmpBuffer );
+	if ( typeof CompressionStream === 'undefined' ) return fflate.zlibSync( data );
 
-	const deflate = fflate.zlibSync( tmpBuffer );
+	const stream = new Blob( [ data ] ).stream().pipeThrough( new CompressionStream( 'deflate' ) );
 
-	return deflate;
+	return new Uint8Array( await new Response( stream ).arrayBuffer() );
 
 }
 
-function compressPIZ( data, tmpBuffer, info ) {
+function compressPIZ( data, info ) {
 
 	const channels = info.numOutputChannels;
 	const wcount = info.dataSize / 2;
@@ -568,7 +613,7 @@ function compressPIZ( data, tmpBuffer, info ) {
 
 	const huf = hufCompress( buffer, data.length );
 
-	if ( huf === null ) return data;
+	if ( huf === null ) return null;
 
 	const out = new Uint8Array( 8 + bitmapLength + huf.length );
 	const dv = new DataView( out.buffer );

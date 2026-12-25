@@ -9,6 +9,8 @@ import {
 	PointsMaterial,
 	SRGBColorSpace
 } from 'three';
+import { createByteToLinear } from './PointColors.js';
+import { wasmParseNumbers } from '../wasm/RustyWasmCore.js';
 
 /**
  * A loader for the Point Cloud Data (PCD) format.
@@ -375,11 +377,11 @@ class PCDLoader extends Loader {
 
 		// parse data
 
-		const position = [];
-		const normal = [];
-		const color = [];
-		const intensity = [];
-		const label = [];
+		let position = [];
+		let normal = [];
+		let color = [];
+		let intensity = [];
+		let label = [];
 
 		const c = new Color();
 
@@ -390,7 +392,51 @@ class PCDLoader extends Loader {
 			const offset = PCDheader.offset;
 			const textData = new TextDecoder().decode( data );
 			const pcdData = textData.slice( PCDheader.headerLen );
-			const lines = pcdData.split( '\n' );
+			const columns = PCDheader.count.reduce( ( sum, count ) => sum + count, 0 );
+			const numbers = wasmParseNumbers( pcdData, false, false, columns );
+
+			if ( numbers !== null ) {
+
+				const rows = numbers.length / columns;
+
+				const pick = ( names ) => {
+
+					const values = offset[ names[ 0 ] ] === undefined ? [] : new Float32Array( rows * names.length );
+					for ( let i = 0; i < values.length; i ++ ) values[ i ] = numbers[ Math.floor( i / names.length ) * columns + offset[ names[ i % names.length ] ] ];
+					return values;
+
+				};
+
+				position = pick( [ 'x', 'y', 'z' ] );
+				normal = pick( [ 'normal_x', 'normal_y', 'normal_z' ] );
+				intensity = pick( [ 'intensity' ] );
+				label = pick( [ 'label' ] );
+
+				if ( offset.rgb !== undefined ) {
+
+					// the color is an integer, or a float with the bits of that integer
+
+					const packed = pick( [ 'rgb' ] );
+					const isFloat = PCDheader.type[ PCDheader.fields.indexOf( 'rgb' ) ] === 'F';
+					const bits = isFloat ? new Int32Array( packed.buffer ) : null;
+					const toLinear = createByteToLinear();
+
+					color = new Float32Array( rows * 3 );
+
+					for ( let i = 0; i < rows; i ++ ) {
+
+						const rgb = isFloat ? bits[ i ] : numbers[ i * columns + offset.rgb ];
+						color[ i * 3 ] = toLinear( rgb >> 16 & 0xff );
+						color[ i * 3 + 1 ] = toLinear( rgb >> 8 & 0xff );
+						color[ i * 3 + 2 ] = toLinear( rgb & 0xff );
+
+					}
+
+				}
+
+			}
+
+			const lines = numbers === null ? pcdData.split( '\n' ) : [];
 
 			for ( let i = 0, l = lines.length; i < l; i ++ ) {
 

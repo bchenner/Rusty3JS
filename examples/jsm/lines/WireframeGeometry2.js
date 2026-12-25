@@ -1,7 +1,5 @@
-import {
-	WireframeGeometry
-} from 'three';
 import { LineSegmentsGeometry } from './LineSegmentsGeometry.js';
+import { createWireframeGeometry } from '../utils/FastEdges.js';
 
 /**
  * A special type of line segments geometry intended for wireframe rendering.
@@ -38,7 +36,7 @@ class WireframeGeometry2 extends LineSegmentsGeometry {
 
 		this.type = 'WireframeGeometry2';
 
-		this.fromWireframeGeometry( new WireframeGeometry( geometry ) );
+		this.fromWireframeGeometry( createWireframeGeometry( geometry ) );
 
 		// set colors, maybe
 

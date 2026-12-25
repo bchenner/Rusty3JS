@@ -8,17 +8,19 @@
  * (`SMEAR_MOTION`) in a single zero-allocation in-place modifier pipeline.
  *
  * 100% WebGL + WebGPU safe (imports strictly from `'three'`), non-destructive rest
- * buffer snapshots, zero per-frame heap allocations in `evaluate( timeSeconds, dynamicOverrides )`,
- * and in-place smooth vertex normal recomputation.
+ * buffer snapshots, no per-frame geometry buffers in `evaluate( timeSeconds, dynamicOverrides )`,
+ * and in-place vertex normals that follow the surface from their rest direction.
  *
  * @module MeshDeformer
  */
 
 import {
 	Box3,
+	BufferAttribute,
 	MathUtils,
 	Vector3
 } from 'three';
+import { wasmLatticeDeform, wasmPointNormals, wasmTurnNormals } from '../wasm/RustyWasmCore.js';
 
 // Module-scoped scratch vectors for zero-allocation evaluation
 const _vAxis = /*@__PURE__*/ new Vector3();
@@ -102,13 +104,23 @@ function _buildBinomialTable( count ) {
  */
 function _evalBernsteinBasis( t, count, binom, out ) {
 
-	const deg = count - 1;
 	const tc = MathUtils.clamp( t, 0, 1 );
 	const omt = 1 - tc;
+	let power = 1;
 
 	for ( let i = 0; i < count; i ++ ) {
 
-		out[ i ] = binom[ i ] * Math.pow( omt, deg - i ) * Math.pow( tc, i );
+		out[ i ] = binom[ i ] * power;
+		power *= tc;
+
+	}
+
+	power = 1;
+
+	for ( let i = count - 1; i >= 0; i -- ) {
+
+		out[ i ] *= power;
+		power *= omt;
 
 	}
 
@@ -226,137 +238,178 @@ function _buildAxisBasis( axisKey, dirHint, eAxis, eU, eW ) {
 }
 
 /**
- * Recomputes smooth area-weighted vertex normals directly into `normArr` with zero
- * heap allocations, gracefully preserving `restNormArr` on degenerate triangles.
+ * Returns a vertex attribute as plain 32-bit floats, and gives the geometry that attribute when
+ * its own one is interleaved or quantized, because a deformed vertex does not fit into those.
  *
  * @private
- * @param {Float32Array} posArr - Current deformed position buffer (`3 * vertexCount`).
- * @param {Float32Array} normArr - Output normal buffer (`3 * vertexCount`).
- * @param {?(Uint16Array|Uint32Array)} indexArr - Optional triangle index buffer.
- * @param {Float32Array} restNormArr - Snapshotted rest normals used as fallback.
+ * @param {BufferGeometry} geometry - The geometry.
+ * @param {string} name - Attribute name.
+ * @return {BufferAttribute} The attribute.
  */
-function _recomputeNormalsInPlace( posArr, normArr, indexArr, restNormArr ) {
+function _floatAttribute( geometry, name ) {
 
-	const vertCount = ( posArr.length / 3 ) | 0;
+	const attribute = geometry.getAttribute( name );
 
-	if ( indexArr !== null ) {
+	if ( ! attribute.isInterleavedBufferAttribute && attribute.array instanceof Float32Array ) return attribute;
 
-		normArr.fill( 0 );
+	const floats = new BufferAttribute( new Float32Array( attribute.count * 3 ), 3 );
 
-		for ( let i = 0, il = indexArr.length; i < il; i += 3 ) {
+	for ( let i = 0; i < attribute.count; i ++ ) floats.setXYZ( i, attribute.getX( i ), attribute.getY( i ), attribute.getZ( i ) );
 
-			const iA = indexArr[ i ] * 3;
-			const iB = indexArr[ i + 1 ] * 3;
-			const iC = indexArr[ i + 2 ] * 3;
+	geometry.setAttribute( name, floats );
 
-			const ax = posArr[ iA ];
-			const ay = posArr[ iA + 1 ];
-			const az = posArr[ iA + 2 ];
-			const bx = posArr[ iB ];
-			const by = posArr[ iB + 1 ];
-			const bz = posArr[ iB + 2 ];
-			const cx = posArr[ iC ];
-			const cy = posArr[ iC + 1 ];
-			const cz = posArr[ iC + 2 ];
+	return floats;
 
-			const cbX = cx - bx;
-			const cbY = cy - by;
-			const cbZ = cz - bz;
-			const abX = ax - bx;
-			const abY = ay - by;
-			const abZ = az - bz;
+}
 
-			const nx = cbY * abZ - cbZ * abY;
-			const ny = cbZ * abX - cbX * abZ;
-			const nz = cbX * abY - cbY * abX;
+/**
+ * Finds the vertices that are one point of a smooth surface: those with the same rest position and
+ * rest normal, such as the two sides of a UV seam, or the corners of triangles without an index.
+ *
+ * @private
+ * @param {Float32Array} positions - Rest positions.
+ * @param {Float32Array} normals - Rest normals.
+ * @param {number} tolerance - Largest distance between equal positions.
+ * @return {{ points: Uint32Array, firsts: Uint32Array }} The point of each vertex, and a vertex of each point.
+ */
+function _findSmoothPoints( positions, normals, tolerance ) {
 
-			normArr[ iA ] += nx;
-			normArr[ iA + 1 ] += ny;
-			normArr[ iA + 2 ] += nz;
-			normArr[ iB ] += nx;
-			normArr[ iB + 1 ] += ny;
-			normArr[ iB + 2 ] += nz;
-			normArr[ iC ] += nx;
-			normArr[ iC + 1 ] += ny;
-			normArr[ iC + 2 ] += nz;
+	const vertCount = ( positions.length / 3 ) | 0;
+	const points = new Uint32Array( vertCount );
+	const first = []; // first vertex of each point
+	const next = []; // next point in the same cell
+	const cells = new Map();
+	const scale = 0.5 / tolerance;
 
-		}
+	for ( let v = 0; v < vertCount; v ++ ) {
 
-		for ( let v = 0; v < vertCount; v ++ ) {
+		const o = v * 3;
+		const x = positions[ o ], y = positions[ o + 1 ], z = positions[ o + 2 ];
+		const cell = Math.imul( Math.round( x * scale ), 73856093 ) ^ Math.imul( Math.round( y * scale ), 19349663 ) ^ Math.imul( Math.round( z * scale ), 83492791 );
+		const head = cells.get( cell );
+		let point = head === undefined ? - 1 : head;
 
-			const o = v * 3;
-			const nx = normArr[ o ];
-			const ny = normArr[ o + 1 ];
-			const nz = normArr[ o + 2 ];
-			const lenSq = nx * nx + ny * ny + nz * nz;
+		while ( point !== - 1 ) {
 
-			if ( lenSq > 1e-16 ) {
+			const p = first[ point ] * 3;
 
-				const inv = 1 / Math.sqrt( lenSq );
-				normArr[ o ] = nx * inv;
-				normArr[ o + 1 ] = ny * inv;
-				normArr[ o + 2 ] = nz * inv;
+			if ( Math.abs( positions[ p ] - x ) <= tolerance && Math.abs( positions[ p + 1 ] - y ) <= tolerance && Math.abs( positions[ p + 2 ] - z ) <= tolerance
+				&& normals[ p ] * normals[ o ] + normals[ p + 1 ] * normals[ o + 1 ] + normals[ p + 2 ] * normals[ o + 2 ] > 0.9999 ) break;
 
-			} else {
-
-				normArr[ o ] = restNormArr[ o ];
-				normArr[ o + 1 ] = restNormArr[ o + 1 ];
-				normArr[ o + 2 ] = restNormArr[ o + 2 ];
-
-			}
+			point = next[ point ];
 
 		}
 
-	} else {
+		if ( point === - 1 ) {
 
-		// Non-indexed triangle soup: compute per-triangle face normals cleanly
-		for ( let v = 0; v + 2 < vertCount; v += 3 ) {
+			point = first.length;
+			first.push( v );
+			next.push( head === undefined ? - 1 : head );
+			cells.set( cell, point );
 
-			const iA = v * 3;
-			const iB = iA + 3;
-			const iC = iA + 6;
+		}
 
-			const cbX = posArr[ iC ] - posArr[ iB ];
-			const cbY = posArr[ iC + 1 ] - posArr[ iB + 1 ];
-			const cbZ = posArr[ iC + 2 ] - posArr[ iB + 2 ];
-			const abX = posArr[ iA ] - posArr[ iB ];
-			const abY = posArr[ iA + 1 ] - posArr[ iB + 1 ];
-			const abZ = posArr[ iA + 2 ] - posArr[ iB + 2 ];
+		points[ v ] = point;
 
-			let nx = cbY * abZ - cbZ * abY;
-			let ny = cbZ * abX - cbX * abZ;
-			let nz = cbX * abY - cbY * abX;
-			const lenSq = nx * nx + ny * ny + nz * nz;
+	}
 
-			if ( lenSq > 1e-16 ) {
+	return { points, firsts: new Uint32Array( first ) };
 
-				const inv = 1 / Math.sqrt( lenSq );
-				nx *= inv;
-				ny *= inv;
-				nz *= inv;
-				normArr[ iA ] = nx;
-				normArr[ iA + 1 ] = ny;
-				normArr[ iA + 2 ] = nz;
-				normArr[ iB ] = nx;
-				normArr[ iB + 1 ] = ny;
-				normArr[ iB + 2 ] = nz;
-				normArr[ iC ] = nx;
-				normArr[ iC + 1 ] = ny;
-				normArr[ iC + 2 ] = nz;
+}
 
-			} else {
+/**
+ * Sums the normals of the triangles around each point of the surface, weighted by their area.
+ *
+ * @private
+ * @param {Float32Array} positions - Vertex positions.
+ * @param {Uint32Array} firsts - A vertex of each point.
+ * @param {Uint32Array} triangles - The points of each triangle.
+ * @param {Float32Array} out - Unit normal of each point, or zeros where there is no surface.
+ */
+function _computePointNormals( positions, firsts, triangles, out ) {
 
-				normArr[ iA ] = restNormArr[ iA ];
-				normArr[ iA + 1 ] = restNormArr[ iA + 1 ];
-				normArr[ iA + 2 ] = restNormArr[ iA + 2 ];
-				normArr[ iB ] = restNormArr[ iB ];
-				normArr[ iB + 1 ] = restNormArr[ iB + 1 ];
-				normArr[ iB + 2 ] = restNormArr[ iB + 2 ];
-				normArr[ iC ] = restNormArr[ iC ];
-				normArr[ iC + 1 ] = restNormArr[ iC + 1 ];
-				normArr[ iC + 2 ] = restNormArr[ iC + 2 ];
+	out.fill( 0 );
 
-			}
+	for ( let i = 0; i < triangles.length; i += 3 ) {
+
+		const pa = triangles[ i ] * 3, pb = triangles[ i + 1 ] * 3, pc = triangles[ i + 2 ] * 3;
+		const a = firsts[ triangles[ i ] ] * 3, b = firsts[ triangles[ i + 1 ] ] * 3, c = firsts[ triangles[ i + 2 ] ] * 3;
+
+		const bx = positions[ b ], by = positions[ b + 1 ], bz = positions[ b + 2 ];
+		const cbX = positions[ c ] - bx, cbY = positions[ c + 1 ] - by, cbZ = positions[ c + 2 ] - bz;
+		const abX = positions[ a ] - bx, abY = positions[ a + 1 ] - by, abZ = positions[ a + 2 ] - bz;
+
+		const nx = cbY * abZ - cbZ * abY;
+		const ny = cbZ * abX - cbX * abZ;
+		const nz = cbX * abY - cbY * abX;
+
+		out[ pa ] += nx;
+		out[ pa + 1 ] += ny;
+		out[ pa + 2 ] += nz;
+		out[ pb ] += nx;
+		out[ pb + 1 ] += ny;
+		out[ pb + 2 ] += nz;
+		out[ pc ] += nx;
+		out[ pc + 1 ] += ny;
+		out[ pc + 2 ] += nz;
+
+	}
+
+	for ( let o = 0; o < out.length; o += 3 ) {
+
+		const length = Math.sqrt( out[ o ] * out[ o ] + out[ o + 1 ] * out[ o + 1 ] + out[ o + 2 ] * out[ o + 2 ] );
+		const scale = length > 1e-12 ? 1 / length : 0;
+
+		out[ o ] *= scale;
+		out[ o + 1 ] *= scale;
+		out[ o + 2 ] *= scale;
+
+	}
+
+}
+
+/**
+ * Turns the rest normals the way the surface around them has turned. So an undeformed mesh
+ * keeps exactly the normals it had, and a smooth mesh stays smooth across its UV seams.
+ *
+ * @private
+ * @param {Float32Array} restNormals - Rest normal of each vertex.
+ * @param {Uint32Array} points - The point of each vertex.
+ * @param {Float32Array} before - Surface normal of each point at rest.
+ * @param {Float32Array} after - Surface normal of each point now.
+ * @param {Float32Array} out - Output normals.
+ */
+function _turnNormals( restNormals, points, before, after, out ) {
+
+	for ( let v = 0; v < points.length; v ++ ) {
+
+		const o = v * 3;
+		const p = points[ v ] * 3;
+		const x = restNormals[ o ], y = restNormals[ o + 1 ], z = restNormals[ o + 2 ];
+		const ax = before[ p ], ay = before[ p + 1 ], az = before[ p + 2 ];
+		const bx = after[ p ], by = after[ p + 1 ], bz = after[ p + 2 ];
+		const cos = ax * bx + ay * by + az * bz;
+
+		if ( cos > - 0.999 && cos !== 0 ) {
+
+			// The shortest rotation from a to b
+
+			const alongA = x * ax + y * ay + z * az;
+			const scale = ( alongA + x * bx + y * by + z * bz ) / ( 1 + cos );
+
+			out[ o ] = x - scale * ( ax + bx ) + 2 * alongA * bx;
+			out[ o + 1 ] = y - scale * ( ay + by ) + 2 * alongA * by;
+			out[ o + 2 ] = z - scale * ( az + bz ) + 2 * alongA * bz;
+
+		} else {
+
+			// Turned around, or no surface to compare with
+
+			const isTurned = cos < 0;
+
+			out[ o ] = isTurned ? bx : x;
+			out[ o + 1 ] = isTurned ? by : y;
+			out[ o + 2 ] = isTurned ? bz : z;
 
 		}
 
@@ -740,7 +793,7 @@ export class MeshDeformer {
 	 *
 	 * @param {(BufferGeometry|Object)} geometryOrMesh - Target `BufferGeometry` or `Mesh` containing `.geometry`.
 	 * @param {Object} [options={}] - Optional deformer configuration.
-	 * @param {boolean} [options.recomputeNormals=true] - Recompute smooth vertex normals on every `evaluate()`.
+	 * @param {boolean} [options.recomputeNormals=true] - Turn the vertex normals with the surface on every `evaluate()`.
 	 * @param {boolean} [options.updateBounds=true] - Update existing `boundingBox` / `boundingSphere` in place.
 	 */
 	constructor( geometryOrMesh, options = {} ) {
@@ -755,7 +808,7 @@ export class MeshDeformer {
 
 		}
 
-		const posAttr = geometry.getAttribute( 'position' );
+		let posAttr = geometry.getAttribute( 'position' );
 
 		if ( ! posAttr || posAttr.itemSize !== 3 ) {
 
@@ -768,9 +821,11 @@ export class MeshDeformer {
 		if ( ! normAttr || normAttr.count !== posAttr.count ) {
 
 			geometry.computeVertexNormals();
-			normAttr = geometry.getAttribute( 'normal' );
 
 		}
+
+		posAttr = _floatAttribute( geometry, 'position' );
+		normAttr = _floatAttribute( geometry, 'normal' );
 
 		/**
 		 * Runtime type discriminator.
@@ -795,7 +850,7 @@ export class MeshDeformer {
 		this.modifiers = [];
 
 		/**
-		 * Whether to recompute smooth vertex normals in place during `evaluate()`.
+		 * Whether to turn the vertex normals with the surface during `evaluate()`.
 		 *
 		 * @type {boolean}
 		 */
@@ -823,6 +878,18 @@ export class MeshDeformer {
 		 * @type {Float32Array}
 		 */
 		this._restNormals = new Float32Array( normAttr.array );
+
+		/**
+		 * The point of the surface that each vertex is, found by the first `evaluate()` that needs normals.
+		 *
+		 * @private
+		 * @type {?Uint32Array}
+		 */
+		this._points = null;
+		this._firsts = null; // a vertex of each point
+		this._triangles = null; // the points of each triangle
+		this._restPointNormals = null;
+		this._pointNormals = null;
 
 		/**
 		 * Cached rest bounding box computed once from `_restPositions`.
@@ -1096,8 +1163,35 @@ export class MeshDeformer {
 	}
 
 	/**
+	 * Finds the points and triangles of the smooth surface, and its normals at rest.
+	 *
+	 * @private
+	 */
+	_prepareNormals() {
+
+		const index = this.geometry.index ? this.geometry.index.array : null;
+		const { points, firsts } = _findSmoothPoints( this._restPositions, this._restNormals, 1e-5 * Math.max( 1e-4, this.restSize.x, this.restSize.y, this.restSize.z ) );
+		const corners = index !== null ? index.length : points.length;
+
+		this._points = points;
+		this._firsts = firsts;
+		this._triangles = new Uint32Array( corners - corners % 3 );
+		for ( let i = 0; i < this._triangles.length; i ++ ) this._triangles[ i ] = points[ index !== null ? index[ i ] : i ];
+
+		this._restPointNormals = new Float32Array( firsts.length * 3 );
+		this._pointNormals = new Float32Array( firsts.length * 3 );
+
+		if ( ! wasmPointNormals( this._restPositions, firsts, this._triangles, this._restPointNormals ) ) {
+
+			_computePointNormals( this._restPositions, firsts, this._triangles, this._restPointNormals );
+
+		}
+
+	}
+
+	/**
 	 * Evaluates the ordered non-destructive modifier stack at pure time `timeSeconds`,
-	 * updating vertex positions and smooth vertex normals in-place with zero per-frame
+	 * updating vertex positions and vertex normals in-place with zero per-frame
 	 * heap allocations.
 	 *
 	 * @param {number} [timeSeconds=0] - Evaluation time in seconds (passed to callable `amount` curves).
@@ -1469,6 +1563,8 @@ export class MeshDeformer {
 				const invSpanY = 1 / Math.max( 1e-4, lMax.y - lMinY );
 				const invSpanZ = 1 / Math.max( 1e-4, lMax.z - lMinZ );
 
+				if ( wasmLatticeDeform( posArr, lattice._offsets, [ lattice.nx, lattice.ny, lattice.nz ], [ lMinX, lMinY, lMinZ ], [ invSpanX, invSpanY, invSpanZ ], amount ) ) continue;
+
 				for ( let i = 0; i < vertCount; i ++ ) {
 
 					const o = i * 3;
@@ -1496,8 +1592,15 @@ export class MeshDeformer {
 
 		if ( this.recomputeNormals ) {
 
-			const indexAttr = this.geometry.index;
-			_recomputeNormalsInPlace( posArr, normArr, indexAttr ? indexAttr.array : null, restNorm );
+			if ( this._points === null ) this._prepareNormals();
+
+			if ( ! wasmTurnNormals( posArr, this._firsts, this._triangles, this._points, this._restPointNormals, restNorm, normArr ) ) {
+
+				_computePointNormals( posArr, this._firsts, this._triangles, this._pointNormals );
+				_turnNormals( restNorm, this._points, this._restPointNormals, this._pointNormals, normArr );
+
+			}
+
 			normAttr.needsUpdate = true;
 
 		}
@@ -1608,6 +1711,11 @@ export class MeshDeformer {
 		this.modifiers.length = 0;
 		this._restPositions = null;
 		this._restNormals = null;
+		this._points = null;
+		this._firsts = null;
+		this._triangles = null;
+		this._restPointNormals = null;
+		this._pointNormals = null;
 		this.geometry = null;
 
 	}

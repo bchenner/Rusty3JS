@@ -1,0 +1,768 @@
+mod sdf;
+
+// Shapes from signed distances: `sdf_sample_grid` samples one, `sdf_mesh_surface_nets` makes a mesh of it. A shape is
+// a list of operations, each with a primitive and the way to join it to those before (Quilez, "Distance functions").
+// Most operations do nothing in most places. So space is cut into blocks of 8 by 8 by 8 points, and interval
+// arithmetic finds the operations that can matter in a block and the blocks without surface, after Keeter,
+// "Massively Parallel Rendering of Complex Closed-Form Implicit Surfaces" (SIGGRAPH 2020). Every number stays the
+// same to the last bit.
+
+const SPHERE: i32 = 0;
+const BOX: i32 = 1;
+const CAPSULE: i32 = 2;
+const CYLINDER: i32 = 3;
+const TORUS: i32 = 4;
+const ELLIPSOID: i32 = 5;
+const CONE: i32 = 6;
+const PLANE: i32 = 7;
+const SHELL: i32 = 8;
+
+const SUBTRACT: i32 = 1;
+const INTERSECT: i32 = 2;
+const SMOOTH_UNION: i32 = 3;
+const SMOOTH_SUBTRACT: i32 = 4;
+const SMOOTH_INTERSECT: i32 = 5;
+const CHAMFER_UNION: i32 = 6;
+const CHAMFER_SUBTRACT: i32 = 7;
+
+const FAR: f64 = 1000000000.0;
+const HALF_ROOT: f64 = 0.7071067811865476;
+const NONE: u32 = 4294967295;
+
+const OUTSIDE: u8 = 0;
+const INSIDE: u8 = 1;
+const NEAR: u8 = 2;
+
+fn f2(x: f64) F64x2 { ret F64x2::splat(x); }
+
+fn larger(a: f64, b: f64) f64 { if a > b { ret a; } ret b; }
+
+fn smaller(a: f64, b: f64) f64 { if a < b { ret a; } ret b; }
+
+fn between(x: f64, low: f64, high: f64) f64 { if x < low { ret low; } if x > high { ret high; } ret x; }
+
+fn finite(x: f32) bool { ret (x.to_bits() & 2139095040) != 2139095040; }
+
+fn abs_of(x: f64) f64 { ret if x < 0.0 { -x } else { x }; }
+
+// ---- Operations
+
+// `m` turns the world to the primitive; what `a` to `g` are depends on the kind.
+struct Op {
+  kind: i32, join: i32, k: f64, flips: u32, turned: bool, x: f64, y: f64, z: f64,
+  m00: f64, m01: f64, m02: f64, m10: f64, m11: f64, m12: f64, m20: f64, m21: f64, m22: f64,
+  a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64, widest: f64
+}
+
+// Reads operation `i` of 16 numbers. `turns` has the cosine and the sine of its three angles.
+fn read_op(raw: []f32, turns: []f64, i: usize) Op {
+  let o: usize = 16 * i;
+  let flags: u32 = (larger(raw[o + 3] as f64, 0.0) + 0.5) as u32;
+  let x: f64 = raw[o + 4] as f64; let y: f64 = raw[o + 5] as f64; let z: f64 = raw[o + 6] as f64;
+  let p: f64 = raw[o + 10] as f64; let q: f64 = raw[o + 11] as f64; let r: f64 = raw[o + 12] as f64; let s: f64 = raw[o + 13] as f64;
+  let mut op: Op = Op {
+    kind: (raw[o] + 0.5) as i32, join: (raw[o + 1] + 0.5) as i32, k: larger(raw[o + 2] as f64, 0.0),
+    flips: flags & 7, turned: (flags & 8) != 0, x: x, y: y, z: z,
+    m00: 1.0, m01: 0.0, m02: 0.0, m10: 0.0, m11: 1.0, m12: 0.0, m20: 0.0, m21: 0.0, m22: 1.0,
+    a: 0.0, b: 0.0, c: 0.0, d: 0.0, e: 0.0, f: 0.0, g: 0.0, widest: 0.0
+  };
+  if op.turned {
+    let ca: f64 = turns[6 * i]; let sa: f64 = turns[6 * i + 1]; let cb: f64 = turns[6 * i + 2];
+    let sb: f64 = turns[6 * i + 3]; let cc: f64 = turns[6 * i + 4]; let sc: f64 = turns[6 * i + 5];
+    op.m00 = cb * cc; op.m10 = -cb * sc; op.m20 = sb;
+    op.m01 = ca * sc + sa * cc * sb; op.m11 = ca * cc - sa * sc * sb; op.m21 = -sa * cb;
+    op.m02 = sa * sc - ca * cc * sb; op.m12 = sa * cc + ca * sc * sb; op.m22 = ca * cb;
+  }
+  if op.kind == SPHERE { op.a = larger(p, 0.0); }
+  if op.kind == BOX {
+    let hx: f64 = larger(p, 0.0); let hy: f64 = larger(q, 0.0); let hz: f64 = larger(r, 0.0);
+    let round: f64 = between(s, 0.0, smaller(smaller(hx, hy), hz));
+    op.a = hx - round; op.b = hy - round; op.c = hz - round; op.d = round;
+  }
+  if op.kind == CAPSULE {
+    op.a = p - x; op.b = q - y; op.c = r - z;
+    let square: f64 = op.a * op.a + op.b * op.b + op.c * op.c;
+    if square > 0.000000000001 { op.d = 1.0 / square; }
+    op.e = larger(s, 0.0);
+  }
+  if op.kind == CYLINDER {
+    let radius: f64 = larger(p, 0.0); let half: f64 = larger(q, 0.0);
+    let round: f64 = between(r, 0.0, smaller(radius, half));
+    op.a = radius - round; op.b = half - round; op.c = round;
+  }
+  if op.kind == TORUS { op.a = larger(p, 0.0); op.b = larger(q, 0.0); }
+  if op.kind == ELLIPSOID {
+    let rx: f64 = larger(p, 0.000001); let ry: f64 = larger(q, 0.000001); let rz: f64 = larger(r, 0.000001);
+    op.a = 1.0 / rx; op.b = 1.0 / ry; op.c = 1.0 / rz;
+    op.d = op.a * op.a; op.e = op.b * op.b; op.f = op.c * op.c;
+    op.g = -smaller(smaller(rx, ry), rz); op.widest = larger(larger(rx, ry), rz);
+  }
+  if op.kind == CONE {
+    op.a = larger(p, 0.0); op.b = larger(q, 0.0); op.c = larger(r, 0.000001);
+    op.d = op.b - op.a; op.e = 2.0 * op.c; op.f = 1.0 / (op.d * op.d + op.e * op.e);
+  }
+  if op.kind == PLANE {
+    let length: f64 = sqrt_f64(p * p + q * q + r * r);
+    op.b = 1.0; op.d = s;
+    if length > 0.000000000001 { let inv: f64 = 1.0 / length; op.a = p * inv; op.b = q * inv; op.c = r * inv; }
+  }
+  if op.kind == SHELL { op.a = abs_of(p); }
+  ret op;
+}
+
+fn read_ops(raw: []f32, turns: []f64) Vec[Op] {
+  let mut ops: Vec[Op] = vec_new();
+  for i in 0..raw.len / 16 { ops.push(read_op(raw, turns, i)); }
+  ret ops;
+}
+
+fn length3(x: F64x2, y: F64x2, z: F64x2) F64x2 { ret x.mul(x).add(y.mul(y)).add(z.mul(z)).sqrt(); }
+
+fn length2(x: F64x2, y: F64x2) F64x2 { ret x.mul(x).add(y.mul(y)).sqrt(); }
+
+// Pairs of places, the same as the primitive of an operation sees them, the distances from them to that primitive, and
+// those to the shape
+struct Pairs {
+  x: Vec[F64x2], y: Vec[F64x2], z: Vec[F64x2], lx: Vec[F64x2], ly: Vec[F64x2], lz: Vec[F64x2], one: Vec[F64x2], all: Vec[F64x2]
+}
+
+fn pairs(n: usize) Pairs {
+  let none = f2(FAR);
+  ret Pairs {
+    x: vec_filled(none, n), y: vec_filled(none, n), z: vec_filled(none, n),
+    lx: vec_filled(none, n), ly: vec_filled(none, n), lz: vec_filled(none, n), one: vec_filled(none, n), all: vec_filled(none, n)
+  };
+}
+
+fn put_pair(mut p: Pairs, i: usize, x: F64x2, y: F64x2, z: F64x2) { p.x[i] = x; p.y[i] = y; p.z[i] = z; }
+
+fn localize(op: Op, mut p: Pairs, n: usize) {
+  let x = f2(op.x); let y = f2(op.y); let z = f2(op.z);
+  if (op.flips & 1) != 0 { for i in 0..n { p.lx[i] = p.x[i].abs().sub(x); } } else { for i in 0..n { p.lx[i] = p.x[i].sub(x); } }
+  if (op.flips & 2) != 0 { for i in 0..n { p.ly[i] = p.y[i].abs().sub(y); } } else { for i in 0..n { p.ly[i] = p.y[i].sub(y); } }
+  if (op.flips & 4) != 0 { for i in 0..n { p.lz[i] = p.z[i].abs().sub(z); } } else { for i in 0..n { p.lz[i] = p.z[i].sub(z); } }
+  if op.turned {
+    let m00 = f2(op.m00); let m01 = f2(op.m01); let m02 = f2(op.m02);
+    let m10 = f2(op.m10); let m11 = f2(op.m11); let m12 = f2(op.m12);
+    let m20 = f2(op.m20); let m21 = f2(op.m21); let m22 = f2(op.m22);
+    for i in 0..n {
+      let vx = p.lx[i]; let vy = p.ly[i]; let vz = p.lz[i];
+      p.lx[i] = m00.mul(vx).add(m01.mul(vy)).add(m02.mul(vz));
+      p.ly[i] = m10.mul(vx).add(m11.mul(vy)).add(m12.mul(vz));
+      p.lz[i] = m20.mul(vx).add(m21.mul(vy)).add(m22.mul(vz));
+    }
+  }
+}
+
+// Finds the distances from the first `n` pairs to a primitive.
+fn distances(op: Op, mut p: Pairs, n: usize) {
+  localize(op, mut p, n);
+  let zero = f2(0.0); let one = f2(1.0);
+  let a = f2(op.a); let b = f2(op.b); let c = f2(op.c); let d = f2(op.d); let e = f2(op.e); let f = f2(op.f); let g = f2(op.g);
+  if op.kind == SPHERE || op.kind == CAPSULE && op.d == 0.0 {
+    let radius = if op.kind == SPHERE { a } else { e };
+    for i in 0..n { p.one[i] = length3(p.lx[i], p.ly[i], p.lz[i]).sub(radius); }
+    ret;
+  }
+  if op.kind == BOX {
+    for i in 0..n {
+      let dx = p.lx[i].abs().sub(a); let dy = p.ly[i].abs().sub(b); let dz = p.lz[i].abs().sub(c);
+      p.one[i] = length3(dx.max(zero), dy.max(zero), dz.max(zero)).add(dx.max(dy).max(dz).min(zero)).sub(d);
+    }
+    ret;
+  }
+  if op.kind == CAPSULE {
+    for i in 0..n {
+      let x = p.lx[i]; let y = p.ly[i]; let z = p.lz[i];
+      let h = x.mul(a).add(y.mul(b)).add(z.mul(c)).mul(d).max(zero).min(one);
+      p.one[i] = length3(x.sub(a.mul(h)), y.sub(b.mul(h)), z.sub(c.mul(h))).sub(e);
+    }
+    ret;
+  }
+  if op.kind == CYLINDER {
+    for i in 0..n {
+      let dx = length2(p.lx[i], p.lz[i]).sub(a); let dy = p.ly[i].abs().sub(b);
+      p.one[i] = dx.max(dy).min(zero).add(length2(dx.max(zero), dy.max(zero))).sub(c);
+    }
+    ret;
+  }
+  if op.kind == TORUS { for i in 0..n { p.one[i] = length2(length2(p.lx[i], p.lz[i]).sub(a), p.ly[i]).sub(b); } ret; }
+  if op.kind == ELLIPSOID {
+    for i in 0..n {
+      let size = length3(p.lx[i].mul(a), p.ly[i].mul(b), p.lz[i].mul(c));
+      let steep = length3(p.lx[i].mul(d), p.ly[i].mul(e), p.lz[i].mul(f));
+      p.one[i] = size.lt(f2(0.000000000001)).select(g, size.mul(size.sub(one)).div(steep));
+    }
+    ret;
+  }
+  if op.kind == CONE {
+    for i in 0..n {
+      let y = p.ly[i]; let r = length2(p.lx[i], p.lz[i]);
+      let ax = r.sub(r.min(y.lt(zero).select(a, b))); let ay = y.abs().sub(c);
+      let t = b.sub(r).mul(d).add(c.sub(y).mul(e)).mul(f).max(zero).min(one);
+      let bx = r.sub(b).add(d.mul(t)); let by = y.sub(c).add(e.mul(t));
+      let side = bx.lt(zero).and(ay.lt(zero)).select(f2(-1.0), one);
+      p.one[i] = side.mul(ax.mul(ax).add(ay.mul(ay)).min(bx.mul(bx).add(by.mul(by))).sqrt());
+    }
+    ret;
+  }
+  if op.kind == PLANE { for i in 0..n { p.one[i] = p.lx[i].mul(a).add(p.ly[i].mul(b)).add(p.lz[i].mul(c)).sub(d); } ret; }
+  for i in 0..n { p.one[i] = f2(FAR); }
+}
+
+fn blend(k: F64x2, apart: F64x2) F64x2 {
+  let h = k.sub(apart.abs()).max(f2(0.0)).div(k);
+  ret h.mul(h).mul(h).mul(k).mul(f2(0.16666666666666666));
+}
+
+// Joins the first `n` distances to a primitive to those to the shape.
+fn join(op: Op, mut p: Pairs, n: usize) {
+  let k = f2(op.k); let half = f2(HALF_ROOT);
+  let soft: bool = op.k > 0.000000001;
+  if soft && op.join == SMOOTH_UNION { for i in 0..n { let d = p.all[i]; let e = p.one[i]; p.all[i] = d.min(e).sub(blend(k, d.sub(e))); } ret; }
+  if soft && op.join == SMOOTH_SUBTRACT { for i in 0..n { let d = p.all[i]; let e = p.one[i]; p.all[i] = d.max(e.neg()).add(blend(k, d.add(e))); } ret; }
+  if soft && op.join == SMOOTH_INTERSECT { for i in 0..n { let d = p.all[i]; let e = p.one[i]; p.all[i] = d.max(e).add(blend(k, d.sub(e))); } ret; }
+  if soft && op.join == CHAMFER_UNION { for i in 0..n { let d = p.all[i]; let e = p.one[i]; p.all[i] = d.min(e).min(d.sub(k).add(e).mul(half)); } ret; }
+  if soft && op.join == CHAMFER_SUBTRACT { for i in 0..n { let d = p.all[i]; let e = p.one[i]; p.all[i] = d.max(e.neg()).max(d.add(k).sub(e).mul(half)); } ret; }
+  if op.join == SUBTRACT || op.join == SMOOTH_SUBTRACT || op.join == CHAMFER_SUBTRACT { for i in 0..n { p.all[i] = p.all[i].max(p.one[i].neg()); } ret; }
+  if op.join == INTERSECT || op.join == SMOOTH_INTERSECT { for i in 0..n { p.all[i] = p.all[i].max(p.one[i]); } ret; }
+  for i in 0..n { p.all[i] = p.all[i].min(p.one[i]); }
+}
+
+// Finds the distances from the first `n` pairs to the shape that operations `from` to `to` of `list` make.
+fn measure(ops: Vec[Op], list: Vec[u32], from: usize, to: usize, mut p: Pairs, n: usize) {
+  let mut some: bool = false;
+  for i in from..to {
+    let which: usize = list[i] as usize;
+    if ops[which].kind == SHELL {
+      if some { let a = f2(ops[which].a); for k in 0..n { p.all[k] = p.all[k].abs().sub(a); } }
+    } else {
+      distances(ops[which], mut p, n);
+      if some { join(ops[which], mut p, n); } else { for k in 0..n { p.all[k] = p.one[k]; } }
+      some = true;
+    }
+  }
+  if !some { for k in 0..n { p.all[k] = f2(FAR); } }
+}
+
+// ---- Blocks
+
+// The lowest and the highest distance from an operation to places within `reach` of a place.
+fn reached(op: Op, reach: f64, mut one: Pairs) F64x2 {
+  if op.kind != ELLIPSOID {
+    distances(op, mut one, 1);
+    let d: f64 = one.one[0].lane(0);
+    ret F64x2::new(d - reach, d + reach);
+  }
+  // its distance is not one: it is (size - 1) times something from the smallest to the largest radius
+  localize(op, mut one, 1);
+  let size: f64 = length3(one.lx[0].mul(f2(op.a)), one.ly[0].mul(f2(op.b)), one.lz[0].mul(f2(op.c))).lane(0) - 1.0;
+  let least: f64 = -op.g; let by: f64 = reach / least * 1.000001;
+  let low: f64 = larger(size - by, -1.0); let high: f64 = size + by;
+  ret F64x2::new(low * (if low > 0.0 { least } else { op.widest }) - reach * 0.000001, high * (if high > 0.0 { op.widest } else { least }) + reach * 0.000001);
+}
+
+// Whether operation `op` changes nothing (1) or leaves nothing of what was before it (2), for distances from `d` to
+// the shape before it and `e` to its primitive, both as lowest and highest.
+fn effect(op: Op, d: F64x2, e: F64x2) i32 {
+  let low: f64 = d.lane(0); let high: f64 = d.lane(1); let by: f64 = e.lane(0); let to: f64 = e.lane(1);
+  let j: i32 = op.join;
+  let k: f64 = if j >= SMOOTH_UNION && j <= CHAMFER_SUBTRACT { op.k } else { 0.0 };
+  if j == SUBTRACT || j == SMOOTH_SUBTRACT { ret if low + by > k { 1 } else { 0 }; }
+  if j == INTERSECT || j == SMOOTH_INTERSECT {
+    if low - to > k { ret 1; }
+    ret if by - high > k { 2 } else { 0 };
+  }
+  if j == CHAMFER_SUBTRACT { ret if low + by > 0.0 && by > k - 0.4142 * low + 0.0001 * abs_of(low) { 1 } else { 0 }; }
+  if j == CHAMFER_UNION {
+    if by > high && by > k + 0.4142 * high + 0.0001 * abs_of(high) { ret 1; }
+    ret if low > to && low > k + 0.4142 * to + 0.0001 * abs_of(to) { 2 } else { 0 };
+  }
+  if by - high > k { ret 1; }
+  ret if low - to > k { 2 } else { 0 };
+}
+
+// Adds to the list those of its operations `from` to `to` that can matter within `reach` of a place. Returns the
+// lowest and the highest distance there.
+fn prune(ops: Vec[Op], mut list: Vec[u32], mut kept: Vec[u32], mut one: Pairs, from: usize, to: usize, x: f64, y: f64, z: f64, reach: f64) F64x2 {
+  put_pair(mut one, 0, f2(x), f2(y), f2(z));
+  let mut all = f2(FAR);
+  let mut some: bool = false;
+  let mut n: usize = 0;
+  for i in from..to {
+    let which: u32 = list[i]; let o: usize = which as usize;
+    if ops[o].kind == SHELL {
+      if some {
+        let low: f64 = all.lane(0); let high: f64 = all.lane(1);
+        let least: f64 = if low > 0.0 { low } else { larger(-high, 0.0) };
+        all = F64x2::new(least - ops[o].a, larger(-low, high) - ops[o].a);
+        kept[n] = which; n = n + 1;
+      }
+    } else {
+      let e = reached(ops[o], reach, mut one);
+      let what: i32 = if some { effect(ops[o], all, e) } else { 2 };
+      if what == 2 { all = e; n = 0; some = true; }
+      if what == 0 {
+        let j: i32 = ops[o].join;
+        let away: bool = j == SUBTRACT || j == SMOOTH_SUBTRACT || j == CHAMFER_SUBTRACT;
+        one.one[0] = if away { e.swizzle(1, 0) } else { e }; one.all[0] = all;
+        join(ops[o], mut one, 1);
+        all = one.all[0];
+      }
+      if what != 1 { kept[n] = which; n = n + 1; }
+    }
+  }
+  for i in 0..n { list.push(kept[i]); }
+  ret all;
+}
+
+// Point (x, y, z) of a grid is at `low` + (x + `shift`) * `step`.
+struct Grid { nx: usize, ny: usize, nz: usize, x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64, shift: f64 }
+
+// The operations `from` to `to` of `list` matter in a block.
+struct Blocks { nx: usize, ny: usize, nz: usize, from: Vec[u32], to: Vec[u32], side: Vec[u8], list: Vec[u32] }
+
+fn grid_of(low_x: f32, low_y: f32, low_z: f32, high_x: f32, high_y: f32, high_z: f32, nx: usize, ny: usize, nz: usize, more: usize, shift: f64) Grid {
+  let x: f64 = low_x as f64; let y: f64 = low_y as f64; let z: f64 = low_z as f64;
+  ret Grid {
+    nx: nx + more, ny: ny + more, nz: nz + more, x: x, y: y, z: z,
+    dx: (high_x as f64 - x) / nx as f64, dy: (high_y as f64 - y) / ny as f64, dz: (high_z as f64 - z) / nz as f64, shift: shift
+  };
+}
+
+// Prunes for the `size` points from (x, y, z) on, and `margin` points around them.
+fn prune_at(ops: Vec[Op], mut list: Vec[u32], mut kept: Vec[u32], mut one: Pairs, from: usize, to: usize, g: Grid, x: usize, y: usize, z: usize, size: usize, margin: f64) F64x2 {
+  let hx: f64 = (smaller((x + size) as f64, g.nx as f64) - 1.0 - x as f64) * 0.5;
+  let hy: f64 = (smaller((y + size) as f64, g.ny as f64) - 1.0 - y as f64) * 0.5;
+  let hz: f64 = (smaller((z + size) as f64, g.nz as f64) - 1.0 - z as f64) * 0.5;
+  let cx: f64 = g.x + (x as f64 + hx + g.shift) * g.dx; let cy: f64 = g.y + (y as f64 + hy + g.shift) * g.dy; let cz: f64 = g.z + (z as f64 + hz + g.shift) * g.dz;
+  let rx: f64 = (hx + margin) * g.dx; let ry: f64 = (hy + margin) * g.dy; let rz: f64 = (hz + margin) * g.dz;
+  let reach: f64 = sqrt_f64(rx * rx + ry * ry + rz * rz) * 1.000001 + 0.000000001 * (1.0 + abs_of(cx) + abs_of(cy) + abs_of(cz));
+  ret prune(ops, mut list, mut kept, mut one, from, to, cx, cy, cz, reach);
+}
+
+fn side_of(range: F64x2) u8 {
+  if range.lane(0) > 0.0 { ret OUTSIDE; }
+  ret if range.lane(1) < 0.0 { INSIDE } else { NEAR };
+}
+
+// `every`: also prune for the blocks without surface.
+fn cut(ops: Vec[Op], g: Grid, margin: f64, every: bool) Blocks {
+  let nx: usize = (g.nx + 7) / 8; let ny: usize = (g.ny + 7) / 8; let nz: usize = (g.nz + 7) / 8;
+  let count: usize = nx * ny * nz;
+  let mut b: Blocks = Blocks { nx: nx, ny: ny, nz: nz, from: vec_filled(0, count), to: vec_filled(0, count), side: vec_filled(OUTSIDE, count), list: vec_new() };
+  for i in 0..ops.len { b.list.push(i as u32); }
+  let mut kept: Vec[u32] = vec_filled(0, ops.len); let mut one: Pairs = pairs(1);
+  for z in 0..(nz + 3) / 4 { for y in 0..(ny + 3) / 4 { for x in 0..(nx + 3) / 4 {
+    // four by four by four blocks at once, and then those of them that are left
+    let from: usize = b.list.len;
+    let side: u8 = side_of(prune_at(ops, mut b.list, mut kept, mut one, 0, ops.len, g, 32 * x, 32 * y, 32 * z, 32, margin));
+    let to: usize = b.list.len;
+    for k in 0..64 {
+      let bx: usize = 4 * x + k % 4; let by: usize = 4 * y + k / 4 % 4; let bz: usize = 4 * z + k / 16;
+      if bx < nx && by < ny && bz < nz {
+        let i: usize = (bz * ny + by) * nx + bx;
+        b.side[i] = side;
+        if side == NEAR || every {
+          let start: usize = b.list.len;
+          b.side[i] = side_of(prune_at(ops, mut b.list, mut kept, mut one, from, to, g, 8 * bx, 8 * by, 8 * bz, 8, margin));
+          b.from[i] = start as u32; b.to[i] = b.list.len as u32;
+        }
+      }
+    }
+  } } }
+  ret b;
+}
+
+struct Corner { x: usize, y: usize, z: usize }
+
+// The first point of block `i`.
+fn corner_of(b: Blocks, i: usize) Corner { ret Corner { x: 8 * (i % b.nx), y: 8 * (i / b.nx % b.ny), z: 8 * (i / b.nx / b.ny) }; }
+
+// How many of the eight points from `x` on there are.
+fn limit(n: usize, x: usize) usize { ret if n - x < 8 { n - x } else { 8 }; }
+
+// Fills `p` with the points of block `i`, row after row. Returns the number of pairs.
+fn put_block(b: Blocks, g: Grid, i: usize, mut p: Pairs) usize {
+  let c: Corner = corner_of(b, i);
+  let mut n: usize = 0;
+  for z in 0..limit(g.nz, c.z) { for y in 0..limit(g.ny, c.y) {
+    let py = f2(g.y + ((c.y + y) as f64 + g.shift) * g.dy); let pz = f2(g.z + ((c.z + z) as f64 + g.shift) * g.dz);
+    for pair in 0..(limit(g.nx, c.x) + 1) / 2 {
+      let x: f64 = (c.x + 2 * pair) as f64;
+      put_pair(mut p, n, f2(g.x).add(F64x2::new(x, x + 1.0).add(f2(g.shift)).mul(f2(g.dx))), py, pz);
+      n = n + 1;
+    }
+  } }
+  ret n;
+}
+
+fn ready(raw: []f32, turns: []f64, low_x: f32, low_y: f32, low_z: f32, high_x: f32, high_y: f32, high_z: f32) bool {
+  if raw.len < 16 || raw.len % 16 != 0 || turns.len != raw.len / 16 * 6 { ret false; }
+  if !finite(low_x) || !finite(low_y) || !finite(low_z) || !finite(high_x) || !finite(high_y) || !finite(high_z) { ret false; }
+  ret high_x > low_x && high_y > low_y && high_z > low_z;
+}
+
+// The distances at the middle of `nx` by `ny` by `nz` cells, x first. Returns whether it did.
+pub fn sdf_sample_grid(
+  raw: []f32, turns: []f64, mut out: []f32,
+  low_x: f32, low_y: f32, low_z: f32, high_x: f32, high_y: f32, high_z: f32, nx: u32, ny: u32, nz: u32
+) u32 {
+  if !ready(raw, turns, low_x, low_y, low_z, high_x, high_y, high_z) || nx == 0 || ny == 0 || nz == 0 { ret 0; }
+  if (nx as f64) * (ny as f64) * (nz as f64) != out.len as f64 { ret 0; }
+  let ops: Vec[Op] = read_ops(raw, turns);
+  let g: Grid = grid_of(low_x, low_y, low_z, high_x, high_y, high_z, nx as usize, ny as usize, nz as usize, 0, 0.5);
+  let b: Blocks = cut(ops, g, 0.0, true);
+  let mut p: Pairs = pairs(256);
+  for i in 0..b.side.len {
+    let n: usize = put_block(b, g, i, mut p);
+    measure(ops, b.list, b.from[i] as usize, b.to[i] as usize, mut p, n);
+    let c: Corner = corner_of(b, i);
+    let wide: usize = limit(g.nx, c.x); let mut k: usize = 0;
+    for z in 0..limit(g.nz, c.z) { for y in 0..limit(g.ny, c.y) {
+      let row: usize = ((c.z + z) * g.ny + c.y + y) * g.nx + c.x;
+      for x in 0..wide { out[row + x] = p.all[k + x / 2].lane(x % 2) as f32; }
+      k = k + (wide + 1) / 2;
+    } }
+  }
+  ret 1;
+}
+
+// ---- Mesh
+
+// The distances at the points of the blocks near the surface, 512 for each. A bit in `signs`, eight points in a
+// byte, tells for every point of the grid whether it is inside.
+struct Points { slot: Vec[u32], values: Vec[f64], ids: Vec[u32], signs: Vec[u8], wide: usize }
+
+fn at(p: Points, b: Blocks, x: usize, y: usize, z: usize) usize {
+  let slot: u32 = p.slot[(z / 8 * b.ny + y / 8) * b.nx + x / 8];
+  ret slot as usize * 512 + (z % 8 * 8 + y % 8) * 8 + x % 8;
+}
+
+fn row_of(p: Points, g: Grid, y: usize, z: usize) usize { ret (z * g.ny + y) * p.wide; }
+
+// Whether the surface can be close to the points from 8 * x on in a row. If not, they and those around them are all
+// on one side.
+fn near(p: Points, b: Blocks, x: usize, y: usize, z: usize) bool { ret p.slot[(z / 8 * b.ny + y / 8) * b.nx + x] != NONE; }
+
+// Nine points of a row, from the first of block x on
+fn nine(p: Points, row: usize, x: usize) u32 { ret p.signs[row + x] as u32 | (p.signs[row + x + 1] as u32 & 1) * 256; }
+
+// The points from 8 * x on of `n`, as bits
+fn valid(n: usize, x: usize) u32 {
+  if 8 * x >= n { ret 0; }
+  if n - 8 * x >= 8 { ret 255; }
+  let one: u32 = 1;
+  ret one.wrapping_shl((n - 8 * x) as u32) - 1;
+}
+
+// Finds the distances at the points of block `i` and their sides.
+fn fill(ops: Vec[Op], b: Blocks, g: Grid, mut p: Points, mut work: Pairs, i: usize, slot: usize) {
+  let c: Corner = corner_of(b, i); let wide: usize = (limit(g.nx, c.x) + 1) / 2;
+  let n: usize = put_block(b, g, i, mut work);
+  measure(ops, b.list, b.from[i] as usize, b.to[i] as usize, mut work, n);
+  p.slot[i] = slot as u32;
+  let mut k: usize = 0;
+  for z in 0..limit(g.nz, c.z) { for y in 0..limit(g.ny, c.y) {
+    let mut bits: u32 = 0;
+    for pair in 0..wide {
+      work.all[k].store(mut p.values, 512 * slot + 64 * z + 8 * y + 2 * pair);
+      bits = bits | work.all[k].lt(f2(0.0)).bitmask().wrapping_shl(2 * pair as u32);
+      k = k + 1;
+    }
+    let row: usize = row_of(p, g, c.y + y, c.z + z);
+    p.signs[row + c.x / 8] = (bits & valid(g.nx, c.x / 8)) as u8;
+  } }
+}
+
+fn new_slot(mut p: Points) usize {
+  let slot: usize = p.ids.len / 512;
+  for i in 0..512 { p.values.push(0.0); p.ids.push(NONE); }
+  ret slot;
+}
+
+fn sample(ops: Vec[Op], b: Blocks, g: Grid, mut work: Pairs) Points {
+  let mut count: usize = 0;
+  for i in 0..b.side.len { if b.side[i] == NEAR { count = count + 1; } }
+  let wide: usize = b.nx + 1;
+  let mut p: Points = Points { slot: vec_filled(NONE, b.side.len), values: vec_filled(0.0, 512 * count), ids: vec_filled(NONE, 512 * count), signs: vec_filled(0, wide * g.ny * g.nz), wide: wide };
+  let mut slot: usize = 0;
+  for i in 0..b.side.len {
+    if b.side[i] == NEAR { fill(ops, b, g, mut p, mut work, i, slot); slot = slot + 1; }
+    if b.side[i] == INSIDE {
+      let c: Corner = corner_of(b, i);
+      for z in 0..limit(g.nz, c.z) { for y in 0..limit(g.ny, c.y) { let row: usize = row_of(p, g, c.y + y, c.z + z); p.signs[row + c.x / 8] = valid(g.nx, c.x / 8) as u8; } }
+    }
+  }
+  ret p;
+}
+
+// A cell has one vertex, so an edge between four cells must not belong to two parts of the surface. That is so when
+// the corners of a face are inside, outside, inside, outside: then the corner closest to the surface changes sides.
+fn settle(ops: Vec[Op], mut b: Blocks, g: Grid, mut p: Points, mut work: Pairs) {
+  for again in 0..4 {
+    let mut changed: bool = false;
+    for kind in 0..3 { // faces along x and y, x and z, y and z
+      let ux: usize = if kind < 2 { 1 } else { 0 }; let uy: usize = 1 - ux;
+      let vy: usize = if kind == 0 { 1 } else { 0 }; let vz: usize = 1 - vy;
+      for z in 0..g.nz - vz { for y in 0..g.ny - uy - vy { for x in 0..b.nx { if near(p, b, x, y, z) {
+        let mut hits: u32 = crossed(p, g, x, y, z, ux, uy, vy, vz);
+        if hits != 0 { for bit in 0..8 { if (hits.wrapping_shr(bit as u32) & 1) == 1 {
+          let i: usize = 8 * x + bit;
+          let cx: f64 = g.x + (i as f64 + 0.5 * ux as f64) * g.dx;
+          let cy: f64 = g.y + (y as f64 + 0.5 * (uy + vy) as f64) * g.dy;
+          let cz: f64 = g.z + (z as f64 + 0.5 * vz as f64) * g.dz;
+          put_pair(mut work, 0, f2(cx), f2(cy), f2(cz));
+          measure(ops, b.list, 0, ops.len, mut work, 1);
+          let middle: bool = work.all[0].lane(0) < 0.0;
+          let first: bool = p.values[at(p, b, i, y, z)] < 0.0;
+          // the two corners whose side differs from that of the middle
+          let mut ax: usize = i; let mut ay: usize = y; let mut az: usize = z;
+          let mut bx: usize = i + ux; let mut by: usize = y + uy + vy; let mut bz: usize = z + vz;
+          if first == middle { ax = i + ux; ay = y + uy; bx = i; by = y + vy; }
+          if abs_of(p.values[at(p, b, bx, by, bz)]) < abs_of(p.values[at(p, b, ax, ay, az)]) { ax = bx; ay = by; az = bz; }
+          let place: usize = at(p, b, ax, ay, az);
+          p.values[place] = if middle { -0.000001 } else { 0.000001 };
+          let byte: usize = row_of(p, g, ay, az) + ax / 8; let one: u32 = 1; let here: u32 = one.wrapping_shl((ax % 8) as u32);
+          let others: u32 = p.signs[byte] as u32 & (255 - here);
+          p.signs[byte] = (if middle { others | here } else { others }) as u8;
+          surround(ops, mut b, g, mut p, mut work, ax, ay, az);
+          changed = true;
+          hits = crossed(p, g, x, y, z, ux, uy, vy, vz);
+        } } }
+      } } } }
+    }
+    if !changed { ret; }
+  }
+}
+
+// Which of the faces from eight points on have corners inside, outside, inside, outside.
+fn crossed(p: Points, g: Grid, x: usize, y: usize, z: usize, ux: usize, uy: usize, vy: usize, vz: usize) u32 {
+  let a: u32 = nine(p, row_of(p, g, y, z), x);
+  let b: u32 = nine(p, row_of(p, g, y + uy, z), x).wrapping_shr(ux as u32);
+  let c: u32 = nine(p, row_of(p, g, y + uy + vy, z + vz), x).wrapping_shr(ux as u32);
+  let d: u32 = nine(p, row_of(p, g, y + vy, z + vz), x);
+  ret (a ^ b) & (a ^ d) & (b ^ c) & valid(g.nx - ux, x);
+}
+
+// The blocks around a point that changed sides now have a surface.
+fn surround(ops: Vec[Op], mut b: Blocks, g: Grid, mut p: Points, mut work: Pairs, x: usize, y: usize, z: usize) {
+  for k in 0..27 {
+    let nx: usize = x + k % 3; let ny: usize = y + k / 3 % 3; let nz: usize = z + k / 9;
+    if nx > 0 && ny > 0 && nz > 0 && nx <= g.nx && ny <= g.ny && nz <= g.nz {
+      let i: usize = ((nz - 1) / 8 * b.ny + (ny - 1) / 8) * b.nx + (nx - 1) / 8;
+      if p.slot[i] == NONE {
+        let slot: usize = new_slot(mut p);
+        b.from[i] = 0; b.to[i] = ops.len as u32;
+        fill(ops, b, g, mut p, mut work, i, slot);
+      }
+    }
+  }
+}
+
+// The cells from eight points on that the surface goes through.
+fn open_cells(p: Points, g: Grid, x: usize, y: usize, z: usize) u32 {
+  let a: u32 = nine(p, row_of(p, g, y, z), x); let b: u32 = nine(p, row_of(p, g, y + 1, z), x);
+  let c: u32 = nine(p, row_of(p, g, y, z + 1), x); let d: u32 = nine(p, row_of(p, g, y + 1, z + 1), x);
+  let some: u32 = a | b | c | d; let all: u32 = a & b & c & d;
+  ret (some | some.wrapping_shr(1)) & (511 - (all & all.wrapping_shr(1))) & valid(g.nx - 1, x);
+}
+
+// The edges from eight points on, along axis `kind`, that the surface goes through and that have four cells around.
+fn open_edges(p: Points, g: Grid, x: usize, y: usize, z: usize, kind: usize) u32 {
+  let a: u32 = nine(p, row_of(p, g, y, z), x);
+  if kind == 0 { ret (a ^ a.wrapping_shr(1)) & valid(g.nx - 1, x); }
+  let b: u32 = if kind == 1 { nine(p, row_of(p, g, y + 1, z), x) } else { nine(p, row_of(p, g, y, z + 1), x) };
+  ret (a ^ b) & valid(g.nx - 1, x) & (if x == 0 { 254 } else { 255 });
+}
+
+fn ones(x: u32) usize {
+  let a: u32 = x - (x.wrapping_shr(1) & 85); let b: u32 = (a & 51) + (a.wrapping_shr(2) & 51);
+  ret ((b + b.wrapping_shr(4)) & 15) as usize;
+}
+
+// How far a vertex may move at once, how far apart the distances for a slope are, and how close a vertex may come to
+// the sides of its cell.
+struct Settings { eps: f64, most: f64, mx: f64, my: f64, mz: f64 }
+
+// The vertices of the cells of a block, and the cells
+struct Vertices { x: Vec[f64], y: Vec[f64], z: Vec[f64], cx: Vec[usize], cy: Vec[usize], cz: Vec[usize], id: Vec[u32] }
+
+// Adds a cell. Its vertex is in the middle of the points where the surface cuts the edges.
+fn add_cell(b: Blocks, g: Grid, p: Points, mut v: Vertices, mut corner: Vec[f64], n: usize, x: usize, y: usize, z: usize) {
+  for k in 0..8 { corner[k] = p.values[at(p, b, x + (k & 1), y + (k / 2 & 1), z + k / 4)]; }
+  let mut sum_x: f64 = 0.0; let mut sum_y: f64 = 0.0; let mut sum_z: f64 = 0.0; let mut cuts: f64 = 0.0;
+  for edge in 0..12 {
+    let axis: usize = edge / 4; let k: usize = edge % 4;
+    let step: usize = if axis == 0 { 1 } else { 2 * axis };
+    let i: usize = if axis == 0 { 2 * k } else { if axis == 1 { k + (k & 2) } else { k } };
+    let c: f64 = corner[i]; let d: f64 = corner[i + step];
+    if (c < 0.0) != (d < 0.0) {
+      let apart: f64 = c - d;
+      let t: f64 = if abs_of(apart) > 0.000000000001 { between(c / apart, 0.0, 1.0) } else { 0.5 };
+      sum_x = sum_x + if axis == 0 { t } else { (i & 1) as f64 };
+      sum_y = sum_y + if axis == 1 { t } else { (i / 2 & 1) as f64 };
+      sum_z = sum_z + if axis == 2 { t } else { (i / 4) as f64 };
+      cuts = cuts + 1.0;
+    }
+  }
+  let part: f64 = if cuts > 0.0 { 1.0 / cuts } else { 0.5 };
+  v.x[n] = g.x + x as f64 * g.dx + sum_x * part * g.dx;
+  v.y[n] = g.y + y as f64 * g.dy + sum_y * part * g.dy;
+  v.z[n] = g.z + z as f64 * g.dz + sum_z * part * g.dz;
+  v.cx[n] = x; v.cy[n] = y; v.cz[n] = z; v.id[n] = p.ids[at(p, b, x, y, z)];
+}
+
+// Pairs for the slopes at `n` vertices: three for each.
+fn put_slopes(v: Vertices, n: usize, eps: f64, mut work: Pairs) {
+  let both = F64x2::new(eps, -eps);
+  for i in 0..n {
+    let x = f2(v.x[i]); let y = f2(v.y[i]); let z = f2(v.z[i]);
+    put_pair(mut work, 3 * i, x.add(both), y, z); put_pair(mut work, 3 * i + 1, x, y.add(both), z); put_pair(mut work, 3 * i + 2, x, y, z.add(both));
+  }
+}
+
+fn change(work: Pairs, i: usize) f64 { ret work.all[i].lane(0) - work.all[i].lane(1); }
+
+fn moved(x: f64, cell: usize, low: f64, step: f64, margin: f64) f64 {
+  let start: f64 = low + cell as f64 * step;
+  ret between(x, start + margin, start + step - margin);
+}
+
+// Moves the first `n` vertices onto the surface, and writes them and their normals.
+fn finish(ops: Vec[Op], b: Blocks, g: Grid, s: Settings, i: usize, mut v: Vertices, n: usize, mut work: Pairs, mut positions: []f32, mut normals: []f32) {
+  let from: usize = b.from[i] as usize; let to: usize = b.to[i] as usize;
+  let scale: f64 = 0.5 / s.eps;
+  for again in 0..2 {
+    put_slopes(v, n, s.eps, mut work);
+    for k in 0..(n + 1) / 2 {
+      let a: usize = 2 * k; let c: usize = if a + 1 < n { a + 1 } else { a };
+      put_pair(mut work, 3 * n + k, F64x2::new(v.x[a], v.x[c]), F64x2::new(v.y[a], v.y[c]), F64x2::new(v.z[a], v.z[c]));
+    }
+    measure(ops, b.list, from, to, mut work, 3 * n + (n + 1) / 2);
+    for k in 0..n {
+      let nx: f64 = change(work, 3 * k) * scale; let ny: f64 = change(work, 3 * k + 1) * scale; let nz: f64 = change(work, 3 * k + 2) * scale;
+      let square: f64 = nx * nx + ny * ny + nz * nz;
+      if square > 0.000000000001 {
+        let step: f64 = between(work.all[3 * n + k / 2].lane(k % 2) / square, -s.most, s.most);
+        v.x[k] = moved(v.x[k] - step * nx, v.cx[k], g.x, g.dx, s.mx);
+        v.y[k] = moved(v.y[k] - step * ny, v.cy[k], g.y, g.dy, s.my);
+        v.z[k] = moved(v.z[k] - step * nz, v.cz[k], g.z, g.dz, s.mz);
+      }
+    }
+  }
+  for k in 0..n {
+    v.x[k] = moved(v.x[k], v.cx[k], g.x, g.dx, s.mx); v.y[k] = moved(v.y[k], v.cy[k], g.y, g.dy, s.my); v.z[k] = moved(v.z[k], v.cz[k], g.z, g.dz, s.mz);
+  }
+  put_slopes(v, n, s.eps, mut work);
+  measure(ops, b.list, from, to, mut work, 3 * n);
+  for k in 0..n {
+    let nx: f64 = change(work, 3 * k); let ny: f64 = change(work, 3 * k + 1); let nz: f64 = change(work, 3 * k + 2);
+    let length: f64 = sqrt_f64(nx * nx + ny * ny + nz * nz);
+    let inv: f64 = if length > 0.000000000001 { 1.0 / length } else { 0.0 };
+    let o: usize = 3 * v.id[k] as usize;
+    positions[o] = v.x[k] as f32; positions[o + 1] = v.y[k] as f32; positions[o + 2] = v.z[k] as f32;
+    normals[o] = (nx * inv) as f32; normals[o + 1] = (if inv > 0.0 { ny * inv } else { 1.0 }) as f32; normals[o + 2] = (nz * inv) as f32;
+  }
+}
+
+fn apart(positions: []f32, a: u32, b: u32) f64 {
+  let i: usize = 3 * a as usize; let j: usize = 3 * b as usize;
+  let x: f64 = (positions[j] - positions[i]) as f64; let y: f64 = (positions[j + 1] - positions[i + 1]) as f64; let z: f64 = (positions[j + 2] - positions[i + 2]) as f64;
+  ret x * x + y * y + z * z;
+}
+
+fn put3(mut index: []u32, at: usize, a: u32, b: u32, c: u32) { index[at] = a; index[at + 1] = b; index[at + 2] = c; }
+
+// The mesh of the surface in a grid of `nx` by `ny` by `nz` cells: a vertex for each cell that it goes through and
+// two triangles for each edge that it cuts. `counts` receives the numbers of vertices and of indices. Returns 0 if
+// it cannot, or if `positions` or `index` is too short for them.
+pub fn sdf_mesh_surface_nets(
+  raw: []f32, turns: []f64, mut positions: []f32, mut normals: []f32, mut index: []u32, mut counts: []u32,
+  low_x: f32, low_y: f32, low_z: f32, high_x: f32, high_y: f32, high_z: f32, nx: u32, ny: u32, nz: u32
+) u32 {
+  if counts.len != 2 { ret 0; }
+  counts[0] = 0; counts[1] = 0;
+  if !ready(raw, turns, low_x, low_y, low_z, high_x, high_y, high_z) || nx < 2 || ny < 2 || nz < 2 { ret 0; }
+  if (nx as f64 + 1.0) * (ny as f64 + 1.0) * (nz as f64 + 1.0) > 2000000000.0 { ret 0; }
+  let ops: Vec[Op] = read_ops(raw, turns);
+  let g: Grid = grid_of(low_x, low_y, low_z, high_x, high_y, high_z, nx as usize, ny as usize, nz as usize, 1, 0.0);
+  let mut b: Blocks = cut(ops, g, 1.0, false);
+  let mut work: Pairs = pairs(4 * 512);
+  let mut p: Points = sample(ops, b, g, mut work);
+  settle(ops, mut b, g, mut p, mut work);
+
+  let mut vertices: usize = 0; let mut edges: usize = 0;
+  for z in 0..g.nz - 1 { for y in 0..g.ny - 1 { for x in 0..b.nx { if near(p, b, x, y, z) {
+    vertices = vertices + ones(open_cells(p, g, x, y, z));
+    for kind in 0..3 { if surrounded(y, z, kind) { edges = edges + ones(open_edges(p, g, x, y, z, kind)); } }
+  } } } }
+  if edges == 0 { ret 1; }
+  counts[0] = vertices as u32; counts[1] = (6 * edges) as u32;
+  if positions.len < 3 * vertices || normals.len < 3 * vertices || index.len < 6 * edges { ret 0; }
+
+  let cell: f64 = smaller(smaller(g.dx, g.dy), g.dz);
+  let s: Settings = Settings { eps: between(cell * 0.01, 0.00001, 0.001), most: 0.35 * cell, mx: 0.01 * g.dx, my: 0.01 * g.dy, mz: 0.01 * g.dz };
+  let mut id: u32 = 0;
+  for z in 0..g.nz - 1 { for y in 0..g.ny - 1 { for block in 0..b.nx { if near(p, b, block, y, z) {
+    let cells: u32 = open_cells(p, g, block, y, z);
+    if cells != 0 { for bit in 0..8 { if (cells.wrapping_shr(bit as u32) & 1) == 1 {
+      let place: usize = at(p, b, 8 * block + bit, y, z);
+      p.ids[place] = id; id = id + 1;
+    } } }
+  } } } }
+  let mut corner: Vec[f64] = vec_filled(0.0, 8);
+  let mut v: Vertices = Vertices {
+    x: vec_filled(0.0, 512), y: vec_filled(0.0, 512), z: vec_filled(0.0, 512),
+    cx: vec_filled(0, 512), cy: vec_filled(0, 512), cz: vec_filled(0, 512), id: vec_filled(0, 512)
+  };
+  for i in 0..p.slot.len { if p.slot[i] != NONE {
+    let c: Corner = corner_of(b, i); let mut n: usize = 0;
+    for z in 0..limit(g.nz - 1, c.z) { for y in 0..limit(g.ny - 1, c.y) {
+      let cells: u32 = open_cells(p, g, c.x / 8, c.y + y, c.z + z);
+      if cells != 0 { for bit in 0..8 { if (cells.wrapping_shr(bit as u32) & 1) == 1 {
+        add_cell(b, g, p, mut v, mut corner, n, c.x + bit, c.y + y, c.z + z);
+        n = n + 1;
+      } } }
+    } }
+    if n > 0 { finish(ops, b, g, s, i, mut v, n, mut work, mut positions, mut normals); }
+  } }
+
+  let mut used: Vec[u8] = vec_filled(0, vertices);
+  let mut to: usize = 0;
+  for kind in 0..3 {
+    let ux: usize = if kind == 2 { 1 } else { 0 }; let uy: usize = if kind == 0 { 1 } else { 0 }; let uz: usize = if kind == 1 { 1 } else { 0 };
+    let vx: usize = if kind == 1 { 1 } else { 0 }; let vy: usize = if kind == 2 { 1 } else { 0 }; let vz: usize = if kind == 0 { 1 } else { 0 };
+    for z in 0..g.nz - 1 { for y in 0..g.ny - 1 { if surrounded(y, z, kind) { for block in 0..b.nx { if near(p, b, block, y, z) {
+      let cuts: u32 = open_edges(p, g, block, y, z, kind);
+      if cuts != 0 { for bit in 0..8 { if (cuts.wrapping_shr(bit as u32) & 1) == 1 {
+        let x: usize = 8 * block + bit;
+        let inside: bool = (nine(p, row_of(p, g, y, z), block).wrapping_shr(bit as u32) & 1) == 1;
+        let first: u32 = p.ids[at(p, b, x - ux - vx, y - uy - vy, z - uz - vz)]; let third: u32 = p.ids[at(p, b, x, y, z)];
+        let l: u32 = p.ids[at(p, b, x - vx, y - vy, z - vz)]; let r: u32 = p.ids[at(p, b, x - ux, y - uy, z - uz)];
+        let second: u32 = if inside { l } else { r }; let fourth: u32 = if inside { r } else { l };
+        if apart(positions, first, third) <= apart(positions, second, fourth) * 1.0001 {
+          put3(mut index, to, first, second, third); put3(mut index, to + 3, first, third, fourth);
+        } else {
+          put3(mut index, to, first, second, fourth); put3(mut index, to + 3, second, third, fourth);
+        }
+        used[first as usize] = 1; used[second as usize] = 1; used[third as usize] = 1; used[fourth as usize] = 1;
+        to = to + 6;
+      } } }
+    } } } } }
+  }
+
+  // Cells at the end of the grid can have a vertex that no triangle uses
+  let mut new_id: Vec[u32] = vec_filled(0, vertices); let mut kept: usize = 0;
+  for i in 0..vertices { if used[i] == 1 {
+    new_id[i] = kept as u32;
+    for k in 0..3 { positions[3 * kept + k] = positions[3 * i + k]; normals[3 * kept + k] = normals[3 * i + k]; }
+    kept = kept + 1;
+  } }
+  if kept < vertices { for i in 0..to { index[i] = new_id[index[i] as usize]; } }
+  counts[0] = kept as u32;
+  ret 1;
+}
+
+// Whether the edges along axis `kind` in a row of points have cells on all sides.
+fn surrounded(y: usize, z: usize, kind: usize) bool { ret (kind == 1 || y > 0) && (kind == 2 || z > 0); }

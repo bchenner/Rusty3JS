@@ -6,6 +6,110 @@ import {
 	LinearFilter,
 	LinearSRGBColorSpace
 } from 'three';
+import { wasmHdrRows } from '../wasm/RustyWasmCore.js';
+
+let _rgbeExpScale = null;
+let _rgbeHalfLUT = null;
+let _rgbeFloatLUT = null;
+
+function getRGBEExpScale() {
+
+	if ( _rgbeExpScale === null ) {
+
+		_rgbeExpScale = new Float64Array( 256 );
+
+		for ( let e = 0; e < 256; e ++ ) {
+
+			_rgbeExpScale[ e ] = Math.pow( 2.0, e - 128.0 ) / 255.0;
+
+		}
+
+	}
+
+	return _rgbeExpScale;
+
+}
+
+function getRGBEHalfLUT() {
+
+	if ( _rgbeHalfLUT === null ) {
+
+		const expScale = getRGBEExpScale();
+		_rgbeHalfLUT = new Uint16Array( 65536 );
+
+		for ( let e = 0; e < 256; e ++ ) {
+
+			const scale = expScale[ e ];
+			const base = e << 8;
+
+			for ( let v = 0; v < 256; v ++ ) {
+
+				_rgbeHalfLUT[ base | v ] = DataUtils.toHalfFloat( Math.min( v * scale, 65504 ) );
+
+			}
+
+		}
+
+	}
+
+	return _rgbeHalfLUT;
+
+}
+
+function getRGBEFloatLUT() {
+
+	if ( _rgbeFloatLUT === null ) {
+
+		const expScale = getRGBEExpScale();
+		_rgbeFloatLUT = new Float32Array( 65536 );
+
+		for ( let i = 0; i < 65536; i ++ ) _rgbeFloatLUT[ i ] = ( i & 255 ) * expScale[ i >> 8 ];
+
+	}
+
+	return _rgbeFloatLUT;
+
+}
+
+function convertScanlineHalf( scanline, w, out, offset, halfLUT ) {
+
+	const w2 = w * 2;
+	const w3 = w * 3;
+
+	for ( let i = 0; i < w; i ++ ) {
+
+		const eb = scanline[ i + w3 ] << 8;
+		out[ offset ] = halfLUT[ eb | scanline[ i ] ];
+		out[ offset + 1 ] = halfLUT[ eb | scanline[ i + w ] ];
+		out[ offset + 2 ] = halfLUT[ eb | scanline[ i + w2 ] ];
+		out[ offset + 3 ] = 15360;
+		offset += 4;
+
+	}
+
+	return offset;
+
+}
+
+function convertScanlineFloat( scanline, w, out, offset, expScale ) {
+
+	const w2 = w * 2;
+	const w3 = w * 3;
+
+	for ( let i = 0; i < w; i ++ ) {
+
+		const scale = expScale[ scanline[ i + w3 ] ];
+		out[ offset ] = scanline[ i ] * scale;
+		out[ offset + 1 ] = scanline[ i + w ] * scale;
+		out[ offset + 2 ] = scanline[ i + w2 ] * scale;
+		out[ offset + 3 ] = 1;
+		offset += 4;
+
+	}
+
+	return offset;
+
+}
 
 /**
  * A loader for the RGBE HDR texture format.
@@ -232,7 +336,7 @@ class HDRLoader extends DataTextureLoader {
 
 			},
 
-			RGBE_ReadPixels_RLE = function ( buffer, w, h ) {
+			RGBE_ReadPixels_RLE = function ( buffer, w, h, destArray, isHalfFloat ) {
 
 				const scanline_width = w;
 
@@ -244,7 +348,7 @@ class HDRLoader extends DataTextureLoader {
 				) {
 
 					// return the flat buffer
-					return new Uint8Array( buffer );
+					return null;
 
 				}
 
@@ -254,36 +358,44 @@ class HDRLoader extends DataTextureLoader {
 
 				}
 
-				const data_rgba = new Uint8Array( 4 * w * h );
+				const totalLen = 4 * w * h;
 
-				if ( ! data_rgba.length ) {
+				if ( ! totalLen ) {
 
 					rgbe_error( rgbe_memory_error, 'unable to allocate buffer space' );
 
 				}
 
+				const out = destArray;
+
+				// a damaged file is read again below, which reports the error
+				if ( out !== null && wasmHdrRows( buffer, isHalfFloat ? getRGBEHalfLUT() : getRGBEFloatLUT(), out, scanline_width ) ) return out;
+
+				const expScale = isHalfFloat ? null : getRGBEExpScale();
+				const halfLUT = isHalfFloat ? getRGBEHalfLUT() : null;
+
 				let offset = 0, pos = 0;
 
 				const ptr_end = 4 * scanline_width;
-				const rgbeStart = new Uint8Array( 4 );
+				const byteLength = buffer.byteLength;
 				const scanline_buffer = new Uint8Array( ptr_end );
 				let num_scanlines = h;
 
 				// read in each successive scanline
-				while ( ( num_scanlines > 0 ) && ( pos < buffer.byteLength ) ) {
+				while ( ( num_scanlines > 0 ) && ( pos < byteLength ) ) {
 
-					if ( pos + 4 > buffer.byteLength ) {
+					if ( pos + 4 > byteLength ) {
 
 						rgbe_error( rgbe_read_error );
 
 					}
 
-					rgbeStart[ 0 ] = buffer[ pos ++ ];
-					rgbeStart[ 1 ] = buffer[ pos ++ ];
-					rgbeStart[ 2 ] = buffer[ pos ++ ];
-					rgbeStart[ 3 ] = buffer[ pos ++ ];
+					const b0 = buffer[ pos ++ ];
+					const b1 = buffer[ pos ++ ];
+					const b2 = buffer[ pos ++ ];
+					const b3 = buffer[ pos ++ ];
 
-					if ( ( 2 != rgbeStart[ 0 ] ) || ( 2 != rgbeStart[ 1 ] ) || ( ( ( rgbeStart[ 2 ] << 8 ) | rgbeStart[ 3 ] ) != scanline_width ) ) {
+					if ( ( 2 !== b0 ) || ( 2 !== b1 ) || ( ( ( b2 << 8 ) | b3 ) !== scanline_width ) ) {
 
 						rgbe_error( rgbe_format_error, 'bad rgbe scanline format' );
 
@@ -293,7 +405,7 @@ class HDRLoader extends DataTextureLoader {
 					// first red, then green, then blue, then exponent
 					let ptr = 0, count;
 
-					while ( ( ptr < ptr_end ) && ( pos < buffer.byteLength ) ) {
+					while ( ( ptr < ptr_end ) && ( pos < byteLength ) ) {
 
 						count = buffer[ pos ++ ];
 						const isEncodedRun = count > 128;
@@ -308,39 +420,38 @@ class HDRLoader extends DataTextureLoader {
 						if ( isEncodedRun ) {
 
 							// a (encoded) run of the same value
-							const byteValue = buffer[ pos ++ ];
-							for ( let i = 0; i < count; i ++ ) {
-
-								scanline_buffer[ ptr ++ ] = byteValue;
-
-							}
-							//ptr += count;
+							scanline_buffer.fill( buffer[ pos ++ ], ptr, ptr + count );
+							ptr += count;
 
 						} else {
 
 							// a literal-run
-							scanline_buffer.set( buffer.subarray( pos, pos + count ), ptr );
+							if ( pos + count <= byteLength ) {
+
+								for ( let i = 0; i < count; i ++ ) {
+
+									scanline_buffer[ ptr + i ] = buffer[ pos + i ];
+
+								}
+
+							} else {
+
+								scanline_buffer.set( buffer.subarray( pos, pos + count ), ptr );
+
+							}
+
 							ptr += count; pos += count;
 
 						}
 
 					}
 
+					// directly convert planar scanline into output buffer
+					if ( out !== null ) {
 
-					// now convert data from buffer into rgba
-					// first red, then green, then blue, then exponent (alpha)
-					const l = scanline_width; //scanline_buffer.byteLength;
-					for ( let i = 0; i < l; i ++ ) {
-
-						let off = 0;
-						data_rgba[ offset ] = scanline_buffer[ i + off ];
-						off += scanline_width; //1;
-						data_rgba[ offset + 1 ] = scanline_buffer[ i + off ];
-						off += scanline_width; //1;
-						data_rgba[ offset + 2 ] = scanline_buffer[ i + off ];
-						off += scanline_width; //1;
-						data_rgba[ offset + 3 ] = scanline_buffer[ i + off ];
-						offset += 4;
+						offset = isHalfFloat
+							? convertScanlineHalf( scanline_buffer, scanline_width, out, offset, halfLUT )
+							: convertScanlineFloat( scanline_buffer, scanline_width, out, offset, expScale );
 
 					}
 
@@ -348,34 +459,21 @@ class HDRLoader extends DataTextureLoader {
 
 				}
 
-				return data_rgba;
+				if ( out !== null && offset < totalLen ) {
+
+					const alpha = isHalfFloat ? 15360 : 1;
+
+					for ( let o = offset + 3; o < totalLen; o += 4 ) {
+
+						out[ o ] = alpha;
+
+					}
+
+				}
+
+				return out;
 
 			};
-
-		const RGBEByteToRGBFloat = function ( sourceArray, sourceOffset, destArray, destOffset ) {
-
-			const e = sourceArray[ sourceOffset + 3 ];
-			const scale = Math.pow( 2.0, e - 128.0 ) / 255.0;
-
-			destArray[ destOffset + 0 ] = sourceArray[ sourceOffset + 0 ] * scale;
-			destArray[ destOffset + 1 ] = sourceArray[ sourceOffset + 1 ] * scale;
-			destArray[ destOffset + 2 ] = sourceArray[ sourceOffset + 2 ] * scale;
-			destArray[ destOffset + 3 ] = 1;
-
-		};
-
-		const RGBEByteToRGBHalf = function ( sourceArray, sourceOffset, destArray, destOffset ) {
-
-			const e = sourceArray[ sourceOffset + 3 ];
-			const scale = Math.pow( 2.0, e - 128.0 ) / 255.0;
-
-			// clamping to 65504, the maximum representable value in float16
-			destArray[ destOffset + 0 ] = DataUtils.toHalfFloat( Math.min( sourceArray[ sourceOffset + 0 ] * scale, 65504 ) );
-			destArray[ destOffset + 1 ] = DataUtils.toHalfFloat( Math.min( sourceArray[ sourceOffset + 1 ] * scale, 65504 ) );
-			destArray[ destOffset + 2 ] = DataUtils.toHalfFloat( Math.min( sourceArray[ sourceOffset + 2 ] * scale, 65504 ) );
-			destArray[ destOffset + 3 ] = DataUtils.toHalfFloat( 1 );
-
-		};
 
 		const byteArray = new Uint8Array( buffer );
 		byteArray.pos = 0;
@@ -383,47 +481,94 @@ class HDRLoader extends DataTextureLoader {
 
 		const w = rgbe_header_info.width,
 			h = rgbe_header_info.height,
-			image_rgba_data = RGBE_ReadPixels_RLE( byteArray.subarray( byteArray.pos ), w, h );
-
+			pixelBuffer = byteArray.subarray( byteArray.pos );
 
 		let data, type;
-		let numElements;
 
-		switch ( this.type ) {
+		if ( this.type === FloatType || this.type === HalfFloatType ) {
 
-			case FloatType:
+			const isHalfFloat = this.type === HalfFloatType;
+			const isFlat = ( ( w < 8 ) || ( w > 0x7fff ) ) ||
+				( ( 2 !== pixelBuffer[ 0 ] ) || ( 2 !== pixelBuffer[ 1 ] ) || ( pixelBuffer[ 2 ] & 0x80 ) );
 
-				numElements = image_rgba_data.length / 4;
-				const floatArray = new Float32Array( numElements * 4 );
+			if ( ! isFlat ) {
 
-				for ( let j = 0; j < numElements; j ++ ) {
+				const totalLen = 4 * w * h;
+				const destArray = totalLen > 0
+					? ( isHalfFloat ? new Uint16Array( totalLen ) : new Float32Array( totalLen ) )
+					: null;
 
-					RGBEByteToRGBFloat( image_rgba_data, j * 4, floatArray, j * 4 );
+				data = RGBE_ReadPixels_RLE( pixelBuffer, w, h, destArray, isHalfFloat );
+
+			} else {
+
+				const len = pixelBuffer.length;
+				const fullLen = len & ~ 3;
+
+				if ( isHalfFloat ) {
+
+					const halfArray = new Uint16Array( len );
+					const halfLUT = getRGBEHalfLUT();
+
+					for ( let o = 0; o < fullLen; o += 4 ) {
+
+						const eb = pixelBuffer[ o + 3 ] << 8;
+						halfArray[ o ] = halfLUT[ eb | pixelBuffer[ o ] ];
+						halfArray[ o + 1 ] = halfLUT[ eb | pixelBuffer[ o + 1 ] ];
+						halfArray[ o + 2 ] = halfLUT[ eb | pixelBuffer[ o + 2 ] ];
+						halfArray[ o + 3 ] = 15360;
+
+					}
+
+					if ( fullLen < len ) {
+
+						const scale = Math.pow( 2.0, pixelBuffer[ fullLen + 3 ] - 128.0 ) / 255.0;
+						halfArray[ fullLen + 0 ] = DataUtils.toHalfFloat( Math.min( pixelBuffer[ fullLen + 0 ] * scale, 65504 ) );
+						halfArray[ fullLen + 1 ] = DataUtils.toHalfFloat( Math.min( pixelBuffer[ fullLen + 1 ] * scale, 65504 ) );
+						halfArray[ fullLen + 2 ] = DataUtils.toHalfFloat( Math.min( pixelBuffer[ fullLen + 2 ] * scale, 65504 ) );
+						halfArray[ fullLen + 3 ] = 15360;
+
+					}
+
+					data = halfArray;
+
+				} else {
+
+					const floatArray = new Float32Array( len );
+					const expScale = getRGBEExpScale();
+
+					for ( let o = 0; o < fullLen; o += 4 ) {
+
+						const scale = expScale[ pixelBuffer[ o + 3 ] ];
+						floatArray[ o ] = pixelBuffer[ o ] * scale;
+						floatArray[ o + 1 ] = pixelBuffer[ o + 1 ] * scale;
+						floatArray[ o + 2 ] = pixelBuffer[ o + 2 ] * scale;
+						floatArray[ o + 3 ] = 1;
+
+					}
+
+					if ( fullLen < len ) {
+
+						const scale = Math.pow( 2.0, pixelBuffer[ fullLen + 3 ] - 128.0 ) / 255.0;
+						floatArray[ fullLen + 0 ] = pixelBuffer[ fullLen + 0 ] * scale;
+						floatArray[ fullLen + 1 ] = pixelBuffer[ fullLen + 1 ] * scale;
+						floatArray[ fullLen + 2 ] = pixelBuffer[ fullLen + 2 ] * scale;
+						floatArray[ fullLen + 3 ] = 1;
+
+					}
+
+					data = floatArray;
 
 				}
 
-				data = floatArray;
-				type = FloatType;
-				break;
+			}
 
-			case HalfFloatType:
+			type = this.type;
 
-				numElements = image_rgba_data.length / 4;
-				const halfArray = new Uint16Array( numElements * 4 );
+		} else {
 
-				for ( let j = 0; j < numElements; j ++ ) {
-
-					RGBEByteToRGBHalf( image_rgba_data, j * 4, halfArray, j * 4 );
-
-				}
-
-				data = halfArray;
-				type = HalfFloatType;
-				break;
-
-			default:
-
-				throw new Error( 'THREE.HDRLoader: Unsupported type: ' + this.type );
+			RGBE_ReadPixels_RLE( pixelBuffer, w, h, null, false );
+			throw new Error( 'THREE.HDRLoader: Unsupported type: ' + this.type );
 
 		}
 

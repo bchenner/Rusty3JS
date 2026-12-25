@@ -734,7 +734,8 @@ class ScreenSpaceContactShadowsNode extends Node {
 			const dPdy = dFdy( viewPos ).toConst();
 			const rawCross = cross( dPdx, dPdy ).toConst();
 			const crossLenSq = dot( rawCross, rawCross ).toConst();
-			const hasValidNormal = crossLenSq.greaterThan( float( 1e-10 ) );
+			// The limit follows the pixel size: a fixed one turned the facing check off in close-ups and at 4K
+			const hasValidNormal = crossLenSq.greaterThan( dot( dPdx, dPdx ).mul( dot( dPdy, dPdy ) ).mul( float( 1e-12 ) ) );
 			const unitCross = select( hasValidNormal, normalize( rawCross ), vec3( 0.0, 0.0, 1.0 ) );
 			// Orient geometric normal toward the camera (dot(N, -viewPos) > 0 => dot(N, viewPos) < 0)
 			const surfViewNormal = select( dot( unitCross, viewPos ).lessThan( float( 0.0 ) ), unitCross, unitCross.negate() ).toConst();

@@ -1,0 +1,289 @@
+mod terrain;
+
+// The surface of a landscape, for examples/jsm/scene/TerrainGenerator.js. JavaScript has the same formulas.
+
+fn all(v: f64) F64x2 { ret F64x2::splat(v); }
+fn between(v: F64x2, low: f64, high: f64) F64x2 { ret v.max(all(low)).min(all(high)); }
+fn mix(a: F64x2, b: F64x2, t: F64x2) F64x2 { ret a.add(b.sub(a).mul(t)); }
+fn ease(t: f64) f64 { ret t * t * t * (t * (t * 6.0 - 15.0) + 10.0); }
+
+// From 0 at `low` to 1 at `high`
+fn rise(low: f64, high: f64, x: F64x2) F64x2 {
+  if abs_f64(high - low) < 0.00000001 { ret x.ge(all(high)).select(all(1.0), all(0.0)); }
+  let t = between(x.sub(all(low)).div(all(high - low)), 0.0, 1.0);
+  ret t.mul(t).mul(t).mul(t.mul(t.mul(all(6.0)).sub(all(15.0))).add(all(10.0)));
+}
+
+// How steep a surface is, from 0 to 1, by how much its normal points up: 2 / pi * acos( up )
+fn steepness(up: F64x2) F64x2 {
+  let flat = up.ge(all(0.5));
+  let z = flat.select(all(0.5).sub(up.mul(all(0.5))), up.mul(up));
+  let p = z.mul(all(0.00003479331075960212)).add(all(0.0007915349942898145)).mul(z).sub(all(0.04005553450067941)).mul(z).add(all(0.20121253213486293)).mul(z).sub(all(0.3255658186224009)).mul(z).add(all(0.16666666666666666)).mul(z);
+  let q = z.mul(all(0.07703815055590194)).sub(all(0.6882839716054533)).mul(z).add(all(2.0209457602335057)).mul(z).sub(all(2.403394911734414)).mul(z).add(all(1.0));
+  let s = flat.select(z.sqrt(), up);
+  let turn = s.add(s.mul(p.div(q)));
+  ret flat.select(turn.add(turn), all(1.5707963267948966).sub(turn)).mul(all(0.6366197723675814));
+}
+
+// Writes x, y and z of two points; the second one is only there when `both`.
+fn put(mut to: []f32, at: usize, x: F64x2, y: F64x2, z: F64x2, both: bool) {
+  let xy = F32x4::narrow(x, y); let zz = F32x4::narrow(z, z);
+  let a = xy.shuffle(zz, 0, 2, 4, 4);
+  if at + 7 <= to.len {
+    a.store(mut to, at);
+    let b = xy.shuffle(zz, 1, 3, 5, 5);
+    if at + 7 < to.len && both { b.store(mut to, at + 3); ret; }
+    if !both { ret; }
+    to[at + 3] = b.lane(0); to[at + 4] = b.lane(1); to[at + 5] = b.lane(2);
+    ret;
+  }
+  to[at] = a.lane(0); to[at + 1] = a.lane(1); to[at + 2] = a.lane(2);
+  if both { let b = xy.shuffle(zz, 1, 3, 5, 5); to[at + 3] = b.lane(0); to[at + 4] = b.lane(1); to[at + 5] = b.lane(2); }
+}
+
+// A random number from 0 to 1 for a point of a lattice.
+fn knot(x: i32, z: i32, seed: u32) f64 {
+  let a: u32 = x.wrapping_mul(374761393).wrapping_add(z.wrapping_mul(668265263)) as u32;
+  let b: u32 = a.wrapping_add(seed.wrapping_mul(1442695041));
+  let c: u32 = (b ^ shr_u32(b, 13)).wrapping_mul(1274126177);
+  ret (c ^ shr_u32(c, 16)) as f64 / 4294967295.0;
+}
+
+// Noise on lattices, for one row of points after the other. Each octave has the lattice cell of each column and how far
+// to go to the next one, and two lattice rows that are already stretched over the columns; `held` is the upper one.
+struct Noise { octaves: usize, room: usize, seed: u32, steps: Vec[f64], parts: Vec[f64], whole: f64, cells: Vec[i32], shares: Vec[f64], lines: Vec[f64], held: Vec[i32], down: Vec[f64] }
+
+fn new_noise(places: Vec[f64], scale: f64, step: f64, octaves: usize, more: f64, less: f64, seed: u32) Noise {
+  let room: usize = places.len;
+  let mut n = Noise { octaves: octaves, room: room, seed: seed, steps: vec_new(), parts: vec_new(), whole: 0.0, cells: vec_new(), shares: vec_new(), lines: vec_filled(0.0, 2 * octaves * room), held: vec_new(), down: vec_filled(0.0, octaves) };
+  let mut wide: f64 = step; let mut part: f64 = 1.0;
+  for o in 0..octaves {
+    n.steps.push(wide); n.parts.push(part); n.held.push(2147483647);
+    for x in 0..room {
+      let at: f64 = places[x] * scale * wide;
+      n.cells.push(floor_f64(at) as i32);
+      n.shares.push(ease(at - floor_f64(at)));
+    }
+    n.whole = n.whole + part;
+    wide = wide * more; part = part * less;
+  }
+  ret n;
+}
+
+fn stretch(mut n: Noise, o: usize, row: i32) {
+  let seed: u32 = n.seed.wrapping_add((o as u32).wrapping_mul(1013904223));
+  let from: usize = o * n.room; let to: usize = (2 * o + ((row as u32) & 1) as usize) * n.room;
+  let mut cell: i32 = n.cells[from];
+  let mut a: f64 = knot(cell, row, seed); let mut b: f64 = knot(cell.wrapping_add(1), row, seed);
+  for x in 0..n.room {
+    let c: i32 = n.cells[from + x];
+    if c != cell {
+      a = if c == cell.wrapping_add(1) { b } else { knot(c, row, seed) };
+      b = knot(c.wrapping_add(1), row, seed);
+      cell = c;
+    }
+    n.lines[to + x] = a + (b - a) * n.shares[from + x];
+  }
+}
+
+// Goes to the row of points at z.
+fn go(mut n: Noise, z: f64) {
+  for o in 0..n.octaves {
+    let at: f64 = z * n.steps[o];
+    let cell: i32 = floor_f64(at) as i32;
+    n.down[o] = ease(at - floor_f64(at));
+    if n.held[o] == cell { cont; }
+    if n.held[o].wrapping_add(1) != cell { stretch(mut n, o, cell); }
+    stretch(mut n, o, cell.wrapping_add(1));
+    n.held[o] = cell;
+  }
+}
+
+fn add_octave(lines: Vec[f64], a: usize, b: usize, down: f64, part: f64, mut sums: Vec[f64]) {
+  let mut x: usize = 0;
+  while x < sums.len {
+    F64x2::load(sums, x).add(mix(F64x2::load(lines, a + x), F64x2::load(lines, b + x), all(down)).mul(all(part))).store(mut sums, x);
+    x += 2;
+  }
+}
+
+// The sums still have to be divided by `whole`.
+fn fractal(n: Noise, mut sums: Vec[f64]) {
+  for x in 0..sums.len { sums[x] = 0.0; }
+  for o in 0..n.octaves {
+    let odd: usize = ((n.held[o] as u32) & 1) as usize;
+    add_octave(n.lines, (2 * o + odd) * n.room, (2 * o + 1 - odd) * n.room, n.down[o], n.parts[o], mut sums);
+  }
+}
+
+// Noise folded into sharp ridges; where an octave is low, the finer ones count less
+fn add_ridges(lines: Vec[f64], a: usize, b: usize, down: f64, part: f64, mut weights: Vec[f64], mut sums: Vec[f64]) {
+  let mut x: usize = 0;
+  while x < sums.len {
+    let v = mix(F64x2::load(lines, a + x), F64x2::load(lines, b + x), all(down));
+    let s = all(1.0).sub(v.mul(all(2.0)).sub(all(1.0)).abs());
+    let ridge = s.mul(s).mul(F64x2::load(weights, x));
+    between(ridge.mul(all(1.8)), 0.2, 1.0).store(mut weights, x);
+    F64x2::load(sums, x).add(ridge.mul(all(part))).store(mut sums, x);
+    x += 2;
+  }
+}
+
+fn ridges(n: Noise, mut weights: Vec[f64], mut sums: Vec[f64]) {
+  for x in 0..sums.len { sums[x] = 0.0; weights[x] = 1.0; }
+  for o in 0..n.octaves {
+    let odd: usize = ((n.held[o] as u32) & 1) as usize;
+    add_ridges(n.lines, (2 * o + odd) * n.room, (2 * o + 1 - odd) * n.room, n.down[o], n.parts[o], mut weights, mut sums);
+  }
+}
+
+// Makes the points, normals and colours of a grid. `range` receives the lowest and highest y and the radius around the
+// middle of the box. For `params` see wasmGenerateTerrainHeightfield() in RustyWasmCore.js.
+pub fn terrain(params: []f64, palette: []f32, mut heights: []f32, mut points: []f32, mut normals: []f32, mut uvs: []f32, mut altitudes: []f32, mut slopes: []f32, mut colours: []f32, mut range: []f64, cols: u32, rows: u32, octaves: u32, base_seed: u32, ridge_seed: u32, detail_seed: u32) u32 {
+  let wide: usize = cols as usize; let high: usize = rows as usize; let n: usize = wide * high;
+  if wide < 2 || high < 2 || octaves == 0 || params.len != 17 || range.len != 3 { ret 0; }
+  if heights.len != n || points.len != 3 * n || normals.len != 3 * n || uvs.len != 2 * n || altitudes.len != n || slopes.len != n { ret 0; }
+  let coloured: bool = colours.len != 0;
+  if coloured && (colours.len != 3 * n || palette.len != 18) { ret 0; }
+
+  let width: f64 = params[0]; let depth: f64 = params[1]; let tall: f64 = params[2]; let step: f64 = params[3];
+  let ridge: f64 = params[6]; let bands: f64 = params[7]; let sharp: f64 = params[8]; let level: f64 = params[9]; let stage: f64 = params[10];
+  let island: f64 = params[11]; let fall: f64 = min_f64(1.0, island); let sea: f64 = params[12];
+  let half_width: f64 = width * 0.5; let half_depth: f64 = depth * 0.5;
+
+  let room: usize = (wide + 1) / 2 * 2;
+  let mut places: Vec[f64] = vec_new();
+  let mut across: Vec[f64] = vec_new();
+  for x in 0..room { let u: f64 = min_u32(x as u32, cols - 1) as f64 / (wide - 1) as f64; across.push(u); places.push((u - 0.5) * width); }
+  let mut base = new_noise(places, 1.0, step, octaves as usize, params[4], params[5], base_seed);
+  let mut sharper = new_noise(places, 1.0, step, if ridge > 0.0 { octaves as usize } else { 0 }, params[4], params[5], ridge_seed);
+  let mut detail = new_noise(places, max_f64(0.0001, step * 2.4), 1.0, 3, 2.0, 0.5, detail_seed);
+  let fine: f64 = max_f64(0.0001, step * 2.4);
+  let mut row: Vec[f64] = vec_filled(0.0, room); let mut sharps: Vec[f64] = vec_filled(0.0, room); let mut more: Vec[f64] = vec_filled(0.0, room); let mut weights: Vec[f64] = vec_filled(0.0, room);
+
+  let mut lows = F32x4::splat(1000000000000000000000000000000.0); let mut tops = lows.neg();
+  for iz in 0..high {
+    let v: f64 = iz as f64 / (high - 1) as f64;
+    let z: f64 = (v - 0.5) * depth;
+    go(mut base, z);
+    fractal(base, mut row);
+    if ridge > 0.0 {
+      go(mut sharper, z);
+      ridges(sharper, mut weights, mut sharps);
+    }
+    if island > 0.0 { go(mut detail, z * fine); fractal(detail, mut more); }
+    let rz: f64 = z / half_depth;
+    let mut x: usize = 0;
+    while x < room {
+      let mut h = F64x2::load(row, x).div(all(base.whole));
+      if ridge > 0.0 { h = h.mul(all(1.0 - ridge)).add(between(F64x2::load(sharps, x).div(all(sharper.whole)), 0.0, 1.0).mul(all(ridge))); }
+      let rx = F64x2::load(places, x).div(all(half_width));
+      let r = rx.mul(rx).add(all(rz * rz)).sqrt();
+      if bands > 0.0 && sharp > 0.0 {
+        let scaled = between(h, 0.0, 1.0).mul(all(bands));
+        let band = scaled.floor();
+        h = mix(h, band.add(rise(0.52, 0.94, scaled.sub(band))).div(all(bands)).min(all(1.0)), all(sharp));
+      }
+      if level > 0.0 { h = h.mul(all(1.0 - level).add(all(level).mul(rise(stage * 0.6, min_f64(1.0, stage + 0.38), r)))); }
+      if island > 0.0 {
+        let out = rise(0.14, 0.98, r);
+        let lift = all(0.3 * fall).add(all(1.0 - 0.3 * fall).mul(h)).mul(all(1.0).sub(all(fall).mul(out)));
+        let ripple = F64x2::load(more, x).div(all(detail.whole)).sub(all(0.5)).mul(all(0.04));
+        h = lift.sub(all(0.24).add(ripple).mul(all(fall)).mul(out));
+      }
+      let y = all(sea).add(h.mul(all(tall)));
+      let i: usize = iz * wide + x; let both: bool = x + 1 < wide;
+      put(mut points, 3 * i, F64x2::load(places, x), y, all(z), both);
+      let short = F32x4::narrow(y, F64x2::load(across, x));
+      lows = short.swizzle(0, 1, 0, 1).min(lows); tops = short.swizzle(0, 1, 0, 1).max(tops);
+      heights[i] = short.lane(0); uvs[2 * i] = short.lane(2); uvs[2 * i + 1] = (1.0 - v) as f32;
+      if both { heights[i + 1] = short.lane(1); uvs[2 * i + 2] = short.lane(3); uvs[2 * i + 3] = (1.0 - v) as f32; }
+      x += 2;
+    }
+  }
+  let low: f64 = lows.hmin() as f64; let top: f64 = tops.hmax() as f64;
+
+  // The normal of a point is the sum of those of the triangles around it. `lines` has its row and those above and below,
+  // with an extra column on both sides; what is outside of the grid counts with the weight 0
+  let dx: f64 = width / (wide - 1) as f64; let dz: f64 = depth / (high - 1) as f64;
+  let mut lines: Vec[f64] = vec_filled(0.0, 3 * (room + 2));
+  let mut west: Vec[f64] = vec_filled(1.0, room); let mut east: Vec[f64] = vec_filled(1.0, room);
+  west[0] = 0.0; east[wide - 1] = 0.0;
+  let span: f64 = top - low;
+  let per: f64 = if span > 0.000001 { 1.0 / span } else { 0.0 };
+  let middle_x: f64 = (points[0] as f64 + points[3 * wide - 3] as f64) * 0.5; let middle_z: f64 = (points[2] as f64 + points[3 * n - 1] as f64) * 0.5; let middle_y: f64 = (low + top) * 0.5;
+  let mut far = all(0.0);
+  let mut squares: Vec[f64] = vec_filled(0.0, room);
+  for x in 0..room { let at: f64 = points[3 * min_u32(x as u32, cols - 1) as usize] as f64 - middle_x; squares[x] = at * at; }
+  let mut tilts: Vec[f64] = vec_filled(0.0, room);
+  let shore: f64 = max_f64(0.25, tall * 0.22);
+  let beach: f64 = sea + 0.08 * max_f64(1.0, tall);
+  let mut paint: Vec[F64x2] = vec_new();
+  if coloured { for k in 0..18 { paint.push(all(palette[k] as f64)); } }
+
+  for iz in 0..high {
+    for k in iz + (if iz > 0 { 1 } else { 0 })..min_u32(iz as u32 + 2, rows) as usize {
+      let to: usize = k % 3 * (room + 2) + 1;
+      for x in 0..wide { lines[to + x] = heights[k * wide + x] as f64; }
+      lines[to + room - 1] = heights[k * wide + wide - 1] as f64;
+    }
+    let north: f64 = if iz > 0 { 1.0 } else { 0.0 }; let south: f64 = if iz + 1 < high { 1.0 } else { 0.0 };
+    let above: usize = (iz + 2) % 3 * (room + 2); let here: usize = iz % 3 * (room + 2); let below: usize = (iz + 1) % 3 * (room + 2);
+    let z: f64 = points[3 * iz * wide + 2] as f64 - middle_z;
+    let mut x: usize = 0;
+    while x < room {
+      let p = F64x2::load(lines, here + x + 1);
+      let e = F64x2::load(lines, here + x + 2).sub(p); let w = p.sub(F64x2::load(lines, here + x));
+      let n0 = F64x2::load(lines, above + x + 1); let s0 = F64x2::load(lines, below + x + 1);
+      let s = s0.sub(p); let up = p.sub(n0);
+      let ne0 = F64x2::load(lines, above + x + 2); let sw0 = F64x2::load(lines, below + x);
+      let we = F64x2::load(east, x); let ww = F64x2::load(west, x);
+      let se = we.mul(all(south)); let sw = ww.mul(all(south)); let ne = we.mul(all(north)); let nw = ww.mul(all(north));
+      let a = se.mul(e).add(sw.mul(w.add(s0.sub(sw0)))).add(ne.mul(ne0.sub(n0).add(e))).add(nw.mul(w)).mul(all(-dz));
+      let c = se.mul(s).add(sw.mul(sw0.sub(p.sub(w)).add(s))).add(ne.mul(up.add(p.add(e).sub(ne0)))).add(nw.mul(up)).mul(all(-dx));
+      let b = se.add(sw).add(sw).add(ne).add(ne).add(nw).mul(all(dx * dz));
+      let long = a.mul(a).add(b.mul(b)).add(c.mul(c)).sqrt();
+      let ny = b.div(long);
+      let i: usize = iz * wide + x; let both: bool = x + 1 < wide;
+      put(mut normals, 3 * i, a.div(long), ny, c.div(long), both);
+      let tilt = steepness(ny);
+      tilt.store(mut tilts, x);
+      let short = F32x4::narrow(tilt, p.sub(all(low)).mul(all(per)));
+      slopes[i] = short.lane(0); altitudes[i] = short.lane(2);
+      if both { slopes[i + 1] = short.lane(1); altitudes[i + 1] = short.lane(3); }
+      let py = p.sub(all(middle_y));
+      far = F64x2::load(squares, x).add(py.mul(py)).add(all(z * z)).max(far);
+      x += 2;
+    }
+    if !coloured { cont; }
+
+    go(mut detail, (iz as f64 / (high - 1) as f64 - 0.5) * depth * fine);
+    fractal(detail, mut more);
+    x = 0;
+    while x < room {
+      let y = F64x2::load(lines, here + x + 1);
+      let tilt = F64x2::load(tilts, x);
+      let micro = F64x2::load(more, x).div(all(detail.whole));
+      let alt = between(y.sub(all(low)).mul(all(per)).add(micro.sub(all(0.5)).mul(all(0.06))), 0.0, 1.0);
+      let wet = if island > 0.0 { y.lt(all(beach)) } else { M64x2::splat(false) };
+      let shallow = rise(sea - shore, sea + shore * 0.35, y);
+      let grass = rise(0.06, 0.22, alt); let highland = rise(0.32, 0.66, alt);
+      let rock = rise(params[13], params[14], tilt).max(rise(0.64, 0.84, alt).mul(all(0.62)));
+      let snow = rise(params[15], params[16], alt).mul(all(1.0).sub(rise(0.52, 0.8, tilt)));
+      let shade = all(0.94).add(micro.mul(all(0.12)));
+      let r = shaded(paint, 0, wet, shallow, grass, highland, rock, snow, shade);
+      let g = shaded(paint, 1, wet, shallow, grass, highland, rock, snow, shade);
+      let b = shaded(paint, 2, wet, shallow, grass, highland, rock, snow, shade);
+      put(mut colours, 3 * (iz * wide + x), r, g, b, x + 1 < wide);
+      x += 2;
+    }
+  }
+  range[0] = low; range[1] = top; range[2] = sqrt_f64(far.hmax());
+  ret 1;
+}
+
+// One of the three channels of the colour: water and sand, or sand, meadow and highland, then rock and snow on top
+fn shaded(paint: Vec[F64x2], k: usize, wet: M64x2, shallow: F64x2, grass: F64x2, highland: F64x2, rock: F64x2, snow: F64x2, shade: F64x2) F64x2 {
+  let ground = wet.select(mix(paint[k], paint[3 + k], shallow), mix(mix(paint[3 + k], paint[6 + k], grass), paint[9 + k], highland));
+  ret between(mix(mix(ground, paint[12 + k], rock), paint[15 + k], snow).mul(shade), 0.0, 1.0);
+}

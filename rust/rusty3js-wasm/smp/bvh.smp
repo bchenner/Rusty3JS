@@ -1,0 +1,174 @@
+mod bvh;
+
+// The tree of boxes that rays go through in examples/jsm/cine/WebGPUPathTracer.js, where JavaScript builds the same one.
+// Wald, "On fast Construction of SAH-based Bounding Volume Hierarchies" (2007), and an exact search among few triangles.
+
+const BINS: usize = 32;
+const FEW: usize = 8; // so few triangles that it is faster to sort them
+const PAD: f32 = 0.00001;
+const INFINITE: f32 = f32::from_bits(2139095040);
+const INNER: u32 = 2147483648;
+
+struct Box { low: F32x4, high: F32x4, from: F32x4, to: F32x4 } // of the triangles, and of their centres times two
+
+fn empty() Box { let none = F32x4::splat(INFINITE); ret Box { low: none, high: none.neg(), from: none, to: none.neg() }; }
+
+fn with(b: Box, low: F32x4, high: F32x4) Box {
+  let centre = low.add(high);
+  ret Box { low: low.min(b.low), high: high.max(b.high), from: centre.min(b.from), to: centre.max(b.to) };
+}
+
+// Half the surface of a box.
+fn surface(low: F32x4, high: F32x4) f32 {
+  let size = high.sub(low);
+  ret size.mul(size.swizzle(1, 2, 0, 3)).with_lane(3, 0.0).hsum();
+}
+
+// Three numbers, with zero for those that are not finite.
+fn corner(verts: []f32, at: usize) F32x4 {
+  let p = F32x4::new(verts[at], verts[at + 1], verts[at + 2], 0.0); let none = F32x4::splat(0.0);
+  ret p.sub(p).eq(none).select(p, none);
+}
+
+fn put(mut nodes: []u32, node: usize, b: Box, first: u32, count: u32) {
+  b.low.to_bits().with_lane(3, first).store(mut nodes, 8 * node);
+  b.high.to_bits().with_lane(3, count).store(mut nodes, 8 * node + 4);
+}
+
+// `verts` has nine numbers for each triangle. A node has eight: the low corner of its box, the first of its triangles in
+// `order`, the high corner and the number of triangles; or its first child, and INNER + the second one. Returns the
+// number of nodes, or 0 when there is not enough room.
+pub fn sah_tree(verts: []f32, mut nodes: []u32, mut order: []u32, leaf: u32) u32 {
+  let n: usize = order.len;
+  if n == 0 || leaf == 0 || verts.len < 9 * n || nodes.len < 16 * n { ret 0; }
+  let none = F32x4::splat(INFINITE); let zero = F32x4::splat(0.0);
+  let pad = F32x4::new(PAD, PAD, PAD, 0.0);
+  let mut low: Vec[F32x4] = vec_filled(zero, n);
+  let mut high: Vec[F32x4] = vec_filled(zero, n);
+  let mut all: Box = empty();
+  for i in 0..n {
+    let a = corner(verts, 9 * i); let b = corner(verts, 9 * i + 3); let c = corner(verts, 9 * i + 6);
+    low[i] = a.min(b).min(c).sub(pad); high[i] = a.max(b).max(c).add(pad);
+    order[i] = i as u32;
+    all = with(all, low[i], high[i]);
+  }
+  put(mut nodes, 0, all, 0, n as u32);
+  let mut used: usize = 1;
+
+  let mut todo: Vec[u32] = vec_new(); let mut depths: Vec[u32] = vec_new();
+  let mut from: Vec[F32x4] = vec_new(); let mut to: Vec[F32x4] = vec_new();
+  todo.push(0); depths.push(0); from.push(all.from); to.push(all.to);
+
+  let mut bin_low: Vec[F32x4] = vec_filled(none, 3 * BINS);
+  let mut bin_high: Vec[F32x4] = vec_filled(none, 3 * BINS);
+  let mut bin_count: Vec[u32] = vec_filled(0, 3 * BINS);
+  let mut right: Vec[f32] = vec_filled(0.0, BINS + FEW);
+  let mut rank: Vec[u32] = vec_filled(0, 3 * FEW);
+  let mut few_low: Vec[F32x4] = vec_filled(none, FEW);
+  let mut few_high: Vec[F32x4] = vec_filled(none, FEW);
+  let mut few_order: Vec[u32] = vec_filled(0, FEW);
+
+  while todo.len > 0 {
+    let node: usize = todo[todo.len - 1] as usize; let depth: u32 = depths[todo.len - 1];
+    let a = from[todo.len - 1]; let b = to[todo.len - 1];
+    todo.pop(); depths.pop(); from.pop(); to.pop();
+    let first: usize = nodes[8 * node + 3] as usize; let count: usize = nodes[8 * node + 7] as usize;
+    if count <= leaf as usize { cont; }
+
+    // The split with the least surface times triangles on both sides
+    let mut best: f32 = INFINITE; let mut axis: usize = 0; let mut split: usize = count / 2;
+    let mut l: Box = empty(); let mut r: Box = empty();
+    if count <= FEW {
+      for k in 0..3 {
+        let base: usize = k * FEW;
+        for i in 0..count { // sorted by the centre along this axis
+          let key: f32 = low[first + i].lane(k) + high[first + i].lane(k);
+          let mut j: usize = i;
+          while j > 0 {
+            let other: usize = first + rank[base + j - 1] as usize;
+            if low[other].lane(k) + high[other].lane(k) <= key { break; }
+            rank[base + j] = rank[base + j - 1];
+            j -= 1;
+          }
+          rank[base + j] = i as u32;
+        }
+        let mut u = none; let mut v = none.neg();
+        let mut i: usize = count - 1;
+        while i > 0 {
+          let t: usize = first + rank[base + i] as usize;
+          u = low[t].min(u); v = high[t].max(v);
+          right[i] = surface(u, v) * ((count - i) as f32);
+          i -= 1;
+        }
+        u = none; v = none.neg();
+        for i in 1..count {
+          let t: usize = first + rank[base + i - 1] as usize;
+          u = low[t].min(u); v = high[t].max(v);
+          let cost: f32 = surface(u, v) * (i as f32) + right[i];
+          if cost < best { best = cost; axis = k; split = i; }
+        }
+      }
+      for i in 0..count { few_low[i] = low[first + i]; few_high[i] = high[first + i]; few_order[i] = order[first + i]; }
+      for i in 0..count {
+        let t: usize = rank[axis * FEW + i] as usize;
+        low[first + i] = few_low[t]; high[first + i] = few_high[t]; order[first + i] = few_order[t];
+        if i < split { l = with(l, few_low[t], few_high[t]); } else { r = with(r, few_low[t], few_high[t]); }
+      }
+    } else {
+      let scale = F32x4::splat(BINS as f32 - 0.01).div(b.sub(a).max(F32x4::splat(1e-30)));
+      let last = I32x4::splat(BINS as i32 - 1);
+      for k in 0..(3 * BINS) { bin_low[k] = none; bin_high[k] = none.neg(); bin_count[k] = 0; }
+      for i in first..(first + count) {
+        let bins = low[i].add(high[i]).sub(a).mul(scale).to_i32().min(last);
+        for k in 0..3 {
+          let at: usize = k * BINS + (bins.lane(k) as usize);
+          bin_low[at] = low[i].min(bin_low[at]); bin_high[at] = high[i].max(bin_high[at]);
+          bin_count[at] += 1;
+        }
+      }
+      for k in 0..3 {
+        let base: usize = k * BINS;
+        let mut u = none; let mut v = none.neg(); let mut some: u32 = 0;
+        let mut i: usize = BINS - 1;
+        while i > 0 {
+          u = bin_low[base + i].min(u); v = bin_high[base + i].max(v); some += bin_count[base + i];
+          right[i] = if some == 0 { 0.0 } else { surface(u, v) * (some as f32) };
+          i -= 1;
+        }
+        u = none; v = none.neg(); some = 0;
+        for i in 1..BINS {
+          u = bin_low[base + i - 1].min(u); v = bin_high[base + i - 1].max(v); some += bin_count[base + i - 1];
+          if some > 0 && (some as usize) < count {
+            let cost: f32 = surface(u, v) * (some as f32) + right[i];
+            if cost < best { best = cost; axis = k; split = i; }
+          }
+        }
+      }
+      if best < INFINITE && depth < 24 {
+        let mut i: usize = first; let mut j: usize = first + count;
+        while i < j {
+          let p = low[i]; let q = high[i];
+          if (p.add(q).sub(a).mul(scale).to_i32().min(last).lane(axis) as usize) < split { l = with(l, p, q); i += 1; } else {
+            r = with(r, p, q);
+            j -= 1;
+            low[i] = low[j]; high[i] = high[j]; low[j] = p; high[j] = q;
+            let id: u32 = order[i]; order[i] = order[j]; order[j] = id;
+          }
+        }
+        split = i - first;
+      } else { // in half when there is no such split, or when there were very many already
+        split = count / 2;
+        for i in first..(first + split) { l = with(l, low[i], high[i]); }
+        for i in (first + split)..(first + count) { r = with(r, low[i], high[i]); }
+      }
+    }
+
+    put(mut nodes, used, l, first as u32, split as u32);
+    put(mut nodes, used + 1, r, (first + split) as u32, (count - split) as u32);
+    nodes[8 * node + 3] = used as u32; nodes[8 * node + 7] = INNER + (used + 1) as u32;
+    todo.push((used + 1) as u32); depths.push(depth + 1); from.push(r.from); to.push(r.to);
+    todo.push(used as u32); depths.push(depth + 1); from.push(l.from); to.push(l.to);
+    used += 2;
+  }
+  ret used as u32;
+}

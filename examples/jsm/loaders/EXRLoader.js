@@ -10,6 +10,9 @@ import {
 	RGBAFormat
 } from 'three';
 import { unzlibSync } from '../libs/fflate.module.js';
+import { wasmUnpackEXRBlock } from '../wasm/RustyWasmCore.js';
+
+let _halfToFloat = null; // lazily initialized for half files read as float
 
 // Referred to the original Industrial Light & Magic OpenEXR implementation and the TinyEXR / Syoyo Fujita
 // implementation, so I have preserved their copyright notices.
@@ -437,7 +440,7 @@ class EXRLoader extends DataTextureLoader {
 
 				if ( outBufferOffset.value + cs > outBufferEndOffset ) {
 
-					return false;
+					throw new Error( 'THREE.EXRLoader: hufDecode issues' );
 
 				}
 
@@ -455,7 +458,7 @@ class EXRLoader extends DataTextureLoader {
 
 			} else {
 
-				return false;
+				throw new Error( 'THREE.EXRLoader: hufDecode issues' );
 
 			}
 
@@ -837,11 +840,20 @@ class EXRLoader extends DataTextureLoader {
 
 		function decodeRunLength( source ) {
 
-			let size = source.byteLength;
-			const out = new Array();
-			let p = 0;
-
 			const reader = new DataView( source );
+			let outSize = 0;
+
+			for ( let i = 0; i < source.byteLength; ) {
+
+				const l = reader.getInt8( i );
+				outSize += l < 0 ? - l : l + 1;
+				i += l < 0 ? 1 - l : 2;
+
+			}
+
+			let size = source.byteLength;
+			const out = new Uint8Array( outSize );
+			let p = 0, o = 0;
 
 			while ( size > 0 ) {
 
@@ -854,7 +866,7 @@ class EXRLoader extends DataTextureLoader {
 
 					for ( let i = 0; i < count; i ++ ) {
 
-						out.push( reader.getUint8( p ++ ) );
+						out[ o ++ ] = reader.getUint8( p ++ );
 
 					}
 
@@ -868,7 +880,7 @@ class EXRLoader extends DataTextureLoader {
 
 					for ( let i = 0; i < count + 1; i ++ ) {
 
-						out.push( value );
+						out[ o ++ ] = value;
 
 					}
 
@@ -1392,7 +1404,7 @@ class EXRLoader extends DataTextureLoader {
 
 			const compressed = info.viewer.buffer.slice( info.offset.value, info.offset.value + info.size );
 
-			const rawBuffer = new Uint8Array( decodeRunLength( compressed ) );
+			const rawBuffer = decodeRunLength( compressed );
 			const tmpBuffer = new Uint8Array( rawBuffer.length );
 
 			predictor( rawBuffer ); // revert predictor
@@ -1407,6 +1419,9 @@ class EXRLoader extends DataTextureLoader {
 
 			const compressed = info.array.slice( info.offset.value, info.offset.value + info.size );
 
+			const unpacked = wasmUnpackEXRBlock( compressed, info.columns, info.lines, info.totalBytes );
+			if ( unpacked !== null ) return new DataView( unpacked.buffer );
+
 			const rawBuffer = unzlibSync( compressed );
 			const tmpBuffer = new Uint8Array( rawBuffer.length );
 
@@ -1419,6 +1434,12 @@ class EXRLoader extends DataTextureLoader {
 		}
 
 		function uncompressPIZ( info ) {
+
+			const unpacked = wasmUnpackEXRBlock(
+				info.array.subarray( info.offset.value, info.offset.value + info.size ),
+				info.columns, info.lines, info.inputChannels.length * info.type * 2, info.type
+			);
+			if ( unpacked !== null ) return new DataView( unpacked.buffer );
 
 			const inDataView = info.viewer;
 			const inOffset = { value: info.offset.value };
@@ -2156,6 +2177,44 @@ class EXRLoader extends DataTextureLoader {
 
 		}
 
+		// Reads one channel of one line into every `outputChannels`-th value of the output.
+		function parseChannelLine( EXRDecoder, viewer, start, outIndex ) {
+
+			const { byteArray, columns, outputChannels, getter } = EXRDecoder;
+			const TypedArray = EXRDecoder.type === 1 ? Uint16Array : Float32Array;
+			const size = columns * TypedArray.BYTES_PER_ELEMENT;
+
+			if ( start + size > viewer.byteLength ) throw new RangeError( 'THREE.EXRLoader: Block is too short.' );
+
+			let buffer = viewer.buffer, position = viewer.byteOffset + start;
+
+			if ( position % TypedArray.BYTES_PER_ELEMENT !== 0 ) {
+
+				buffer = buffer.slice( position, position + size );
+				position = 0;
+
+			}
+
+			const line = new TypedArray( buffer, position, columns );
+
+			if ( getter === parseFloat16 ) {
+
+				if ( _halfToFloat === null ) _halfToFloat = Float32Array.from( { length: USHORT_RANGE }, ( _, i ) => DataUtils.fromHalfFloat( i ) );
+
+				for ( let x = 0; x < columns; x ++, outIndex += outputChannels ) byteArray[ outIndex ] = _halfToFloat[ line[ x ] ];
+
+			} else if ( getter === decodeFloat32 ) {
+
+				for ( let x = 0; x < columns; x ++, outIndex += outputChannels ) byteArray[ outIndex ] = DataUtils.toHalfFloat( line[ x ] );
+
+			} else {
+
+				for ( let x = 0; x < columns; x ++, outIndex += outputChannels ) byteArray[ outIndex ] = line[ x ];
+
+			}
+
+		}
+
 		function parseChlist( dataView, buffer, offset, size ) {
 
 			const startOffset = offset.value;
@@ -2433,7 +2492,6 @@ class EXRLoader extends DataTextureLoader {
 
 			const EXRDecoder = this;
 			const offset = EXRDecoder.offset;
-			const tmpOffset = { value: 0 };
 
 			for ( let tile = 0; tile < EXRDecoder.tileCount; tile ++ ) {
 
@@ -2465,15 +2523,8 @@ class EXRLoader extends DataTextureLoader {
 
 						if ( cOff === undefined ) continue;
 
-						tmpOffset.value = lineOffset + lOff;
 						const outLineOffset = ( EXRDecoder.height - ( 1 + startY + line ) ) * EXRDecoder.outLineWidth;
-
-						for ( let x = 0; x < EXRDecoder.columns; x ++ ) {
-
-							const outIndex = outLineOffset + ( x + startX ) * EXRDecoder.outputChannels + cOff;
-							EXRDecoder.byteArray[ outIndex ] = EXRDecoder.getter( viewer, tmpOffset );
-
-						}
+						parseChannelLine( EXRDecoder, viewer, lineOffset + lOff, outLineOffset + startX * EXRDecoder.outputChannels + cOff );
 
 					}
 
@@ -2487,7 +2538,6 @@ class EXRLoader extends DataTextureLoader {
 
 			const EXRDecoder = this;
 			const offset = EXRDecoder.offset;
-			const tmpOffset = { value: 0 };
 
 			for ( let scanlineBlockIdx = 0; scanlineBlockIdx < EXRDecoder.height / EXRDecoder.blockHeight; scanlineBlockIdx ++ ) {
 
@@ -2516,14 +2566,7 @@ class EXRLoader extends DataTextureLoader {
 
 						if ( cOff === undefined ) continue;
 
-						tmpOffset.value = lineOffset + lOff;
-
-						for ( let x = 0; x < EXRDecoder.columns; x ++ ) {
-
-							const outIndex = outLineOffset + x * EXRDecoder.outputChannels + cOff;
-							EXRDecoder.byteArray[ outIndex ] = EXRDecoder.getter( viewer, tmpOffset );
-
-						}
+						parseChannelLine( EXRDecoder, viewer, lineOffset + lOff, outLineOffset + cOff );
 
 					}
 
@@ -2537,7 +2580,6 @@ class EXRLoader extends DataTextureLoader {
 
 			const EXRDecoder = this;
 			const chunkOffsets = EXRDecoder.chunkOffsets;
-			const tmpOffset = { value: 0 };
 
 			for ( let chunkIdx = 0; chunkIdx < chunkOffsets.length; chunkIdx ++ ) {
 
@@ -2572,14 +2614,7 @@ class EXRLoader extends DataTextureLoader {
 
 						if ( cOff === undefined ) continue;
 
-						tmpOffset.value = lineOffset + lOff;
-
-						for ( let x = 0; x < EXRDecoder.columns; x ++ ) {
-
-							const outIndex = outLineOffset + x * EXRDecoder.outputChannels + cOff;
-							EXRDecoder.byteArray[ outIndex ] = EXRDecoder.getter( viewer, tmpOffset );
-
-						}
+						parseChannelLine( EXRDecoder, viewer, lineOffset + lOff, outLineOffset + cOff );
 
 					}
 
@@ -2602,7 +2637,7 @@ class EXRLoader extends DataTextureLoader {
 
 				case 'RLE_COMPRESSION': {
 
-					const rawBuffer = new Uint8Array( decodeRunLength( compressed.buffer.slice( compressed.byteOffset, compressed.byteOffset + compressed.byteLength ) ) );
+					const rawBuffer = decodeRunLength( compressed.buffer );
 					const tmpBuffer = new Uint8Array( rawBuffer.length );
 					predictor( rawBuffer );
 					interleaveScalar( rawBuffer, tmpBuffer );

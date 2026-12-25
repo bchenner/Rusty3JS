@@ -16,15 +16,15 @@ import {
 	MathUtils,
 	Matrix4,
 	Quaternion,
-	Raycaster,
 	Vector3
 } from 'three';
+import { TreeRaycaster } from '../utils/TreeRaycaster.js';
 
 import { WalkCycleGenerator } from './WalkCycleGenerator.js';
 
 const _RAY_DIR = /*@__PURE__*/ new Vector3( 0, - 1, 0 );
 const _rayOrigin = /*@__PURE__*/ new Vector3();
-const _raycaster = /*@__PURE__*/ new Raycaster();
+const _raycaster = /*@__PURE__*/ new TreeRaycaster();
 const _vFootL = /*@__PURE__*/ new Vector3();
 const _vFootR = /*@__PURE__*/ new Vector3();
 const _vNormalRoot = /*@__PURE__*/ new Vector3();

@@ -188,82 +188,261 @@ function _softLimit( x, threshold = 0.86, ceiling = 0.992 ) {
 }
 
 /**
- * Creates a Paul Kellet 7-pole pink noise filter state.
+ * Pink noise made of white noise (Paul Kellet's filter with seven poles).
  *
  * @private
- * @return {Object} Mutable pink noise state.
  */
-function _createPinkState() {
+class _Pink {
 
-	return { b0: 0, b1: 0, b2: 0, b3: 0, b4: 0, b5: 0, b6: 0 };
+	constructor() {
+
+		this.b0 = 0;
+		this.b1 = 0;
+		this.b2 = 0;
+		this.b3 = 0;
+		this.b4 = 0;
+		this.b5 = 0;
+		this.b6 = 0;
+
+	}
+
+	/**
+	 * @param {number} white - White noise sample in `[-1, 1]`.
+	 * @return {number} Pink noise sample roughly normalized to `[-1, 1]`.
+	 */
+	next( white ) {
+
+		this.b0 = 0.99886 * this.b0 + white * 0.0555179;
+		this.b1 = 0.99332 * this.b1 + white * 0.0750759;
+		this.b2 = 0.96900 * this.b2 + white * 0.1538520;
+		this.b3 = 0.86650 * this.b3 + white * 0.3104856;
+		this.b4 = 0.55000 * this.b4 + white * 0.5329522;
+		this.b5 = - 0.7616 * this.b5 - white * 0.0168980;
+		const pink = ( this.b0 + this.b1 + this.b2 + this.b3 + this.b4 + this.b5 + this.b6 + white * 0.5362 ) * 0.11;
+		this.b6 = white * 0.115926;
+		return pink;
+
+	}
 
 }
 
 /**
- * Advances a Paul Kellet pink noise filter by one white-noise sample in `[-1, 1]`.
+ * What a filter needs to know of its cutoff frequency.
  *
  * @private
- * @param {Object} state - State created by `_createPinkState`.
- * @param {number} white - Input white noise sample in `[-1, 1]`.
- * @return {number} Pink noise sample roughly normalized to `[-1, 1]`.
- */
-function _stepPink( state, white ) {
-
-	state.b0 = 0.99886 * state.b0 + white * 0.0555179;
-	state.b1 = 0.99332 * state.b1 + white * 0.0750759;
-	state.b2 = 0.96900 * state.b2 + white * 0.1538520;
-	state.b3 = 0.86650 * state.b3 + white * 0.3104856;
-	state.b4 = 0.55000 * state.b4 + white * 0.5329522;
-	state.b5 = - 0.7616 * state.b5 - white * 0.0168980;
-	const pink = ( state.b0 + state.b1 + state.b2 + state.b3 + state.b4 + state.b5 + state.b6 + white * 0.5362 ) * 0.11;
-	state.b6 = white * 0.115926;
-	return pink;
-
-}
-
-/**
- * Creates an unconditionally stable Cytomic TPT state-variable filter state.
- *
- * @private
- * @return {Object} Mutable SVF integrator state `{ ic1eq, ic2eq }`.
- */
-function _createSVFState() {
-
-	return { ic1eq: 0, ic2eq: 0 };
-
-}
-
-/**
- * Steps a TPT state-variable filter and returns the selected output (`'lp'`, `'bp'`, or `'hp'`).
- * Unconditionally stable under per-sample cutoff modulation up to `0.45 * sampleRate`.
- *
- * @private
- * @param {Object} state - State created by `_createSVFState`.
- * @param {number} input - Input sample.
- * @param {number} cutoffHz - Target cutoff frequency in Hz.
- * @param {number} q - Filter resonance quality factor (`>= 0.5`).
+ * @param {number} hz - Cutoff frequency.
  * @param {number} sampleRate - Sample rate in Hz.
- * @param {string} mode - Output mode: `'lp'`, `'bp'`, or `'hp'`.
- * @return {number} Filtered output sample.
+ * @return {number} The value for `_Filter.tune()`.
  */
-function _stepSVF( state, input, cutoffHz, q, sampleRate, mode ) {
+function _warp( hz, sampleRate ) {
 
-	const fc = _clamp( cutoffHz, 15, sampleRate * 0.45 );
-	const k = 1 / Math.max( 0.5, q );
-	const g = Math.tan( ( Math.PI * fc ) / sampleRate );
-	const a1 = 1 / ( 1 + g * ( g + k ) );
-	const a2 = g * a1;
-	const a3 = g * a2;
+	return Math.tan( Math.PI * _clamp( hz, 15, sampleRate * 0.45 ) / sampleRate );
 
-	const v3 = input - state.ic2eq;
-	const v1 = a1 * state.ic1eq + a2 * v3;
-	const v2 = state.ic2eq + a2 * state.ic1eq + a3 * v3;
-	state.ic1eq = 2 * v1 - state.ic1eq;
-	state.ic2eq = 2 * v2 - state.ic2eq;
+}
 
-	if ( mode === 'lp' ) return v2;
-	if ( mode === 'bp' ) return v1 * k;
-	return input - k * v1 - v2;
+/**
+ * Cytomic TPT state-variable filter, stable also when its cutoff changes with every sample.
+ *
+ * @private
+ */
+class _Filter {
+
+	/**
+	 * @param {number} q - Resonance quality factor (`>= 0.5`).
+	 * @param {number} [g=0] - The cutoff, from `_warp()`.
+	 */
+	constructor( q, g = 0 ) {
+
+		this.k = 1 / q;
+		this.one = 0;
+		this.two = 0;
+		this.a1 = 0;
+		this.a2 = 0;
+		this.a3 = 0;
+		this.tune( g );
+
+	}
+
+	/**
+	 * @param {number} g - The cutoff, from `_warp()`.
+	 */
+	tune( g ) {
+
+		this.a1 = 1 / ( 1 + g * ( g + this.k ) );
+		this.a2 = g * this.a1;
+		this.a3 = g * this.a2;
+
+	}
+
+	/**
+	 * @param {number} input - Input sample.
+	 * @return {number} What is left around the cutoff.
+	 */
+	band( input ) {
+
+		const v3 = input - this.two;
+		const v1 = this.a1 * this.one + this.a2 * v3;
+		const v2 = this.two + this.a2 * this.one + this.a3 * v3;
+		this.one = 2 * v1 - this.one;
+		this.two = 2 * v2 - this.two;
+		return v1 * this.k;
+
+	}
+
+	/**
+	 * @param {number} input - Input sample.
+	 * @return {number} What is left below the cutoff.
+	 */
+	low( input ) {
+
+		const before = this.two;
+		this.band( input );
+		return ( this.two + before ) / 2;
+
+	}
+
+}
+
+/**
+ * A tone of one frequency.
+ *
+ * @private
+ */
+class _Tone {
+
+	/**
+	 * @param {number} hz - Its frequency.
+	 * @param {number} sampleRate - Sample rate in Hz.
+	 * @param {number} [phase=0] - Its angle before the first sample.
+	 */
+	constructor( hz, sampleRate, phase = 0 ) {
+
+		this.sin = Math.sin( phase );
+		this.cos = Math.cos( phase );
+		this.stepSin = Math.sin( TWO_PI * hz / sampleRate );
+		this.stepCos = Math.cos( TWO_PI * hz / sampleRate );
+
+	}
+
+	/**
+	 * @return {number} The next sample.
+	 */
+	next() {
+
+		const sin = this.sin * this.stepCos + this.cos * this.stepSin;
+		this.cos = this.cos * this.stepCos - this.sin * this.stepSin;
+		this.sin = sin;
+		return sin;
+
+	}
+
+}
+
+/**
+ * A value that falls from 1 to 0, to a third in `tau` seconds each.
+ *
+ * @private
+ */
+class _Fall {
+
+	/**
+	 * @param {number} tau - The time.
+	 * @param {number} sampleRate - Sample rate in Hz.
+	 */
+	constructor( tau, sampleRate ) {
+
+		this.value = 1;
+		this.keep = Math.exp( - 1 / ( tau * sampleRate ) );
+
+	}
+
+	/**
+	 * @return {number} The value at the next sample.
+	 */
+	next() {
+
+		const value = this.value;
+		this.value = value > 1e-30 ? value * this.keep : 0; // smaller numbers are slow
+		return value;
+
+	}
+
+}
+
+/**
+ * A value that changes slowly: right at every few samples, and on the straight line in between.
+ *
+ * @private
+ */
+class _Slow {
+
+	/**
+	 * @param {number} n - The samples of the sound.
+	 * @param {function(number): number} f - Gives the value at a sample.
+	 */
+	constructor( n, f ) {
+
+		this.f = f;
+		this.every = Math.min( 32, Math.ceil( n / 1024 ) );
+		this.left = 0;
+		this.sample = 0;
+		this.value = 0;
+		this.end = f( 0 );
+		this.slope = 0;
+
+	}
+
+	/**
+	 * @return {number} The value at the next sample.
+	 */
+	next() {
+
+		if ( this.left === 0 ) {
+
+			this.left = this.every;
+			this.sample += this.every;
+			this.value = this.end;
+			this.end = this.f( this.sample );
+			this.slope = ( this.end - this.value ) / this.every;
+
+		}
+
+		const value = this.value;
+		this.value += this.slope;
+		this.left --;
+		return value;
+
+	}
+
+}
+
+/**
+ * Fades the end of a sound out, and its start in.
+ *
+ * @private
+ * @param {Float32Array} rawL - Left buffer, changed in place.
+ * @param {Float32Array} rawR - Right buffer, changed in place.
+ * @param {number} samples - The length of a fade.
+ * @param {boolean} [start=false] - Whether to fade the start in.
+ */
+function _fade( rawL, rawR, samples, start = false ) {
+
+	const last = rawL.length - 1;
+
+	for ( let i = 0; i < samples; i ++ ) {
+
+		const gain = i / samples;
+		rawL[ last - i ] *= gain;
+		rawR[ last - i ] *= gain;
+
+		if ( start ) {
+
+			rawL[ i ] *= gain;
+			rawR[ i ] *= gain;
+
+		}
+
+	}
 
 }
 
@@ -282,53 +461,55 @@ function _synthWhooshTransition( rawL, rawR, sampleRate, pitch, rng ) {
 	const n = rawL.length;
 	const invN = n > 1 ? 1 / ( n - 1 ) : 1;
 
-	const pinkL = _createPinkState();
-	const pinkR = _createPinkState();
-	const bpL = _createSVFState();
-	const bpR = _createSVFState();
-	const airL = _createSVFState();
-	const airR = _createSVFState();
+	const pinkL = new _Pink(), pinkR = new _Pink();
+	const bodyL = new _Filter( 2.3 ), bodyR = new _Filter( 2.3 );
+	const airL = new _Filter( 1.4 ), airR = new _Filter( 1.4 );
 
 	const centerJitter = 0.92 + rng() * 0.16;
 	const peakU = 0.44 + rng() * 0.10;
 	let subPhase = rng() * TWO_PI;
 
-	for ( let i = 0; i < n; i ++ ) {
+	// Asymmetric bell envelope peaking near peakU, zero at both boundaries
+	const bell = ( i ) => {
 
 		const u = i * invN;
-
-		// Asymmetric bell envelope peaking near peakU, zero at both boundaries
 		const warpedU = u < peakU
 			? 0.5 * ( u / peakU )
 			: 0.5 + 0.5 * ( ( u - peakU ) / Math.max( 1e-6, 1 - peakU ) );
-		const s = Math.sin( Math.PI * warpedU );
-		const env = Math.pow( Math.max( 0, s ), 1.35 );
+		return Math.max( 0, Math.sin( Math.PI * Math.min( 1, warpedU ) ) );
 
+	};
+
+	// Exponential bandpass sweep peaking in the middle of the wipe, and an upper air sheen around the crest
+	const sweep = ( i ) => Math.pow( bell( i ), 1.6 );
+	const baseFc = ( i ) => ( 190 + 2350 * sweep( i ) ) * pitch * centerJitter;
+	const sheenFc = ( i ) => ( 1400 + 3400 * sweep( i ) ) * pitch;
+
+	const envelope = new _Slow( n, ( i ) => Math.pow( bell( i ), 1.35 ) );
+	const shape = new _Slow( n, sweep ), swell = new _Slow( n, ( i ) => bell( i ) ** 2 );
+	const cutBodyL = new _Slow( n, ( i ) => _warp( baseFc( i ) * 0.95, sampleRate ) ), cutBodyR = new _Slow( n, ( i ) => _warp( baseFc( i ) * 1.05, sampleRate ) );
+	const cutAirL = new _Slow( n, ( i ) => _warp( sheenFc( i ), sampleRate ) ), cutAirR = new _Slow( n, ( i ) => _warp( sheenFc( i ) * 1.04, sampleRate ) );
+
+	for ( let i = 0; i < n; i ++ ) {
+
+		const env = envelope.next(), sweepShape = shape.next();
 		const wL = rng() * 2 - 1;
 		const wR = rng() * 2 - 1;
-		const pL = _stepPink( pinkL, wL );
-		const pR = _stepPink( pinkR, wR );
-		const noiseL = pL * 0.72 + wL * 0.28;
-		const noiseR = pR * 0.72 + wR * 0.28;
 
-		// Exponential bandpass sweep peaking in the middle of the wipe
-		const sweepShape = Math.pow( Math.max( 0, s ), 1.6 );
-		const baseFc = ( 190 + 2350 * sweepShape ) * pitch * centerJitter;
-		const bodyL = _stepSVF( bpL, noiseL, baseFc * 0.95, 2.3, sampleRate, 'bp' );
-		const bodyR = _stepSVF( bpR, noiseR, baseFc * 1.05, 2.3, sampleRate, 'bp' );
+		bodyL.tune( cutBodyL.next() );
+		bodyR.tune( cutBodyR.next() );
+		airL.tune( cutAirL.next() );
+		airR.tune( cutAirR.next() );
 
-		// Upper air sheen around crest
-		const sheenFc = ( 1400 + 3400 * sweepShape ) * pitch;
-		const sheenL = _stepSVF( airL, wL, sheenFc, 1.4, sampleRate, 'bp' ) * sweepShape * 0.26;
-		const sheenR = _stepSVF( airR, wR, sheenFc * 1.04, 1.4, sampleRate, 'bp' ) * sweepShape * 0.26;
+		const left = bodyL.band( pinkL.next( wL ) * 0.72 + wL * 0.28 ) + airL.band( wL ) * sweepShape * 0.26;
+		const right = bodyR.band( pinkR.next( wR ) * 0.72 + wR * 0.28 ) + airR.band( wR ) * sweepShape * 0.26;
 
 		// Subtle sub-bass sweep reinforcing physical camera motion
-		const subFreq = ( 48 + 78 * sweepShape ) * pitch;
-		subPhase += ( TWO_PI * subFreq ) / sampleRate;
-		const sub = Math.sin( subPhase ) * Math.pow( Math.max( 0, s ), 2.0 ) * 0.32;
+		subPhase += TWO_PI * ( 48 + 78 * sweepShape ) * pitch / sampleRate;
+		const sub = Math.sin( subPhase ) * swell.next() * 0.32;
 
-		rawL[ i ] = ( bodyL + sheenL ) * env + sub;
-		rawR[ i ] = ( bodyR + sheenR ) * env + sub;
+		rawL[ i ] = left * env + sub;
+		rawR[ i ] = right * env + sub;
 
 	}
 
@@ -348,62 +529,44 @@ function _synthUiPop( rawL, rawR, sampleRate, pitch, rng ) {
 
 	const n = rawL.length;
 	const duration = n / sampleRate;
-	const clickFilterL = _createSVFState();
-	const clickFilterR = _createSVFState();
+	const tickL = new _Filter( 1.8, _warp( 3200 * pitch, sampleRate ) ), tickR = new _Filter( 1.8, _warp( 3200 * pitch, sampleRate ) );
 
 	const detune = 0.985 + rng() * 0.03;
-	const bendTime = Math.min( 0.024, duration * 0.24 );
 	const bodyDecay = Math.max( 0.015, duration * 0.26 );
-	const clickDecay = Math.min( 0.0055, duration * 0.1 );
-	const fadeOutSamples = Math.min( Math.round( sampleRate * 0.008 ), Math.floor( n * 0.2 ) );
-	const fadeOutStart = n - fadeOutSamples;
+
+	const attack = new _Fall( 0.0007, sampleRate ), body = new _Fall( bodyDecay, sampleRate ), harmonics = new _Fall( bodyDecay * 0.45, sampleRate );
+	const bend = new _Fall( Math.max( 1e-4, Math.min( 0.024, duration * 0.24 ) ), sampleRate );
+	const click = new _Fall( Math.max( 1e-4, Math.min( 0.0055, duration * 0.1 ) ), sampleRate );
+	const clickTone = new _Tone( 2450 * pitch * detune, sampleRate, rng() * TWO_PI );
 
 	let phaseL = 0;
 	let phaseR = 0;
-	let clickPhase = rng() * TWO_PI;
 
 	for ( let i = 0; i < n; i ++ ) {
 
-		const t = i / sampleRate;
-		const attack = 1 - Math.exp( - t / 0.0007 );
-		const env = attack * Math.exp( - t / bodyDecay );
+		const env = ( 1 - attack.next() ) * body.next();
 
 		// Crisp upward pitch-bent bubble sine (340Hz -> 810Hz)
-		const bend = 1 - Math.exp( - t / Math.max( 1e-4, bendTime ) );
-		const freq = ( 340 + 470 * bend ) * pitch * detune;
+		const freq = ( 340 + 470 * ( 1 - bend.next() ) ) * pitch * detune;
 
 		phaseL += ( TWO_PI * freq * 0.997 ) / sampleRate;
 		phaseR += ( TWO_PI * freq * 1.003 ) / sampleRate;
 
-		const harmEnv = Math.exp( - t / ( bodyDecay * 0.45 ) );
+		const harmEnv = harmonics.next();
 		const toneL = ( Math.sin( phaseL ) + 0.26 * Math.sin( phaseL * 2 ) * harmEnv + 0.08 * Math.sin( phaseL * 3 ) * harmEnv ) * env;
 		const toneR = ( Math.sin( phaseR ) + 0.26 * Math.sin( phaseR * 2 ) * harmEnv + 0.08 * Math.sin( phaseR * 3 ) * harmEnv ) * env;
 
 		// Short harmonic click transient right at onset
-		const clickEnv = Math.exp( - t / Math.max( 1e-4, clickDecay ) );
-		const clickFreq = 2450 * pitch * detune;
-		clickPhase += ( TWO_PI * clickFreq ) / sampleRate;
+		const clickEnv = click.next(), tone = clickTone.next() * 0.34;
 		const wL = rng() * 2 - 1;
 		const wR = rng() * 2 - 1;
-		const tickL = _stepSVF( clickFilterL, wL, 3200 * pitch, 1.8, sampleRate, 'bp' );
-		const tickR = _stepSVF( clickFilterR, wR, 3200 * pitch, 1.8, sampleRate, 'bp' );
-		const clickTone = Math.sin( clickPhase ) * 0.34;
 
-		let sL = toneL + ( clickTone + tickL * 0.42 ) * clickEnv;
-		let sR = toneR + ( clickTone + tickR * 0.42 ) * clickEnv;
-
-		if ( i >= fadeOutStart && fadeOutSamples > 0 ) {
-
-			const fade = ( n - 1 - i ) / fadeOutSamples;
-			sL *= fade;
-			sR *= fade;
-
-		}
-
-		rawL[ i ] = sL;
-		rawR[ i ] = sR;
+		rawL[ i ] = toneL + ( tone + tickL.band( wL ) * 0.42 ) * clickEnv;
+		rawR[ i ] = toneR + ( tone + tickR.band( wR ) * 0.42 ) * clickEnv;
 
 	}
+
+	_fade( rawL, rawR, Math.min( Math.round( sampleRate * 0.008 ), Math.floor( n * 0.2 ) ) );
 
 }
 
@@ -422,70 +585,46 @@ function _synthSubImpact( rawL, rawR, sampleRate, pitch, rng ) {
 	const n = rawL.length;
 	const duration = n / sampleRate;
 
-	const pinkL = _createPinkState();
-	const pinkR = _createPinkState();
-	const slamL = _createSVFState();
-	const slamR = _createSVFState();
-	const tailL = _createSVFState();
-	const tailR = _createSVFState();
+	const pinkL = new _Pink(), pinkR = new _Pink();
+	const slamL = new _Filter( 0.9 ), slamR = new _Filter( 0.9 );
+	const tailL = new _Filter( 0.85, _warp( 195 * pitch, sampleRate ) ), tailR = new _Filter( 0.85, _warp( 210 * pitch, sampleRate ) );
 
 	const detune = 0.985 + rng() * 0.03;
-	const dropTau = _clamp( duration * 0.16, 0.06, 0.26 );
 	const subTailTau = Math.max( 0.08, duration * 0.36 );
-	const fadeOutSamples = Math.min( Math.round( sampleRate * 0.04 ), Math.floor( n * 0.15 ) );
-	const fadeOutStart = n - fadeOutSamples;
+	const fall = ( tau ) => new _Fall( tau, sampleRate );
+
+	const subAttack = fall( 0.0014 ), subTail = fall( subTailTau ), subDrop = fall( _clamp( duration * 0.16, 0.06, 0.26 ) ), subHarmonic = fall( subTailTau * 0.45 );
+	const punchAttack = fall( 0.0006 ), punchTail = fall( 0.028 ), punchDrop = fall( 0.012 );
+	const slam = fall( 0.035 ), rumbleAttack = fall( 0.012 ), rumbleTail = fall( duration * 0.42 );
+	const slamFc = ( i ) => ( 180 + 920 * Math.exp( - i / sampleRate / 0.025 ) ) * pitch;
+	const cutL = new _Slow( n, ( i ) => _warp( slamFc( i ), sampleRate ) ), cutR = new _Slow( n, ( i ) => _warp( slamFc( i ) * 1.03, sampleRate ) );
 
 	let subPhase = 0;
 	let punchPhase = 0;
 
 	for ( let i = 0; i < n; i ++ ) {
 
-		const t = i / sampleRate;
-
 		// 1. Deep cinematic 90Hz -> 32Hz sub pitch drop
-		const subAttack = 1 - Math.exp( - t / 0.0014 );
-		const subEnv = subAttack * Math.exp( - t / subTailTau );
-		const subFreq = ( 32 + 58 * Math.exp( - t / dropTau ) ) * pitch * detune;
-		subPhase += ( TWO_PI * subFreq ) / sampleRate;
-		const subHarm = Math.sin( subPhase * 2 ) * 0.24 * Math.exp( - t / ( subTailTau * 0.45 ) );
-		const sub = ( Math.sin( subPhase ) + subHarm ) * subEnv * 0.85;
+		subPhase += TWO_PI * ( 32 + 58 * subDrop.next() ) * pitch * detune / sampleRate;
+		const sub = ( Math.sin( subPhase ) + Math.sin( subPhase * 2 ) * 0.24 * subHarmonic.next() ) * ( 1 - subAttack.next() ) * subTail.next() * 0.85;
 
 		// 2. Transient chest thump right at impact
-		const punchEnv = ( 1 - Math.exp( - t / 0.0006 ) ) * Math.exp( - t / 0.028 );
-		const punchFreq = ( 72 + 165 * Math.exp( - t / 0.012 ) ) * pitch;
-		punchPhase += ( TWO_PI * punchFreq ) / sampleRate;
-		const punch = Math.sin( punchPhase ) * punchEnv * 0.55;
+		punchPhase += TWO_PI * ( 72 + 165 * punchDrop.next() ) * pitch / sampleRate;
+		const punch = Math.sin( punchPhase ) * ( 1 - punchAttack.next() ) * punchTail.next() * 0.55;
 
 		// 3. Filtered stereo impact slam + dark cinematic rumble tail
 		const wL = rng() * 2 - 1;
 		const wR = rng() * 2 - 1;
-		const pL = _stepPink( pinkL, wL );
-		const pR = _stepPink( pinkR, wR );
+		const slamEnv = slam.next() * 0.45, rumbleEnv = ( 1 - rumbleAttack.next() ) * rumbleTail.next() * 0.36;
+		slamL.tune( cutL.next() );
+		slamR.tune( cutR.next() );
 
-		const slamEnv = Math.exp( - t / 0.035 );
-		const slamFc = ( 180 + 920 * Math.exp( - t / 0.025 ) ) * pitch;
-		const hitNoiseL = _stepSVF( slamL, wL, slamFc, 0.9, sampleRate, 'lp' ) * slamEnv * 0.45;
-		const hitNoiseR = _stepSVF( slamR, wR, slamFc * 1.03, 0.9, sampleRate, 'lp' ) * slamEnv * 0.45;
-
-		const rumbleEnv = ( 1 - Math.exp( - t / 0.012 ) ) * Math.exp( - t / ( duration * 0.42 ) );
-		const rumbleL = _stepSVF( tailL, pL, 195 * pitch, 0.85, sampleRate, 'lp' ) * rumbleEnv * 0.36;
-		const rumbleR = _stepSVF( tailR, pR, 210 * pitch, 0.85, sampleRate, 'lp' ) * rumbleEnv * 0.36;
-
-		let sL = sub + punch + hitNoiseL + rumbleL;
-		let sR = sub + punch + hitNoiseR + rumbleR;
-
-		if ( i >= fadeOutStart && fadeOutSamples > 0 ) {
-
-			const fade = ( n - 1 - i ) / fadeOutSamples;
-			sL *= fade;
-			sR *= fade;
-
-		}
-
-		rawL[ i ] = sL;
-		rawR[ i ] = sR;
+		rawL[ i ] = sub + punch + slamL.low( wL ) * slamEnv + tailL.low( pinkL.next( wL ) ) * rumbleEnv;
+		rawR[ i ] = sub + punch + slamR.low( wR ) * slamEnv + tailR.low( pinkR.next( wR ) ) * rumbleEnv;
 
 	}
+
+	_fade( rawL, rawR, Math.min( Math.round( sampleRate * 0.04 ), Math.floor( n * 0.15 ) ) );
 
 }
 
@@ -504,86 +643,62 @@ function _synthFootstepHard( rawL, rawR, sampleRate, pitch, rng ) {
 	const n = rawL.length;
 	const duration = n / sampleRate;
 
-	const gritL = _createSVFState();
-	const gritR = _createSVFState();
-	const roomL = _createSVFState();
-	const roomR = _createSVFState();
+	const gritL = new _Filter( 1.5, _warp( 1250 * pitch * 0.96, sampleRate ) ), gritR = new _Filter( 1.5, _warp( 1250 * pitch * 1.04, sampleRate ) );
+	const roomL = new _Filter( 1.1, _warp( 680 * pitch, sampleRate ) ), roomR = new _Filter( 1.1, _warp( 740 * pitch, sampleRate ) );
 
 	const toeOffset = Math.min( duration * 0.25, 0.018 + rng() * 0.008 );
 	const mode1 = ( 215 + rng() * 55 ) * pitch;
 	const mode2 = ( 490 + rng() * 110 ) * pitch;
 	const mode3 = ( 980 + rng() * 220 ) * pitch;
 	const heelBase = ( 105 + rng() * 25 ) * pitch;
-	const fadeOutSamples = Math.min( Math.round( sampleRate * 0.012 ), Math.floor( n * 0.2 ) );
-	const fadeOutStart = n - fadeOutSamples;
 
+	const fall = ( tau ) => new _Fall( tau, sampleRate ), tone = ( hz, phase ) => new _Tone( hz, sampleRate, phase );
+	const phase1 = rng() * 0.5, phase2 = rng() * 0.5;
+	const tone1L = tone( mode1 * 0.996, phase1 ), tone1R = tone( mode1 * 1.004, phase1 + 0.25 );
+	const tone2L = tone( mode2 * 1.003, phase2 ), tone2R = tone( mode2 * 0.997, phase2 + 0.35 );
+	const tone3 = tone( mode3, rng() * TWO_PI );
+
+	const heelAttack = fall( 0.0005 ), heelTail = fall( 0.015 ), heelDrop = fall( 0.008 ), grit = fall( 0.009 ), modeAttack = fall( 0.001 );
+	const mode1Tail = fall( Math.min( 0.055, duration * 0.42 ) ), mode2Tail = fall( Math.min( 0.036, duration * 0.32 ) ), mode3Tail = fall( Math.min( 0.022, duration * 0.22 ) );
+	const roomAttack = fall( 0.004 ), roomTail = fall( Math.min( 0.065, duration * 0.45 ) );
+	let toe = null;
 	let heelPhase = 0;
-	let m1PhaseL = rng() * 0.5;
-	let m1PhaseR = m1PhaseL + 0.25;
-	let m2PhaseL = rng() * 0.5;
-	let m2PhaseR = m2PhaseL + 0.35;
-	let m3Phase = rng() * TWO_PI;
 
 	for ( let i = 0; i < n; i ++ ) {
 
-		const t = i / sampleRate;
 		const wL = rng() * 2 - 1;
 		const wR = rng() * 2 - 1;
 
 		// 1. Heel-strike low impact thud
-		const heelEnv = ( 1 - Math.exp( - t / 0.0005 ) ) * Math.exp( - t / 0.015 );
-		const heelFreq = heelBase * ( 0.62 + 0.38 * Math.exp( - t / 0.008 ) );
-		heelPhase += ( TWO_PI * heelFreq ) / sampleRate;
-		const heelThud = Math.sin( heelPhase ) * heelEnv * 0.68;
+		heelPhase += TWO_PI * heelBase * ( 0.62 + 0.38 * heelDrop.next() ) / sampleRate;
+		const heelThud = Math.sin( heelPhase ) * ( 1 - heelAttack.next() ) * heelTail.next() * 0.68;
 
 		// 2. Heel contact crunch + secondary sole/toe slap impulse
-		const heelGritEnv = Math.exp( - t / 0.009 );
-		const tauToe = t - toeOffset;
-		const toeEnv = tauToe >= 0 ? Math.exp( - tauToe / 0.014 ) * 0.48 : 0;
-		const gritFc = ( tauToe >= 0 ? 1850 : 1250 ) * pitch;
-		const gritEnv = heelGritEnv + toeEnv;
+		if ( toe === null && i / sampleRate >= toeOffset ) {
 
-		const crunchL = _stepSVF( gritL, wL, gritFc * 0.96, 1.5, sampleRate, 'bp' ) * gritEnv * 0.72;
-		const crunchR = _stepSVF( gritR, wR, gritFc * 1.04, 1.5, sampleRate, 'bp' ) * gritEnv * 0.72;
-
-		// 3. Woody / concrete floor & room modal resonance
-		const modeEnv1 = ( 1 - Math.exp( - t / 0.001 ) ) * Math.exp( - t / Math.min( 0.055, duration * 0.42 ) );
-		const modeEnv2 = ( 1 - Math.exp( - t / 0.001 ) ) * Math.exp( - t / Math.min( 0.036, duration * 0.32 ) );
-		const modeEnv3 = Math.exp( - t / Math.min( 0.022, duration * 0.22 ) );
-
-		m1PhaseL += ( TWO_PI * mode1 * 0.996 ) / sampleRate;
-		m1PhaseR += ( TWO_PI * mode1 * 1.004 ) / sampleRate;
-		m2PhaseL += ( TWO_PI * mode2 * 1.003 ) / sampleRate;
-		m2PhaseR += ( TWO_PI * mode2 * 0.997 ) / sampleRate;
-		m3Phase += ( TWO_PI * mode3 ) / sampleRate;
-
-		const resL = Math.sin( m1PhaseL ) * modeEnv1 * 0.26
-			+ Math.sin( m2PhaseL ) * modeEnv2 * 0.16
-			+ Math.sin( m3Phase ) * modeEnv3 * 0.08;
-		const resR = Math.sin( m1PhaseR ) * modeEnv1 * 0.26
-			+ Math.sin( m2PhaseR ) * modeEnv2 * 0.16
-			+ Math.sin( m3Phase ) * modeEnv3 * 0.08;
-
-		// Early concrete room diffuse decay
-		const roomEnv = ( 1 - Math.exp( - t / 0.004 ) ) * Math.exp( - t / Math.min( 0.065, duration * 0.45 ) );
-		const ambL = _stepSVF( roomL, wL, 680 * pitch, 1.1, sampleRate, 'bp' ) * roomEnv * 0.22;
-		const ambR = _stepSVF( roomR, wR, 740 * pitch, 1.1, sampleRate, 'bp' ) * roomEnv * 0.22;
-
-		let sL = heelThud + crunchL + resL + ambL;
-		let sR = heelThud + crunchR + resR + ambR;
-
-		if ( i >= fadeOutStart && fadeOutSamples > 0 ) {
-
-			const fade = ( n - 1 - i ) / fadeOutSamples;
-			sL *= fade;
-			sR *= fade;
+			toe = fall( 0.014 );
+			toe.value = Math.exp( - ( i / sampleRate - toeOffset ) / 0.014 );
+			gritL.tune( _warp( 1850 * pitch * 0.96, sampleRate ) );
+			gritR.tune( _warp( 1850 * pitch * 1.04, sampleRate ) );
 
 		}
 
-		rawL[ i ] = sL;
-		rawR[ i ] = sR;
+		const gritEnv = ( grit.next() + ( toe !== null ? toe.next() * 0.48 : 0 ) ) * 0.72;
+
+		// 3. Woody / concrete floor & room modal resonance
+		const modeIn = 1 - modeAttack.next();
+		const modeEnv1 = modeIn * mode1Tail.next() * 0.26, modeEnv2 = modeIn * mode2Tail.next() * 0.16;
+		const ring = tone3.next() * mode3Tail.next() * 0.08;
+
+		// Early concrete room diffuse decay
+		const roomEnv = ( 1 - roomAttack.next() ) * roomTail.next() * 0.22;
+
+		rawL[ i ] = heelThud + gritL.band( wL ) * gritEnv + tone1L.next() * modeEnv1 + tone2L.next() * modeEnv2 + ring + roomL.band( wL ) * roomEnv;
+		rawR[ i ] = heelThud + gritR.band( wR ) * gritEnv + tone1R.next() * modeEnv1 + tone2R.next() * modeEnv2 + ring + roomR.band( wR ) * roomEnv;
 
 	}
+
+	_fade( rawL, rawR, Math.min( Math.round( sampleRate * 0.012 ), Math.floor( n * 0.2 ) ) );
 
 }
 
@@ -602,75 +717,47 @@ function _synthShutterClick( rawL, rawR, sampleRate, pitch, rng ) {
 	const n = rawL.length;
 	const duration = n / sampleRate;
 
-	const snap1L = _createSVFState();
-	const snap1R = _createSVFState();
-	const snap2L = _createSVFState();
-	const snap2R = _createSVFState();
-
 	const secondClickTime = Math.min( duration * 0.36, 0.036 + rng() * 0.008 );
-	const detune = 0.96 + rng() * 0.08;
-	const fadeOutSamples = Math.min( Math.round( sampleRate * 0.008 ), Math.floor( n * 0.2 ) );
-	const fadeOutStart = n - fadeOutSamples;
+	const scale = pitch * ( 0.96 + rng() * 0.08 );
+	const phase1 = rng() * TWO_PI, phase2 = rng() * TWO_PI, phase3 = rng() * TWO_PI;
 
-	let body1Phase = 0;
-	let body2Phase = 0;
-	let metal1Phase = rng() * TWO_PI;
-	let metal2Phase = rng() * TWO_PI;
-	let metal3Phase = rng() * TWO_PI;
+	const filter = ( q, hz ) => new _Filter( q, _warp( hz * scale, sampleRate ) );
+	const tone = ( hz, phase ) => new _Tone( hz * scale, sampleRate, phase ), fall = ( tau ) => new _Fall( tau, sampleRate );
+	const snap1L = filter( 1.9, 3400 ), snap1R = filter( 1.9, 3550 ), snap2L = filter( 2.2, 4300 ), snap2R = filter( 2.2, 4100 );
+	const metal1 = tone( 1950, phase1 ), metal2 = tone( 4150, phase2 ), metal3 = tone( 6200, phase3 ), body1 = tone( 420 ), body2 = tone( 560 );
+	const latch2 = tone( 4150 * 1.12, phase2 * 1.12 ), latch3 = tone( 6200 * 1.08, phase3 * 1.08 );
+	const env1 = fall( 0.0055 ), bodyEnv1 = fall( 0.011 ), env2 = fall( 0.0075 ), bodyEnv2 = fall( 0.013 );
+	const second = Math.ceil( secondClickTime * sampleRate );
+	const late = second / sampleRate - secondClickTime;
+	env2.value = Math.exp( - late / 0.0075 );
+	bodyEnv2.value = Math.exp( - late / 0.013 );
 
 	for ( let i = 0; i < n; i ++ ) {
 
-		const t = i / sampleRate;
 		const wL = rng() * 2 - 1;
 		const wR = rng() * 2 - 1;
 
 		// First transient: front shutter curtain / clapperboard strike
-		const env1 = Math.exp( - t / 0.0055 );
-		const body1Env = Math.exp( - t / 0.011 );
-		body1Phase += ( TWO_PI * 420 * pitch * detune ) / sampleRate;
-		metal1Phase += ( TWO_PI * 1950 * pitch * detune ) / sampleRate;
-		metal2Phase += ( TWO_PI * 4150 * pitch * detune ) / sampleRate;
-		metal3Phase += ( TWO_PI * 6200 * pitch * detune ) / sampleRate;
+		const env = env1.next();
+		const ring = ( metal1.next() * 0.32 + metal2.next() * 0.24 + metal3.next() * 0.14 ) * env + body1.next() * bodyEnv1.next() * 0.35;
 
-		const clack1L = _stepSVF( snap1L, wL, 3400 * pitch * detune, 1.9, sampleRate, 'bp' );
-		const clack1R = _stepSVF( snap1R, wR, 3550 * pitch * detune, 1.9, sampleRate, 'bp' );
-		const metalRing1 = ( Math.sin( metal1Phase ) * 0.32 + Math.sin( metal2Phase ) * 0.24 + Math.sin( metal3Phase ) * 0.14 ) * env1;
-		const housing1 = Math.sin( body1Phase ) * body1Env * 0.35;
-
-		let sL = clack1L * env1 * 0.85 + metalRing1 + housing1;
-		let sR = clack1R * env1 * 0.85 + metalRing1 + housing1;
+		rawL[ i ] = snap1L.band( wL ) * env * 0.85 + ring;
+		rawR[ i ] = snap1R.band( wR ) * env * 0.85 + ring;
 
 		// Second transient: rear curtain / mechanical latch return
-		const tau2 = t - secondClickTime;
+		const latch = latch2.next() * 0.25 + latch3.next() * 0.18;
 
-		if ( tau2 >= 0 ) {
+		if ( i >= second ) {
 
-			const env2 = Math.exp( - tau2 / 0.0075 );
-			const body2Env = Math.exp( - tau2 / 0.013 );
-			body2Phase += ( TWO_PI * 560 * pitch * detune ) / sampleRate;
-
-			const clack2L = _stepSVF( snap2L, wL, 4300 * pitch * detune, 2.2, sampleRate, 'bp' );
-			const clack2R = _stepSVF( snap2R, wR, 4100 * pitch * detune, 2.2, sampleRate, 'bp' );
-			const metalRing2 = ( Math.sin( metal2Phase * 1.12 ) * 0.25 + Math.sin( metal3Phase * 1.08 ) * 0.18 ) * env2;
-			const housing2 = Math.sin( body2Phase ) * body2Env * 0.26;
-
-			sL += ( clack2L * env2 * 0.72 + metalRing2 + housing2 );
-			sR += ( clack2R * env2 * 0.72 + metalRing2 + housing2 );
+			const again = env2.next(), ring2 = latch * again + body2.next() * bodyEnv2.next() * 0.26;
+			rawL[ i ] += snap2L.band( wL ) * again * 0.72 + ring2;
+			rawR[ i ] += snap2R.band( wR ) * again * 0.72 + ring2;
 
 		}
-
-		if ( i >= fadeOutStart && fadeOutSamples > 0 ) {
-
-			const fade = ( n - 1 - i ) / fadeOutSamples;
-			sL *= fade;
-			sR *= fade;
-
-		}
-
-		rawL[ i ] = sL;
-		rawR[ i ] = sR;
 
 	}
+
+	_fade( rawL, rawR, Math.min( Math.round( sampleRate * 0.008 ), Math.floor( n * 0.2 ) ) );
 
 }
 
@@ -689,10 +776,8 @@ function _synthRiserTension( rawL, rawR, sampleRate, pitch, rng ) {
 	const n = rawL.length;
 	const invN = n > 1 ? 1 / ( n - 1 ) : 1;
 
-	const pinkL = _createPinkState();
-	const pinkR = _createPinkState();
-	const bpL = _createSVFState();
-	const bpR = _createSVFState();
+	const pinkL = new _Pink(), pinkR = new _Pink();
+	const swellL = new _Filter( 3.0 ), swellR = new _Filter( 3.0 );
 
 	const detune = 0.985 + rng() * 0.03;
 	const cutoffU = 0.965;
@@ -700,6 +785,11 @@ function _synthRiserTension( rawL, rawR, sampleRate, pitch, rng ) {
 	let phaseR = phaseL + 0.15;
 	let fifthPhase = rng() * TWO_PI;
 	let lfoPhase = 0;
+
+	// Accelerating harmonic riser oscillators, and an upward swept resonant noise swell
+	const step = new _Slow( n, ( i ) => TWO_PI * 92 * Math.pow( 8.0, ( i * invN ) ** 2 ) * pitch * detune / sampleRate );
+	const noiseFc = ( i ) => 220 * Math.pow( 28, i * invN ) * pitch;
+	const cutL = new _Slow( n, ( i ) => _warp( noiseFc( i ) * 0.97, sampleRate ) ), cutR = new _Slow( n, ( i ) => _warp( noiseFc( i ) * 1.03, sampleRate ) );
 
 	for ( let i = 0; i < n; i ++ ) {
 
@@ -710,8 +800,7 @@ function _synthRiserTension( rawL, rawR, sampleRate, pitch, rng ) {
 
 		if ( u <= cutoffU ) {
 
-			const r = u / cutoffU;
-			env = 0.04 + 0.96 * Math.pow( r, 1.85 );
+			env = 0.04 + 0.96 * Math.pow( u / cutoffU, 1.85 );
 
 		} else {
 
@@ -720,37 +809,28 @@ function _synthRiserTension( rawL, rawR, sampleRate, pitch, rng ) {
 
 		}
 
-		// Accelerating harmonic riser oscillators
-		const sweepRatio = Math.pow( 8.0, u * u );
-		const baseFreq = 92 * sweepRatio * pitch * detune;
+		const turn = step.next();
 		const spread = 0.004 + 0.012 * u;
 
-		phaseL += ( TWO_PI * baseFreq * ( 1 - spread ) ) / sampleRate;
-		phaseR += ( TWO_PI * baseFreq * ( 1 + spread ) ) / sampleRate;
-		fifthPhase += ( TWO_PI * baseFreq * 1.5 ) / sampleRate;
+		phaseL += turn * ( 1 - spread );
+		phaseR += turn * ( 1 + spread );
+		fifthPhase += turn * 1.5;
 
 		// Accelerating tension pulse modulation
-		const lfoFreq = 3.0 + 15.0 * u * u;
-		lfoPhase += ( TWO_PI * lfoFreq ) / sampleRate;
-		const pulse = 0.78 + 0.22 * Math.sin( lfoPhase );
+		lfoPhase += TWO_PI * ( 3.0 + 15.0 * u * u ) / sampleRate;
+		const pulse = 0.48 * ( 0.78 + 0.22 * Math.sin( lfoPhase ) );
+		const fifth = 0.28 * Math.sin( fifthPhase );
 
-		const toneL = ( Math.sin( phaseL ) + 0.42 * Math.sin( phaseL * 2 ) * u + 0.28 * Math.sin( fifthPhase ) * u ) * 0.48 * pulse;
-		const toneR = ( Math.sin( phaseR ) + 0.42 * Math.sin( phaseR * 2 ) * u + 0.28 * Math.sin( fifthPhase ) * u ) * 0.48 * pulse;
+		const toneL = ( Math.sin( phaseL ) + ( 0.42 * Math.sin( phaseL * 2 ) + fifth ) * u ) * pulse;
+		const toneR = ( Math.sin( phaseR ) + ( 0.42 * Math.sin( phaseR * 2 ) + fifth ) * u ) * pulse;
 
-		// Upward swept resonant noise swell
 		const wL = rng() * 2 - 1;
 		const wR = rng() * 2 - 1;
-		const pL = _stepPink( pinkL, wL );
-		const pR = _stepPink( pinkR, wR );
-		const mixL = pL * 0.65 + wL * 0.35;
-		const mixR = pR * 0.65 + wR * 0.35;
-		const noiseFc = ( 220 * Math.pow( 28, u ) ) * pitch;
+		swellL.tune( cutL.next() );
+		swellR.tune( cutR.next() );
 
-		const swellL = _stepSVF( bpL, mixL, noiseFc * 0.97, 3.0, sampleRate, 'bp' ) * 0.68;
-		const swellR = _stepSVF( bpR, mixR, noiseFc * 1.03, 3.0, sampleRate, 'bp' ) * 0.68;
-
-		rawL[ i ] = ( toneL + swellL ) * env;
-		rawR[ i ] = ( toneR + swellR ) * env;
+		rawL[ i ] = ( toneL + swellL.band( pinkL.next( wL ) * 0.65 + wL * 0.35 ) * 0.68 ) * env;
+		rawR[ i ] = ( toneR + swellR.band( pinkR.next( wR ) * 0.65 + wR * 0.35 ) * 0.68 ) * env;
 
 	}
 
@@ -771,35 +851,25 @@ function _synthRainBed( rawL, rawR, sampleRate, pitch, rng ) {
 	const n = rawL.length;
 	const duration = n / sampleRate;
 
-	const pinkL = _createPinkState();
-	const pinkR = _createPinkState();
-	const bpL = _createSVFState();
-	const bpR = _createSVFState();
-	const hpL = _createSVFState();
-	const hpR = _createSVFState();
+	const pinkL = new _Pink(), pinkR = new _Pink();
+	const sheetL = new _Filter( 1.35, _warp( 1450 * pitch, sampleRate ) ), sheetR = new _Filter( 1.35, _warp( 1520 * pitch, sampleRate ) );
+	const mistL = new _Filter( 1.5, _warp( 3200 * pitch, sampleRate ) ), mistR = new _Filter( 1.5, _warp( 3350 * pitch, sampleRate ) );
 
 	const lfoPhaseL = rng() * TWO_PI;
 	const lfoPhaseR = rng() * TWO_PI;
+	const swayL = new _Slow( n, ( i ) => 0.85 + 0.15 * Math.sin( TWO_PI * 0.24 * i / sampleRate + lfoPhaseL ) );
+	const swayR = new _Slow( n, ( i ) => 0.85 + 0.15 * Math.sin( TWO_PI * 0.31 * i / sampleRate + lfoPhaseR ) );
 
 	// 1. Continuous stereo rain sheet
 	for ( let i = 0; i < n; i ++ ) {
 
-		const t = i / sampleRate;
 		const wL = rng() * 2 - 1;
 		const wR = rng() * 2 - 1;
-		const pL = _stepPink( pinkL, wL );
-		const pR = _stepPink( pinkR, wR );
+		const pL = pinkL.next( wL );
+		const pR = pinkR.next( wR );
 
-		const modL = 0.85 + 0.15 * Math.sin( TWO_PI * 0.24 * t + lfoPhaseL );
-		const modR = 0.85 + 0.15 * Math.sin( TWO_PI * 0.31 * t + lfoPhaseR );
-
-		const sheetL = _stepSVF( bpL, pL * 0.72 + wL * 0.28, 1450 * pitch, 1.35, sampleRate, 'bp' );
-		const sheetR = _stepSVF( bpR, pR * 0.72 + wR * 0.28, 1520 * pitch, 1.35, sampleRate, 'bp' );
-		const mistL = _stepSVF( hpL, pL * 0.5 + wL * 0.5, 3200 * pitch, 1.5, sampleRate, 'bp' ) * 0.28;
-		const mistR = _stepSVF( hpR, pR * 0.5 + wR * 0.5, 3350 * pitch, 1.5, sampleRate, 'bp' ) * 0.28;
-
-		rawL[ i ] = ( sheetL + mistL ) * modL * 0.56;
-		rawR[ i ] = ( sheetR + mistR ) * modR * 0.56;
+		rawL[ i ] = ( sheetL.band( pL * 0.72 + wL * 0.28 ) + mistL.band( pL * 0.5 + wL * 0.5 ) * 0.28 ) * swayL.next() * 0.56;
+		rawR[ i ] = ( sheetR.band( pR * 0.72 + wR * 0.28 ) + mistR.band( pR * 0.5 + wR * 0.5 ) * 0.28 ) * swayR.next() * 0.56;
 
 	}
 
@@ -818,17 +888,15 @@ function _synthRainBed( rawL, rawR, sampleRate, pitch, rng ) {
 		const dropAmp = 0.14 + rng() * 0.22;
 		const dropSamples = Math.min( n - startSample, Math.max( 1, Math.round( decaySec * 5 * sampleRate ) ) );
 
+		const attack = new _Fall( 0.0005, sampleRate ), tail = new _Fall( decaySec, sampleRate ), chirp = new _Fall( 0.007, sampleRate ), splash = new _Fall( 0.0025, sampleRate );
 		let phase = 0;
 
 		for ( let j = 0; j < dropSamples; j ++ ) {
 
-			const tau = j / sampleRate;
-			const env = ( 1 - Math.exp( - tau / 0.0005 ) ) * Math.exp( - tau / decaySec );
 			// Authentic rising bubble chirp
-			const instFreq = baseFreq * ( 1 + 0.42 * ( 1 - Math.exp( - tau / 0.007 ) ) );
-			phase += ( TWO_PI * instFreq ) / sampleRate;
-			const splash = Math.sin( phase * 2.13 ) * Math.exp( - tau / 0.0025 ) * 0.28;
-			const sig = ( Math.sin( phase ) * env + splash ) * dropAmp;
+			phase += TWO_PI * baseFreq * ( 1 + 0.42 * ( 1 - chirp.next() ) ) / sampleRate;
+			const env = ( 1 - attack.next() ) * tail.next();
+			const sig = ( Math.sin( phase ) * env + Math.sin( phase * 2.13 ) * splash.next() * 0.28 ) * dropAmp;
 
 			rawL[ startSample + j ] += sig * dropGainL;
 			rawR[ startSample + j ] += sig * dropGainR;
@@ -838,19 +906,7 @@ function _synthRainBed( rawL, rawR, sampleRate, pitch, rng ) {
 	}
 
 	// Smooth boundary fades to prevent edge clicks
-	const fadeSamples = Math.min( Math.round( sampleRate * 0.035 ), Math.floor( n * 0.12 ) );
-
-	for ( let i = 0; i < fadeSamples; i ++ ) {
-
-		const fadeIn = i / fadeSamples;
-		rawL[ i ] *= fadeIn;
-		rawR[ i ] *= fadeIn;
-
-		const tailIdx = n - 1 - i;
-		rawL[ tailIdx ] *= fadeIn;
-		rawR[ tailIdx ] *= fadeIn;
-
-	}
+	_fade( rawL, rawR, Math.min( Math.round( sampleRate * 0.035 ), Math.floor( n * 0.12 ) ), true );
 
 }
 
@@ -869,66 +925,50 @@ function _synthOceanSurf( rawL, rawR, sampleRate, pitch, rng ) {
 	const n = rawL.length;
 	const duration = n / sampleRate;
 
-	const pinkL = _createPinkState();
-	const pinkR = _createPinkState();
-	const rumbleL = _createSVFState();
-	const rumbleR = _createSVFState();
-	const foamL = _createSVFState();
-	const foamR = _createSVFState();
-
 	// Rolling wave period adapts cleanly for shorter buffers while staying slow on long beds
 	const wavePeriod = _clamp( duration * 0.72, 0.85, 4.4 );
 	const phaseOffset = rng() * TWO_PI;
 	const stereoLag = 0.32 + rng() * 0.18;
-	const fadeSamples = Math.min( Math.round( sampleRate * 0.045 ), Math.floor( n * 0.12 ) );
+
+	/**
+	 * Everything of one side except for its white noise.
+	 */
+	function side( lag ) {
+
+		const angle = ( i ) => TWO_PI * i / sampleRate / wavePeriod + phaseOffset + lag;
+
+		// Slow rolling stereo swell with secondary harmonic for asymmetric crest + recession
+		const swell = ( i ) => _clamp( 0.25 + 0.75 * Math.pow( 0.5 + 0.5 * Math.sin( angle( i ) ) + 0.15 * Math.sin( angle( i ) * 2 - 0.6 ), 1.4 ), 0.15, 1.15 );
+
+		// Filtered foam wash & surf fizz riding slightly behind the swell crest
+		const crest = ( i ) => Math.pow( _clamp( 0.5 + 0.5 * Math.sin( angle( i ) - 0.55 ), 0, 1 ), 1.7 );
+
+		const env = new _Slow( n, swell ), foamEnv = new _Slow( n, crest );
+		const cutRumble = new _Slow( n, ( i ) => _warp( ( 105 + 260 * swell( i ) ) * pitch, sampleRate ) );
+		const cutFoam = new _Slow( n, ( i ) => _warp( ( 620 + 2150 * crest( i ) ) * pitch, sampleRate ) );
+		const pink = new _Pink(), rumble = new _Filter( 0.8 ), foam = new _Filter( 0.95 );
+
+		return ( white ) => {
+
+			const p = pink.next( white );
+			rumble.tune( cutRumble.next() );
+			foam.tune( cutFoam.next() );
+			return rumble.low( p ) * env.next() * 0.72 + foam.band( p * 0.55 + white * 0.45 ) * ( 0.22 + 0.78 * foamEnv.next() ) * 0.55;
+
+		};
+
+	}
+
+	const left = side( 0 ), right = side( stereoLag );
 
 	for ( let i = 0; i < n; i ++ ) {
 
-		const t = i / sampleRate;
-		const wL = rng() * 2 - 1;
-		const wR = rng() * 2 - 1;
-		const pL = _stepPink( pinkL, wL );
-		const pR = _stepPink( pinkR, wR );
-
-		// Slow rolling stereo swell with secondary harmonic for asymmetric crest + recession
-		const angL = ( TWO_PI * t ) / wavePeriod + phaseOffset;
-		const angR = angL + stereoLag;
-		const swellL = 0.25 + 0.75 * Math.pow( 0.5 + 0.5 * Math.sin( angL ) + 0.15 * Math.sin( angL * 2 - 0.6 ), 1.4 );
-		const swellR = 0.25 + 0.75 * Math.pow( 0.5 + 0.5 * Math.sin( angR ) + 0.15 * Math.sin( angR * 2 - 0.6 ), 1.4 );
-		const envL = _clamp( swellL, 0.15, 1.15 );
-		const envR = _clamp( swellR, 0.15, 1.15 );
-
-		// Deep coastal surf rumble
-		const rumbleFcL = ( 105 + 260 * envL ) * pitch;
-		const rumbleFcR = ( 105 + 260 * envR ) * pitch;
-		const lowL = _stepSVF( rumbleL, pL, rumbleFcL, 0.8, sampleRate, 'lp' ) * envL * 0.72;
-		const lowR = _stepSVF( rumbleR, pR, rumbleFcR, 0.8, sampleRate, 'lp' ) * envR * 0.72;
-
-		// Filtered foam wash & surf fizz riding slightly behind the swell crest
-		const foamEnvL = Math.pow( _clamp( 0.5 + 0.5 * Math.sin( angL - 0.55 ), 0, 1 ), 1.7 );
-		const foamEnvR = Math.pow( _clamp( 0.5 + 0.5 * Math.sin( angR - 0.55 ), 0, 1 ), 1.7 );
-		const foamFcL = ( 620 + 2150 * foamEnvL ) * pitch;
-		const foamFcR = ( 620 + 2150 * foamEnvR ) * pitch;
-
-		const washL = _stepSVF( foamL, pL * 0.55 + wL * 0.45, foamFcL, 0.95, sampleRate, 'bp' ) * ( 0.22 + 0.78 * foamEnvL ) * 0.55;
-		const washR = _stepSVF( foamR, pR * 0.55 + wR * 0.45, foamFcR, 0.95, sampleRate, 'bp' ) * ( 0.22 + 0.78 * foamEnvR ) * 0.55;
-
-		rawL[ i ] = lowL + washL;
-		rawR[ i ] = lowR + washR;
+		rawL[ i ] = left( rng() * 2 - 1 );
+		rawR[ i ] = right( rng() * 2 - 1 );
 
 	}
 
-	for ( let i = 0; i < fadeSamples; i ++ ) {
-
-		const fade = i / fadeSamples;
-		rawL[ i ] *= fade;
-		rawR[ i ] *= fade;
-
-		const tailIdx = n - 1 - i;
-		rawL[ tailIdx ] *= fade;
-		rawR[ tailIdx ] *= fade;
-
-	}
+	_fade( rawL, rawR, Math.min( Math.round( sampleRate * 0.045 ), Math.floor( n * 0.12 ) ), true );
 
 }
 

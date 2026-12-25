@@ -1,0 +1,143 @@
+mod smart;
+
+// Paints dirt, rust and worn edges over a base coat, for examples/jsm/scene/SmartMaterialBaker.js. JavaScript has the
+// same formulas.
+
+// A random number from 0 to 1 for a point of a lattice.
+fn knot(x: u32, y: u32, seed: u32) f32 {
+  let a: u32 = x.wrapping_mul(374761393).wrapping_add(y.wrapping_mul(668265263)).wrapping_add(seed.wrapping_mul(1442695041));
+  let b: u32 = (a ^ shr_u32(a, 13)).wrapping_mul(1274126177);
+  ret ((b ^ shr_u32(b, 16)) & 16777215) as f32 * (1.0 / 16777215.0);
+}
+
+fn ease(t: f32) f32 { ret t * t * (3.0 - 2.0 * t); }
+
+fn all(v: f32) F32x4 { ret F32x4::splat(v); }
+fn between(v: F32x4, low: f32, high: f32) F32x4 { ret v.max(all(low)).min(all(high)); }
+fn step(low: f32, high: f32, x: F32x4) F32x4 {
+  let t = between(x.sub(all(low)).mul(all(1.0 / (high - low))), 0.0, 1.0);
+  ret t.mul(t).mul(all(3.0).sub(all(2.0).mul(t)));
+}
+fn mix(a: F32x4, b: F32x4, t: F32x4) F32x4 { ret a.add(b.sub(a).mul(t)); }
+fn byte(v: F32x4) U32x4 { ret between(v, 0.0, 1.0).mul(all(255.0)).add(all(0.5)).to_i32().to_u32(); }
+fn red(p: U32x4) F32x4 { ret p.and(U32x4::splat(255)).to_i32().to_f32().mul(all(1.0 / 255.0)); }
+
+fn four(pixels: []u32, at: usize, none: u32) U32x4 {
+  if at + 4 <= pixels.len { ret U32x4::load(pixels, at); }
+  let mut p = U32x4::splat(none);
+  for j in at..pixels.len { p = p.with_lane(j - at, pixels[j]); }
+  ret p;
+}
+
+fn put(mut pixels: []u32, at: usize, p: U32x4) {
+  if at + 4 <= pixels.len { p.store(mut pixels, at); ret; }
+  for j in at..pixels.len { pixels[j] = p.lane(j - at); }
+}
+
+// Makes the four maps. `occlusion` and `curvature` are baked maps whose red is used, or empty. For `params` see
+// _packParams21() in SmartMaterialBaker.js.
+pub fn smart_maps(occlusion: []u32, curvature: []u32, params: []f32, mut albedo: []u32, mut rough: []u32, mut metal: []u32, mut packed: []u32, w: u32, h: u32, seed: u32) u32 {
+  let wide: usize = w as usize; let n: usize = wide * (h as usize);
+  if n == 0 || params.len != 21 || albedo.len != n || rough.len != n || metal.len != n || packed.len != n { ret 0; }
+  if (occlusion.len != 0 && occlusion.len != n) || (curvature.len != 0 && curvature.len != n) { ret 0; }
+
+  // Two noises of four octaves each. An octave is a lattice of random numbers, `sizes` of them along both sides
+  let rounded: f32 = floor_f32(params[20] + 0.5);
+  let base: u32 = if rounded >= 2.0 { min_f32(rounded, 32.0) as u32 } else { 2 };
+  let mut sizes: Vec[u32] = vec_new();
+  let mut seeds: Vec[u32] = vec_new();
+  for k in 0..8 {
+    let i: u32 = k as u32;
+    if k == 0 { sizes.push(base); } else if k == 4 { sizes.push(min_u32(64, base * 2)); } else { let s: u32 = min_u32(256, sizes[k - 1] * 2); sizes.push(s); }
+    seeds.push(seed.wrapping_add((i % 4) * 97 + i / 4 * 733));
+  }
+
+  // The lattice cell of each column, and how far to go to the next one
+  let room: usize = (wide + 3) / 4 * 4;
+  let mut cells: Vec[u32] = vec_filled(0, 8 * room);
+  let mut shares: Vec[f32] = vec_filled(0.0, 8 * room);
+  for k in 0..8 {
+    for x in 0..wide {
+      let at: f32 = (x as f32 + 0.5) * (1.0 / (w as f32)) * (sizes[k] as f32);
+      let cell: u32 = at as u32;
+      cells[k * room + x] = cell % sizes[k];
+      shares[k * room + x] = ease(at - (cell as f32));
+    }
+  }
+
+  // Two lattice rows of each octave, already stretched to the width of the map; `held` tells the upper one
+  let mut lines: Vec[f32] = vec_filled(0.0, 16 * room);
+  let mut held: Vec[u32] = vec_filled(4000000000, 8);
+  let mut knots: Vec[f32] = vec_filled(0.0, 257);
+  let mut noises: Vec[f32] = vec_filled(0.0, 2 * room);
+
+  let edge: f32 = max_f32(0.0, min_f32(1.0, params[10])); let dirt: f32 = max_f32(0.0, min_f32(1.0, params[15])); let rust: f32 = max_f32(0.0, min_f32(1.0, params[19]));
+  let coarse: f32 = max_f32(0.02, min_f32(1.0, params[3])); let shine: f32 = max_f32(0.0, min_f32(1.0, params[4]));
+  let edge_rough = all(max_f32(0.02, min_f32(1.0, params[8]))); let edge_metal = all(max_f32(0.0, min_f32(1.0, params[9])));
+  let dirt_rough = all(max_f32(0.05, min_f32(1.0, params[14])));
+  let one = all(1.0); let opaque = U32x4::splat(4278190080);
+
+  for y in 0..h as usize {
+    let v: f32 = (y as f32 + 0.5) * (1.0 / (h as f32));
+    for x in 0..2 * room { noises[x] = 0.0; }
+    for k in 0..8 {
+      let size: u32 = sizes[k];
+      let at: f32 = v * (size as f32);
+      let cell: u32 = at as u32;
+      if held[k] != cell {
+        for side in 0..2 {
+          let line: u32 = cell + side as u32;
+          if side == 0 && held[k] + 1 == cell { cont; } // it was the lower one
+          for x in 0..size { knots[x as usize] = knot(x, line % size, seeds[k]); }
+          knots[size as usize] = knots[0];
+          let to: usize = (2 * k + (line % 2) as usize) * room;
+          for x in 0..wide {
+            let c: usize = cells[k * room + x] as usize;
+            lines[to + x] = knots[c] + (knots[c + 1] - knots[c]) * shares[k * room + x];
+          }
+        }
+        held[k] = cell;
+      }
+      let share = all(ease(at - (cell as f32)));
+      let upper: usize = (2 * k + (cell % 2) as usize) * room; let lower: usize = (2 * k + ((cell + 1) % 2) as usize) * room;
+      let to: usize = k / 4 * room;
+      let part = all(1.0 / (shl_u32(2, (k % 4) as u32) as f32));
+      let mut x: usize = 0;
+      while x < room {
+        let a = F32x4::load(lines, upper + x); let b = F32x4::load(lines, lower + x);
+        F32x4::load(noises, to + x).add(mix(a, b, share).mul(part)).store(mut noises, to + x);
+        x += 4;
+      }
+    }
+
+    let mut x: usize = 0;
+    while x < wide {
+      let i: usize = y * wide + x;
+      let grunge = F32x4::load(noises, x).mul(all(16.0 / 15.0)); let fine = F32x4::load(noises, room + x).mul(all(16.0 / 15.0));
+      let shade = if occlusion.len == 0 { U32x4::splat(255) } else { four(occlusion, i, 0) };
+      let crevice = one.sub(red(shade));
+      let bend = if curvature.len == 0 { all(0.5) } else { red(four(curvature, i, 0)) };
+
+      // Dirt gathers in crevices, rust runs down from the top, and convex edges are worn
+      let d = step(0.14, 0.78, crevice.mul(all(0.65).add(all(0.75).mul(grunge))).add(grunge.mul(all(0.18)))).mul(all(dirt));
+      let s = step(0.46, 0.76, grunge.mul(all(0.72)).add(fine.mul(all(0.28))).add(crevice.mul(all(0.35))).sub(all(v * 0.28))).mul(all(rust));
+      let e = step(0.54, 0.82, bend.add(fine.sub(all(0.5)).mul(all(0.28)))).mul(all(edge));
+      let tone = all(0.9).add(all(0.2).mul(fine));
+      let mut colour = opaque;
+      for c in 0..3 {
+        let coat = between(all(params[c]).mul(tone), 0.0, 1.0);
+        let painted = mix(mix(mix(coat, all(params[11 + c]), d), all(params[16 + c]), s), all(params[5 + c]), e);
+        colour = colour.or(byte(painted).shl(8 * c as u32));
+      }
+      let grain = between(all(coarse).add(grunge.sub(all(0.5)).mul(all(0.16))), 0.04, 1.0);
+      let r = byte(mix(mix(mix(grain, dirt_rough, d), all(0.88), s), edge_rough, e));
+      let m = byte(mix(all(shine).mul(one.sub(d.mul(all(0.85)))).mul(one.sub(s.mul(all(0.92)))), edge_metal, e));
+      put(mut albedo, i, colour);
+      put(mut rough, i, r.or(r.shl(8)).or(r.shl(16)).or(opaque));
+      put(mut metal, i, m.or(m.shl(8)).or(m.shl(16)).or(opaque));
+      put(mut packed, i, shade.and(U32x4::splat(255)).or(r.shl(8)).or(m.shl(16)).or(opaque));
+      x += 4;
+    }
+  }
+  ret 1;
+}

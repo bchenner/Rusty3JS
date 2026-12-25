@@ -61,6 +61,35 @@ function _erf( x ) {
 }
 
 /**
+ * The pixel for a density: the same byte in all four channels.
+ *
+ * @private
+ * @param {number} alpha - Density of the mask from 0 to 1.
+ * @param {boolean} invert - Whether to turn it round.
+ * @param {number} opacity - Opacity of the whole mask.
+ * @return {number} The four bytes as one integer.
+ */
+function _toPixel( alpha, invert, opacity ) {
+
+	return Math.round( Math.max( 0, Math.min( 1, ( invert ? 1 - alpha : alpha ) * opacity ) ) * 255 ) * 0x01010101;
+
+}
+
+/**
+ * The first pixel of a row with its middle at or right of a position.
+ *
+ * @private
+ * @param {number} position - Position in the row.
+ * @param {number} width - Length of the row.
+ * @return {number} Index from 0 to `width`.
+ */
+function _firstAt( position, width ) {
+
+	return Math.max( 0, Math.min( width, Math.ceil( position - 0.5 ) ) );
+
+}
+
+/**
  * Normalizes a flexible knot specification into canonical `{ x, y, inX, inY, outX, outY }` format,
  * where `( inX, inY )` and `( outX, outY )` are relative Bézier tangent offsets from `( x, y )`.
  *
@@ -1102,27 +1131,11 @@ export class BezierMask2D {
 
 		// Synchronize RGBA mask buffer so RGB and A carry identical matte density (with invert & opacity)
 		const imgData = ctx.getImageData( 0, 0, w, h );
-		const src = imgData.data;
-		const dst = this.maskRGBA;
-		const total = w * h;
+		const src = new Uint32Array( imgData.data.buffer );
+		const dst = new Uint32Array( this.maskRGBA.buffer );
+		const pixels = Uint32Array.from( { length: 256 }, ( _, i ) => _toPixel( i / 255, invert, opacity ) );
 
-		for ( let i = 0; i < total; i ++ ) {
-
-			const o = i * 4;
-			let alpha = src[ o + 3 ] / 255.0;
-			if ( invert ) alpha = 1.0 - alpha;
-			alpha *= opacity;
-			const byte = alpha <= 0 ? 0 : ( alpha >= 1 ? 255 : Math.round( alpha * 255 ) );
-			dst[ o ] = byte;
-			dst[ o + 1 ] = byte;
-			dst[ o + 2 ] = byte;
-			dst[ o + 3 ] = byte;
-			src[ o ] = byte;
-			src[ o + 1 ] = byte;
-			src[ o + 2 ] = byte;
-			src[ o + 3 ] = byte;
-
-		}
+		for ( let i = 0; i < dst.length; i ++ ) dst[ i ] = src[ i ] = pixels[ src[ i ] >>> 24 ];
 
 		ctx.putImageData( imgData, 0, 0 );
 
@@ -1136,118 +1149,92 @@ export class BezierMask2D {
 	 */
 	_rasterizeCPU() {
 
-		const w = this.width;
-		const h = this.height;
-		const dst = this.maskRGBA;
-		const edgeCount = this._edgeCount;
+		const w = this.width, h = this.height, count = this._edgeCount;
+		const pixels = new Uint32Array( this.maskRGBA.buffer );
 		const feather = Math.max( 0, Number( this.feather ) || 0 );
 		const expansion = Number( this.expansion ) || 0;
 		const opacity = Math.max( 0, Math.min( 1, Number( this.opacity ) ) );
 		const invert = Boolean( this.invert );
+		const outside = _toPixel( 0, invert, opacity ), inside = _toPixel( 1, invert, opacity );
 
-		const outsideAlpha = ( invert ? 1.0 : 0.0 ) * opacity;
-		const outsideByte = outsideAlpha <= 0 ? 0 : ( outsideAlpha >= 1 ? 255 : Math.round( outsideAlpha * 255 ) );
+		pixels.fill( outside );
+		if ( count < 3 ) return;
 
-		if ( edgeCount < 3 ) {
+		const { _ax: ax, _ay: ay, _by: by, _ex: ex, _ey: ey, _invLenSq: invLenSq } = this;
 
-			for ( let i = 0; i < dst.length; i += 4 ) {
+		// Pixels farther than this from all edges are fully inside or outside
+		const reach = Math.abs( expansion ) + Math.max( 3 * feather, 0.5 );
+		const scale = feather > 0 ? 1 / ( feather * Math.SQRT2 ) : 0;
+		const nearest = new Float64Array( w ), crossings = new Float64Array( count );
 
-				dst[ i ] = outsideByte;
-				dst[ i + 1 ] = outsideByte;
-				dst[ i + 2 ] = outsideByte;
-				dst[ i + 3 ] = outsideByte;
+		const firstRow = Math.max( 0, Math.floor( this._bboxMinY - reach ) ), endRow = Math.min( h, Math.ceil( this._bboxMaxY + reach ) );
 
-			}
+		for ( let y = firstRow; y < endRow; y ++ ) {
 
-			return;
+			const py = y + 0.5, row = y * w;
+			let crossed = 0, from = w, to = 0;
+			nearest.fill( Infinity );
 
-		}
+			for ( let e = 0; e < count; e ++ ) {
 
-		const axArr = this._ax;
-		const ayArr = this._ay;
-		const bxArr = this._bx;
-		const byArr = this._by;
-		const exArr = this._ex;
-		const eyArr = this._ey;
-		const invLenSqArr = this._invLenSq;
+				if ( ( ay[ e ] > py ) !== ( by[ e ] > py ) ) crossings[ crossed ++ ] = ax[ e ] + ( py - ay[ e ] ) * ex[ e ] / ey[ e ];
 
-		const pad = Math.max( feather * 3.5, 2.0 ) + Math.max( 0, expansion ) + 2.0;
-		const minPxX = this._bboxMinX - pad;
-		const maxPxX = this._bboxMaxX + pad;
-		const minPxY = this._bboxMinY - pad;
-		const maxPxY = this._bboxMaxY + pad;
+				// The part of the edge that can be in reach of this row
+				let t0 = 0, t1 = 1;
 
-		const useGaussian = feather > 0;
-		const invSigmaSqrt2 = useGaussian ? 1.0 / ( feather * Math.SQRT2 ) : 0;
+				if ( ey[ e ] !== 0 ) {
 
-		for ( let y = 0; y < h; y ++ ) {
+					const u = ( py - reach - ay[ e ] ) / ey[ e ], v = ( py + reach - ay[ e ] ) / ey[ e ];
+					t0 = Math.max( 0, Math.min( u, v ) );
+					t1 = Math.min( 1, Math.max( u, v ) );
 
-			const py = y + 0.5;
-			const rowOffset = y * w * 4;
+				} else if ( Math.abs( ay[ e ] - py ) > reach ) continue;
 
-			if ( py < minPxY || py > maxPxY ) {
+				if ( t0 > t1 ) continue;
 
-				for ( let x = 0; x < w; x ++ ) {
+				const x0 = ax[ e ] + t0 * ex[ e ], x1 = ax[ e ] + t1 * ex[ e ];
+				const start = Math.max( 0, Math.floor( Math.min( x0, x1 ) - reach ) ), end = Math.min( w, Math.ceil( Math.max( x0, x1 ) + reach ) );
+				if ( start < from ) from = start;
+				if ( end > to ) to = end;
 
-					const o = rowOffset + x * 4;
-					dst[ o ] = outsideByte;
-					dst[ o + 1 ] = outsideByte;
-					dst[ o + 2 ] = outsideByte;
-					dst[ o + 3 ] = outsideByte;
+				const aX = ax[ e ], dX = ex[ e ], dY = ey[ e ], dy = py - ay[ e ], inv = invLenSq[ e ];
 
-				}
+				for ( let x = start; x < end; x ++ ) {
 
-				continue;
-
-			}
-
-			for ( let x = 0; x < w; x ++ ) {
-
-				const px = x + 0.5;
-				const o = rowOffset + x * 4;
-
-				if ( px < minPxX || px > maxPxX ) {
-
-					dst[ o ] = outsideByte;
-					dst[ o + 1 ] = outsideByte;
-					dst[ o + 2 ] = outsideByte;
-					dst[ o + 3 ] = outsideByte;
-					continue;
+					const dx = x + 0.5 - aX;
+					let t = ( dx * dX + dy * dY ) * inv;
+					t = t < 0 ? 0 : t > 1 ? 1 : t;
+					const rx = t * dX - dx, ry = t * dY - dy, d = rx * rx + ry * ry;
+					if ( d < nearest[ x ] ) nearest[ x ] = d;
 
 				}
 
-				const sdf = _polygonSignedDistancePx( px, py, axArr, ayArr, bxArr, byArr, exArr, eyArr, invLenSqArr, edgeCount ) - expansion;
+			}
 
+			const hits = crossings.subarray( 0, crossed ).sort();
+			for ( let c = 0; c + 1 < crossed; c += 2 ) pixels.fill( inside, row + _firstAt( hits[ c ], w ), row + _firstAt( hits[ c + 1 ], w ) );
+
+			for ( let x = from, c = 0; x < to; x ++ ) {
+
+				while ( c < crossed && hits[ c ] <= x + 0.5 ) c ++;
+				if ( nearest[ x ] === Infinity ) continue;
+
+				const distance = Math.sqrt( nearest[ x ] ), d = ( ( c & 1 ) === 1 ? - distance : distance ) - expansion;
 				let alpha;
 
-				if ( useGaussian ) {
+				if ( feather > 0 ) {
 
-					alpha = 0.5 * ( 1.0 - _erf( sdf * invSigmaSqrt2 ) );
-
-				} else if ( sdf <= - 0.5 ) {
-
-					alpha = 1.0;
-
-				} else if ( sdf >= 0.5 ) {
-
-					alpha = 0.0;
+					alpha = 0.5 * ( 1 - _erf( d * scale ) );
 
 				} else {
 
-					// Crisp 1-pixel antialiased edge transition via cubic Hermite
-					const u = sdf + 0.5;
-					alpha = 1.0 - ( u * u * ( 3.0 - 2.0 * u ) );
+					// Edges are one pixel wide
+					const u = Math.max( 0, Math.min( 1, d + 0.5 ) );
+					alpha = 1 - u * u * ( 3 - 2 * u );
 
 				}
 
-				if ( invert ) alpha = 1.0 - alpha;
-				alpha *= opacity;
-
-				const byte = alpha <= 0 ? 0 : ( alpha >= 1 ? 255 : Math.round( alpha * 255 ) );
-				dst[ o ] = byte;
-				dst[ o + 1 ] = byte;
-				dst[ o + 2 ] = byte;
-				dst[ o + 3 ] = byte;
+				pixels[ row + x ] = _toPixel( alpha, invert, opacity );
 
 			}
 

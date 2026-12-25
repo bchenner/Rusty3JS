@@ -1,0 +1,160 @@
+mod fracture;
+
+// Breaks a box into Voronoi cells for examples/jsm/fx/VoronoiFracture.js, which has the same code in JavaScript: each
+// cell is the box, cut by the planes halfway to the other seeds.
+
+struct P { x: f64, y: f64, z: f64 }
+
+fn minus(a: P, b: P) P { ret P { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }; }
+fn dot(a: P, b: P) f64 { ret a.x * b.x + a.y * b.y + a.z * b.z; }
+fn cross(a: P, b: P) P { ret P { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }; }
+fn times(a: P, s: f64) P { ret P { x: a.x * s, y: a.y * s, z: a.z * s }; }
+fn same(a: P) P { ret P { x: a.x, y: a.y, z: a.z }; }
+
+fn unit(a: P) P {
+  let size: f64 = sqrt_f64(dot(a, a));
+  if size > 0.000000000001 { ret P { x: a.x / size, y: a.y / size, z: a.z / size }; }
+  ret P { x: 0.0, y: 1.0, z: 0.0 };
+}
+
+fn seed(seeds: []f32, i: usize) P { ret P { x: seeds[3 * i] as f64, y: seeds[3 * i + 1] as f64, z: seeds[3 * i + 2] as f64 }; }
+
+// Where the edge from a to b meets the plane that they are `da` and `db` in front of.
+fn meet(a: P, b: P, da: f64, db: f64) P {
+  let apart: f64 = da - db;
+  let t: f64 = if abs_f64(apart) > 0.000000000001 { max_f64(0.0, min_f64(1.0, da / apart)) } else { 0.5 };
+  ret P { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t };
+}
+
+// Adds a corner to the face that starts at `start`, unless it is where the last one is.
+fn add(mut to: Vec[P], start: usize, p: P) {
+  if to.len > start { let d = minus(p, to[to.len - 1]); if dot(d, d) < 0.0000000001 { ret; } }
+  to.push(same(p));
+}
+
+// Grows with the angle from (1, 0) and has its sign.
+fn turn(x: f64, y: f64) f64 {
+  let part: f64 = abs_f64(y) / (abs_f64(x) + abs_f64(y));
+  let size: f64 = if x < 0.0 { 2.0 - part } else { part };
+  ret if y < 0.0 || (y == 0.0 && 1.0 / y < 0.0) { -size } else { size };
+}
+
+// Cuts off what is in front of a plane. Face `f` has the corners from `ends[f - 1]` to `ends[f]`. Returns whether there
+// was something, and leaves the result in `to` and `to_ends`.
+fn cut(points: Vec[P], ends: Vec[usize], middle: P, n: P, mut to: Vec[P], mut to_ends: Vec[usize], mut cap: Vec[P], mut turns: Vec[f64]) bool {
+  let mut any: bool = false;
+  for i in 0..points.len { if dot(minus(points[i], middle), n) > 0.0000001 { any = true; } }
+  if !any { ret false; }
+  to.clear(); to_ends.clear(); cap.clear(); turns.clear();
+  let mut from: usize = 0;
+  for f in 0..ends.len {
+    let end: usize = ends[f]; let start: usize = to.len;
+    let mut last: usize = end - 1; let mut d_last: f64 = dot(minus(points[last], middle), n);
+    for i in from..end {
+      let d: f64 = dot(minus(points[i], middle), n);
+      let was_in: bool = d_last <= 0.0000001; let is_in: bool = d <= 0.0000001;
+      if was_in != is_in { let p = meet(points[last], points[i], d_last, d); add(mut to, start, p); cap.push(p); }
+      if is_in { add(mut to, start, points[i]); if was_in && abs_f64(d) <= 0.000001 { cap.push(same(points[i])); } }
+      last = i; d_last = d;
+    }
+    if to.len >= start + 3 { let d = minus(to[start], to[to.len - 1]); if dot(d, d) < 0.0000000001 { to.pop(); } }
+    if to.len >= start + 3 { to_ends.push(to.len); } else { while to.len > start { to.pop(); } }
+    from = end;
+  }
+  // The new face: all points in the plane once, around their middle
+  let mut n_cap: usize = 0;
+  for i in 0..cap.len {
+    let mut seen: bool = false;
+    for j in 0..n_cap { let d = minus(cap[i], cap[j]); if dot(d, d) < 0.000000001 { seen = true; break; } }
+    if !seen { let p = same(cap[i]); cap[n_cap] = p; n_cap += 1; }
+  }
+  if n_cap < 3 { ret true; }
+  let part: f64 = 1.0 / n_cap as f64; let mut center = P { x: 0.0, y: 0.0, z: 0.0 };
+  for i in 0..n_cap { center = P { x: center.x + cap[i].x * part, y: center.y + cap[i].y * part, z: center.z + cap[i].z * part }; }
+  let u = unit(cross(n, if abs_f64(n.x) < 0.85 { P { x: 1.0, y: 0.0, z: 0.0 } } else { P { x: 0.0, y: 1.0, z: 0.0 } })); let v = unit(cross(n, u));
+  for i in 0..n_cap {
+    let p = same(cap[i]); let away = minus(p, center); let angle: f64 = turn(dot(away, u), dot(away, v));
+    turns.push(angle);
+    let mut j: usize = i;
+    while j > 0 && turns[j - 1] > angle { turns[j] = turns[j - 1]; let q = same(cap[j - 1]); cap[j] = q; j -= 1; }
+    turns[j] = angle; cap[j] = p;
+  }
+  for i in 0..n_cap { to.push(same(cap[i])); }
+  to_ends.push(to.len);
+  ret true;
+}
+
+fn reach(points: Vec[P], from: P) f64 {
+  let mut most: f64 = 0.0;
+  for i in 0..points.len { let d = minus(points[i], from); most = max_f64(most, dot(d, d)); }
+  ret most;
+}
+
+// Fills `positions` (from the middle of the piece), `normals` and `uvs` for each corner of each triangle, `starts` with
+// the first corner of each piece and the end, and `pieces` with the middle and the volume of each. Returns 1 + the
+// number of corners, also when there is no room for them all.
+pub fn fracture_box(seeds: []f32, mut positions: []f32, mut normals: []f32, mut uvs: []f32, mut starts: []u32, mut pieces: []f32, sx: f64, sy: f64, sz: f64) u32 {
+  let n: usize = seeds.len / 3;
+  if n == 0 || seeds.len != 3 * n || starts.len != n + 1 || pieces.len != 4 * n || normals.len != positions.len || 3 * uvs.len != 2 * positions.len { ret 0; }
+  let half = P { x: max_f64(0.001, abs_f64(sx)) * 0.5, y: max_f64(0.001, abs_f64(sy)) * 0.5, z: max_f64(0.001, abs_f64(sz)) * 0.5 };
+  let per = P { x: 1.0 / (half.x * 2.0), y: 1.0 / (half.y * 2.0), z: 1.0 / (half.z * 2.0) };
+  let corners = [5, 1, 3, 7, 0, 4, 6, 2, 6, 7, 3, 2, 0, 1, 5, 4, 4, 5, 7, 6, 1, 0, 2, 3]; // bits: x, y, z
+  let mut points: Vec[P] = vec_new(); let mut ends: Vec[usize] = vec_new(); let mut to: Vec[P] = vec_new(); let mut to_ends: Vec[usize] = vec_new();
+  let mut cap: Vec[P] = vec_new(); let mut turns: Vec[f64] = vec_new();
+  let mut count: usize = 0;
+  for i in 0..n {
+    let at = seed(seeds, i);
+    points.clear(); ends.clear();
+    for k in 0..24 {
+      let c: usize = corners[k];
+      points.push(P { x: if c % 2 == 1 { half.x } else { -half.x }, y: if c / 2 % 2 == 1 { half.y } else { -half.y }, z: if c / 4 == 1 { half.z } else { -half.z } });
+      if k % 4 == 3 { ends.push(k + 1); }
+    }
+    let mut far: f64 = reach(points, at);
+    for j in 0..n {
+      let other = seed(seeds, j); let away = minus(other, at); let d2: f64 = dot(away, away);
+      if j == i || d2 < 0.0000000001 || d2 * 0.25 > far { cont; } // the last: the plane is too far away to cut
+      let middle = P { x: (at.x + other.x) * 0.5, y: (at.y + other.y) * 0.5, z: (at.z + other.z) * 0.5 };
+      if cut(points, ends, middle, times(away, 1.0 / sqrt_f64(d2)), mut to, mut to_ends, mut cap, mut turns) {
+        points.clear(); ends.clear();
+        for k in 0..to.len { points.push(same(to[k])); }
+        for k in 0..to_ends.len { ends.push(to_ends[k]); }
+        if ends.len == 0 { break; }
+        far = reach(points, at);
+      }
+    }
+    starts[i] = count as u32;
+    let mut center = P { x: 0.0, y: 0.0, z: 0.0 };
+    for k in 0..points.len { center = P { x: center.x + points[k].x, y: center.y + points[k].y, z: center.z + points[k].z }; }
+    center = if points.len == 0 { same(at) } else { times(center, 1.0 / points.len as f64) };
+    let mut volume: f64 = 0.0; let mut from: usize = 0;
+    for f in 0..ends.len {
+      let a = minus(points[from], center);
+      let mut up = unit(cross(minus(points[from + 1], points[from]), minus(points[from + 2], points[from])));
+      if dot(up, a) < 0.0 { up = P { x: -up.x, y: -up.y, z: -up.z }; }
+      let ux: f64 = abs_f64(up.x); let uy: f64 = abs_f64(up.y); let uz: f64 = abs_f64(up.z);
+      for k in from + 1..ends[f] - 1 {
+        let b = minus(points[k], center); let c = minus(points[k + 1], center);
+        let turned: bool = dot(cross(minus(b, a), minus(c, a)), up) < 0.0;
+        volume += dot(a, if turned { cross(c, b) } else { cross(b, c) }) / 6.0;
+        for t in 0..3 {
+          if 3 * count + 3 <= positions.len {
+            let p = if t == 0 { same(a) } else { if (t == 1) == turned { same(c) } else { same(b) } };
+            let q = P { x: p.x + center.x + half.x, y: p.y + center.y + half.y, z: p.z + center.z + half.z };
+            let o: usize = 3 * count; let o2: usize = 2 * count;
+            positions[o] = p.x as f32; positions[o + 1] = p.y as f32; positions[o + 2] = p.z as f32;
+            normals[o] = up.x as f32; normals[o + 1] = up.y as f32; normals[o + 2] = up.z as f32;
+            if ux >= uy && ux >= uz { uvs[o2] = (q.z * per.z) as f32; uvs[o2 + 1] = (q.y * per.y) as f32; }
+            else if uy >= ux && uy >= uz { uvs[o2] = (q.x * per.x) as f32; uvs[o2 + 1] = (q.z * per.z) as f32; }
+            else { uvs[o2] = (q.x * per.x) as f32; uvs[o2 + 1] = (q.y * per.y) as f32; }
+          }
+          count += 1;
+        }
+      }
+      from = ends[f];
+    }
+    pieces[4 * i] = center.x as f32; pieces[4 * i + 1] = center.y as f32; pieces[4 * i + 2] = center.z as f32; pieces[4 * i + 3] = abs_f64(volume) as f32;
+  }
+  starts[n] = count as u32;
+  ret 1 + count as u32;
+}

@@ -375,6 +375,45 @@ export declare class SceneLayerStack {
 }
 
 // ---------------------------------------------------------------------------
+// FastEdges (`examples/jsm/utils/FastEdges.js`)
+// ---------------------------------------------------------------------------
+
+/** The same as `new EdgesGeometry( geometry, thresholdAngle )`, about 20 times faster. */
+export declare function createEdgesGeometry( geometry: BufferGeometryLike, thresholdAngle?: number ): BufferGeometryLike;
+/** The same as `new WireframeGeometry( geometry )`, about 20 times faster. */
+export declare function createWireframeGeometry( geometry: BufferGeometryLike ): BufferGeometryLike;
+
+// ---------------------------------------------------------------------------
+// TreeRaycaster (`examples/jsm/utils/TreeRaycaster.js`)
+// ---------------------------------------------------------------------------
+
+/** A hit, as from the `Raycaster` of three.js. */
+export interface RayHitLike {
+	distance: number;
+	point: Vector3ObjectLike;
+	object: Object3DLike;
+	faceIndex?: number | null;
+	face?: { a: number; b: number; c: number; normal: Vector3ObjectLike; materialIndex: number } | null;
+	uv?: Vector2Like;
+	normal?: Vector3ObjectLike;
+	instanceId?: number;
+}
+
+/** A `Raycaster` for many rays against the same meshes: the same hits, found with a tree per geometry. */
+export declare class TreeRaycaster {
+	near: number;
+	far: number;
+
+	constructor( origin?: Vector3Like, direction?: Vector3Like, near?: number, far?: number );
+
+	set( origin: Vector3Like, direction: Vector3Like ): void;
+	setFromCamera( coords: Vector2Like, camera: CameraLike ): void;
+	intersectObject( object: Object3DLike, recursive?: boolean, intersects?: RayHitLike[] ): RayHitLike[];
+	intersectObjects( objects: Object3DLike[], recursive?: boolean, intersects?: RayHitLike[] ): RayHitLike[];
+	findTriangles( geometry: BufferGeometryLike, ray: { origin: Vector3Like; direction: Vector3Like } ): number[];
+}
+
+// ---------------------------------------------------------------------------
 // ProceduralScatter (`examples/jsm/scene/ProceduralScatter.js`)
 // ---------------------------------------------------------------------------
 
@@ -1534,8 +1573,8 @@ export declare function buildProceduralCity( options?: BuildProceduralCityOption
 // ---------------------------------------------------------------------------
 
 export interface ModelingWasmBridge {
-	subdivideLoopMesh?( positions: Float32Array, indices: Uint32Array, levels: number ): { positions: Float32Array; indices: Uint32Array } | null;
-	smoothTaubinMesh?( positions: Float32Array, indices: Uint32Array, iterations: number, lambda: number, mu: number ): Float32Array | boolean | null;
+	subdivideMesh?( positions: Float32Array, indices: Uint32Array, levels: number, quads?: boolean, texture?: { uvs: Float32Array; corners: Uint32Array | null; points: Uint32Array | null } | null ): { positions: Float32Array; normals: Float32Array; uvs: Float32Array | null; indices: Uint32Array } | null;
+	smoothTaubinMesh?( positions: Float32Array, indices: Uint32Array, iterations: number, lambda: number, mu: number, preserveBoundary?: boolean ): Float32Array | boolean | null;
 	displaceMeshFbm?( positions: Float32Array, normals: Float32Array, strength: number, frequency: number, octaves: number, seed: number ): Float32Array | boolean | null;
 	recomputeSmoothNormals?( positions: Float32Array, indices: Uint32Array ): Float32Array | null;
 }
@@ -2711,14 +2750,13 @@ export interface ScenePaletteResult {
 	secondaryAccentHex: string;
 	inkHex: string;
 	meanLuma: number;
-	backend: 'wasm' | 'js';
+	backend: 'js';
 }
 
 export declare function extractScenePalette(
 	rgba: Uint8Array | Uint8ClampedArray,
 	width: number,
-	height: number,
-	options?: { useWasm?: boolean }
+	height: number
 ): ScenePaletteResult;
 
 // ---------------------------------------------------------------------------
@@ -2916,7 +2954,8 @@ export type ColorMatchWasmBridgeFn = (
 	targetStats6: Float32Array,
 	width: number,
 	height: number,
-	strength: number
+	strength: number,
+	sourceStats6: Float64Array
 ) => Uint8Array | null;
 
 export declare function setColorMatchWasmBridge( fn: ColorMatchWasmBridgeFn | null ): void;
@@ -2929,8 +2968,6 @@ export interface FrameColorStats {
 	stdL: number;
 	stdA: number;
 	stdB: number;
-	packed: Float32Array;
-	pixelCount: number;
 }
 
 export declare function computeColorStats(
@@ -2942,8 +2979,6 @@ export declare function computeColorStats(
 export interface MatchFrameColorOptions {
 	strength?: number;
 	useWasm?: boolean;
-	refWidth?: number;
-	refHeight?: number;
 }
 
 export interface MatchFrameColorResult {
@@ -2955,7 +2990,7 @@ export interface MatchFrameColorResult {
 
 export declare function matchFrameColor(
 	srcRGBA: Uint8Array | Uint8ClampedArray,
-	refStatsOrRGBA: FrameColorStats | Uint8Array | Uint8ClampedArray,
+	refStatsOrRGBA: FrameColorStats | Uint8Array | Uint8ClampedArray | { rgba: Uint8Array | Uint8ClampedArray; width?: number; height?: number },
 	width: number,
 	height: number,
 	options?: MatchFrameColorOptions
@@ -2973,7 +3008,8 @@ export type SplatSortWasmBridgeFn = (
 	camZ: number,
 	fwdX: number,
 	fwdY: number,
-	fwdZ: number
+	fwdZ: number,
+	order?: Uint32Array
 ) => Uint32Array | null;
 
 export declare function setSplatSortWasmBridge( fn: SplatSortWasmBridgeFn | null ): void;
@@ -3005,15 +3041,22 @@ export declare function sortSplatsByDepth(
 	count: number,
 	cameraPos: Vector3Like | readonly [ number, number, number ],
 	cameraForward: Vector3Like | readonly [ number, number, number ],
-	options?: { useWasm?: boolean }
+	options?: {
+		useWasm?: boolean;
+		scratch?: { order?: Uint32Array; depths?: Float32Array; keys?: Uint32Array; tmpOrder?: Uint32Array } | null;
+	}
 ): { order: Uint32Array; backend: 'wasm' | 'js' | string };
 
 export interface GaussianSplatCloudOptions {
 	splatScale?: number;
-	opacityMultiplier?: number;
-	alphaCutoff?: number;
-	sortThresholdDeg?: number;
+	opacityScale?: number;
+	minOpacity?: number;
+	maxSplatSize?: number;
+	alphaTest?: number;
+	depthWrite?: boolean;
+	additive?: boolean;
 	useWasm?: boolean;
+	turntableSpeed?: number;
 }
 
 export declare class GaussianSplatCloud implements GroupLike {
@@ -3030,16 +3073,19 @@ export declare class GaussianSplatCloud implements GroupLike {
 	parent: Object3DLike | null;
 	children: Object3DLike[];
 	userData: Record<string, unknown>;
-	splatCount: number;
+	readonly count: number;
 	splatScale: number;
-	opacityMultiplier: number;
-	lastSortBackend: string;
-	instancedMesh: InstancedMeshLike | null;
+	opacityScale: number;
+	minOpacity: number;
+	maxSplatSize: number;
+	useWasm: boolean;
+	turntableSpeed: number;
+	readonly instancedMesh: InstancedMeshLike | null;
 
 	constructor( splatData?: GaussianSplatData | null, options?: GaussianSplatCloudOptions );
 
 	setSplatData( data: GaussianSplatData ): this;
-	updateForCamera( camera: CameraLike ): this;
+	updateForCamera( camera: CameraLike ): { count: number; backend: 'wasm' | 'js' | string };
 	evaluate( timeSeconds: number, camera?: CameraLike | null ): this;
 	getBounds( target?: Box3Like ): Box3Like;
 	dispose(): void;

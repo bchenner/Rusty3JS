@@ -1,9 +1,17 @@
 import * as THREE from 'three';
 
+// Properties that do not change how a material looks, or that each instance of a batch has for itself
+const _ignoredMaterialProperties = new Set( [ 'uuid', 'name', 'color', 'userData', 'version', '_listeners' ] );
+
 /**
  * This class can be used to optimized scenes by converting
  * individual meshes into {@link BatchedMesh}. This component
  * is an experimental attempt to implement auto-batching in three.js.
+ *
+ * Batched meshes no longer move on their own, so optimize a scene after it has been
+ * arranged. Meshes that a batch can not show (skinned, instanced, mirrored, morphing or hidden
+ * meshes, meshes with several materials, with their own shaders or render callbacks, and
+ * everything below a {@link Bone} or {@link LOD}) stay as they are.
  *
  * @three_import import { SceneOptimizer } from 'three/addons/utils/SceneOptimizer.js';
  */
@@ -58,101 +66,46 @@ class SceneOptimizer {
 
 	_getMaterialPropertiesHash( material ) {
 
-		const mapProps = [
-			'map',
-			'alphaMap',
-			'aoMap',
-			'bumpMap',
-			'displacementMap',
-			'emissiveMap',
-			'envMap',
-			'lightMap',
-			'metalnessMap',
-			'normalMap',
-			'roughnessMap',
-		];
+		// Changed shaders can not be compared
 
-		const mapHash = mapProps
-			.map( ( prop ) => {
+		if ( material.isNodeMaterial || Object.hasOwn( material, 'onBeforeCompile' ) ) return material.uuid;
 
-				const map = material[ prop ];
-				if ( ! map ) return 0;
-				return `${map.uuid}_${map.offset.x}_${map.offset.y}_${map.repeat.x}_${map.repeat.y}_${map.rotation}`;
+		return Object.keys( material )
+			.filter( ( name ) => ! _ignoredMaterialProperties.has( name ) )
+			.sort()
+			.map( ( name ) => {
+
+				const value = material[ name ];
+
+				if ( value === null || typeof value !== 'object' ) return `${name}:${value}`;
+				if ( value.isTexture ) return `${name}:${value.uuid}`;
+				if ( typeof value.toArray === 'function' ) return `${name}:${value.toArray()}`;
+				return `${name}:${JSON.stringify( value )}`;
 
 			} )
 			.join( '|' );
 
-		const physicalProps = [
-			'transparent',
-			'opacity',
-			'alphaTest',
-			'alphaToCoverage',
-			'side',
-			'vertexColors',
-			'visible',
-			'blending',
-			'wireframe',
-			'flatShading',
-			'premultipliedAlpha',
-			'dithering',
-			'toneMapped',
-			'depthTest',
-			'depthWrite',
-			'metalness',
-			'roughness',
-			'clearcoat',
-			'clearcoatRoughness',
-			'sheen',
-			'sheenRoughness',
-			'transmission',
-			'thickness',
-			'attenuationDistance',
-			'ior',
-			'iridescence',
-			'iridescenceIOR',
-			'iridescenceThicknessMinimum',
-			'iridescenceThicknessMaximum',
-			'reflectivity',
-		]
-			.map( ( prop ) => {
+	}
 
-				if ( typeof material[ prop ] === 'undefined' ) return 0;
-				if ( material[ prop ] === null ) return 0;
-				return material[ prop ].toString();
+	_getMeshPropertiesHash( mesh ) {
 
-			} )
-			.join( '|' );
-
-		const emissiveHash = material.emissive ? material.emissive.getHexString() : 0;
-		const attenuationHash = material.attenuationColor
-			? material.attenuationColor.getHexString()
-			: 0;
-		const sheenColorHash = material.sheenColor
-			? material.sheenColor.getHexString()
-			: 0;
-
-		return [
-			material.type,
-			physicalProps,
-			mapHash,
-			emissiveHash,
-			attenuationHash,
-			sheenColorHash,
-		].join( '_' );
+		return [ mesh.castShadow, mesh.receiveShadow, mesh.renderOrder, mesh.layers.mask, mesh.frustumCulled ].join( '_' );
 
 	}
 
 	_getAttributesSignature( geometry ) {
 
-		return Object.keys( geometry.attributes )
+		const attributes = Object.keys( geometry.attributes )
 			.sort()
 			.map( ( name ) => {
 
 				const attribute = geometry.attributes[ name ];
-				return `${name}_${attribute.itemSize}_${attribute.normalized}`;
+				return `${name}_${attribute.itemSize}_${attribute.normalized}_${attribute.array.constructor.name}`;
 
 			} )
 			.join( '|' );
+
+		return `${geometry.index !== null}_${attributes}`;
 
 	}
 
@@ -161,15 +114,53 @@ class SceneOptimizer {
 		const indexHash = geometry.index
 			? this._bufferToHash( geometry.index.array )
 			: 'noIndex';
-		const positionHash = this._bufferToHash( geometry.attributes.position.array );
+		const attributesHash = Object.keys( geometry.attributes )
+			.sort()
+			.map( ( name ) => {
+
+				const attribute = geometry.attributes[ name ];
+				return `${this._bufferToHash( attribute.array )}_${attribute.count}_${attribute.offset}`;
+
+			} )
+			.join( '_' );
 		const attributesSignature = this._getAttributesSignature( geometry );
-		return `${indexHash}_${positionHash}_${attributesSignature}`;
+		return `${indexHash}_${attributesHash}_${attributesSignature}`;
 
 	}
 
-	_getBatchKey( materialProps, attributesSignature ) {
+	_getBatchKey( materialProps, meshProps, attributesSignature ) {
 
-		return `${materialProps}_${attributesSignature}`;
+		return `${materialProps}_${meshProps}_${attributesSignature}`;
+
+	}
+
+	_isBatchable( mesh ) {
+
+		const { geometry, material } = mesh;
+
+		return ! mesh.isSkinnedMesh
+			&& ! mesh.isInstancedMesh
+			&& ! mesh.isBatchedMesh
+			&& ! Array.isArray( material )
+			&& ! material.isShaderMaterial
+			&& ! mesh.customDepthMaterial
+			&& ! mesh.customDistanceMaterial
+			&& ! Object.hasOwn( mesh, 'onBeforeRender' )
+			&& ! Object.hasOwn( mesh, 'onAfterRender' )
+			&& ! geometry.isInstancedBufferGeometry
+			&& geometry.drawRange.start === 0
+			&& geometry.drawRange.count === Infinity
+			&& Object.keys( geometry.morphAttributes ).length === 0
+			&& mesh.matrixWorld.determinant() > 0;
+
+	}
+
+	_collectMeshes( object, meshes = [] ) {
+
+		if ( object.visible === false || object.isLOD || object.isBone ) return meshes;
+		if ( object.isMesh && this._isBatchable( object ) ) meshes.push( object );
+		for ( const child of object.children ) this._collectMeshes( child, meshes );
+		return meshes;
 
 	}
 
@@ -178,25 +169,28 @@ class SceneOptimizer {
 		const batchGroups = new Map();
 		const singleGroups = new Map();
 		const uniqueGeometries = new Set();
+		const geometryHashes = new Map();
+		const materialHashes = new Map();
 
 		this.scene.updateMatrixWorld( true );
-		this.scene.traverse( ( node ) => {
 
-			if ( ! node.isMesh ) return;
+		for ( const node of this._collectMeshes( this.scene ) ) {
 
-			const materialProps = this._getMaterialPropertiesHash( node.material );
+			if ( ! geometryHashes.has( node.geometry ) ) geometryHashes.set( node.geometry, this._getGeometryHash( node.geometry ) );
+			if ( ! materialHashes.has( node.material ) ) materialHashes.set( node.material, this._getMaterialPropertiesHash( node.material ) );
+
 			const attributesSignature = this._getAttributesSignature( node.geometry );
-			const batchKey = this._getBatchKey( materialProps, attributesSignature );
-			const geometryHash = this._getGeometryHash( node.geometry );
+			const batchKey = this._getBatchKey( materialHashes.get( node.material ), this._getMeshPropertiesHash( node ), attributesSignature );
+			const geometryHash = geometryHashes.get( node.geometry );
 			uniqueGeometries.add( geometryHash );
 
 			if ( ! batchGroups.has( batchKey ) ) {
 
 				batchGroups.set( batchKey, {
 					meshes: [],
+					geometryHashes,
 					geometryStats: new Map(),
 					totalInstances: 0,
-					materialProps: node.material.clone(),
 				} );
 
 			}
@@ -218,7 +212,7 @@ class SceneOptimizer {
 
 			group.geometryStats.get( geometryHash ).count ++;
 
-		} );
+		}
 
 		// Move single instance groups to singleGroups
 		for ( const [ batchKey, group ] of batchGroups ) {
@@ -252,9 +246,12 @@ class SceneOptimizer {
 				0
 			);
 
-			const batchedMaterial = new group.materialProps.constructor( group.materialProps );
+			const referenceMesh = group.meshes[ 0 ];
+			const sharesMaterial = group.meshes.every( ( mesh ) => mesh.material === referenceMesh.material );
+			const batchedMaterial = sharesMaterial ? referenceMesh.material : referenceMesh.material.clone();
+			const hasInstanceColors = ! sharesMaterial && batchedMaterial.color !== undefined;
 
-			if ( batchedMaterial.color !== undefined ) {
+			if ( hasInstanceColors ) {
 
 				// Reset color to white, color will be set per instance
 				batchedMaterial.color.set( 1, 1, 1 );
@@ -268,22 +265,31 @@ class SceneOptimizer {
 				batchedMaterial
 			);
 
-			const referenceMesh = group.meshes[ 0 ];
 			batchedMesh.name = `${referenceMesh.name}_batch`;
+			batchedMesh.castShadow = referenceMesh.castShadow;
+			batchedMesh.receiveShadow = referenceMesh.receiveShadow;
+			batchedMesh.renderOrder = referenceMesh.renderOrder;
+			batchedMesh.layers.mask = referenceMesh.layers.mask;
+			batchedMesh.frustumCulled = referenceMesh.frustumCulled;
+			batchedMesh.perObjectFrustumCulled = referenceMesh.frustumCulled;
 
 			const geometryIds = new Map();
 			const inverseParentMatrix = new THREE.Matrix4();
+			let parent = referenceMesh.parent;
 
-			if ( referenceMesh.parent ) {
+			if ( parent ) {
 
-				referenceMesh.parent.updateWorldMatrix( true, false );
-				inverseParentMatrix.copy( referenceMesh.parent.matrixWorld ).invert();
+				// A mirrored parent would turn the batch inside out
+				while ( parent !== this.scene && parent.matrixWorld.determinant() < 0 ) parent = parent.parent;
+
+				parent.updateWorldMatrix( true, false );
+				inverseParentMatrix.copy( parent.matrixWorld ).invert();
 
 			}
 
 			for ( const mesh of group.meshes ) {
 
-				const geometryHash = this._getGeometryHash( mesh.geometry );
+				const geometryHash = group.geometryHashes.get( mesh.geometry );
 
 				if ( ! geometryIds.has( geometryHash ) ) {
 
@@ -297,22 +303,22 @@ class SceneOptimizer {
 				const localMatrix = new THREE.Matrix4();
 				mesh.updateWorldMatrix( true, false );
 				localMatrix.copy( mesh.matrixWorld );
-				if ( referenceMesh.parent ) {
+				if ( parent ) {
 
 					localMatrix.premultiply( inverseParentMatrix );
 
 				}
 
 				batchedMesh.setMatrixAt( instanceId, localMatrix );
-				batchedMesh.setColorAt( instanceId, mesh.material.color );
+				if ( hasInstanceColors ) batchedMesh.setColorAt( instanceId, mesh.material.color );
 
 				meshesToRemove.add( mesh );
 
 			}
 
-			if ( referenceMesh.parent ) {
+			if ( parent ) {
 
-				referenceMesh.parent.add( batchedMesh );
+				parent.add( batchedMesh );
 
 			}
 
@@ -347,7 +353,8 @@ class SceneOptimizer {
 	}
 
 	/**
-	 * Removes the given array of meshes from the scene.
+	 * Removes the given array of meshes from the scene, and the groups
+	 * that are empty without them. The children of a mesh stay in the scene.
 	 *
 	 * @param {Set<Mesh>} meshesToRemove - The meshes to remove.
 	 */
@@ -355,9 +362,28 @@ class SceneOptimizer {
 
 		meshesToRemove.forEach( ( mesh ) => {
 
-			if ( mesh.parent ) {
+			let parent = mesh.parent;
 
-				mesh.parent.remove( mesh );
+			if ( parent ) {
+
+				if ( mesh.children.length > 0 ) {
+
+					const group = new THREE.Object3D().copy( mesh, false );
+					group.add( ...mesh.children );
+					parent.add( group );
+
+				}
+
+				parent.remove( mesh );
+
+				while ( parent !== this.scene && parent.parent && parent.children.length === 0
+					&& ( parent.isGroup || parent.constructor === THREE.Object3D ) ) {
+
+					const empty = parent;
+					parent = parent.parent;
+					parent.remove( empty );
+
+				}
 
 			}
 
@@ -406,7 +432,6 @@ class SceneOptimizer {
 		const meshesToRemove = this._createBatchedMeshes( batchGroups );
 
 		this.disposeMeshes( meshesToRemove );
-		this.removeEmptyNodes( this.scene );
 
 		if ( this.debug ) {
 

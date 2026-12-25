@@ -35,6 +35,7 @@ import {
 } from 'three';
 
 import { Mulberry32 } from './ProceduralScatter.js';
+import { getPoints, groupPoints } from '../wasm/RustyWeld.js';
 
 // Module-scoped scratch objects
 const _box3 = /*@__PURE__*/ new Box3();
@@ -395,27 +396,11 @@ function _makeStrut( rTop, rBottom, x0, y0, z0, x1, y1, z1, radialSegments, mat,
 function _sculptOrganicCanopy( geo, rng, amplitude ) {
 
 	const pos = geo.getAttribute( 'position' );
-	const vertexScaleMap = new Map();
+	const { array } = pos;
+	const { groups, count } = groupPoints( getPoints( pos ), 1000 );
+	const factors = Array.from( { length: count }, () => 1.0 + ( rng() * 2.0 - 1.0 ) * amplitude );
 
-	for ( let i = 0; i < pos.count; i ++ ) {
-
-		const vx = pos.getX( i );
-		const vy = pos.getY( i );
-		const vz = pos.getZ( i );
-		const key = `${ Math.round( vx * 1000 ) },${ Math.round( vy * 1000 ) },${ Math.round( vz * 1000 ) }`;
-
-		let factor = vertexScaleMap.get( key );
-
-		if ( factor === undefined ) {
-
-			factor = 1.0 + ( rng() * 2.0 - 1.0 ) * amplitude;
-			vertexScaleMap.set( key, factor );
-
-		}
-
-		pos.setXYZ( i, vx * factor, vy * factor, vz * factor );
-
-	}
+	for ( let i = 0; i < array.length; i ++ ) array[ i ] *= factors[ groups[ i / 3 | 0 ] ];
 
 	pos.needsUpdate = true;
 	geo.computeVertexNormals();

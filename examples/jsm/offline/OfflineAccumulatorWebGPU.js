@@ -26,6 +26,7 @@ import {
 	Vector2
 } from 'three/webgpu';
 import { texture, uniform, renderOutput } from 'three/tsl';
+import { FrameClock } from './FrameClock.js';
 import {
 	OfflineAccumulatorBase,
 	applyCameraJitter,
@@ -196,7 +197,13 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 	 * @param {boolean} [params.resolveToOutput=true] - Set false to leave raw linear HDR in `this.accumulationTarget`.
 	 * @return {Promise<Object>} Frame statistics (`samples`, `renderMs`, `apertureRadius`).
 	 */
-	async renderFrame( { scene, camera, frameIndex, updateScene, renderSample, outputTarget = null, resolveToOutput = true } ) {
+	async renderFrame( params ) {
+
+		return FrameClock.of( this.renderer ).run( ( clock ) => this._renderFrame( clock, params ) );
+
+	}
+
+	async _renderFrame( clock, { scene, camera, frameIndex, updateScene, renderSample, outputTarget = null, resolveToOutput = true } ) {
 
 		const t0 = performance.now();
 		const renderer = this.renderer;
@@ -207,6 +214,7 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 
 		const plan = this.getFramePlan( frameIndex, camera );
 		const { samples, apertureRadius, focusDistance } = plan;
+		const deltaTime = 1 / ( this.fps * samples.length );
 
 		const prevTarget = renderer.getRenderTarget();
 		const prevAutoClear = renderer.autoClear;
@@ -229,9 +237,14 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 			const frameFloat = frameIndex + sample.frameOffset;
 			const timeSeconds = frameFloat / this.fps;
 
+			clock.set( timeSeconds, deltaTime, frameIndex * samples.length + i );
+
 			if ( updateScene ) {
 
 				await updateScene( timeSeconds, frameFloat, sample );
+
+				// the display can have ticked in between
+				clock.set( timeSeconds, deltaTime, frameIndex * samples.length + i );
 
 			}
 
@@ -308,7 +321,13 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 	 * @param {Object} params - Same parameters as `renderFrame` (with synchronous `updateScene`).
 	 * @return {Object} Frame statistics (`samples`, `renderMs`, `apertureRadius`, `focusDistance`).
 	 */
-	renderFrameSync( { scene, camera, frameIndex, updateScene, renderSample, outputTarget = null, resolveToOutput = true } ) {
+	renderFrameSync( params ) {
+
+		return FrameClock.of( this.renderer ).run( ( clock ) => this._renderFrameSync( clock, params ) );
+
+	}
+
+	_renderFrameSync( clock, { scene, camera, frameIndex, updateScene, renderSample, outputTarget = null, resolveToOutput = true } ) {
 
 		const t0 = performance.now();
 		const renderer = this.renderer;
@@ -319,6 +338,7 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 
 		const plan = this.getFramePlan( frameIndex, camera );
 		const { samples, apertureRadius, focusDistance } = plan;
+		const deltaTime = 1 / ( this.fps * samples.length );
 
 		const prevTarget = renderer.getRenderTarget();
 		const prevAutoClear = renderer.autoClear;
@@ -338,6 +358,8 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 			const sample = samples[ i ];
 			const frameFloat = frameIndex + sample.frameOffset;
 			const timeSeconds = frameFloat / this.fps;
+
+			clock.set( timeSeconds, deltaTime, frameIndex * samples.length + i );
 
 			if ( updateScene ) updateScene( timeSeconds, frameFloat, sample );
 

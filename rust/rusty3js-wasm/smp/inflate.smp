@@ -1,0 +1,277 @@
+mod inflate;
+
+// Deflate decompression for the loaders that otherwise use fflate. `out` has the exact decompressed
+// size. The exported functions return 0 for data they cannot decode, and the caller then runs the
+// JavaScript version, which reports the error.
+
+// Table entry: bits 0-3 code length, 4-7 extra bits, 8-9 kind, 16-31 literal, base length or
+// base distance. Kinds: 0 = literal, 1 = length or distance, 2 = end of block, 3 = not in table.
+fn entry(kind: u32, value: u32, extra: u32, len: u32) u32 {
+  ret value.wrapping_shl(16) | kind.wrapping_shl(8) | extra.wrapping_shl(4) | len;
+}
+
+fn length_entry(s: u32, len: u32) u32 {
+  if s < 256 { ret entry(0, s, 0, len); }
+  if s == 256 { ret entry(2, 0, 0, len); }
+  if s < 265 { ret entry(1, s - 254, 0, len); }
+  if s == 285 { ret entry(1, 258, 0, len); }
+  if s > 285 { ret entry(3, 0, 0, 0); }
+  let e: u32 = (s - 261) / 4;
+  ret entry(1, 3 + (4 + (s - 261) % 4).wrapping_shl(e), e, len);
+}
+
+fn distance_entry(s: u32, len: u32) u32 {
+  if s < 4 { ret entry(1, s + 1, 0, len); }
+  if s > 29 { ret entry(3, 0, 0, 0); }
+  let e: u32 = (s - 2) / 2;
+  ret entry(1, 1 + (2 + s % 2).wrapping_shl(e), e, len);
+}
+
+// Fills `table` (2^bits slots) for the code lengths, and `slow` for codes longer than `bits`:
+// slow[len] = first code, slow[16 + len] = code count, slow[32 + len] = place in `sorted`.
+// Returns false when the lengths are not a usable prefix code.
+fn build(all: []u8, from: usize, n: usize, bits: u32, distances: bool, mut table: []u32, mut slow: []u32, mut sorted: []u16) bool {
+  let mut count: Vec[u32] = vec_filled(0, 16);
+  let mut next: Vec[u32] = vec_filled(0, 16);
+  let mut place: Vec[u32] = vec_filled(0, 16);
+  for i in 0..n { count[(all[from + i] & 15) as usize] += 1; }
+  count[0] = 0;
+  let mut code: u32 = 0;
+  let mut used: u32 = 0;
+  for l in 1..16 {
+    code = (code + count[l - 1]) * 2;
+    if code + count[l] > (1 as u32).wrapping_shl(l as u32) { ret false; }
+    next[l] = code;
+    place[l] = used;
+    slow[l] = code;
+    slow[16 + l] = count[l];
+    slow[32 + l] = used;
+    used += count[l];
+  }
+  let size: usize = (1 as usize).wrapping_shl(bits);
+  for i in 0..size { table[i] = 768; }
+  for i in 0..n {
+    let l: u32 = all[from + i] as u32;
+    if l > 0 {
+      let c: u32 = next[l as usize];
+      next[l as usize] = c + 1;
+      sorted[place[l as usize] as usize] = i as u16;
+      place[l as usize] += 1;
+      if l <= bits {
+        let e: u32 = if distances { distance_entry(i as u32, l) } else { length_entry(i as u32, l) };
+        let mut at: usize = c.reverse_bits().wrapping_shr(32 - l) as usize;
+        let step: usize = (1 as usize).wrapping_shl(l);
+        while at < size { table[at] = e; at += step; }
+      }
+    }
+  }
+  ret true;
+}
+
+// Decodes one code longer than `bits`. Returns symbol * 16 + length, or 0.
+fn slow_symbol(acc: u64, bits: u32, slow: []u32, sorted: []u16) u32 {
+  let mut l: u32 = bits + 1;
+  while l < 16 {
+    let c: u32 = (acc as u32).reverse_bits().wrapping_shr(32 - l);
+    let first: u32 = slow[l as usize];
+    if c >= first && c - first < slow[(16 + l) as usize] {
+      ret (sorted[(slow[(32 + l) as usize] + c - first) as usize] as u32) * 16 + l;
+    }
+    l += 1;
+  }
+  ret 0;
+}
+
+fn load64(src: []u8, at: usize) u64 {
+  if at + 8 <= src.len {
+    ret (src[at] as u64) | (src[at + 1] as u64).wrapping_shl(8) | (src[at + 2] as u64).wrapping_shl(16) | (src[at + 3] as u64).wrapping_shl(24)
+      | (src[at + 4] as u64).wrapping_shl(32) | (src[at + 5] as u64).wrapping_shl(40) | (src[at + 6] as u64).wrapping_shl(48) | (src[at + 7] as u64).wrapping_shl(56);
+  }
+  let mut v: u64 = 0;
+  let mut k: usize = 0;
+  while k < 8 {
+    if at + k < src.len { v = v | (src[at + k] as u64).wrapping_shl(8 * k as u32); }
+    k += 1;
+  }
+  ret v;
+}
+
+// Inflates the deflate stream in bytes `start` to `end`. `pos` counts bits from the start of `src`.
+// A stream that runs past `end` is rejected.
+fn inflate(src: []u8, start: usize, end: usize, mut out: []u8) bool {
+  let bit_end: usize = end * 8;
+  let mut pos: usize = start * 8;
+  let mut o: usize = 0;
+  let mut lit: Vec[u32] = vec_filled(0, 2048);
+  let mut dist: Vec[u32] = vec_filled(0, 512);
+  let mut lit_slow: Vec[u32] = vec_filled(0, 48);
+  let mut dist_slow: Vec[u32] = vec_filled(0, 48);
+  let mut lit_sorted: Vec[u16] = vec_filled(0, 320);
+  let mut dist_sorted: Vec[u16] = vec_filled(0, 320);
+  let order: Vec[usize] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+  let mut last: bool = false;
+  while !last {
+    let head: u64 = load64(src, pos / 8).wrapping_shr((pos % 8) as u32);
+    last = (head & 1) == 1;
+    let kind: u64 = (head / 2) & 3;
+    pos += 3;
+    if kind == 3 { ret false; }
+    if kind == 0 {
+      let at: usize = (pos + 7) / 8;
+      if at + 4 > end { ret false; }
+      let len: usize = (src[at] as usize) + (src[at + 1] as usize) * 256;
+      let inv: usize = (src[at + 2] as usize) + (src[at + 3] as usize) * 256;
+      if len + inv != 65535 || at + 4 + len > end || o + len > out.len { ret false; }
+      for k in 0..len { out[o + k] = src[at + 4 + k]; }
+      o += len;
+      pos = (at + 4 + len) * 8;
+    } else {
+      let mut lens: Vec[u8] = vec_filled(8, 320);
+      let mut nlit: usize = 288;
+      let mut ndist: usize = 30;
+      if kind == 1 {
+        for i in 144..256 { lens[i] = 9; }
+        for i in 256..280 { lens[i] = 7; }
+        for i in 288..320 { lens[i] = 5; }
+      } else {
+        let h: u64 = head / 8;
+        nlit = ((h & 31) as usize) + 257;
+        ndist = ((h / 32 & 31) as usize) + 1;
+        let nclen: usize = ((h / 1024 & 15) as usize) + 4;
+        if nlit > 286 || ndist > 30 { ret false; }
+        pos += 14;
+        let mut clens: Vec[u8] = vec_filled(0, 19);
+        for i in 0..nclen {
+          clens[order[i]] = (load64(src, pos / 8).wrapping_shr((pos % 8) as u32) & 7) as u8;
+          pos += 3;
+        }
+        if !build(clens, 0, 19, 7, true, mut dist, mut dist_slow, mut dist_sorted) { ret false; }
+        let mut i: usize = 0;
+        while i < nlit + ndist {
+          if pos > bit_end { ret false; }
+          let acc: u64 = load64(src, pos / 8).wrapping_shr((pos % 8) as u32);
+          let s: u32 = code_length(acc, dist_slow, dist_sorted);
+          if s == 0 { ret false; }
+          let l: u32 = s & 15;
+          let sym: u32 = s / 16;
+          let rest: u64 = acc.wrapping_shr(l);
+          pos += l as usize;
+          if sym < 16 { lens[i] = sym as u8; i += 1; }
+          else {
+            let mut v: u8 = 0;
+            let mut n: usize = 11 + ((rest & 127) as usize);
+            if sym == 16 {
+              if i == 0 { ret false; }
+              v = lens[i - 1];
+              n = 3 + ((rest & 3) as usize);
+              pos += 2;
+            } else {
+              if sym == 17 { n = 3 + ((rest & 7) as usize); pos += 3; } else { pos += 7; }
+            }
+            if i + n > nlit + ndist { ret false; }
+            for k in 0..n { lens[i + k] = v; }
+            i += n;
+          }
+        }
+        if lens[256] == 0 { ret false; }
+      }
+      if !build(lens, 0, nlit, 11, false, mut lit, mut lit_slow, mut lit_sorted) { ret false; }
+      if !build(lens, nlit, ndist, 9, true, mut dist, mut dist_slow, mut dist_sorted) { ret false; }
+
+      let mut open: bool = true;
+      while open {
+        if pos > bit_end { ret false; }
+        let mut acc: u64 = load64(src, pos / 8).wrapping_shr((pos % 8) as u32);
+        let mut e: u32 = lit[(acc & 2047) as usize];
+        // Up to three literals fit in the 57 bits that are always loaded.
+        let mut n: u32 = 0;
+        while (e & 768) == 0 && n < 3 {
+          if o >= out.len { ret false; }
+          out[o] = e.wrapping_shr(16) as u8;
+          o += 1;
+          n += 1;
+          acc = acc.wrapping_shr(e & 15);
+          pos += (e & 15) as usize;
+          e = lit[(acc & 2047) as usize];
+        }
+        if n < 3 {
+          if (e & 768) == 768 {
+            let s: u32 = slow_symbol(acc, 11, lit_slow, lit_sorted);
+            if s == 0 { ret false; }
+            e = length_entry(s / 16, s & 15);
+          }
+          if n > 0 {
+            acc = load64(src, pos / 8).wrapping_shr((pos % 8) as u32);
+          }
+          let kind_of: u32 = e & 768;
+          acc = acc.wrapping_shr(e & 15);
+          pos += (e & 15) as usize;
+          if kind_of == 0 {
+            if o >= out.len { ret false; }
+            out[o] = e.wrapping_shr(16) as u8;
+            o += 1;
+          } else {
+            if kind_of == 512 { open = false; }
+            else {
+              if kind_of == 768 { ret false; }
+              let lx: u32 = e.wrapping_shr(4) & 15;
+              let len: usize = (e.wrapping_shr(16) as usize) + ((acc & ((1 as u64).wrapping_shl(lx) - 1)) as usize);
+              acc = acc.wrapping_shr(lx);
+              pos += lx as usize;
+              let mut d: u32 = dist[(acc & 511) as usize];
+              if (d & 768) == 768 {
+                let s: u32 = slow_symbol(acc, 9, dist_slow, dist_sorted);
+                if s == 0 { ret false; }
+                d = distance_entry(s / 16, s & 15);
+                if (d & 768) == 768 { ret false; }
+              }
+              acc = acc.wrapping_shr(d & 15);
+              let dx: u32 = d.wrapping_shr(4) & 15;
+              let back: usize = (d.wrapping_shr(16) as usize) + ((acc & ((1 as u64).wrapping_shl(dx) - 1)) as usize);
+              pos += ((d & 15) + dx) as usize;
+              if back > o || o + len > out.len { ret false; }
+              copy_match(mut out, o, back, len);
+              o += len;
+            }
+          }
+        }
+      }
+    }
+  }
+  ret o == out.len && pos <= bit_end;
+}
+
+fn code_length(acc: u64, slow: []u32, sorted: []u16) u32 {
+  ret slow_symbol(acc, 0, slow, sorted);
+}
+
+fn copy_match(mut out: []u8, o: usize, back: usize, len: usize) {
+  let from: usize = o - back;
+  for k in 0..len { out[o + k] = out[from + k]; }
+}
+
+pub fn inflate_raw(src: []u8, start: usize, mut out: []u8) u32 {
+  if inflate(src, start, src.len, mut out) { ret 1; }
+  ret 0;
+}
+
+// Inflates an EXR ZIP block (zlib), then undoes the predictor and the byte reorder.
+pub fn exr_unzip_block(src: []u8, mut out: []u8) u32 {
+  if src.len < 6 { ret 0; }
+  let head: u32 = (src[0] as u32) * 256 + (src[1] as u32);
+  if (head & 3872) != 2048 || head > 30975 || head % 31 != 0 { ret 0; }
+  let n: usize = out.len;
+  let mut t: Vec[u8] = vec_filled(0, n);
+  if !inflate(src, 2, src.len - 4, mut t) { ret 0; }
+  let half: usize = (n + 1) / 2;
+  let mut p: u32 = 128;
+  for i in 0..half {
+    p = (p + (t[i] as u32) + 128) & 255;
+    out[2 * i] = p as u8;
+  }
+  for i in 0..(n / 2) {
+    p = (p + (t[half + i] as u32) + 128) & 255;
+    out[2 * i + 1] = p as u8;
+  }
+  ret 1;
+}

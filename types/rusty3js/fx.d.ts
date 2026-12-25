@@ -599,7 +599,7 @@ export interface AttachedCharacterClothHandle {
 	};
 	syncAnchors(): void;
 	step( dt?: number ): void;
-	evaluate( timeSeconds: number, poseCallback?: ( ( t: number ) => void ) | null, options?: { preRollSeconds?: number; dt?: number } ): void;
+	evaluate( timeSeconds: number, poseCallback?: ( ( t: number ) => void ) | null, preRoll?: number | { preRollSeconds?: number } ): void;
 	dispose(): void;
 }
 
@@ -671,9 +671,11 @@ export interface BeatGridAnalyzeOptions {
 
 export type BeatGridWasmBridgeFn = (
 	samples: Float32Array,
-	sampleRate: number,
-	options?: BeatGridAnalyzeOptions
-) => Record<string, unknown> | null;
+	window: Float32Array,
+	starts: Int32Array,
+	edges: Uint32Array,
+	loud: boolean
+) => Float32Array | null;
 
 export declare function setBeatGridWasmBridge( bridge: BeatGridWasmBridgeFn | null ): void;
 export declare function getBeatGridWasmBridge(): BeatGridWasmBridgeFn | null;

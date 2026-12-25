@@ -1,4 +1,5 @@
 import {
+	BufferAttribute,
 	BufferGeometry,
 	Color,
 	Data3DTexture,
@@ -14,6 +15,9 @@ import {
 	RedFormat,
 	SRGBColorSpace
 } from 'three';
+import { wasmBuildVoxelMesh } from '../wasm/RustyWasmCore.js';
+
+const _color = new Color();
 
 // Helper function to read a STRING from the data view
 function readString( data, offset ) {
@@ -614,6 +618,23 @@ function buildMesh( chunk ) {
 	const sy = size.y;
 	const sz = size.z;
 
+	const kernelColors = new Float32Array( 768 );
+	for ( let i = 0; i < 256; i ++ ) getPaletteColor( palette, i ).toArray( kernelColors, i * 3 );
+
+	const mesh = wasmBuildVoxelMesh( data, size, kernelColors );
+
+	if ( mesh !== null ) {
+
+		const { positions, normals, index } = mesh;
+		const geometry = new BufferGeometry();
+		geometry.setAttribute( 'position', new BufferAttribute( positions, 3 ) );
+		geometry.setIndex( new BufferAttribute( positions.length / 3 > 65535 ? index : new Uint16Array( index ), 1 ) );
+		geometry.setAttribute( 'normal', new BufferAttribute( normals, 3 ) );
+
+		return createMesh( geometry, mesh.colors, mesh.used.some( ( used, i ) => used === 1 && ( palette[ i ] & 0xffffff ) !== 0 ) );
+
+	}
+
 	// Build volume with color indices
 
 	const volume = new Uint8Array( sx * sy * sz );
@@ -635,7 +656,6 @@ function buildMesh( chunk ) {
 	const indices = [];
 	const colors = [];
 
-	const _color = new Color();
 	let hasColors = false;
 
 	// Process each of the 6 face directions
@@ -752,14 +772,9 @@ function buildMesh( chunk ) {
 
 						// Get color
 						const colorIndex = Math.abs( c );
-						const hex = palette[ colorIndex ];
-						const r = ( hex >> 0 & 0xff ) / 0xff;
-						const g = ( hex >> 8 & 0xff ) / 0xff;
-						const b = ( hex >> 16 & 0xff ) / 0xff;
+						if ( ( palette[ colorIndex ] & 0xffffff ) !== 0 ) hasColors = true;
 
-						if ( r > 0 || g > 0 || b > 0 ) hasColors = true;
-
-						_color.setRGB( r, g, b, SRGBColorSpace );
+						getPaletteColor( palette, colorIndex );
 
 						// Convert VOX coords to Three.js coords (Y-up)
 						// VOX: X right, Y forward, Z up -> Three.js: X right, Y up, Z back
@@ -830,11 +845,27 @@ function buildMesh( chunk ) {
 	geometry.setIndex( indices );
 	geometry.computeVertexNormals();
 
+	return createMesh( geometry, new Float32Array( colors ), hasColors );
+
+}
+
+// Sets `_color` to a color of the palette and returns it
+
+function getPaletteColor( palette, index ) {
+
+	const hex = palette[ index ];
+
+	return _color.setRGB( ( hex >> 0 & 0xff ) / 0xff, ( hex >> 8 & 0xff ) / 0xff, ( hex >> 16 & 0xff ) / 0xff, SRGBColorSpace );
+
+}
+
+function createMesh( geometry, colors, hasColors ) {
+
 	const material = new MeshStandardMaterial();
 
 	if ( hasColors ) {
 
-		geometry.setAttribute( 'color', new Float32BufferAttribute( colors, 3 ) );
+		geometry.setAttribute( 'color', new BufferAttribute( colors, 3 ) );
 		material.vertexColors = true;
 
 	}

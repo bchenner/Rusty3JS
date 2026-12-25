@@ -1,8 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -30,7 +29,7 @@ import {
 import { analyzeMeshTopology } from '../../examples/jsm/scene/TopologyTools.js';
 
 const ROOT = path.resolve( path.dirname( fileURLToPath( import.meta.url ) ), '../..' );
-const SDF_RS_PATH = path.join( ROOT, 'rust', 'rusty3js-wasm', 'src', 'sdf.rs' );
+const WASM_PATH = path.join( ROOT, 'examples/jsm/wasm/rusty3js_core.wasm' );
 
 function assertClose( actual, expected, eps = 1e-4, msg = '' ) {
 
@@ -109,86 +108,6 @@ function assertCleanGeometryBuffers( geometry, label = 'geometry' ) {
 
 	assert.ok( geometry.boundingBox, `${ label } must have boundingBox` );
 	assert.ok( geometry.boundingSphere, `${ label } must have boundingSphere` );
-
-}
-
-function resolveRustcPath() {
-
-	const home = os.homedir();
-	const candidates = [
-		path.join( home, '.cargo', 'bin', process.platform === 'win32' ? 'rustc.exe' : 'rustc' ),
-		'rustc'
-	];
-
-	for ( const bin of candidates ) {
-
-		if ( bin === 'rustc' || fs.existsSync( bin ) ) {
-
-			return bin;
-
-		}
-
-	}
-
-	return 'rustc';
-
-}
-
-function compileSdfRsToWasm() {
-
-	const tmpDir = fs.mkdtempSync( path.join( os.tmpdir(), 'rusty3js-sdf-wasm-' ) );
-	const harnessPath = path.join( tmpDir, 'harness.rs' );
-	const wasmPath = path.join( tmpDir, 'sdf_kernel.wasm' );
-	const escapedSdfPath = SDF_RS_PATH.replace( /\\/g, '/' );
-
-	const harnessSrc = [
-		`#[path = "${ escapedSdfPath }"]`,
-		'mod sdf;',
-		'pub use sdf::*;',
-		'use std::alloc::{alloc, dealloc, Layout};',
-		'#[no_mangle]',
-		'pub extern "C" fn wasm_alloc(size: usize) -> *mut u8 {',
-		'    if size == 0 { return std::ptr::null_mut(); }',
-		'    let layout = match Layout::from_size_align(size, 8) {',
-		'        Ok(l) => l,',
-		'        Err(_) => return std::ptr::null_mut(),',
-		'    };',
-		'    unsafe { alloc(layout) }',
-		'}',
-		'#[no_mangle]',
-		'pub extern "C" fn wasm_dealloc(ptr: *mut u8, size: usize) {',
-		'    if ptr.is_null() || size == 0 { return; }',
-		'    if let Ok(layout) = Layout::from_size_align(size, 8) {',
-		'        unsafe { dealloc(ptr, layout) };',
-		'    }',
-		'}'
-	].join( '\n' );
-
-	fs.writeFileSync( harnessPath, harnessSrc, 'utf8' );
-
-	const rustc = resolveRustcPath();
-	const env = { ...process.env };
-	const cargoBin = path.join( os.homedir(), '.cargo', 'bin' );
-	env.PATH = `${ cargoBin }${ path.delimiter }${ env.PATH || '' }`;
-
-	execFileSync(
-		rustc,
-		[
-			'--edition=2021',
-			'--target', 'wasm32-unknown-unknown',
-			'--crate-type', 'cdylib',
-			'-C', 'opt-level=3',
-			'-C', 'panic=abort',
-			'-C', 'target-feature=+simd128',
-			'-D', 'warnings',
-			harnessPath,
-			'-o', wasmPath
-		],
-		{ env, stdio: 'pipe' }
-	);
-
-	const bytes = fs.readFileSync( wasmPath );
-	return { bytes, tmpDir };
 
 }
 
@@ -631,19 +550,53 @@ describe( 'SDFSculptor: bakeSDFVolume (Data3DTexture)', () => {
 } );
 
 // ---------------------------------------------------------------------------
-// 5. Rust/WASM Compilation & Bit/Numerical Parity (sdf.rs vs JS Fallback)
+// 5. The kernels in smp/sdf.smp give the same as the JavaScript versions
 // ---------------------------------------------------------------------------
 
-describe( 'SDFSculptor: Rust/WASM Compilation & Parity (sdf.rs)', () => {
+describe( 'SDFSculptor: WASM Parity (sdf.smp)', () => {
 
-	it( 'compiles sdf.rs with zero warnings and matches pure-JS Surface Nets & bakeSDFVolume identically', () => {
+	it( 'gives the shapes that the kernels gave that they replaced, and those of the JavaScript version', () => {
+
+		// 45 cells leave a part of a block over. The sheets have more vertices than the first guess has room for.
+		const sheets = new SDFSculptor( { resolution: [ 40, 40, 60 ] } );
+		for ( let i = 0; i < 12; i ++ ) sheets.roundedBox( 1, 1, 0.03, 0.005, { position: [ 0, 0, i * 0.1 - 0.55 ] } );
+
+		const volume = new SDFSculptor().torus( 0.5, 0.12 ).sphere( 0.3, { position: [ 0.4, 0.1, 0 ], op: 'smoothSubtract', smoothness: 0.05 } );
+
+		const hashesOf = useWasm => {
+
+			const meshes = Object.keys( SDF_SCULPT_PRESETS ).map( name => buildSDFPreset( name, { resolution: [ 45, 45, 48 ], useWasm } ) );
+			meshes.push( sheets.build( { useWasm } ) );
+
+			const arrays = meshes.map( ( { geometry } ) => [ geometry.attributes.position.array, geometry.attributes.normal.array, geometry.index.array ] );
+			const baked = volume.bakeSDFVolume( { resolution: [ 37, 21, 42 ], useWasm } );
+			arrays.push( [ baked.data ] );
+
+			for ( const { backend } of [ ...meshes, baked ] ) assert.equal( backend, useWasm ? 'wasm' : 'js' );
+
+			return arrays.map( list => {
+
+				const hash = createHash( 'sha1' );
+				for ( const array of list ) hash.update( array );
+				return hash.digest( 'hex' ).slice( 0, 12 );
+
+			} );
+
+		};
+
+		const golden = [ '26f3202adad0', 'f2112ac068fe', '63dd069af479', 'a33e9dc3b1ec', 'cb528b760178' ];
+		assert.deepEqual( hashesOf( true ), golden );
+		assert.deepEqual( hashesOf( false ), golden );
+
+	} );
+
+	it( 'matches pure-JS Surface Nets & bakeSDFVolume identically', () => {
 
 		const prevBridge = getSDFWasmBridge();
-		const { bytes, tmpDir } = compileSdfRsToWasm();
 
 		try {
 
-			const mod = new WebAssembly.Module( bytes );
+			const mod = new WebAssembly.Module( fs.readFileSync( WASM_PATH ) );
 			const inst = new WebAssembly.Instance( mod, {} );
 			const exp = inst.exports;
 
@@ -741,6 +694,7 @@ describe( 'SDFSculptor: Rust/WASM Compilation & Parity (sdf.rs)', () => {
 			// 4. Verify C ABI buffer overflow reports exact required counts for clean caller retry
 			const enc = complex.encodeOps();
 			const ptrOps = exp.wasm_alloc( enc.ops.byteLength );
+			const ptrTurns = exp.wasm_alloc( enc.opCount * 48 );
 			const ptrCounts = exp.wasm_alloc( 8 );
 			const ptrTinyPos = exp.wasm_alloc( 4 * 3 * 4 );
 			const ptrTinyNorm = exp.wasm_alloc( 4 * 3 * 4 );
@@ -749,14 +703,19 @@ describe( 'SDFSculptor: Rust/WASM Compilation & Parity (sdf.rs)', () => {
 			try {
 
 				new Float32Array( exp.memory.buffer, ptrOps, enc.ops.length ).set( enc.ops );
+				new Float64Array( exp.memory.buffer, ptrTurns, enc.opCount * 6 ).set( Array.from( { length: enc.opCount * 6 }, ( _, i ) => {
+
+					const angle = enc.ops[ Math.floor( i / 6 ) * 16 + 7 + ( i % 6 >> 1 ) ];
+					return i % 2 ? Math.sin( angle ) : Math.cos( angle );
+
+				} ) );
 				const b = enc.autoBounds;
 				const status = exp.sdf_mesh_surface_nets(
-					ptrOps, enc.opCount,
+					ptrOps, enc.opCount * 16, ptrTurns, enc.opCount * 6,
+					ptrTinyPos, 12, ptrTinyNorm, 12, ptrTinyIdx, 6, ptrCounts, 2,
 					b.min.x, b.min.y, b.min.z,
 					b.max.x, b.max.y, b.max.z,
-					28, 28, 28,
-					4, 6,
-					ptrTinyPos, ptrTinyNorm, ptrTinyIdx, ptrCounts
+					28, 28, 28
 				);
 				assert.equal( status, 0, 'undersized output buffer must return 0' );
 				const req = new Uint32Array( exp.memory.buffer, ptrCounts, 2 );
@@ -769,6 +728,7 @@ describe( 'SDFSculptor: Rust/WASM Compilation & Parity (sdf.rs)', () => {
 				exp.wasm_dealloc( ptrTinyNorm, 4 * 3 * 4 );
 				exp.wasm_dealloc( ptrTinyPos, 4 * 3 * 4 );
 				exp.wasm_dealloc( ptrCounts, 8 );
+				exp.wasm_dealloc( ptrTurns, enc.opCount * 48 );
 				exp.wasm_dealloc( ptrOps, enc.ops.byteLength );
 
 			}
@@ -785,7 +745,6 @@ describe( 'SDFSculptor: Rust/WASM Compilation & Parity (sdf.rs)', () => {
 			setSDFWasmBridge( null );
 			assert.equal( getSDFWasmBridge(), null );
 			setSDFWasmBridge( prevBridge );
-			fs.rmSync( tmpDir, { recursive: true, force: true } );
 
 		}
 

@@ -31,6 +31,8 @@
 // secondary sorting passes omit their final buckets and can miss neighbors.
 // This correction can change tangents for affected meshes.
 
+import { wasmTangents } from '../wasm/RustyWasmCore.js';
+
 // Retained for compatibility with the asynchronous WASM implementation.
 export const isReady = true;
 
@@ -170,6 +172,14 @@ export function generateTangents( position, normal, texcoord ) {
 	if ( position.length % 9 || normal.length !== position.length || texcoord.length !== vertexCount * 2 ) {
 
 		throw new Error( 'THREE.MikkTSpace: Expected matching unindexed triangle attributes.' );
+
+	}
+
+	const kernelOutput = wasmTangents( position, normal, texcoord );
+
+	if ( kernelOutput !== null ) {
+
+		return kernelOutput;
 
 	}
 

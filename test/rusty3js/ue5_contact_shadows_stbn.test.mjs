@@ -600,6 +600,10 @@ describe( 'ScreenSpaceContactShadowsNode (UE5 Screen-Space Contact Shadows)', ()
 		assert.ok( wgslSTBN.includes( 'smoothstep(' ), 'Emits smooth slab & edge vignette fade' );
 		assert.ok( wgslSTBN.includes( 'var<uniform>' ) || wgslSTBN.includes( 'nodeUniform' ), 'Emits live uniforms' );
 
+		// A fixed limit turned the check for surfaces that face away from the light off in close-ups and at 4K
+		const [ , dx, dy ] = /= cross\( (\w+), (\w+) \)/.exec( wgslSTBN );
+		assert.ok( wgslSTBN.includes( `dot( ${ dx }, ${ dx } ) * dot( ${ dy }, ${ dy } )` ), 'The limit for a usable normal follows the pixel size' );
+
 		// 2. Hardware DepthTexture (standard WebGPU depth) + STBN
 		const wgslHWDepth = generateCode(
 			() => contactShadows( texture( colorTex ), texture( hwDepthTex ), cam, { steps: 20, useSTBN: true } ),

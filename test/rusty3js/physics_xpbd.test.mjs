@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 
 import {
 	BoxGeometry,
@@ -18,6 +19,8 @@ import {
 	setPhysicsWasmBridge,
 	getPhysicsWasmBridge
 } from '../../examples/jsm/fx/PhysicsWorld.js';
+
+const kernels = getPhysicsWasmBridge();
 
 function assertAllFinite( typedArray, label ) {
 
@@ -784,6 +787,59 @@ describe( 'PhysicsWorld Cinema Timeline Bit-for-Bit Determinism & WASM Bridge', 
 			assert.strictEqual( getPhysicsWasmBridge(), null );
 
 		}
+
+	} );
+
+	// Cloth in the wind, a soft ball and 27 tumbling bodies, over the ground and all kinds of colliders.
+	function simulateAll( seconds, bridge ) {
+
+		setPhysicsWasmBridge( bridge );
+		const world = new PhysicsWorld( { fixedDt: 1 / 60, substeps: 4 } );
+		world.addSphereCollider( new Vector3( - 0.6, 1.2, 0 ), 0.5 );
+		world.addCapsuleCollider( new Vector3( 0.7, 1, - 0.5 ), new Vector3( 0.7, 1.2, 0.5 ), 0.3 );
+		world.addBoxCollider( new Vector3( - 0.2, 0, - 0.3 ), new Vector3( 0.3, 0.7, 0.3 ) );
+
+		const cloth = new ClothBody( { width: 2.4, height: 2, segmentsX: 13, segmentsY: 11, position: [ 0, 2.1, 0 ], rotation: [ - 1.4, 0, 0.1 ] } );
+		cloth.pinVertex( 0 );
+		cloth.setWind( { direction: [ 1, 0, 0.3 ], strength: 4, turbulence: 1.5 } );
+		world.addCloth( cloth );
+
+		const ball = new SoftBody( { radius: 0.5, detail: 2, position: [ 3, 1.5, 0 ] } );
+		world.addSoftBody( ball );
+
+		const meshes = [];
+
+		for ( let i = 0; i < 27; i ++ ) {
+
+			const mesh = new Mesh( i % 3 === 0 ? new SphereGeometry( 0.2, 8, 6 ) : new BoxGeometry( 0.4, 0.3, 0.5 ) );
+			mesh.position.set( - 4 + ( i % 3 ) * 0.37, 0.6 + Math.floor( i / 9 ) * 0.6, ( Math.floor( i / 3 ) % 3 ) * 0.41 );
+			mesh.rotation.set( i * 0.3, i * 0.7, 0 );
+			world.addRigidBody( new RigidBody( mesh, { mass: 1 + i % 4, velocity: [ 0.5 - ( i % 3 ) * 0.5, 0, 0.1 * ( i % 5 ) ], isStatic: i === 13 } ) );
+			meshes.push( mesh );
+
+		}
+
+		world.evaluate( seconds );
+
+		const results = [ Float32Array.from( cloth.positions ), Float32Array.from( ball.positions ), new Float32Array( meshes.flatMap( mesh => [ ...mesh.position.toArray(), ...mesh.quaternion.toArray() ] ) ) ];
+		world.dispose();
+		setPhysicsWasmBridge( null );
+		return results;
+
+	}
+
+	it( 'moves cloth, soft and rigid bodies as the kernels did that the Schrimp ones replaced', () => {
+
+		const hashes = simulateAll( 1.5, kernels ).map( array => createHash( 'sha1' ).update( array ).digest( 'hex' ).slice( 0, 12 ) );
+		assert.deepEqual( hashes, [ 'a370aa3d5853', '6b9c59e882f5', 'ea634626431d' ] );
+
+	} );
+
+	it( 'moves them the same way with WASM and with JavaScript', () => {
+
+		const fast = simulateAll( 0.3, kernels );
+		simulateAll( 0.3, null ).forEach( ( array, i ) => assert.ok( array.every( ( value, j ) => Math.abs( value - fast[ i ][ j ] ) < 1e-3 ), `body ${ i }` ) );
+		assert.notDeepEqual( simulateAll( 0.3, null ), fast ); // the kernels did run
 
 	} );
 

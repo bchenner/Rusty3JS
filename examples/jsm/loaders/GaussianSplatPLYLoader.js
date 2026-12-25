@@ -302,38 +302,43 @@ function convertPLYGeometry( geometry ) {
 
 	}
 
+	const scales = scale.array;
+	const rotations = rotation.array;
+	const sh0s = sh0.array;
+	const opacities = opacity.array;
+
+	centers.set( position.array );
+
 	for ( let i = 0; i < count; i ++ ) {
 
 		const i3 = i * 3;
-		centers[ i3 ] = position.getX( i );
-		centers[ i3 + 1 ] = position.getY( i );
-		centers[ i3 + 2 ] = position.getZ( i );
+		const i4 = i * 4;
 
-		const sx = Math.exp( scale.getX( i ) );
-		const sy = Math.exp( scale.getY( i ) );
-		const sz = Math.exp( scale.getZ( i ) );
+		const sx = Math.exp( scales[ i3 ] );
+		const sy = Math.exp( scales[ i3 + 1 ] );
+		const sz = Math.exp( scales[ i3 + 2 ] );
 
 		// GraphDECO/INRIA PLY stores quaternions as rot_0=w, rot_1=x, rot_2=y, rot_3=z.
-		const qw = rotation.getX( i );
-		const qx = rotation.getY( i );
-		const qy = rotation.getZ( i );
-		const qz = rotation.getW( i );
+		const qw = rotations[ i4 ];
+		const qx = rotations[ i4 + 1 ];
+		const qy = rotations[ i4 + 2 ];
+		const qz = rotations[ i4 + 3 ];
 
 		writeCovariance( covariances, i * 6, sx, sy, sz, qx, qy, qz, qw );
 		writeColorBytesFromSH0(
 			colors,
-			i * 4,
-			sh0.getX( i ),
-			sh0.getY( i ),
-			sh0.getZ( i ),
-			sigmoid( opacity.getX( i ) )
+			i4,
+			sh0s[ i3 ],
+			sh0s[ i3 + 1 ],
+			sh0s[ i3 + 2 ],
+			sigmoid( opacities[ i ] )
 		);
 
-		if ( sphericalHarmonicsDegree > 0 ) {
+	}
 
-			writeSphericalHarmonicsFromRest( sphericalHarmonicsBytes, i, shRest );
+	for ( let degree = 1; degree <= sphericalHarmonicsDegree; degree ++ ) {
 
-		}
+		writeSphericalHarmonicsFromRest( sphericalHarmonicsBytes[ `sh${ degree }` ], degree, count, shRest );
 
 	}
 
@@ -357,27 +362,31 @@ function getRestSphericalHarmonicsDegree( shRest ) {
 
 }
 
-function writeSphericalHarmonicsFromRest( sphericalHarmonicsBytes, index, shRest ) {
+// Writes one band of all splats. The file groups the coefficients by color
+// channel, the band stores them as RGB triplets.
+function writeSphericalHarmonicsFromRest( target, degree, count, shRest ) {
 
-	const stride = shRest.itemSize / 3;
+	const itemSize = shRest.itemSize;
 	const source = shRest.array;
-	const sourceOffset = index * shRest.itemSize;
+	const bandOffset = degree === 1 ? 0 : degree === 2 ? 3 : 8;
+	const byteStride = SH_BAND_WORDS[ degree ] * 4;
+	const components = SH_BAND_COMPONENTS[ degree ];
+	const offsets = [];
 
-	for ( let degree = 1; degree <= 3; degree ++ ) {
+	for ( let j = 0; j < components; j ++ ) {
 
-		const target = sphericalHarmonicsBytes[ `sh${ degree }` ];
+		offsets.push( bandOffset + Math.floor( j / 3 ) + ( j % 3 ) * itemSize / 3 );
 
-		if ( target === undefined ) break;
+	}
 
-		const bandOffset = degree === 1 ? 0 : degree === 2 ? 3 : 8;
-		const byteStride = SH_BAND_WORDS[ degree ] * 4;
-		const targetOffset = index * byteStride;
+	for ( let i = 0; i < count; i ++ ) {
 
-		for ( let j = 0; j < SH_BAND_COMPONENTS[ degree ]; j ++ ) {
+		const sourceOffset = i * itemSize;
+		const targetOffset = i * byteStride;
 
-			const coefficient = Math.floor( j / 3 );
-			const channel = j % 3;
-			target[ targetOffset + j ] = source[ sourceOffset + bandOffset + coefficient + channel * stride ] * 128 + 128;
+		for ( let j = 0; j < components; j ++ ) {
+
+			target[ targetOffset + j ] = source[ sourceOffset + offsets[ j ] ] * 128 + 128;
 
 		}
 

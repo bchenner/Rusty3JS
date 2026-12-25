@@ -272,43 +272,112 @@ export function attachCharacterCloth( characterRig, physicsWorld = null, options
 
 	}
 
+	// Everything the garment reacts to, for the current pose
+	function readSurroundings() {
+
+		world._packColliders();
+
+		const pins = clothBody._pinnedAttachments.map( ( pin ) => pin.particleIdx * 3 );
+
+		return [
+			world.substeps, Number( world.hasGround ), world.groundY, world.gravity.x, world.gravity.y, world.gravity.z,
+			clothBody.stretchCompliance, clothBody.bendCompliance, clothBody.drag, clothBody.friction,
+			clothBody._windX, clothBody._windY, clothBody._windZ, clothBody.windTurbulence,
+			...world._sphereBuf.subarray( 0, world._sphereCount * 4 ),
+			...world._capsuleBuf.subarray( 0, world._capsuleCount * 7 ),
+			...world._boxBuf.subarray( 0, world._boxCount * 6 ),
+			...pins.flatMap( ( o ) => [ ...clothBody.positions.subarray( o, o + 3 ) ] ), ...clothBody.invMasses
+		];
+
+	}
+
+	const isSame = ( a, b ) => a.length === b.length && a.every( ( value, i ) => value === b[ i ] );
+
+	// The state one step before the end of the last evaluate(), so that the next frame of a video does not start at 0 again
+	let resume = null;
+
 	/**
 	 * Deterministically simulates character motion + attached cloth from `t = 0` up to `timeSeconds`
 	 * (resets cloth cleanly and steps fixed `world.fixedDt` intervals, ideal for offline MRQ).
 	 *
+	 * When a later time follows, only the steps in between are simulated. The result is the same.
+	 * After a change to the animation between 0 and now, call `physicsWorld.captureInitialState()` first.
+	 *
 	 * @param {number} timeSeconds - Target timeline time in seconds.
 	 * @param {?function(number): void} [updateCharacterFn=null] - Callback posing the character at time `t`.
-	 * @param {number} [preRollSeconds=0.25] - Optional settling pre-roll at `t = 0`.
+	 * @param {(number|{preRollSeconds: number})} [preRoll=0.25] - Optional settling pre-roll at `t = 0`, in seconds.
 	 */
-	function evaluate( timeSeconds, updateCharacterFn = null, preRollSeconds = 0.25 ) {
+	function evaluate( timeSeconds, updateCharacterFn = null, preRoll = 0.25 ) {
 
 		const targetT = Math.max( 0, Number.isFinite( timeSeconds ) ? timeSeconds : 0 );
 		const dt = world.fixedDt || ( 1 / 60 );
-
-		if ( typeof updateCharacterFn === 'function' ) updateCharacterFn( 0 );
-		world.reset();
-		syncAnchors();
-
-		// Pre-roll settling at t=0 so cape drapes naturally before motion begins
+		const preRollSeconds = typeof preRoll === 'number' ? preRoll : preRoll?.preRollSeconds ?? 0.25;
 		const preSteps = Math.max( 0, Math.round( preRollSeconds / dt ) );
-
-		for ( let i = 0; i < preSteps; i ++ ) {
-
-			syncAnchors();
-			world.step( dt );
-
-		}
-
 		const steps = Math.round( targetT / dt );
 
-		for ( let s = 1; s <= steps; s ++ ) {
+		const pose = ( time ) => {
 
-			const simT = Math.min( targetT, s * dt );
-			if ( typeof updateCharacterFn === 'function' ) updateCharacterFn( simT );
+			if ( typeof updateCharacterFn === 'function' ) updateCharacterFn( time );
 			syncAnchors();
-			world.step( dt );
+
+		};
+
+		const start = () => {
+
+			if ( typeof updateCharacterFn === 'function' ) updateCharacterFn( 0 );
+			world.reset();
+			syncAnchors();
+
+		};
+
+		start();
+
+		const surroundings = readSurroundings();
+		const alone = world.cloths.length === 1 && world.softBodies.length === 0 && world.rigidBodies.length === 0;
+		let done = - preSteps;
+
+		if ( resume !== null && alone && resume.done < steps && String( resume.updateCharacterFn ) === String( updateCharacterFn ) &&
+			resume.preSteps === preSteps && resume.initial === world._snapshots.get( 0 ) && isSame( resume.start, surroundings ) ) {
+
+			pose( resume.done * dt );
+
+			if ( isSame( resume.end, readSurroundings() ) ) {
+
+				world._restoreSnapshot( resume.state );
+				done = resume.done;
+
+			} else {
+
+				start();
+
+			}
 
 		}
+
+		resume = null;
+
+		world._ensureInitialSnapshot();
+
+		// Pre-roll settling at t=0 so cape drapes naturally before motion begins
+		for ( ; done < 0; done ++ ) world._advanceSingleFixedStep();
+
+		for ( let s = done + 1; s <= steps; s ++ ) {
+
+			if ( s === steps && alone ) {
+
+				resume = {
+					updateCharacterFn, preSteps, initial: world._snapshots.get( 0 ), start: surroundings,
+					done: s - 1, end: readSurroundings(), state: world._captureSnapshot( world._currentStep )
+				};
+
+			}
+
+			pose( Math.min( targetT, s * dt ) );
+			world._advanceSingleFixedStep();
+
+		}
+
+		world._syncAllVisuals();
 
 	}
 

@@ -1,0 +1,210 @@
+mod tiles;
+
+// Makes plaster, bricks, planks, brushed metal, concrete and cloth that repeat without a seam, for
+// generateSeamlessPBRTextureSet() in examples/jsm/scene/MeshTextureBaker.js. JavaScript has the same formulas.
+
+// A random number from 0 to 1 for a point of a lattice.
+fn knot(x: u32, y: u32, seed: u32) f32 {
+  let a: u32 = x.wrapping_mul(374761393) ^ y.wrapping_mul(668265263) ^ seed.wrapping_mul(1442695041);
+  let b: u32 = (a ^ shr_u32(a, 16)).wrapping_mul(2146121005);
+  let c: u32 = (b ^ shr_u32(b, 15)).wrapping_mul(2221713035);
+  ret (c ^ shr_u32(c, 16)) as f32 * (1.0 / 4294967296.0);
+}
+
+fn ease(t: f32) f32 { ret t * t * (3.0 - 2.0 * t); }
+
+fn all(v: f32) F32x4 { ret F32x4::splat(v); }
+fn mix(a: F32x4, b: F32x4, t: F32x4) F32x4 { ret a.add(b.sub(a).mul(t)); }
+fn byte(v: F32x4) U32x4 { ret v.max(all(0.0)).min(all(1.0)).mul(all(255.0)).add(all(0.5)).to_i32().to_u32(); }
+fn grey(v: F32x4) U32x4 { let b = byte(v); ret b.or(b.shl(8)).or(b.shl(16)).or(U32x4::splat(4278190080)); }
+
+// A wave from 0 to 1 that repeats at whole numbers: half of one plus the sine
+fn wave(turns: F32x4) F32x4 {
+  let t = turns.sub(turns.round_even());
+  let a = all(0.25).sub(t.abs().sub(all(0.25)).abs()).mul(all(6.2831855));
+  let q = a.mul(a);
+  let s = q.mul(all(0.0000026019031)).sub(all(0.00019807414)).mul(q).add(all(0.0083330255)).mul(q).sub(all(0.16666657)).mul(q).add(all(1.0)).mul(a);
+  ret all(0.5).add(t.lt(all(0.0)).select(s.neg(), s).mul(all(0.5)));
+}
+
+// 0 at both ends of a brick or plank and 1 inside. `edge` is the width of the joint.
+fn joint(at: f32, edge: f32) f32 { ret min_f32(1.0, min_f32(at, 1.0 - at) / edge); }
+
+fn put(mut pixels: []u32, at: usize, p: U32x4) {
+  if at + 4 <= pixels.len { p.store(mut pixels, at); ret; }
+  for j in at..pixels.len { pixels[j] = p.lane(j - at); }
+}
+
+// An octave of noise: how large its lattice is, its share of the sum and which of the two sums it belongs to.
+struct Octave { size: u32, seed: u32, part: f32, sum: usize }
+
+fn add_octaves(mut list: Vec[Octave], size: u32, count: u32, seed: u32, sum: usize) {
+  let whole: f32 = (shl_u32(1, count) - 1) as f32;
+  for o in 0..count {
+    list.push(Octave { size: shl_u32(size, o), seed: seed.wrapping_add(o.wrapping_mul(1013904223)), part: shl_u32(1, count - 1 - o) as f32 / whole, sum: sum });
+  }
+}
+
+// `kind` is the id of the preset, `period` how often the largest features repeat.
+pub fn seamless_maps(mut albedo: []u32, mut normal: []u32, mut rough: []u32, mut occlusion: []u32, w: u32, h: u32, kind: u32, period: u32, seed: u32, strength: f32, red: f32, green: f32, blue: f32) u32 {
+  let wide: usize = w as usize; let high: usize = h as usize; let n: usize = wide * high;
+  if n == 0 || w > 65536 || h > 65536 || period < 1 || period > 64 || albedo.len != n || normal.len != n || rough.len != n || occlusion.len != n { ret 0; }
+
+  let mut list: Vec[Octave] = vec_new();
+  if kind == 1 { add_octaves(mut list, 2 * period, 4, seed, 0); }
+  else if kind == 2 { add_octaves(mut list, period, 3, seed, 0); add_octaves(mut list, 2 * period, 3, seed.wrapping_add(9), 1); }
+  else if kind == 3 { add_octaves(mut list, period, 3, seed, 0); add_octaves(mut list, 4 * period, 1, seed.wrapping_add(19), 1); }
+  else if kind == 4 { add_octaves(mut list, period, 4, seed, 0); add_octaves(mut list, 4 * period, 1, seed.wrapping_add(53), 1); }
+  else if kind == 5 { add_octaves(mut list, 2 * period, 3, seed, 0); }
+  else { add_octaves(mut list, period, 4, seed, 0); add_octaves(mut list, 4 * period, 1, seed.wrapping_add(13), 1); }
+
+  // The lattice cell of each column in each octave, and how far to go to the next one. Two lattice rows of each octave
+  // are kept, already stretched to the width of the map; `held` tells the upper one
+  let room: usize = (wide + 3) / 4 * 4;
+  let mut cells: Vec[u32] = vec_filled(0, list.len * room); let mut shares: Vec[f32] = vec_filled(0.0, list.len * room);
+  for k in 0..list.len {
+    for x in 0..w {
+      let at: u32 = x * list[k].size;
+      cells[k * room + x as usize] = at / w; shares[k * room + x as usize] = ease((at % w) as f32 / w as f32);
+    }
+  }
+  let mut lines: Vec[f32] = vec_filled(0.0, 2 * list.len * room);
+  let mut held: Vec[u32] = vec_filled(4000000000, list.len);
+  let mut knots: Vec[f32] = vec_filled(0.0, 1025);
+  let mut noises: Vec[f32] = vec_filled(0.0, 2 * room);
+
+  // What each column has of the joints, threads and planks; for bricks of even and of odd rows
+  let mut shape: Vec[f32] = vec_filled(0.0, 2 * room); let mut tone: Vec[f32] = vec_filled(0.0, room); let mut inside: Vec[f32] = vec_filled(0.0, room);
+  let planks: u32 = max_u32(4, period); let threads: u32 = 4 * period;
+  for i in 0..w {
+    let x: usize = i as usize;
+    if kind == 1 {
+      for odd in 0..2 { shape[odd * room + x] = joint(((2 * i * period + odd as u32 * w) % (2 * w)) as f32 / (2 * w) as f32, 0.055); }
+    }
+    if kind == 2 {
+      inside[x] = (i * planks % w) as f32 / w as f32; shape[x] = joint(inside[x], 0.035);
+      tone[x] = knot(i * planks / w, 0, seed.wrapping_add(31));
+    }
+    if kind == 5 { shape[x] = (i * threads % w) as f32 / w as f32; shape[room + x] = (i * threads / w % 2) as f32; }
+  }
+  if kind == 5 { let mut x: usize = 0; while x < room { wave(F32x4::load(shape, x)).store(mut shape, x); x += 4; } }
+
+  // The heights, with a column more on both sides
+  let line: usize = room + 4;
+  let mut heights: Vec[f32] = vec_filled(0.0, line * high);
+  let one = all(1.0); let opaque = U32x4::splat(4278190080);
+  let mut brick: u32 = 4000000000;
+
+  for y in 0..high {
+    for x in 0..2 * room { noises[x] = 0.0; }
+    for k in 0..list.len {
+      let size: u32 = list[k].size; let from: u32 = list[k].seed; let sum: usize = list[k].sum * room;
+      let at: u32 = y as u32 * size; let cell: u32 = at / h;
+      if held[k] != cell {
+        for side in 0..2 {
+          let row: u32 = cell + side as u32;
+          if side == 0 && held[k] + 1 == cell { cont; } // it was the lower one
+          for x in 0..size { knots[x as usize] = knot(x, row % size, from); }
+          knots[size as usize] = knots[0];
+          let to: usize = (2 * k + (row % 2) as usize) * room;
+          for x in 0..wide {
+            let c: usize = cells[k * room + x] as usize;
+            lines[to + x] = knots[c] + (knots[c + 1] - knots[c]) * shares[k * room + x];
+          }
+        }
+        held[k] = cell;
+      }
+      let share = all(ease((at % h) as f32 / h as f32)); let part = all(list[k].part);
+      let upper: usize = (2 * k + (cell % 2) as usize) * room; let lower: usize = (2 * k + ((cell + 1) % 2) as usize) * room;
+      let mut x: usize = 0;
+      while x < room {
+        F32x4::load(noises, sum + x).add(mix(F32x4::load(lines, upper + x), F32x4::load(lines, lower + x), share).mul(part)).store(mut noises, sum + x);
+        x += 4;
+      }
+    }
+
+    // What this row has of them
+    let mut side: usize = 0; let mut across = one; let mut parity: f32 = 0.0;
+    if kind == 1 {
+      let at: u32 = y as u32 * 2 * period; let row: u32 = at / h;
+      side = (row % 2) as usize * room;
+      across = all(joint((at % h) as f32 / h as f32, 0.085));
+      if row != brick {
+        for i in 0..w { tone[i as usize] = knot((2 * i * period + row % 2 * w) / (2 * w) % period, row, seed.wrapping_add(77)); }
+        brick = row;
+      }
+    }
+    if kind == 3 { across = wave(all((y as u32 * 8 * period % h) as f32 / h as f32)); }
+    if kind == 5 { let at: u32 = y as u32 * threads; across = wave(all((at % h) as f32 / h as f32)); parity = (at / h % 2) as f32; }
+
+    let mut x: usize = 0;
+    while x < wide {
+      let a = F32x4::load(noises, x); let b = F32x4::load(noises, room + x);
+      let mut lift = one; let mut coarse = one; let mut open = one; let mut tint = one;
+      if kind == 1 {
+        let mask = F32x4::load(shape, side + x).min(across); let t = F32x4::load(tone, x);
+        lift = mask.mul(all(0.68).add(a.mul(all(0.28))).add(t.mul(all(0.08))));
+        coarse = all(0.92).sub(mask.mul(all(0.18).add(t.mul(all(0.08))))).add(a.mul(all(0.06)));
+        open = all(0.42).add(mask.mul(all(0.58)));
+        tint = all(0.72).add(mask.mul(all(0.18).add(t.mul(all(0.22)))));
+      } else if kind == 2 {
+        let seam = F32x4::load(shape, x); let t = F32x4::load(tone, x);
+        let ring = wave(F32x4::load(inside, x).add(t.mul(all(3.7))).add(a.mul(all(0.14))).mul(all(3.0))).mul(all(0.55)).add(b.mul(all(0.45)));
+        lift = seam.mul(all(0.55).add(ring.mul(all(0.45))));
+        coarse = all(0.46).add(one.sub(ring).mul(all(0.26))).add(one.sub(seam).mul(all(0.25)));
+        open = all(0.55).add(seam.mul(all(0.45)));
+        tint = all(0.78).add(t.mul(all(0.22))).add(ring.mul(all(0.14)));
+      } else if kind == 3 {
+        let streak = a.mul(all(0.35)).add(b.mul(all(0.45))).add(across.mul(all(0.2)));
+        lift = all(0.4).add(streak.mul(all(0.35)));
+        coarse = all(0.2).add(streak.mul(all(0.22)));
+        open = all(0.88).add(streak.mul(all(0.12)));
+        tint = all(0.9).add(streak.mul(all(0.16)));
+      } else if kind == 4 {
+        let pit = b.mul(all(1.0 / 0.22)).min(one);
+        lift = a.mul(all(0.72)).add(pit.mul(all(0.28)));
+        coarse = all(0.68).add(one.sub(lift).mul(all(0.26)));
+        open = all(0.65).add(pit.mul(all(0.25))).add(a.mul(all(0.1)));
+        tint = all(0.82).add(a.mul(all(0.24))).sub(one.sub(pit).mul(all(0.16)));
+      } else if kind == 5 {
+        let thread = F32x4::load(shape, x); let over = F32x4::load(shape, room + x).eq(all(parity));
+        let weave = over.select(thread, across).mul(all(0.78)).add(over.select(across, thread).mul(all(0.22)));
+        lift = weave.mul(all(0.82)).add(a.mul(all(0.18)));
+        coarse = all(0.82).add(one.sub(weave).mul(all(0.15)));
+        open = all(0.58).add(weave.mul(all(0.42)));
+        tint = all(0.84).add(weave.mul(all(0.2))).add(a.sub(all(0.5)).mul(all(0.08)));
+      } else {
+        lift = a.mul(all(0.78)).add(b.mul(all(0.22)));
+        coarse = all(0.74).add(one.sub(lift).mul(all(0.2)));
+        open = all(0.78).add(lift.mul(all(0.22)));
+        tint = all(0.88).add(a.mul(all(0.18)));
+      }
+      let i: usize = y * wide + x;
+      lift.store(mut heights, y * line + x + 1);
+      put(mut albedo, i, byte(tint.mul(all(red))).or(byte(tint.mul(all(green))).shl(8)).or(byte(tint.mul(all(blue))).shl(16)).or(opaque));
+      put(mut rough, i, grey(coarse));
+      put(mut occlusion, i, grey(open));
+      x += 4;
+    }
+    heights[y * line] = heights[y * line + wide];
+    heights[y * line + wide + 1] = heights[y * line + 1];
+  }
+
+  // The slope comes from the eight pixels around, on the other side of the map at the edges
+  let half = all(0.5); let steep = all(max_f32(0.0, strength));
+  for y in 0..high {
+    let above: usize = (y + high - 1) % high * line; let here: usize = y * line; let below: usize = (y + 1) % high * line;
+    let mut x: usize = 0;
+    while x < wide {
+      let tl = F32x4::load(heights, above + x); let tc = F32x4::load(heights, above + x + 1); let tr = F32x4::load(heights, above + x + 2);
+      let ml = F32x4::load(heights, here + x); let mr = F32x4::load(heights, here + x + 2);
+      let bl = F32x4::load(heights, below + x); let bc = F32x4::load(heights, below + x + 1); let br = F32x4::load(heights, below + x + 2);
+      let dx = tl.add(ml).add(ml).add(bl).sub(tr.add(mr).add(mr).add(br)).mul(steep);
+      let dy = tl.add(tc).add(tc).add(tr).sub(bl.add(bc).add(bc).add(br)).mul(steep);
+      let per = half.div(dx.mul(dx).add(dy.mul(dy)).add(one).sqrt());
+      put(mut normal, y * wide + x, byte(dx.mul(per).add(half)).or(byte(dy.mul(per).add(half)).shl(8)).or(byte(per.add(half)).shl(16)).or(opaque));
+      x += 4;
+    }
+  }
+  ret 1;
+}

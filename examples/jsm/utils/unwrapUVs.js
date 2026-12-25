@@ -1,6 +1,13 @@
 import { Box2, BufferGeometry, Float32BufferAttribute, Vector2, Vector3 } from 'three';
 import { remapAttribute } from './BufferGeometryUtils.js';
 import { potpack } from '../libs/potpack.module.js';
+import { NO_EDGE, groupHalfEdges, weldExact } from '../wasm/RustyTopology.js';
+import { wasmCheckChart, wasmSolveLSCM } from '../wasm/RustyWasmCore.js';
+
+const _edge = new Vector3();
+
+// Copying a chart with fewer triangles into WASM memory costs more than checking it here.
+const MIN_KERNEL_TRIANGLES = 4;
 
 /**
  * Generates a unique UV atlas for the meshes in a hierarchy, measured in world space.
@@ -138,16 +145,9 @@ function readMesh( mesh, settings ) {
 	const geometry = mesh.geometry, position = geometry.getAttribute( 'position' );
 	const index = geometry.index;
 	const count = index ? index.count : position.count;
-	const points = [], welds = [], unique = new Map();
-	for ( let i = 0; i < position.count; i ++ ) {
-
-		// Exact positional welding only, for topology; output attributes keep original identity.
-		const key = `${ position.getX( i ) },${ position.getY( i ) },${ position.getZ( i ) }`;
-		if ( ! unique.has( key ) ) unique.set( key, unique.size );
-		welds.push( unique.get( key ) );
-		points.push( mesh.getVertexPosition( i, new Vector3() ).applyMatrix4( mesh.matrixWorld ) );
-
-	}
+	// Exact positional welding only, for topology; output attributes keep original identity.
+	const points = [], welds = weldExact( [ position ] );
+	for ( let i = 0; i < position.count; i ++ ) points.push( mesh.getVertexPosition( i, new Vector3() ).applyMatrix4( mesh.matrixWorld ) );
 
 	const materials = new Int32Array( count / 3 );
 	for ( const group of geometry.groups ) {
@@ -156,45 +156,43 @@ function readMesh( mesh, settings ) {
 
 	}
 
-	const faces = [], edges = new Map();
+	const faces = [], start = new Uint32Array( count ).fill( NO_EDGE ), end = new Uint32Array( count );
 	for ( let offset = 0; offset < count; offset += 3 ) {
 
-		const vertices = [ 0, 1, 2 ].map( j => index ? index.getX( offset + j ) : offset + j );
-		const normal = new Vector3().subVectors( points[ vertices[ 1 ] ], points[ vertices[ 0 ] ] );
-		normal.cross( new Vector3().subVectors( points[ vertices[ 2 ] ], points[ vertices[ 0 ] ] ) );
+		const vertices = index ? [ index.getX( offset ), index.getX( offset + 1 ), index.getX( offset + 2 ) ] : [ offset, offset + 1, offset + 2 ];
+		const [ p, q, r ] = vertices, a = points[ p ], b = points[ q ], c = points[ r ];
+		const normal = new Vector3().subVectors( b, a ).cross( _edge.subVectors( c, a ) );
 		const area = normal.length() * 0.5;
-		const longest = Math.max( ...[ 0, 1, 2 ].map( j => points[ vertices[ j ] ].distanceToSquared( points[ vertices[ ( j + 1 ) % 3 ] ] ) ) );
+		const longest = Math.max( a.distanceToSquared( b ), b.distanceToSquared( c ), c.distanceToSquared( a ) );
 		// slivers beyond Float32 precision are excluded from the atlas
 		const ignored = ! ( area > longest * 1e-6 );
-		const face = { vertices, welds: vertices.map( v => welds[ v ] ), normal: normal.normalize(), area, ignored, neighbors: [] };
-		const f = faces.length;
+		const face = { vertices, welds: [ welds[ p ], welds[ q ], welds[ r ] ], normal: normal.normalize(), area, ignored, neighbors: [] };
 		faces.push( face );
 		if ( face.ignored ) continue;
 
 		for ( let j = 0; j < 3; j ++ ) {
 
-			const a = face.welds[ j ], b = face.welds[ ( j + 1 ) % 3 ];
-			const key = a < b ? `${ a },${ b }` : `${ b },${ a }`;
-			if ( ! edges.has( key ) ) edges.set( key, [] );
-			edges.get( key ).push( { f, j, a, b } );
+			start[ offset + j ] = face.welds[ j ]; end[ offset + j ] = face.welds[ ( j + 1 ) % 3 ];
 
 		}
 
 	}
 
 	const uv = geometry.getAttribute( 'uv' );
-	for ( const edge of edges.values() ) {
+	const { first, next } = groupHalfEdges( start, end ), used = new Uint8Array( count );
+	for ( const edge of first ) {
 
 		// Pair opposite half-edges by closest normal, so duplicated double-sided shells
 		// (four faces per edge) join each side separately instead of becoming all seams.
-		const pairs = [], used = new Set();
-		for ( const x of edge ) {
+		for ( let x = edge; x !== NO_EDGE; x = next[ x ] ) {
 
-			let best = null, bestDot = - Infinity;
-			for ( const y of edge ) {
+			const a = Math.floor( x / 3 );
+			let best = NO_EDGE, bestDot = - Infinity;
+			for ( let y = edge; y !== NO_EDGE; y = next[ y ] ) {
 
-				if ( used.has( x ) || used.has( y ) || y.a !== x.b || y.b !== x.a || materials[ x.f ] !== materials[ y.f ] ) continue;
-				const dot = faces[ x.f ].normal.dot( faces[ y.f ].normal );
+				const b = Math.floor( y / 3 );
+				if ( used[ x ] || used[ y ] || start[ y ] !== end[ x ] || end[ y ] !== start[ x ] || materials[ a ] !== materials[ b ] ) continue;
+				const dot = faces[ a ].normal.dot( faces[ b ].normal );
 				if ( dot > bestDot ) {
 
 					best = y; bestDot = dot;
@@ -203,26 +201,19 @@ function readMesh( mesh, settings ) {
 
 			}
 
-			if ( best ) {
+			if ( best === NO_EDGE ) continue;
+			used[ x ] = used[ best ] = 1;
 
-				pairs.push( [ x, best ] );
-				used.add( x ).add( best );
-
-			}
-
-		}
-
-		for ( const [ a, b ] of pairs ) {
-
+			const b = Math.floor( best / 3 );
 			if ( ( settings.respectUVSeams || settings.useInputUVs ) && uv ) {
 
-				const av = faces[ a.f ].vertices, bv = faces[ b.f ].vertices;
-				if ( ! equalUV( uv, av[ a.j ], bv[ ( b.j + 1 ) % 3 ] ) || ! equalUV( uv, av[ ( a.j + 1 ) % 3 ], bv[ b.j ] ) ) continue;
+				const av = faces[ a ].vertices, bv = faces[ b ].vertices, i = x % 3, j = best % 3;
+				if ( ! equalUV( uv, av[ i ], bv[ ( j + 1 ) % 3 ] ) || ! equalUV( uv, av[ ( i + 1 ) % 3 ], bv[ j ] ) ) continue;
 
 			}
 
-			faces[ a.f ].neighbors.push( b.f );
-			faces[ b.f ].neighbors.push( a.f );
+			faces[ a ].neighbors.push( b );
+			faces[ b ].neighbors.push( a );
 
 		}
 
@@ -230,7 +221,7 @@ function readMesh( mesh, settings ) {
 
 	// UV discontinuities can be cuts inside a connected chart (e.g. a slit
 	// cylinder). Keep the two coincident seam endpoints distinct in the solver.
-	const vertexKeys = welds.map( ( weld, i ) => uv && ( settings.respectUVSeams || settings.useInputUVs ) ? `${ weld },${ uv.getX( i ) },${ uv.getY( i ) }` : weld );
+	const vertexKeys = uv && ( settings.respectUVSeams || settings.useInputUVs ) ? weldExact( [ position, uv ] ) : welds;
 	return { mesh, original: geometry, points, faces, vertexKeys, faceCharts: new Int32Array( faces.length ).fill( - 1 ) };
 
 }
@@ -413,6 +404,9 @@ function connectedComponents( record, faces ) {
 }
 
 function checkChart( positions, triangles, uv, worldArea, settings ) {
+
+	const checked = triangles.length < MIN_KERNEL_TRIANGLES ? null : wasmCheckChart( positions, triangles, uv, worldArea, settings.maxStretch, settings.maxAreaRatio );
+	if ( checked !== null ) return checked.valid ? checked : null;
 
 	if ( uv.some( p => ! Number.isFinite( p[ 0 ] + p[ 1 ] ) ) ) return null;
 	let area = 0, maxStretch = 1, minRatio = Infinity, maxRatio = 0;
@@ -696,7 +690,7 @@ function rebuildGeometry( record, charts, settings ) {
 		const fallback = chart ? null : face.welds.map( weld => weldUVs.get( weld ) ).find( Boolean ) ?? [ 0, 0 ];
 		for ( let j = 0; j < 3; j ++ ) {
 
-			const vertex = face.vertices[ j ], key = chart ? `${ vertex },${ chartIndex }` : `${ vertex },${ fallback }`;
+			const vertex = face.vertices[ j ], key = chart ? vertex * charts.length + chartIndex : `${ vertex },${ fallback }`;
 			if ( ! lookup.has( key ) ) {
 
 				lookup.set( key, source.length );
@@ -746,6 +740,9 @@ function triangleFrame( positions, triangle ) {
 // Least squares conformal maps, solved with Jacobi-preconditioned conjugate gradients.
 // Two pinned vertices remove the similarity null modes. Returns null on failure.
 function solveLSCM( positions, triangles, initial ) {
+
+	const solved = wasmSolveLSCM( positions, triangles, initial );
+	if ( solved !== null ) return solved;
 
 	let pinA = 0, pinB = 0, distance = 0;
 	for ( let i = 1; i < initial.length; i ++ ) {

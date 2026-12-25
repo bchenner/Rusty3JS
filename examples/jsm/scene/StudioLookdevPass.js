@@ -29,6 +29,7 @@ import {
 } from 'three';
 
 import { calibrateMaterialAlbedo } from './StudioAssetLibrary.js';
+import { getPoints, groupPoints } from '../wasm/RustyWeld.js';
 
 function _deepFreeze( obj ) {
 
@@ -739,25 +740,16 @@ function bakeMeshLookdevMasks( geometry, options = {} ) {
 	const matrixWorld = options.matrixWorld || null;
 
 	// Build adjacency sums for discrete Laplacian curvature + normal divergence (handles welded coincident positions!)
-	const posKeyMap = new Map();
+	const { groups: vertToGroup } = groupPoints( getPoints( pos ), 10000 );
 	const uniqueVerts = [];
-	const vertToGroup = new Int32Array( vCount );
-
-	const qScale = 10000;
 
 	for ( let i = 0; i < vCount; i ++ ) {
 
-		const x = pos.getX( i );
-		const y = pos.getY( i );
-		const z = pos.getZ( i );
-		const key = `${ Math.round( x * qScale ) },${ Math.round( y * qScale ) },${ Math.round( z * qScale ) }`;
-		let gid = posKeyMap.get( key );
+		const gid = vertToGroup[ i ];
 
-		if ( gid === undefined ) {
+		if ( gid === uniqueVerts.length ) {
 
-			gid = uniqueVerts.length;
-			posKeyMap.set( key, gid );
-			uniqueVerts.push( { x, y, z, nx: 0, ny: 0, nz: 0, nCount: 0, sumDx: 0, sumDy: 0, sumDz: 0, deg: 0 } );
+			uniqueVerts.push( { x: pos.getX( i ), y: pos.getY( i ), z: pos.getZ( i ), nx: 0, ny: 0, nz: 0, nCount: 0, sumDx: 0, sumDy: 0, sumDz: 0, deg: 0 } );
 
 		}
 
@@ -766,7 +758,6 @@ function bakeMeshLookdevMasks( geometry, options = {} ) {
 		g.ny += norm.getY( i );
 		g.nz += norm.getZ( i );
 		g.nCount ++;
-		vertToGroup[ i ] = gid;
 
 	}
 

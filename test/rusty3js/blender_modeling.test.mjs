@@ -133,13 +133,24 @@ function countOpenBoundaryEdges( geometry ) {
 	const triCount = getTriangleCount( geometry );
 	const edgeCounts = new Map();
 
+	// Both sides of a texture seam have vertices at the same place
+	const pos = geometry.attributes.position;
+	const places = new Map();
+	const place = ( i ) => {
+
+		const key = `${ pos.getX( i ) }_${ pos.getY( i ) }_${ pos.getZ( i ) }`;
+		if ( ! places.has( key ) ) places.set( key, places.size );
+		return places.get( key );
+
+	};
+
 	for ( let t = 0; t < triCount; t ++ ) {
 
 		const b = t * 3;
 		const v = [
-			idx ? idx.getX( b ) : b,
-			idx ? idx.getX( b + 1 ) : b + 1,
-			idx ? idx.getX( b + 2 ) : b + 2
+			place( idx ? idx.getX( b ) : b ),
+			place( idx ? idx.getX( b + 1 ) : b + 1 ),
+			place( idx ? idx.getX( b + 2 ) : b + 2 )
 		];
 
 		for ( let k = 0; k < 3; k ++ ) {
@@ -624,7 +635,7 @@ describe( 'GeometryModifiers: ModifierStack & WASM bridge', () => {
 
 		const calls = [];
 		const mockBridge = {
-			subdivideLoopMesh( positions, indices, levels ) {
+			subdivideMesh( positions, indices, levels ) {
 
 				calls.push( `subdivide:${ levels }` );
 				return null; // delegate to JS fallback

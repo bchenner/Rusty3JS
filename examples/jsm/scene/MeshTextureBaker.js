@@ -296,7 +296,7 @@ function _dilateRGBA( buf, mask, width, height, passes ) {
 }
 
 // ---------------------------------------------------------------------------
-// Pure-JS Flat BVH (numerically equivalent fallback to Rust baking.rs)
+// Pure-JS Flat BVH (fallback of the kernels in smp/rays.smp)
 // ---------------------------------------------------------------------------
 
 function _buildJsBvh( positions, normals, indices ) {
@@ -850,114 +850,156 @@ function _jsBakeHighToLowNormal( lowPos, lowNorm, lowUv, lowIdx, hiPos, hiNorm, 
 
 }
 
-function _periodicHash2( ix, iy, period, seed ) {
+/**
+ * Computes a random number from 0 to 1 for a point of a lattice.
+ *
+ * @private
+ * @param {number} x - Integer x.
+ * @param {number} y - Integer y.
+ * @param {number} seed - The seed.
+ * @return {number} The number.
+ */
+function _knot( x, y, seed ) {
 
-	const px = ( ( ix % period ) + period ) % period;
-	const py = ( ( iy % period ) + period ) % period;
-	return _hashU32( ( Math.imul( px, 374761393 ) ^ Math.imul( py, 668265263 ) ^ Math.imul( seed, 1442695041 ) ) >>> 0 );
-
-}
-
-function _periodicNoise2( u, v, period, seed ) {
-
-	const x = u * period;
-	const y = v * period;
-	const ix = Math.floor( x );
-	const iy = Math.floor( y );
-	const fx = x - ix;
-	const fy = y - iy;
-	const sx = fx * fx * ( 3 - 2 * fx );
-	const sy = fy * fy * ( 3 - 2 * fy );
-
-	const n00 = _periodicHash2( ix, iy, period, seed );
-	const n10 = _periodicHash2( ix + 1, iy, period, seed );
-	const n01 = _periodicHash2( ix, iy + 1, period, seed );
-	const n11 = _periodicHash2( ix + 1, iy + 1, period, seed );
-	const nx0 = n00 + ( n10 - n00 ) * sx;
-	const nx1 = n01 + ( n11 - n01 ) * sx;
-	return nx0 + ( nx1 - nx0 ) * sy;
+	return _hashU32( ( Math.imul( x, 374761393 ) ^ Math.imul( y, 668265263 ) ^ Math.imul( seed, 1442695041 ) ) >>> 0 );
 
 }
 
-function _periodicFbm( u, v, basePeriod, octaves, seed ) {
+/**
+ * Prepares noise that repeats at the edges of a map, to be computed one row after the other. Each octave has half the
+ * size and weight of the one before.
+ *
+ * @private
+ * @param {number} width - Width of the map.
+ * @param {number} height - Height of the map.
+ * @param {number} period - Points of the coarsest lattice along each side.
+ * @param {number} count - Number of octaves.
+ * @param {number} seed - The seed.
+ * @return {Function} Takes a row of the map and gives a number from 0 to 1 for each pixel, in an array that is used again.
+ */
+function _createTileNoise( width, height, period, count, seed ) {
 
-	let sum = 0;
-	let norm = 0;
-	let amp = 1;
-	let per = Math.max( 2, basePeriod | 0 );
+	const sums = new Float64Array( width );
+	const octaves = Array.from( { length: count }, ( _, o ) => {
 
-	for ( let o = 0; o < octaves; o ++ ) {
-
-		sum += _periodicNoise2( u, v, per, ( seed + Math.imul( o, 1013904223 ) ) >>> 0 ) * amp;
-		norm += amp;
-		amp *= 0.5;
-		per *= 2;
-
-	}
-
-	return norm > 0 ? sum / norm : 0.5;
-
-}
-
-function _jsGenerateSeamlessPBRMaps( width, height, presetId, seed, scale, normalStrength, baseR, baseG, baseB ) {
-
-	const total = width * height;
-	const albedoRGBA = new Uint8Array( total * 4 );
-	const normalRGBA = new Uint8Array( total * 4 );
-	const roughRGBA = new Uint8Array( total * 4 );
-	const aoRGBA = new Uint8Array( total * 4 );
-	const heights = new Float32Array( total );
-
-	const per = Math.min( 64, Math.max( 2, Math.round( Math.max( 1, scale ) ) ) );
-	const invW = 1 / width;
-	const invH = 1 / height;
-
-	for ( let y = 0; y < height; y ++ ) {
-
-		const v = y * invH;
+		const size = period << o, cells = new Uint16Array( width ), shares = new Float64Array( width );
 
 		for ( let x = 0; x < width; x ++ ) {
 
-			const u = x * invW;
-			const idx = y * width + x;
-			const o = idx * 4;
+			cells[ x ] = x * size / width;
+			shares[ x ] = _ease( x * size % width / width );
 
-			let hVal = 0.5;
-			let roughVal = 0.7;
-			let aoVal = 0.9;
-			let tintMul = 1.0;
+		}
+
+		return { size, cells, shares, seed: seed + Math.imul( o, 1013904223 ), part: ( 1 << count - 1 - o ) / ( ( 1 << count ) - 1 ), held: - 2, upper: new Float64Array( width ), lower: new Float64Array( width ) };
+
+	} );
+
+	return ( y ) => {
+
+		sums.fill( 0 );
+
+		for ( const octave of octaves ) {
+
+			const { size, cells, shares, seed, part } = octave;
+			const cell = Math.floor( y * size / height ), share = _ease( y * size % height / height );
+
+			// The two rows of the lattice around, stretched to the width of the map, stay the same for many rows
+			while ( octave.held < cell ) {
+
+				octave.held = Math.max( octave.held + 1, cell - 1 );
+				[ octave.upper, octave.lower ] = [ octave.lower, octave.upper ];
+
+				for ( let x = 0; x < width; x ++ ) {
+
+					const row = ( octave.held + 1 ) % size;
+					const a = _knot( cells[ x ], row, seed ), b = _knot( ( cells[ x ] + 1 ) % size, row, seed );
+					octave.lower[ x ] = a + ( b - a ) * shares[ x ];
+
+				}
+
+			}
+
+			const { upper, lower } = octave;
+			for ( let x = 0; x < width; x ++ ) sums[ x ] += ( upper[ x ] + ( lower[ x ] - upper[ x ] ) * share ) * part;
+
+		}
+
+		return sums;
+
+	};
+
+}
+
+function _ease( t ) {
+
+	return t * t * ( 3 - 2 * t );
+
+}
+
+function _joint( at, edge ) {
+
+	return Math.min( 1, Math.min( at, 1 - at ) / edge );
+
+}
+
+function _wave( turns ) {
+
+	return Math.sin( turns * _TAU ) * 0.5 + 0.5;
+
+}
+
+/**
+ * Makes the maps of `generateSeamlessPBRTextureSet()` with the formulas of the kernel in `smp/tiles.smp`.
+ *
+ * @private
+ * @param {number} width - Width of the maps.
+ * @param {number} height - Height of the maps.
+ * @param {number} presetId - The `id` of the preset.
+ * @param {number} seed - The seed.
+ * @param {number} scale - How often the largest features repeat, from 2 to 64.
+ * @param {number} normalStrength - How deep the normals make the surface look.
+ * @param {number} baseR - Red of the material, from 0 to 1.
+ * @param {number} baseG - Its green.
+ * @param {number} baseB - Its blue.
+ * @return {{ albedoRGBA: Uint8Array, normalRGBA: Uint8Array, roughRGBA: Uint8Array, aoRGBA: Uint8Array }} The maps.
+ */
+function _jsGenerateSeamlessPBRMaps( width, height, presetId, seed, scale, normalStrength, baseR, baseG, baseB ) {
+
+	const [ albedoRGBA, normalRGBA, roughRGBA, aoRGBA ] = Array.from( { length: 4 }, () => new Uint8Array( width * height * 4 ).fill( 255 ) );
+	const heights = new Float32Array( width * height );
+	const per = Math.min( 64, Math.max( 2, Math.round( scale ) ) );
+	const noise = ( period, count, salt ) => _createTileNoise( width, height, period, count, seed + salt );
+
+	const noiseA = presetId === 1 ? noise( per * 2, 4, 0 ) : presetId === 5 ? noise( per * 2, 3, 0 ) : noise( per, presetId === 2 || presetId === 3 ? 3 : 4, 0 );
+	const noiseB = presetId === 1 || presetId === 5 ? noiseA : presetId === 2 ? noise( per * 2, 3, 9 ) : noise( per * 4, 1, presetId === 3 ? 19 : presetId === 4 ? 53 : 13 );
+
+	for ( let y = 0, idx = 0; y < height; y ++ ) {
+
+		const a = noiseA( y ), b = noiseB === noiseA ? a : noiseB( y );
+
+		for ( let x = 0; x < width; x ++, idx ++ ) {
+
+			const o = idx * 4;
+			let hVal, roughVal, aoVal, tintMul;
 
 			if ( presetId === 1 ) {
 
-				const rows = per * 2;
-				const cols = per;
-				const ry = v * rows;
-				const rowI = Math.floor( ry );
-				const rowF = ry - rowI;
-				const rx = u * cols + ( ( rowI & 1 ) !== 0 ? 0.5 : 0 );
-				const colI = Math.floor( rx );
-				const colF = rx - colI;
-				const mx = Math.min( 1, Math.min( colF, 1 - colF ) / 0.055 );
-				const my = Math.min( 1, Math.min( rowF, 1 - rowF ) / 0.085 );
-				const bm = Math.min( mx, my );
-				const grain = _periodicFbm( u, v, per * 2, 4, seed );
-				const variation = _periodicHash2( colI, rowI, per * 2, ( seed + 77 ) >>> 0 );
-				hVal = bm * ( 0.68 + grain * 0.28 + variation * 0.08 );
-				roughVal = 0.92 - bm * ( 0.18 + variation * 0.08 ) + grain * 0.06;
+				// Every other row is moved by half a brick; the brick that is cut by the edge goes on at the other side
+				const row = Math.floor( y * per * 2 / height ), at = 2 * x * per + row % 2 * width;
+				const bm = Math.min( _joint( at % ( 2 * width ) / ( 2 * width ), 0.055 ), _joint( y * per * 2 % height / height, 0.085 ) );
+				const variation = _knot( Math.floor( at / ( 2 * width ) ) % per, row, seed + 77 );
+				hVal = bm * ( 0.68 + a[ x ] * 0.28 + variation * 0.08 );
+				roughVal = 0.92 - bm * ( 0.18 + variation * 0.08 ) + a[ x ] * 0.06;
 				aoVal = 0.42 + bm * 0.58;
 				tintMul = 0.72 + bm * ( 0.18 + variation * 0.22 );
 
 			} else if ( presetId === 2 ) {
 
-				const planks = Math.max( 4, per );
-				const pxCoord = u * planks;
-				const plankI = Math.floor( pxCoord );
-				const plankF = pxCoord - plankI;
-				const seam = Math.min( 1, Math.min( plankF, 1 - plankF ) / 0.035 );
-				const pVar = _periodicHash2( plankI, 0, planks, ( seed + 31 ) >>> 0 );
-				const warp = _periodicFbm( u, v, per, 3, seed ) * 0.14;
-				const ring = ( Math.sin( ( u * planks + pVar * 3.7 + warp ) * Math.PI * 6 ) * 0.5 + 0.5 ) * 0.55
-					+ _periodicFbm( u, v, per * 2, 3, ( seed + 9 ) >>> 0 ) * 0.45;
+				const planks = Math.max( 4, per ), plankF = x * planks % width / width;
+				const seam = _joint( plankF, 0.035 );
+				const pVar = _knot( Math.floor( x * planks / width ), 0, seed + 31 );
+				const ring = _wave( 3 * ( plankF + pVar * 3.7 + a[ x ] * 0.14 ) ) * 0.55 + b[ x ] * 0.45;
 				hVal = seam * ( 0.55 + ring * 0.45 );
 				roughVal = 0.46 + ( 1 - ring ) * 0.26 + ( 1 - seam ) * 0.25;
 				aoVal = 0.55 + seam * 0.45;
@@ -965,9 +1007,7 @@ function _jsGenerateSeamlessPBRMaps( width, height, presetId, seed, scale, norma
 
 			} else if ( presetId === 3 ) {
 
-				const streak = _periodicFbm( u, v, per, 3, seed ) * 0.35
-					+ _periodicNoise2( u, v, per * 4, ( seed + 19 ) >>> 0 ) * 0.45
-					+ ( Math.sin( v * per * 16 * Math.PI ) * 0.5 + 0.5 ) * 0.2;
+				const streak = a[ x ] * 0.35 + b[ x ] * 0.45 + _wave( y * per * 8 % height / height ) * 0.2;
 				hVal = 0.4 + streak * 0.35;
 				roughVal = 0.2 + streak * 0.22;
 				aoVal = 0.88 + streak * 0.12;
@@ -975,35 +1015,28 @@ function _jsGenerateSeamlessPBRMaps( width, height, presetId, seed, scale, norma
 
 			} else if ( presetId === 4 ) {
 
-				const macroN = _periodicFbm( u, v, per, 4, seed );
-				const pits = _periodicNoise2( u, v, per * 4, ( seed + 53 ) >>> 0 );
-				const pitMask = pits < 0.22 ? pits / 0.22 : 1;
-				hVal = macroN * 0.72 + pitMask * 0.28;
+				const pitMask = Math.min( 1, b[ x ] / 0.22 );
+				hVal = a[ x ] * 0.72 + pitMask * 0.28;
 				roughVal = 0.68 + ( 1 - hVal ) * 0.26;
-				aoVal = 0.65 + pitMask * 0.25 + macroN * 0.1;
-				tintMul = 0.82 + macroN * 0.24 - ( 1 - pitMask ) * 0.16;
+				aoVal = 0.65 + pitMask * 0.25 + a[ x ] * 0.1;
+				tintMul = 0.82 + a[ x ] * 0.24 - ( 1 - pitMask ) * 0.16;
 
 			} else if ( presetId === 5 ) {
 
-				const threads = per * 4;
-				const wu = Math.sin( u * threads * _TAU ) * 0.5 + 0.5;
-				const wv = Math.sin( v * threads * _TAU ) * 0.5 + 0.5;
-				const over = ( ( Math.floor( u * threads ) + Math.floor( v * threads ) ) & 1 ) === 0;
-				const weave = over ? ( wu * 0.78 + wv * 0.22 ) : ( wv * 0.78 + wu * 0.22 );
-				const fuzz = _periodicFbm( u, v, per * 2, 3, seed );
-				hVal = weave * 0.82 + fuzz * 0.18;
+				const u = x * per * 4 / width, v = y * per * 4 / height;
+				const over = ( Math.floor( u ) + Math.floor( v ) ) % 2 === 0;
+				const weave = _wave( over ? u : v ) * 0.78 + _wave( over ? v : u ) * 0.22;
+				hVal = weave * 0.82 + a[ x ] * 0.18;
 				roughVal = 0.82 + ( 1 - weave ) * 0.15;
 				aoVal = 0.58 + weave * 0.42;
-				tintMul = 0.84 + weave * 0.2 + ( fuzz - 0.5 ) * 0.08;
+				tintMul = 0.84 + weave * 0.2 + ( a[ x ] - 0.5 ) * 0.08;
 
 			} else {
 
-				const n = _periodicFbm( u, v, per, 4, seed );
-				const fine = _periodicNoise2( u, v, per * 4, ( seed + 13 ) >>> 0 );
-				hVal = n * 0.78 + fine * 0.22;
+				hVal = a[ x ] * 0.78 + b[ x ] * 0.22;
 				roughVal = 0.74 + ( 1 - hVal ) * 0.2;
 				aoVal = 0.78 + hVal * 0.22;
-				tintMul = 0.88 + n * 0.18;
+				tintMul = 0.88 + a[ x ] * 0.18;
 
 			}
 
@@ -1011,46 +1044,31 @@ function _jsGenerateSeamlessPBRMaps( width, height, presetId, seed, scale, norma
 			albedoRGBA[ o ] = _floatToU8( baseR * tintMul );
 			albedoRGBA[ o + 1 ] = _floatToU8( baseG * tintMul );
 			albedoRGBA[ o + 2 ] = _floatToU8( baseB * tintMul );
-			albedoRGBA[ o + 3 ] = 255;
-
-			const rb = _floatToU8( roughVal );
-			roughRGBA[ o ] = rb;
-			roughRGBA[ o + 1 ] = rb;
-			roughRGBA[ o + 2 ] = rb;
-			roughRGBA[ o + 3 ] = 255;
-
-			const ab = _floatToU8( aoVal );
-			aoRGBA[ o ] = ab;
-			aoRGBA[ o + 1 ] = ab;
-			aoRGBA[ o + 2 ] = ab;
-			aoRGBA[ o + 3 ] = 255;
+			roughRGBA[ o ] = roughRGBA[ o + 1 ] = roughRGBA[ o + 2 ] = _floatToU8( roughVal );
+			aoRGBA[ o ] = aoRGBA[ o + 1 ] = aoRGBA[ o + 2 ] = _floatToU8( aoVal );
 
 		}
 
 	}
 
+	// The slope comes from the eight pixels around, on the other side of the map at the edges
 	const strength = Math.max( 0, normalStrength );
 
-	for ( let y = 0; y < height; y ++ ) {
+	for ( let y = 0, o = 0; y < height; y ++ ) {
 
-		const ym = y === 0 ? height - 1 : y - 1;
-		const yp = y + 1 === height ? 0 : y + 1;
+		const above = ( y + height - 1 ) % height * width, here = y * width, below = ( y + 1 ) % height * width;
 
-		for ( let x = 0; x < width; x ++ ) {
+		for ( let x = 0; x < width; x ++, o += 4 ) {
 
 			const xm = x === 0 ? width - 1 : x - 1;
 			const xp = x + 1 === width ? 0 : x + 1;
 
-			const dx = ( heights[ ym * width + xp ] + 2 * heights[ y * width + xp ] + heights[ yp * width + xp ] )
-				- ( heights[ ym * width + xm ] + 2 * heights[ y * width + xm ] + heights[ yp * width + xm ] );
-			const dy = ( heights[ yp * width + xm ] + 2 * heights[ yp * width + x ] + heights[ yp * width + xp ] )
-				- ( heights[ ym * width + xm ] + 2 * heights[ ym * width + x ] + heights[ ym * width + xp ] );
-			const [ nx, ny, nz ] = _normalize3( - dx * strength, - dy * strength, 1 );
-			const o = ( y * width + x ) * 4;
-			normalRGBA[ o ] = _floatToU8( nx * 0.5 + 0.5 );
-			normalRGBA[ o + 1 ] = _floatToU8( ny * 0.5 + 0.5 );
-			normalRGBA[ o + 2 ] = _floatToU8( nz * 0.5 + 0.5 );
-			normalRGBA[ o + 3 ] = 255;
+			const dx = ( heights[ above + xm ] + 2 * heights[ here + xm ] + heights[ below + xm ] - heights[ above + xp ] - 2 * heights[ here + xp ] - heights[ below + xp ] ) * strength;
+			const dy = ( heights[ above + xm ] + 2 * heights[ above + x ] + heights[ above + xp ] - heights[ below + xm ] - 2 * heights[ below + x ] - heights[ below + xp ] ) * strength;
+			const half = 0.5 / Math.sqrt( dx * dx + dy * dy + 1 );
+			normalRGBA[ o ] = _floatToU8( dx * half + 0.5 );
+			normalRGBA[ o + 1 ] = _floatToU8( dy * half + 0.5 );
+			normalRGBA[ o + 2 ] = _floatToU8( half + 0.5 );
 
 		}
 
@@ -1083,7 +1101,7 @@ function _makeDataTexture( rgba, width, height, isColor = false, repeat = false 
  * Bakes raytraced 2D UV Ambient Occlusion (`aoMap`), Tangent-Space Bent Normals (`bentNormalMap`),
  * and optional Subsurface Scattering Thickness (`thicknessMap`) for a Three.js `BufferGeometry`.
  *
- * Uses Rust/WASM BVH raytracing (`baking.rs`) automatically when available with bit/numerically
+ * Uses the kernels in `smp/rays.smp` automatically when available, with a numerically
  * equivalent pure-JS fallback.
  *
  * @param {BufferGeometry} geometry - Input mesh geometry (auto-unwrapped with `generateCleanUVs` if `uv` is missing).
@@ -1313,7 +1331,7 @@ export function bakeHighToLowNormalMap( lowPolyGeometry, highPolyGeometry, optio
 
 /**
  * Generates a 100% tileable seamless 2D PBR texture set (`map`, `normalMap`, `roughnessMap`, `aoMap`)
- * compatible with WebGL, WebGPU, and `.glb` export — accelerated via Rust/WASM (`baking.rs`).
+ * compatible with WebGL, WebGPU, and `.glb` export, with a Schrimp kernel (`smp/tiles.smp`).
  *
  * @param {(string|Object)} [presetOrOptions='PLASTER'] - Key in {@link SEAMLESS_TEXTURE_PRESETS} or config object.
  * @param {Object} [overrides={}] - Optional overrides (`size`, `seed`, `scale`, `normalStrength`, `color`, `repeat`, `useWasm`).
@@ -1353,7 +1371,7 @@ export function generateSeamlessPBRTextureSet( presetOrOptions = 'PLASTER', over
 	const seed = ( opts.seed !== undefined ? opts.seed : 42 ) >>> 0;
 	const scale = opts.scale !== undefined ? Math.max( 1, opts.scale ) : preset.scale;
 	const normalStrength = opts.normalStrength !== undefined ? Math.max( 0, opts.normalStrength ) : preset.normalStrength;
-	const c = new Color( opts.color !== undefined ? opts.color : preset.color );
+	const c = new Color( opts.color !== undefined ? opts.color : preset.color ).getRGB( {}, SRGBColorSpace ); // the bytes of `map` are sRGB
 	const allowWasm = opts.useWasm !== false;
 
 	let res = null;

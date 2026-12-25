@@ -32,31 +32,16 @@ import {
 } from 'three';
 
 import { smoothMesh } from './GeometryModifiers.js';
+import { numberEdges, PairTable } from '../utils/FastEdges.js';
+import { averageGroups, getPoints, weldPoints } from '../wasm/RustyWeld.js';
+import { applyCorners, readCorners, takeCorners } from './CornerData.js';
 
 const TWO_PI = Math.PI * 2.0;
 const DEG_TO_RAD = Math.PI / 180.0;
-const EDGE_KEY_STRIDE = 16777216; // 2^24 (exact integer keys in IEEE 754 f64)
 
 // ---------------------------------------------------------------------------
 // Internal Geometry & Spatial Welding Helpers
 // ---------------------------------------------------------------------------
-
-/**
- * Computes a collision-free undirected edge key for vertex pair `(a, b)`.
- *
- * @private
- * @param {number} a - First vertex index.
- * @param {number} b - Second vertex index.
- * @return {number|string} Undirected edge key.
- */
-function _undirectedEdgeKey( a, b ) {
-
-	const lo = a < b ? a : b;
-	const hi = a < b ? b : a;
-	if ( hi < EDGE_KEY_STRIDE ) return lo * EDGE_KEY_STRIDE + hi;
-	return `${ lo }_${ hi }`;
-
-}
 
 /**
  * Computes area-weighted smooth vertex normals from flat position and index buffers.
@@ -285,6 +270,34 @@ function _flipWindingInPlace( indices, normals = null ) {
 }
 
 /**
+ * Returns the next corner of the same triangle.
+ *
+ * @private
+ * @param {number} corner - A corner, three for each triangle.
+ * @return {number} The next one.
+ */
+function _nextCorner( corner ) {
+
+	return corner % 3 === 2 ? corner - 2 : corner + 1;
+
+}
+
+/**
+ * Computes the length of a vector, several times faster than `Math.hypot()`.
+ *
+ * @private
+ * @param {number} x - The x component.
+ * @param {number} y - The y component.
+ * @param {number} z - The z component.
+ * @return {number} The length.
+ */
+function _length( x, y, z ) {
+
+	return Math.sqrt( x * x + y * y + z * z );
+
+}
+
+/**
  * Spatially welds vertices within Euclidean distance `tolerance` using a 27-neighbor
  * spatial hash grid so seam vertices straddling quantization boundaries still merge cleanly.
  * Preserves ALL input triangles (including collapsed/degenerate ones) so callers can inspect
@@ -369,149 +382,26 @@ function _weldSpatialBuffers( geometry, tolerance = 1e-5 ) {
 
 	}
 
-	const cellSize = tolerance;
-	const invCell = 1.0 / cellSize;
-	const tolSq = tolerance * tolerance;
-	const grid = new Map();
-	const remap = new Uint32Array( srcCount );
-	const repPos = [];
-	const sumPos = [];
-	const repUV = uvAttr ? [] : null;
-	const counts = [];
-	let uniqueCount = 0;
+	const points = getPoints( posAttr );
+	const { groups: remap, count: uniqueCount } = weldPoints( points, tolerance );
+	const positions = averageGroups( points, 3, remap, uniqueCount );
+	const uvs = uvAttr ? new Float32Array( uniqueCount * 2 ) : null;
 
-	for ( let i = 0; i < srcCount; i ++ ) {
+	if ( uvs ) {
 
-		const x = posAttr.getX( i );
-		const y = posAttr.getY( i );
-		const z = posAttr.getZ( i );
+		for ( let i = 0, id = 0; id < uniqueCount; i ++ ) {
 
-		if ( ! Number.isFinite( x ) || ! Number.isFinite( y ) || ! Number.isFinite( z ) ) {
+			if ( remap[ i ] !== id ) continue;
 
-			const id = uniqueCount ++;
-			repPos.push( x, y, z );
-			sumPos.push( x, y, z );
-			if ( repUV ) repUV.push( uvAttr.getX( i ), uvAttr.getY( i ) );
-			counts.push( 1 );
-			remap[ i ] = id;
-			continue;
+			// first vertex of the group
+			uvs[ id * 2 ] = uvAttr.getX( i );
+			uvs[ id * 2 + 1 ] = uvAttr.getY( i );
+			id ++;
 
 		}
-
-		const cx = Math.floor( x * invCell );
-		const cy = Math.floor( y * invCell );
-		const cz = Math.floor( z * invCell );
-		const homeKey = `${ cx },${ cy },${ cz }`;
-
-		let foundId = - 1;
-		const homeBucket = grid.get( homeKey );
-
-		if ( homeBucket ) {
-
-			for ( let k = 0; k < homeBucket.length; k ++ ) {
-
-				const id = homeBucket[ k ];
-				const o = id * 3;
-				const dx = repPos[ o ] - x;
-				const dy = repPos[ o + 1 ] - y;
-				const dz = repPos[ o + 2 ] - z;
-
-				if ( dx * dx + dy * dy + dz * dz <= tolSq ) {
-
-					foundId = id;
-					break;
-
-				}
-
-			}
-
-		}
-
-		if ( foundId === - 1 ) {
-
-			let bestDistSq = tolSq;
-
-			for ( let ox = - 1; ox <= 1; ox ++ ) {
-
-				for ( let oy = - 1; oy <= 1; oy ++ ) {
-
-					for ( let oz = - 1; oz <= 1; oz ++ ) {
-
-						if ( ox === 0 && oy === 0 && oz === 0 ) continue;
-						const bucket = grid.get( `${ cx + ox },${ cy + oy },${ cz + oz }` );
-						if ( ! bucket ) continue;
-
-						for ( let k = 0; k < bucket.length; k ++ ) {
-
-							const id = bucket[ k ];
-							const o = id * 3;
-							const dx = repPos[ o ] - x;
-							const dy = repPos[ o + 1 ] - y;
-							const dz = repPos[ o + 2 ] - z;
-							const dSq = dx * dx + dy * dy + dz * dz;
-
-							if ( dSq <= bestDistSq ) {
-
-								bestDistSq = dSq;
-								foundId = id;
-
-							}
-
-						}
-
-					}
-
-				}
-
-			}
-
-		}
-
-		if ( foundId === - 1 ) {
-
-			foundId = uniqueCount ++;
-			repPos.push( x, y, z );
-			sumPos.push( x, y, z );
-			if ( repUV ) repUV.push( uvAttr.getX( i ), uvAttr.getY( i ) );
-			counts.push( 1 );
-
-			if ( homeBucket ) {
-
-				homeBucket.push( foundId );
-
-			} else {
-
-				grid.set( homeKey, [ foundId ] );
-
-			}
-
-		} else {
-
-			const o = foundId * 3;
-			sumPos[ o ] += x;
-			sumPos[ o + 1 ] += y;
-			sumPos[ o + 2 ] += z;
-			counts[ foundId ] ++;
-
-		}
-
-		remap[ i ] = foundId;
 
 	}
 
-	const positions = new Float32Array( uniqueCount * 3 );
-
-	for ( let i = 0; i < uniqueCount; i ++ ) {
-
-		const inv = 1.0 / counts[ i ];
-		const o = i * 3;
-		positions[ o ] = sumPos[ o ] * inv;
-		positions[ o + 1 ] = sumPos[ o + 1 ] * inv;
-		positions[ o + 2 ] = sumPos[ o + 2 ] * inv;
-
-	}
-
-	const uvs = repUV ? new Float32Array( repUV ) : null;
 	const indices = new Uint32Array( triCount * 3 );
 
 	for ( let t = 0; t < triCount; t ++ ) {
@@ -579,9 +469,6 @@ function _computeCreaseAwareBuffers( positions, indices, creaseAngle = 45, uvs =
 	const faceNz = new Float64Array( fCount );
 	const faceWeight = new Float64Array( fCount );
 
-	// Incident faces per vertex
-	const vertFaces = Array.from( { length: vCount }, () => [] );
-
 	for ( let t = 0; t < fCount; t ++ ) {
 
 		const b = t * 3;
@@ -627,131 +514,91 @@ function _computeCreaseAwareBuffers( positions, indices, creaseAngle = 45, uvs =
 
 		}
 
-		vertFaces[ ia ].push( t );
-		vertFaces[ ib ].push( t );
-		vertFaces[ ic ].push( t );
-
 	}
 
-	const cosThreshold = creaseAngle <= 0 ? 1.0001 : Math.cos( creaseAngle * DEG_TO_RAD );
+	// The corners at each vertex: those of vertex v are vertCorners[ starts[ v ] ] to vertCorners[ starts[ v + 1 ] - 1 ]
+	const starts = new Uint32Array( vCount + 1 );
+	for ( let i = 0; i < fCount * 3; i ++ ) starts[ indices[ i ] + 1 ] ++;
 
-	const outPos = [];
-	const outNorm = [];
-	const outUV = uvs ? [] : null;
-	const outIdx = new Uint32Array( fCount * 3 );
-
-	// Map (face, corner) -> new vertex id via per-vertex smooth groups
-	const triCornerTarget = new Int32Array( fCount * 3 ).fill( - 1 );
+	let maxCorners = 0;
 
 	for ( let v = 0; v < vCount; v ++ ) {
 
-		const faces = vertFaces[ v ];
-		const kCount = faces.length;
-		if ( kCount === 0 ) continue;
+		maxCorners = Math.max( maxCorners, starts[ v + 1 ] );
+		starts[ v + 1 ] += starts[ v ];
 
-		// Quick check: are all incident faces pairwise within creaseAngle?
-		let allSmooth = kCount === 1;
+	}
 
-		if ( ! allSmooth && creaseAngle > 0 ) {
+	const vertCorners = new Uint32Array( fCount * 3 );
+	const ends = starts.slice();
+	for ( let i = 0; i < fCount * 3; i ++ ) vertCorners[ ends[ indices[ i ] ] ++ ] = i;
 
-			allSmooth = true;
-			const refF = faces[ 0 ];
-			const rnx = faceNx[ refF ];
-			const rny = faceNy[ refF ];
-			const rnz = faceNz[ refF ];
+	const cosThreshold = creaseAngle <= 0 ? 1.0001 : Math.cos( creaseAngle * DEG_TO_RAD );
 
-			for ( let i = 1; i < kCount; i ++ ) {
+	// There are at most as many new vertices as corners
+	const outPos = new Float32Array( fCount * 9 );
+	const outNorm = new Float32Array( fCount * 9 );
+	const outUV = uvs ? new Float32Array( fCount * 6 ) : null;
+	const outIdx = new Uint32Array( fCount * 3 );
+	let outCount = 0;
 
-				const fi = faces[ i ];
-				const dot = rnx * faceNx[ fi ] + rny * faceNy[ fi ] + rnz * faceNz[ fi ];
-				if ( dot < cosThreshold ) {
+	const visited = new Uint8Array( maxCorners );
+	const group = new Uint32Array( maxCorners );
 
-					allSmooth = false;
-					break;
+	for ( let v = 0; v < vCount; v ++ ) {
 
-				}
+		const begin = starts[ v ];
+		const kCount = starts[ v + 1 ] - begin;
+		visited.fill( 0, 0, kCount );
 
-			}
+		// Quick check: are all faces at the vertex within creaseAngle of the first one?
+		let allSmooth = kCount === 1 || creaseAngle > 0;
+		const refF = kCount > 0 ? ( vertCorners[ begin ] / 3 ) | 0 : 0;
 
-		}
+		for ( let i = 1; i < kCount && allSmooth; i ++ ) {
 
-		const v3 = v * 3;
-		const px = positions[ v3 ];
-		const py = positions[ v3 + 1 ];
-		const pz = positions[ v3 + 2 ];
-		const uvx = uvs ? uvs[ v * 2 ] : 0;
-		const uvy = uvs ? uvs[ v * 2 + 1 ] : 0;
-
-		if ( allSmooth ) {
-
-			let sx = 0;
-			let sy = 0;
-			let sz = 0;
-
-			for ( let i = 0; i < kCount; i ++ ) {
-
-				const fi = faces[ i ];
-				const w = faceWeight[ fi ];
-				sx += faceNx[ fi ] * w;
-				sy += faceNy[ fi ] * w;
-				sz += faceNz[ fi ] * w;
-
-			}
-
-			const nLen = Math.sqrt( sx * sx + sy * sy + sz * sz );
-			const inv = nLen > 1e-12 ? 1.0 / nLen : 0;
-			const newId = ( outPos.length / 3 ) | 0;
-
-			outPos.push( px, py, pz );
-			outNorm.push( inv > 0 ? sx * inv : 0, inv > 0 ? sy * inv : 1, inv > 0 ? sz * inv : 0 );
-			if ( outUV ) outUV.push( uvx, uvy );
-
-			for ( let i = 0; i < kCount; i ++ ) {
-
-				const fi = faces[ i ];
-				const base = fi * 3;
-				if ( indices[ base ] === v ) triCornerTarget[ base ] = newId;
-				if ( indices[ base + 1 ] === v ) triCornerTarget[ base + 1 ] = newId;
-				if ( indices[ base + 2 ] === v ) triCornerTarget[ base + 2 ] = newId;
-
-			}
-
-			continue;
+			const fi = ( vertCorners[ begin + i ] / 3 ) | 0;
+			const dot = faceNx[ refF ] * faceNx[ fi ] + faceNy[ refF ] * faceNy[ fi ] + faceNz[ refF ] * faceNz[ fi ];
+			if ( dot < cosThreshold ) allSmooth = false;
 
 		}
 
-		// Cluster incident faces into smooth groups via BFS over smooth dihedral neighbors
-		const visited = new Uint8Array( kCount );
-
+		// Cluster the faces into smooth groups via BFS over smooth dihedral neighbors
 		for ( let start = 0; start < kCount; start ++ ) {
 
 			if ( visited[ start ] ) continue;
-			visited[ start ] = 1;
-			const group = [ start ];
-			let head = 0;
 
-			if ( creaseAngle > 0 ) {
+			let groupSize = 0;
 
-				while ( head < group.length ) {
+			if ( allSmooth ) {
 
-					const curLocal = group[ head ++ ];
-					const curF = faces[ curLocal ];
-					const cnx = faceNx[ curF ];
-					const cny = faceNy[ curF ];
-					const cnz = faceNz[ curF ];
+				while ( groupSize < kCount ) group[ groupSize ] = groupSize ++;
+				visited.fill( 1, 0, kCount );
 
-					for ( let other = 0; other < kCount; other ++ ) {
+			} else {
 
-						if ( visited[ other ] ) continue;
-						const othF = faces[ other ];
-						const dot = cnx * faceNx[ othF ] + cny * faceNy[ othF ] + cnz * faceNz[ othF ];
+				group[ groupSize ++ ] = start;
+				visited[ start ] = 1;
 
-						if ( dot >= cosThreshold ) {
+			}
 
-							visited[ other ] = 1;
-							group.push( other );
+			for ( let head = 0; ! allSmooth && creaseAngle > 0 && head < groupSize; head ++ ) {
 
-						}
+				const curF = ( vertCorners[ begin + group[ head ] ] / 3 ) | 0;
+				const cnx = faceNx[ curF ];
+				const cny = faceNy[ curF ];
+				const cnz = faceNz[ curF ];
+
+				for ( let other = 0; other < kCount; other ++ ) {
+
+					if ( visited[ other ] ) continue;
+					const othF = ( vertCorners[ begin + other ] / 3 ) | 0;
+					const dot = cnx * faceNx[ othF ] + cny * faceNy[ othF ] + cnz * faceNz[ othF ];
+
+					if ( dot >= cosThreshold ) {
+
+						visited[ other ] = 1;
+						group[ groupSize ++ ] = other;
 
 					}
 
@@ -763,49 +610,47 @@ function _computeCreaseAwareBuffers( positions, indices, creaseAngle = 45, uvs =
 			let sy = 0;
 			let sz = 0;
 
-			for ( let g = 0; g < group.length; g ++ ) {
+			for ( let g = 0; g < groupSize; g ++ ) {
 
-				const fi = faces[ group[ g ] ];
+				const corner = vertCorners[ begin + group[ g ] ];
+				const fi = ( corner / 3 ) | 0;
 				const w = faceWeight[ fi ];
 				sx += faceNx[ fi ] * w;
 				sy += faceNy[ fi ] * w;
 				sz += faceNz[ fi ] * w;
+				outIdx[ corner ] = outCount;
 
 			}
 
 			const nLen = Math.sqrt( sx * sx + sy * sy + sz * sz );
 			const inv = nLen > 1e-12 ? 1.0 / nLen : 0;
-			const newId = ( outPos.length / 3 ) | 0;
+			const o = outCount * 3;
 
-			outPos.push( px, py, pz );
-			outNorm.push( inv > 0 ? sx * inv : 0, inv > 0 ? sy * inv : 1, inv > 0 ? sz * inv : 0 );
-			if ( outUV ) outUV.push( uvx, uvy );
+			outPos[ o ] = positions[ v * 3 ];
+			outPos[ o + 1 ] = positions[ v * 3 + 1 ];
+			outPos[ o + 2 ] = positions[ v * 3 + 2 ];
+			outNorm[ o ] = inv > 0 ? sx * inv : 0;
+			outNorm[ o + 1 ] = inv > 0 ? sy * inv : 1;
+			outNorm[ o + 2 ] = inv > 0 ? sz * inv : 0;
 
-			for ( let g = 0; g < group.length; g ++ ) {
+			if ( outUV ) {
 
-				const fi = faces[ group[ g ] ];
-				const base = fi * 3;
-				if ( indices[ base ] === v ) triCornerTarget[ base ] = newId;
-				if ( indices[ base + 1 ] === v ) triCornerTarget[ base + 1 ] = newId;
-				if ( indices[ base + 2 ] === v ) triCornerTarget[ base + 2 ] = newId;
+				outUV[ outCount * 2 ] = uvs[ v * 2 ];
+				outUV[ outCount * 2 + 1 ] = uvs[ v * 2 + 1 ];
 
 			}
+
+			outCount ++;
 
 		}
 
 	}
 
-	for ( let i = 0; i < fCount * 3; i ++ ) {
-
-		outIdx[ i ] = triCornerTarget[ i ] >= 0 ? triCornerTarget[ i ] : 0;
-
-	}
-
 	return {
-		positions: new Float32Array( outPos ),
+		positions: outPos.slice( 0, outCount * 3 ),
 		indices: outIdx,
-		normals: new Float32Array( outNorm ),
-		uvs: outUV ? new Float32Array( outUV ) : null
+		normals: outNorm.slice( 0, outCount * 3 ),
+		uvs: outUV ? outUV.slice( 0, outCount * 2 ) : null
 	};
 
 }
@@ -836,7 +681,7 @@ function _scoreToGrade( score ) {
  * Computes aspect-ratio percentile statistics from an array of triangle aspect ratios.
  *
  * @private
- * @param {Array<number>} ratios - Per-triangle `maxEdge / altitude` values.
+ * @param {ArrayLike<number>} ratios - Per-triangle `maxEdge / altitude` values.
  * @param {number} sliverThreshold - Ratio above which a triangle counts as a sliver.
  * @return {{ median: number, p95: number, max: number, sliverCount: number }} Aspect ratio summary.
  */
@@ -845,7 +690,7 @@ function _summarizeAspectRatios( ratios, sliverThreshold ) {
 	const n = ratios.length;
 	if ( n === 0 ) return { median: 0, p95: 0, max: 0, sliverCount: 0 };
 
-	const sorted = ratios.slice().sort( ( a, b ) => a - b );
+	const sorted = new Float64Array( ratios ).sort();
 	const mid = Math.floor( n * 0.5 );
 	const median = ( n % 2 === 1 ) ? sorted[ mid ] : 0.5 * ( sorted[ mid - 1 ] + sorted[ mid ] );
 	const p95Idx = Math.min( n - 1, Math.floor( ( n - 1 ) * 0.95 ) );
@@ -1050,9 +895,10 @@ function _evaluateTopologyScore( metrics, options ) {
  * @private
  * @param {BufferGeometry} geometry - Target geometry.
  * @param {Object} options - Analysis options.
- * @return {{ report: Object, aspectRatios: Array<number> }} Report and raw triangle aspect ratios.
+ * @param {?Object} [welded=null] - What `_weldSpatialBuffers()` returned for the geometry and `options.weldTolerance`, if known.
+ * @return {{ report: Object, aspectRatios: Float64Array }} Report and raw triangle aspect ratios.
  */
-function _analyzeSingleGeometry( geometry, options ) {
+function _analyzeSingleGeometry( geometry, options, welded = null ) {
 
 	const weldTolerance = options.weldTolerance !== undefined ? options.weldTolerance : 1e-5;
 	const degenerateAreaThreshold = options.degenerateAreaThreshold !== undefined ? options.degenerateAreaThreshold : 1e-10;
@@ -1064,23 +910,23 @@ function _analyzeSingleGeometry( geometry, options ) {
 	const hasNormals = Boolean( geometry && geometry.attributes && geometry.attributes.normal && geometry.attributes.normal.count === vertexCount && vertexCount > 0 );
 	const hasUVs = Boolean( geometry && geometry.attributes && geometry.attributes.uv && geometry.attributes.uv.count === vertexCount && vertexCount > 0 );
 
-	const welded = _weldSpatialBuffers( geometry, weldTolerance );
+	if ( welded === null ) welded = _weldSpatialBuffers( geometry, weldTolerance );
 	const positions = welded.positions;
 	const indices = welded.indices;
 	const weldedVertexCount = welded.weldedVertexCount;
 	const triangleCount = ( indices.length / 3 ) | 0;
 
+	// Triangles with three different, finite points, in their order
+	const corners = new Uint32Array( triangleCount * 3 );
 	const faceNx = new Float64Array( triangleCount );
 	const faceNy = new Float64Array( triangleCount );
 	const faceNz = new Float64Array( triangleCount );
 	const faceValid = new Uint8Array( triangleCount );
+	let faceCount = 0;
 
-	const aspectRatios = [];
+	const aspectRatios = new Float64Array( triangleCount );
+	let aspectRatioCount = 0;
 	let degenerateTriangles = 0;
-
-	// Undirected edge map: key -> { u, v, tris: Array<{ t, dir, opp }> }
-	const edgeMap = new Map();
-	const edgeList = [];
 
 	for ( let t = 0; t < triangleCount; t ++ ) {
 
@@ -1137,34 +983,10 @@ function _analyzeSingleGeometry( geometry, options ) {
 		const doubleArea = Math.sqrt( nx * nx + ny * ny + nz * nz );
 		const area = 0.5 * doubleArea;
 
-		// Record edges for all triangles with 3 distinct welded vertices
-		const eVerts = [ ia, ib, ic ];
-		const eOpps = [ ic, ia, ib ];
-
-		for ( let k = 0; k < 3; k ++ ) {
-
-			const u = eVerts[ k ];
-			const v = eVerts[ ( k + 1 ) % 3 ];
-			const opp = eOpps[ k ];
-			const key = _undirectedEdgeKey( u, v );
-			let edge = edgeMap.get( key );
-
-			if ( edge === undefined ) {
-
-				edge = {
-					id: edgeList.length,
-					u: u < v ? u : v,
-					v: u < v ? v : u,
-					tris: []
-				};
-				edgeMap.set( key, edge );
-				edgeList.push( edge );
-
-			}
-
-			edge.tris.push( { t, dir: u < v ? 1 : - 1, opp } );
-
-		}
+		const f = faceCount ++;
+		corners[ f * 3 ] = ia;
+		corners[ f * 3 + 1 ] = ib;
+		corners[ f * 3 + 2 ] = ic;
 
 		if ( area < degenerateAreaThreshold ) {
 
@@ -1173,20 +995,20 @@ function _analyzeSingleGeometry( geometry, options ) {
 
 		}
 
-		faceValid[ t ] = 1;
+		faceValid[ f ] = 1;
 		const invDA = 1.0 / doubleArea;
-		faceNx[ t ] = nx * invDA;
-		faceNy[ t ] = ny * invDA;
-		faceNz[ t ] = nz * invDA;
+		faceNx[ f ] = nx * invDA;
+		faceNy[ f ] = ny * invDA;
+		faceNz[ f ] = nz * invDA;
 
-		const l0 = Math.hypot( abx, aby, abz );
-		const l1 = Math.hypot( bcx, bcy, bcz );
-		const l2 = Math.hypot( acx, acy, acz );
+		const l0 = _length( abx, aby, abz );
+		const l1 = _length( bcx, bcy, bcz );
+		const l2 = _length( acx, acy, acz );
 		const maxEdge = Math.max( l0, l1, l2 );
 		const altitude = doubleArea / maxEdge;
 		if ( altitude > 1e-12 ) {
 
-			aspectRatios.push( maxEdge / altitude );
+			aspectRatios[ aspectRatioCount ++ ] = maxEdge / altitude;
 
 		}
 
@@ -1198,13 +1020,16 @@ function _analyzeSingleGeometry( geometry, options ) {
 	let windingInconsistencies = 0;
 
 	const cosMaxDihedral = Math.cos( maxQuadDihedralDeg * DEG_TO_RAD );
-	const quadCandidates = [];
+	const { count: edgeCount, uses, first, second } = numberEdges( corners.subarray( 0, faceCount * 3 ) );
 
-	for ( let e = 0; e < edgeList.length; e ++ ) {
+	// Pairs of triangles that could be quads
+	const candidateEdges = new Uint32Array( edgeCount );
+	const candidateScores = new Float64Array( edgeCount );
+	let candidateCount = 0;
 
-		const edge = edgeList[ e ];
-		const inc = edge.tris;
-		const cnt = inc.length;
+	for ( let e = 0; e < edgeCount; e ++ ) {
+
+		const cnt = uses[ e ];
 
 		if ( cnt === 1 ) {
 
@@ -1213,34 +1038,36 @@ function _analyzeSingleGeometry( geometry, options ) {
 		} else if ( cnt === 2 ) {
 
 			manifoldEdges ++;
-			const f0 = inc[ 0 ];
-			const f1 = inc[ 1 ];
 
-			if ( f0.dir === f1.dir ) {
+			// The first triangle uses the edge from q0 to q2 and the second one from q2 to q0: quad (q0, q1, q2, q3)
+			const h0 = first[ e ];
+			const h1 = second[ e ];
+			const q0 = corners[ h0 ];
+			const q2 = corners[ _nextCorner( h0 ) ];
+
+			if ( corners[ h1 ] === q0 ) {
 
 				windingInconsistencies ++;
 				continue;
 
 			}
 
-			if ( ! faceValid[ f0.t ] || ! faceValid[ f1.t ] ) continue;
+			const t0 = ( h0 / 3 ) | 0;
+			const t1 = ( h1 / 3 ) | 0;
+			if ( ! faceValid[ t0 ] || ! faceValid[ t1 ] ) continue;
 
-			const n0x = faceNx[ f0.t ];
-			const n0y = faceNy[ f0.t ];
-			const n0z = faceNz[ f0.t ];
-			const n1x = faceNx[ f1.t ];
-			const n1y = faceNy[ f1.t ];
-			const n1z = faceNz[ f1.t ];
+			const n0x = faceNx[ t0 ];
+			const n0y = faceNy[ t0 ];
+			const n0z = faceNz[ t0 ];
+			const n1x = faceNx[ t1 ];
+			const n1y = faceNy[ t1 ];
+			const n1z = faceNz[ t1 ];
 
 			const dotN = n0x * n1x + n0y * n1y + n0z * n1z;
 			if ( dotN < cosMaxDihedral ) continue;
 
-			// Order oriented quad vertices (q0, q1, q2, q3)
-			// If f0 traverses u -> v (dir=1), f0=(u, v, opp0), f1=(v, u, opp1) => quad (u, opp1, v, opp0)
-			const q0 = f0.dir === 1 ? edge.u : edge.v;
-			const q2 = f0.dir === 1 ? edge.v : edge.u;
-			const q1 = f1.opp;
-			const q3 = f0.opp;
+			const q1 = corners[ _nextCorner( _nextCorner( h1 ) ) ];
+			const q3 = corners[ _nextCorner( _nextCorner( h0 ) ) ];
 
 			if ( q1 === q3 || q1 === q0 || q1 === q2 || q3 === q0 || q3 === q2 ) continue;
 
@@ -1275,10 +1102,10 @@ function _analyzeSingleGeometry( geometry, options ) {
 			const e3y = ay - dy;
 			const e3z = az - dz;
 
-			const l0 = Math.hypot( e0x, e0y, e0z );
-			const l1 = Math.hypot( e1x, e1y, e1z );
-			const l2 = Math.hypot( e2x, e2y, e2z );
-			const l3 = Math.hypot( e3x, e3y, e3z );
+			const l0 = _length( e0x, e0y, e0z );
+			const l1 = _length( e1x, e1y, e1z );
+			const l2 = _length( e2x, e2y, e2z );
+			const l3 = _length( e3x, e3y, e3z );
 			if ( l0 < 1e-10 || l1 < 1e-10 || l2 < 1e-10 || l3 < 1e-10 ) continue;
 
 			// Average normal for convexity check
@@ -1300,7 +1127,7 @@ function _analyzeSingleGeometry( geometry, options ) {
 			const cos3 = Math.abs( ( - e2x * e3x - e2y * e3y - e2z * e3z ) / ( l2 * l3 ) );
 			const meanAbsCos = 0.25 * ( cos0 + cos1 + cos2 + cos3 );
 
-			const lDiag = Math.hypot( cx - ax, cy - ay, cz - az );
+			const lDiag = _length( cx - ax, cy - ay, cz - az );
 			const avgOuter = 0.25 * ( l0 + l1 + l2 + l3 );
 			const diagRatio = lDiag / avgOuter;
 
@@ -1315,7 +1142,8 @@ function _analyzeSingleGeometry( geometry, options ) {
 			const diagBonus = Math.min( 1.6, diagRatio );
 
 			const quadScore = dotN * 2.2 + angleScore * 2.6 + diagBonus * 1.5 + symmetry * 0.5;
-			quadCandidates.push( { edgeId: edge.id, t0: f0.t, t1: f1.t, score: quadScore } );
+			candidateEdges[ candidateCount ] = e;
+			candidateScores[ candidateCount ++ ] = quadScore;
 
 		} else if ( cnt > 2 ) {
 
@@ -1326,18 +1154,23 @@ function _analyzeSingleGeometry( geometry, options ) {
 	}
 
 	// Greedy maximum-weight matching of triangle pairs into quads
-	quadCandidates.sort( ( a, b ) => b.score - a.score );
-	const triMatched = new Uint8Array( triangleCount );
-	const hiddenDiagonalEdge = new Uint8Array( edgeList.length );
+	const order = new Uint32Array( candidateCount );
+	for ( let i = 0; i < candidateCount; i ++ ) order[ i ] = i;
+	order.sort( ( a, b ) => candidateScores[ b ] - candidateScores[ a ] );
+
+	const triMatched = new Uint8Array( faceCount );
+	const hiddenDiagonalEdge = new Uint8Array( edgeCount );
 	let estimatedQuadCount = 0;
 
-	for ( let i = 0; i < quadCandidates.length; i ++ ) {
+	for ( let i = 0; i < candidateCount; i ++ ) {
 
-		const cand = quadCandidates[ i ];
-		if ( triMatched[ cand.t0 ] || triMatched[ cand.t1 ] ) continue;
-		triMatched[ cand.t0 ] = 1;
-		triMatched[ cand.t1 ] = 1;
-		hiddenDiagonalEdge[ cand.edgeId ] = 1;
+		const e = candidateEdges[ order[ i ] ];
+		const t0 = ( first[ e ] / 3 ) | 0;
+		const t1 = ( second[ e ] / 3 ) | 0;
+		if ( triMatched[ t0 ] || triMatched[ t1 ] ) continue;
+		triMatched[ t0 ] = 1;
+		triMatched[ t1 ] = 1;
+		hiddenDiagonalEdge[ e ] = 1;
 		estimatedQuadCount ++;
 
 	}
@@ -1349,15 +1182,16 @@ function _analyzeSingleGeometry( geometry, options ) {
 	const valence = new Uint32Array( weldedVertexCount );
 	const referenced = new Uint8Array( weldedVertexCount );
 
-	for ( let e = 0; e < edgeList.length; e ++ ) {
+	for ( let e = 0; e < edgeCount; e ++ ) {
 
-		const edge = edgeList[ e ];
-		referenced[ edge.u ] = 1;
-		referenced[ edge.v ] = 1;
+		const u = corners[ first[ e ] ];
+		const v = corners[ _nextCorner( first[ e ] ) ];
+		referenced[ u ] = 1;
+		referenced[ v ] = 1;
 
 		if ( hiddenDiagonalEdge[ e ] ) continue;
-		valence[ edge.u ] ++;
-		valence[ edge.v ] ++;
+		valence[ u ] ++;
+		valence[ v ] ++;
 
 	}
 
@@ -1410,7 +1244,7 @@ function _analyzeSingleGeometry( geometry, options ) {
 		highValencePositions
 	};
 
-	const aspectRatio = _summarizeAspectRatios( aspectRatios, sliverThreshold );
+	const aspectRatio = _summarizeAspectRatios( aspectRatios.subarray( 0, aspectRatioCount ), sliverThreshold );
 	const isWatertight = boundaryEdges === 0 && nonManifoldEdges === 0 && triangleCount > 0;
 
 	const metrics = {
@@ -1438,7 +1272,7 @@ function _analyzeSingleGeometry( geometry, options ) {
 			...metrics,
 			...evaluation
 		},
-		aspectRatios
+		aspectRatios: aspectRatios.subarray( 0, aspectRatioCount )
 	};
 
 }
@@ -1785,13 +1619,17 @@ export function repairMeshTopology( geometry, options = {} ) {
 	const creaseAngle = opts.creaseAngle !== undefined ? opts.creaseAngle : 45;
 	const uvMode = opts.generateUVs !== undefined ? opts.generateUVs : 'if-missing';
 
-	const before = analyzeMeshTopology( geometry, { weldTolerance, degenerateAreaThreshold } );
+	const welded = _weldSpatialBuffers( geometry, weldTolerance );
+	const before = _analyzeSingleGeometry( geometry, { weldTolerance, degenerateAreaThreshold }, welded ).report;
 	const hadUVs = before.hasUVs;
 
-	const welded = _weldSpatialBuffers( geometry, weldTolerance );
 	let positions = welded.positions;
 	let indices = welded.indices;
-	let uvs = welded.uvs;
+
+	// The corner of the source for each corner that is left, to find its texture coordinates, colors and material
+	const forceUVs = uvMode === 'box' || uvMode === 'cylindrical' || uvMode === 'spherical';
+	const cornerData = welded.srcVertexCount > 0 ? readCorners( geometry, forceUVs ? [ 'uv' ] : [] ) : null;
+	let sources = indices.map( ( _, i ) => i );
 
 	const weldedVertices = Math.max( 0, welded.srcVertexCount - welded.weldedVertexCount );
 	let removedDegenerates = 0;
@@ -1802,8 +1640,12 @@ export function repairMeshTopology( geometry, options = {} ) {
 	if ( removeDegenerates && indices.length > 0 ) {
 
 		const triCount = ( indices.length / 3 ) | 0;
-		const keptIdx = [];
-		const seenFaces = new Set();
+		const keptIdx = new Uint32Array( triCount * 3 );
+		let keptCount = 0;
+
+		// A triangle is known by the number of its two lowest points and its highest one
+		const seenPairs = new PairTable( triCount );
+		const seenFaces = new PairTable( triCount );
 
 		for ( let t = 0; t < triCount; t ++ ) {
 
@@ -1891,27 +1733,34 @@ export function repairMeshTopology( geometry, options = {} ) {
 
 			}
 
-			const fKey = `${ s0 }_${ s1 }_${ s2 }`;
-			if ( seenFaces.has( fKey ) ) {
+			const seenCount = seenFaces.count;
+			seenFaces.number( seenPairs.number( s0, s1 ), s2 );
+
+			if ( seenFaces.count === seenCount ) {
 
 				removedDegenerates ++;
 				continue;
 
 			}
 
-			seenFaces.add( fKey );
-			keptIdx.push( ia, ib, ic );
+			sources[ keptCount ] = b;
+			sources[ keptCount + 1 ] = b + 1;
+			sources[ keptCount + 2 ] = b + 2;
+			keptIdx[ keptCount ++ ] = ia;
+			keptIdx[ keptCount ++ ] = ib;
+			keptIdx[ keptCount ++ ] = ic;
 
 		}
+
+		sources = sources.slice( 0, keptCount );
 
 		// Compact referenced vertices only
 		const oldVCount = ( positions.length / 3 ) | 0;
 		const compactRemap = new Int32Array( oldVCount ).fill( - 1 );
-		const newPos = [];
-		const newUV = uvs ? [] : null;
+		const newPos = new Float32Array( positions.length );
 		let nextId = 0;
 
-		for ( let i = 0; i < keptIdx.length; i ++ ) {
+		for ( let i = 0; i < keptCount; i ++ ) {
 
 			const oldId = keptIdx[ i ];
 			let mapped = compactRemap[ oldId ];
@@ -1921,8 +1770,9 @@ export function repairMeshTopology( geometry, options = {} ) {
 				mapped = nextId ++;
 				compactRemap[ oldId ] = mapped;
 				const o = oldId * 3;
-				newPos.push( positions[ o ], positions[ o + 1 ], positions[ o + 2 ] );
-				if ( newUV ) newUV.push( uvs[ oldId * 2 ], uvs[ oldId * 2 + 1 ] );
+				newPos[ mapped * 3 ] = positions[ o ];
+				newPos[ mapped * 3 + 1 ] = positions[ o + 1 ];
+				newPos[ mapped * 3 + 2 ] = positions[ o + 2 ];
 
 			}
 
@@ -1930,72 +1780,33 @@ export function repairMeshTopology( geometry, options = {} ) {
 
 		}
 
-		positions = new Float32Array( newPos );
-		indices = new Uint32Array( keptIdx );
-		uvs = newUV ? new Float32Array( newUV ) : null;
+		positions = newPos.slice( 0, nextId * 3 );
+		indices = keptIdx.slice( 0, keptCount );
 
 	}
+
+	const flipFace = ( face ) => {
+
+		for ( const corners of [ indices, sources ] ) {
+
+			const tmp = corners[ face * 3 + 1 ];
+			corners[ face * 3 + 1 ] = corners[ face * 3 + 2 ];
+			corners[ face * 3 + 2 ] = tmp;
+
+		}
+
+	};
 
 	// Step 2: BFS manifold winding unification + signed-volume outward check per closed shell
 	if ( unifyWinding && indices.length > 0 ) {
 
 		const fCount = ( indices.length / 3 ) | 0;
-		const edgeMap = new Map();
-
-		for ( let t = 0; t < fCount; t ++ ) {
-
-			const b = t * 3;
-			const v = [ indices[ b ], indices[ b + 1 ], indices[ b + 2 ] ];
-
-			for ( let k = 0; k < 3; k ++ ) {
-
-				const u = v[ k ];
-				const w = v[ ( k + 1 ) % 3 ];
-				const key = _undirectedEdgeKey( u, w );
-				let entry = edgeMap.get( key );
-
-				if ( entry === undefined ) {
-
-					entry = [];
-					edgeMap.set( key, entry );
-
-				}
-
-				entry.push( { t, dir: u < w ? 1 : - 1 } );
-
-			}
-
-		}
-
-		// Build manifold adjacency list per face
-		const faceAdj = Array.from( { length: fCount }, () => [] );
-		const faceHasNonManifoldOrBoundary = new Uint8Array( fCount );
-
-		for ( const entry of edgeMap.values() ) {
-
-			if ( entry.length === 2 ) {
-
-				const a = entry[ 0 ];
-				const b = entry[ 1 ];
-				const sameDir = a.dir === b.dir;
-				faceAdj[ a.t ].push( { neighbor: b.t, sameDir } );
-				faceAdj[ b.t ].push( { neighbor: a.t, sameDir } );
-
-			} else {
-
-				for ( let i = 0; i < entry.length; i ++ ) {
-
-					faceHasNonManifoldOrBoundary[ entry[ i ].t ] = 1;
-
-				}
-
-			}
-
-		}
+		const { edges, uses, first, second } = numberEdges( indices );
 
 		const visited = new Uint8Array( fCount );
 		const flipFlag = new Uint8Array( fCount );
-		const queue = new Int32Array( fCount );
+		const queue = new Uint32Array( fCount );
+		let qTail = 0;
 
 		for ( let seed = 0; seed < fCount; seed ++ ) {
 
@@ -2004,32 +1815,43 @@ export function repairMeshTopology( geometry, options = {} ) {
 			visited[ seed ] = 1;
 			flipFlag[ seed ] = 0;
 
-			let qHead = 0;
-			let qTail = 0;
+			const shellStart = qTail;
 			queue[ qTail ++ ] = seed;
-			const shellFaces = [];
 			let shellClosed = true;
 
-			while ( qHead < qTail ) {
+			for ( let qHead = shellStart; qHead < qTail; qHead ++ ) {
 
-				const cur = queue[ qHead ++ ];
-				shellFaces.push( cur );
-				if ( faceHasNonManifoldOrBoundary[ cur ] ) shellClosed = false;
+				const cur = queue[ qHead ];
 
-				const curFlip = flipFlag[ cur ];
-				const adj = faceAdj[ cur ];
+				// Edges in the order of their numbers
+				let c0 = cur * 3;
+				let c1 = c0 + 1;
+				let c2 = c0 + 2;
+				if ( edges[ c0 ] > edges[ c1 ] ) [ c0, c1 ] = [ c1, c0 ];
+				if ( edges[ c1 ] > edges[ c2 ] ) [ c1, c2 ] = [ c2, c1 ];
+				if ( edges[ c0 ] > edges[ c1 ] ) [ c0, c1 ] = [ c1, c0 ];
 
-				for ( let j = 0; j < adj.length; j ++ ) {
+				for ( let j = 0; j < 3; j ++ ) {
 
-					const edgeInfo = adj[ j ];
-					const nb = edgeInfo.neighbor;
+					const corner = j === 0 ? c0 : ( j === 1 ? c1 : c2 );
+					const edge = edges[ corner ];
+
+					if ( uses[ edge ] !== 2 ) {
+
+						shellClosed = false;
+						continue;
+
+					}
+
+					const other = first[ edge ] === corner ? second[ edge ] : first[ edge ];
+					const nb = ( other / 3 ) | 0;
 
 					if ( ! visited[ nb ] ) {
 
 						visited[ nb ] = 1;
 						// Flip neighbor when effective half-edges match direction
-						const needFlip = edgeInfo.sameDir ? ( curFlip ^ 1 ) : curFlip;
-						flipFlag[ nb ] = needFlip;
+						const sameDir = indices[ corner ] === indices[ other ];
+						flipFlag[ nb ] = sameDir ? ( flipFlag[ cur ] ^ 1 ) : flipFlag[ cur ];
 						queue[ qTail ++ ] = nb;
 
 					}
@@ -2038,19 +1860,14 @@ export function repairMeshTopology( geometry, options = {} ) {
 
 			}
 
+			const shellFaces = queue.subarray( shellStart, qTail );
+
 			// Apply per-face BFS flips to this shell
 			for ( let i = 0; i < shellFaces.length; i ++ ) {
 
 				const f = shellFaces[ i ];
 
-				if ( flipFlag[ f ] ) {
-
-					const b = f * 3;
-					const tmp = indices[ b + 1 ];
-					indices[ b + 1 ] = indices[ b + 2 ];
-					indices[ b + 2 ] = tmp;
-
-				}
+				if ( flipFlag[ f ] ) flipFace( f );
 
 			}
 
@@ -2109,12 +1926,8 @@ export function repairMeshTopology( geometry, options = {} ) {
 
 					for ( let i = 0; i < shellN; i ++ ) {
 
-						const f = shellFaces[ i ];
-						const b = f * 3;
-						const tmp = indices[ b + 1 ];
-						indices[ b + 1 ] = indices[ b + 2 ];
-						indices[ b + 2 ] = tmp;
-						flipFlag[ f ] ^= 1;
+						flipFace( shellFaces[ i ] );
+						flipFlag[ shellFaces[ i ] ] ^= 1;
 
 					}
 
@@ -2135,7 +1948,7 @@ export function repairMeshTopology( geometry, options = {} ) {
 	// Step 3: Optional Taubin volume-preserving fairing
 	if ( smoothIterations > 0 && positions.length > 0 && indices.length > 0 ) {
 
-		const tempGeo = _buildGeometry( positions, indices, null, uvs );
+		const tempGeo = _buildGeometry( positions, indices );
 		const smoothed = smoothMesh( tempGeo, {
 			iterations: smoothIterations,
 			weldTolerance: 0
@@ -2144,23 +1957,31 @@ export function repairMeshTopology( geometry, options = {} ) {
 
 		const sPos = smoothed.attributes.position;
 		positions = new Float32Array( sPos.array );
-		const sIdx = smoothed.index;
-		if ( sIdx ) indices = new Uint32Array( sIdx.array );
-		uvs = smoothed.attributes.uv ? new Float32Array( smoothed.attributes.uv.array ) : uvs;
 		smoothed.dispose();
+
+		// Smoothing leaves out triangles that have a point twice
+		const isWhole = ( _, i ) => {
+
+			const b = i - i % 3;
+			return indices[ b ] !== indices[ b + 1 ] && indices[ b + 1 ] !== indices[ b + 2 ] && indices[ b + 2 ] !== indices[ b ];
+
+		};
+
+		sources = sources.filter( isWhole );
+		indices = indices.filter( isWhole );
 
 	}
 
 	// Step 4: Crease-aware auto-smooth normals
-	const creased = _computeCreaseAwareBuffers( positions, indices, creaseAngle, uvs );
-	const repaired = _buildGeometry( creased.positions, creased.indices, creased.normals, creased.uvs );
+	const creased = _computeCreaseAwareBuffers( positions, indices, creaseAngle );
+	const repaired = applyCorners( _buildGeometry( creased.positions, creased.indices, creased.normals ), takeCorners( cornerData, sources ) );
 
 	// Step 5: Generate clean UVs if requested or missing
 	if ( uvMode === 'if-missing' && ! hadUVs ) {
 
 		generateCleanUVs( repaired, { mode: 'box', inPlace: true } );
 
-	} else if ( uvMode === 'box' || uvMode === 'cylindrical' || uvMode === 'spherical' ) {
+	} else if ( forceUVs ) {
 
 		generateCleanUVs( repaired, { mode: uvMode, inPlace: true } );
 
@@ -4475,9 +4296,9 @@ export function mirrorSymmetryMesh( geometry, options = {} ) {
 
 	}
 
-	const uvAttr = geometry.attributes.uv && geometry.attributes.uv.count === posAttr.count
-		? geometry.attributes.uv
-		: null;
+	const cornerData = readCorners( geometry );
+	const { size, values, materials } = cornerData || { size: 0, values: null, materials: null };
+	const stride = 3 + size;
 	const idxAttr = geometry.index;
 	const triCount = ( ( idxAttr ? idxAttr.count : posAttr.count ) / 3 ) | 0;
 
@@ -4509,145 +4330,118 @@ export function mirrorSymmetryMesh( geometry, options = {} ) {
 
 	}
 
-	const readVert = ( idx ) => {
+	// Clipping leaves at most two triangles, and each of them gets a mirrored copy
+	const rawPos = new Float32Array( triCount * 36 );
+	const rawValues = new Float32Array( triCount * 12 * size );
+	const rawMaterials = materials && new Int32Array( triCount * 4 );
+	let rawCount = 0;
 
-		const v = [
-			posAttr.getX( idx ),
-			posAttr.getY( idx ),
-			posAttr.getZ( idx ),
-			uvAttr ? uvAttr.getX( idx ) : 0,
-			uvAttr ? uvAttr.getY( idx ) : 0
-		];
+	// x, y, z, texture coordinates and colors for the corners of a triangle, and of what is left of it
+	const input = new Float64Array( 3 * stride );
+	const poly = new Float64Array( 4 * stride );
+	const dists = [ 0, 0, 0 ];
 
-		if ( clipCenter && Math.abs( v[ axisIdx ] ) <= clipTolerance ) {
+	const emitVert = ( verts, i, mirrored ) => {
 
-			v[ axisIdx ] = 0;
+		for ( let k = 0; k < 3; k ++ ) {
+
+			const value = verts[ i * stride + k ];
+			rawPos[ rawCount * 3 + k ] = mirrored && k === axisIdx ? - value : value;
 
 		}
 
-		return v;
+		for ( let k = 0; k < size; k ++ ) rawValues[ rawCount * size + k ] = verts[ i * stride + 3 + k ];
+
+		rawCount ++;
 
 	};
 
-	const lerpVert = ( a, b, t ) => {
+	const emitTri = ( verts, a, b, c, material ) => {
 
-		const res = [
-			a[ 0 ] + ( b[ 0 ] - a[ 0 ] ) * t,
-			a[ 1 ] + ( b[ 1 ] - a[ 1 ] ) * t,
-			a[ 2 ] + ( b[ 2 ] - a[ 2 ] ) * t,
-			a[ 3 ] + ( b[ 3 ] - a[ 3 ] ) * t,
-			a[ 4 ] + ( b[ 4 ] - a[ 4 ] ) * t
-		];
-		res[ axisIdx ] = 0;
-		return res;
+		if ( materials !== null ) rawMaterials.fill( material, rawCount / 3, rawCount / 3 + 2 );
+		emitVert( verts, a, false );
+		emitVert( verts, b, false );
+		emitVert( verts, c, false );
+		// Mirrored copy with reversed winding (a', c', b') to keep outward normal
+		emitVert( verts, a, true );
+		emitVert( verts, c, true );
+		emitVert( verts, b, true );
 
 	};
-
-	const keptTris = [];
 
 	for ( let t = 0; t < triCount; t ++ ) {
 
-		const b = t * 3;
-		const v0 = readVert( idxAttr ? idxAttr.getX( b ) : b );
-		const v1 = readVert( idxAttr ? idxAttr.getX( b + 1 ) : b + 1 );
-		const v2 = readVert( idxAttr ? idxAttr.getX( b + 2 ) : b + 2 );
-
-		if ( ! clipCenter ) {
-
-			keptTris.push( [ v0, v1, v2 ] );
-			continue;
-
-		}
-
-		const d0 = v0[ axisIdx ] * sideSign;
-		const d1 = v1[ axisIdx ] * sideSign;
-		const d2 = v2[ axisIdx ] * sideSign;
-
-		// Skip septum triangles lying strictly on the symmetry plane
-		if ( d0 === 0 && d1 === 0 && d2 === 0 ) continue;
-
-		// All on kept side
-		if ( d0 >= 0 && d1 >= 0 && d2 >= 0 ) {
-
-			keptTris.push( [ v0, v1, v2 ] );
-			continue;
-
-		}
-
-		// All on clipped side
-		if ( d0 <= 0 && d1 <= 0 && d2 <= 0 ) continue;
-
-		// Clip triangle polygon against plane d >= 0 (Sutherland-Hodgman)
-		const input = [ v0, v1, v2 ];
-		const dists = [ d0, d1, d2 ];
-		const poly = [];
+		const material = materials !== null ? materials[ t ] : - 1;
 
 		for ( let i = 0; i < 3; i ++ ) {
 
-			const cur = input[ i ];
-			const nxt = input[ ( i + 1 ) % 3 ];
-			const dCur = dists[ i ];
-			const dNxt = dists[ ( i + 1 ) % 3 ];
+			const idx = idxAttr ? idxAttr.getX( t * 3 + i ) : t * 3 + i;
+			const o = i * stride;
+			input[ o ] = posAttr.getX( idx );
+			input[ o + 1 ] = posAttr.getY( idx );
+			input[ o + 2 ] = posAttr.getZ( idx );
 
-			if ( dCur >= 0 ) poly.push( cur );
+			for ( let k = 0; k < size; k ++ ) input[ o + 3 + k ] = values[ ( t * 3 + i ) * size + k ];
 
-			if ( ( dCur > 0 && dNxt < 0 ) || ( dCur < 0 && dNxt > 0 ) ) {
+			if ( clipCenter && Math.abs( input[ o + axisIdx ] ) <= clipTolerance ) input[ o + axisIdx ] = 0;
+			dists[ i ] = input[ o + axisIdx ] * sideSign;
 
-				const alpha = dCur / ( dCur - dNxt );
-				poly.push( lerpVert( cur, nxt, alpha ) );
+		}
+
+		if ( clipCenter ) {
+
+			const [ d0, d1, d2 ] = dists;
+
+			// Skip septum triangles lying strictly on the symmetry plane, and those on the clipped side
+			if ( d0 <= 0 && d1 <= 0 && d2 <= 0 ) continue;
+
+			if ( ! ( d0 >= 0 && d1 >= 0 && d2 >= 0 ) ) {
+
+				// Clip triangle polygon against plane d >= 0 (Sutherland-Hodgman)
+				let polyCount = 0;
+
+				for ( let i = 0; i < 3; i ++ ) {
+
+					const next = ( i + 1 ) % 3;
+					const dCur = dists[ i ];
+					const dNxt = dists[ next ];
+
+					if ( dCur >= 0 ) {
+
+						for ( let k = 0; k < stride; k ++ ) poly[ polyCount * stride + k ] = input[ i * stride + k ];
+						polyCount ++;
+
+					}
+
+					if ( ( dCur > 0 && dNxt < 0 ) || ( dCur < 0 && dNxt > 0 ) ) {
+
+						const alpha = dCur / ( dCur - dNxt );
+						for ( let k = 0; k < stride; k ++ ) poly[ polyCount * stride + k ] = input[ i * stride + k ] + ( input[ next * stride + k ] - input[ i * stride + k ] ) * alpha;
+						poly[ polyCount * stride + axisIdx ] = 0;
+						polyCount ++;
+
+					}
+
+				}
+
+				if ( polyCount >= 3 ) emitTri( poly, 0, 1, 2, material );
+				if ( polyCount === 4 ) emitTri( poly, 0, 2, 3, material );
+				continue;
 
 			}
 
 		}
 
-		if ( poly.length === 3 ) {
-
-			keptTris.push( [ poly[ 0 ], poly[ 1 ], poly[ 2 ] ] );
-
-		} else if ( poly.length === 4 ) {
-
-			keptTris.push( [ poly[ 0 ], poly[ 1 ], poly[ 2 ] ] );
-			keptTris.push( [ poly[ 0 ], poly[ 2 ], poly[ 3 ] ] );
-
-		}
+		emitTri( input, 0, 1, 2, material );
 
 	}
 
-	const mirrorVert = ( v ) => {
-
-		const m = [ v[ 0 ], v[ 1 ], v[ 2 ], v[ 3 ], v[ 4 ] ];
-		m[ axisIdx ] = - m[ axisIdx ];
-		return m;
-
-	};
-
-	const rawPos = [];
-	const rawUV = uvAttr ? [] : null;
-	const rawIdx = [];
-
-	const emitTri = ( a, b, c ) => {
-
-		const base = ( rawPos.length / 3 ) | 0;
-		rawPos.push( a[ 0 ], a[ 1 ], a[ 2 ], b[ 0 ], b[ 1 ], b[ 2 ], c[ 0 ], c[ 1 ], c[ 2 ] );
-		if ( rawUV ) rawUV.push( a[ 3 ], a[ 4 ], b[ 3 ], b[ 4 ], c[ 3 ], c[ 4 ] );
-		rawIdx.push( base, base + 1, base + 2 );
-
-	};
-
-	for ( let i = 0; i < keptTris.length; i ++ ) {
-
-		const tri = keptTris[ i ];
-		emitTri( tri[ 0 ], tri[ 1 ], tri[ 2 ] );
-		// Mirrored copy with reversed winding (a', c', b') to keep outward normal
-		emitTri( mirrorVert( tri[ 0 ] ), mirrorVert( tri[ 2 ] ), mirrorVert( tri[ 1 ] ) );
-
-	}
+	const rawIdx = new Uint32Array( rawCount );
+	for ( let i = 0; i < rawCount; i ++ ) rawIdx[ i ] = i;
 
 	const tempGeo = _buildGeometry(
-		new Float32Array( rawPos ),
-		new Uint32Array( rawIdx ),
-		null,
-		rawUV ? new Float32Array( rawUV ) : null
+		rawPos.subarray( 0, rawCount * 3 ),
+		rawIdx
 	);
 
 	// Weld seam vertices cleanly and recompute crease-aware normals
@@ -4655,7 +4449,9 @@ export function mirrorSymmetryMesh( geometry, options = {} ) {
 	tempGeo.dispose();
 
 	// Strip any zero-area sliver introduced by clipping
-	const cleanIdx = [];
+	const cleanIdx = new Uint32Array( welded.indices.length );
+	const sources = new Uint32Array( welded.indices.length );
+	let cleanCount = 0;
 	const fCount = ( welded.indices.length / 3 ) | 0;
 
 	for ( let t = 0; t < fCount; t ++ ) {
@@ -4679,13 +4475,19 @@ export function mirrorSymmetryMesh( geometry, options = {} ) {
 		const ny = abz * acx - abx * acz;
 		const nz = abx * acy - aby * acx;
 		if ( 0.5 * Math.sqrt( nx * nx + ny * ny + nz * nz ) < 1e-10 ) continue;
-		cleanIdx.push( ia, ib, ic );
+		sources[ cleanCount ] = b;
+		sources[ cleanCount + 1 ] = b + 1;
+		sources[ cleanCount + 2 ] = b + 2;
+		cleanIdx[ cleanCount ++ ] = ia;
+		cleanIdx[ cleanCount ++ ] = ib;
+		cleanIdx[ cleanCount ++ ] = ic;
 
 	}
 
-	const finalIndices = new Uint32Array( cleanIdx );
-	const creased = _computeCreaseAwareBuffers( welded.positions, finalIndices, creaseAngle, welded.uvs );
-	const result = _buildGeometry( creased.positions, creased.indices, creased.normals, creased.uvs );
+	const finalIndices = cleanIdx.slice( 0, cleanCount );
+	const creased = _computeCreaseAwareBuffers( welded.positions, finalIndices, creaseAngle );
+	const mirrored = takeCorners( cornerData && { ...cornerData, values: rawValues, materials: rawMaterials }, sources.subarray( 0, cleanCount ) );
+	const result = applyCorners( _buildGeometry( creased.positions, creased.indices, creased.normals ), mirrored );
 
 	if ( ! result.attributes.uv ) {
 

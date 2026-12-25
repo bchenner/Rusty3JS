@@ -499,8 +499,9 @@ function _createBarkTextures( barkStyle, baseHex, darkHex, seed ) {
 	const albedoData = new Uint8Array( size * size * 4 );
 	const bumpData = new Uint8Array( size * size * 4 );
 
-	const baseColor = new Color( baseHex );
-	const darkColor = new Color( darkHex );
+	// The bytes of `map` are sRGB
+	const baseColor = new Color( baseHex ).convertLinearToSRGB();
+	const darkColor = new Color( darkHex ).convertLinearToSRGB();
 	const accentColor = baseColor.clone().offsetHSL( 0.02, - 0.06, 0.11 );
 
 	const br = baseColor.r * 255;

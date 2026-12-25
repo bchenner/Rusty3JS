@@ -290,19 +290,32 @@ function readSection( view, bytes, section, compression, sectionBase, bucketsMet
 	const fullBucketSplats = section.fullBucketCount * section.bucketSize;
 	const compressionScaleFactor = section.bucketBlockSize / 2 / section.compressionScaleRange;
 	const sphericalHarmonicsOffset = compression.colorOffsetBytes + compression.bytesPerColor;
+	let bucketIndex = 0;
 	let partialBucketIndex = section.fullBucketCount;
-	let partialBucketBase = fullBucketSplats;
+	let partialBucketEnd = fullBucketSplats;
 
 	ensureSphericalHarmonics( sphericalHarmonics, sphericalHarmonicsBytes, header.splatCount, section.sphericalHarmonicsDegree );
 
 	for ( let i = 0; i < section.splatCount; i ++ ) {
 
-		const bucketIndex = getBucketIndex( view, section, sectionBase, i, fullBucketSplats, partialBucketIndex, partialBucketBase );
+		if ( i < fullBucketSplats ) {
 
-		if ( bucketIndex.partialBucketIndex !== undefined ) {
+			bucketIndex = Math.floor( i / section.bucketSize );
 
-			partialBucketIndex = bucketIndex.partialBucketIndex;
-			partialBucketBase = bucketIndex.partialBucketBase;
+		} else if ( section.bucketCount > 0 ) {
+
+			while ( i >= partialBucketEnd ) {
+
+				if ( partialBucketIndex >= section.bucketCount ) {
+
+					throw new Error( 'THREE.KSPLATLoader: Invalid KSPLAT bucket data.' );
+
+				}
+
+				bucketIndex = partialBucketIndex ++;
+				partialBucketEnd += view.getUint32( sectionBase + ( bucketIndex - section.fullBucketCount ) * 4, true );
+
+			}
 
 		}
 
@@ -318,7 +331,7 @@ function readSection( view, bytes, section, compression, sectionBase, bucketsMet
 
 		} else {
 
-			const bucketBase = bucketsBase + bucketIndex.value * section.bucketStorageSizeBytes;
+			const bucketBase = bucketsBase + bucketIndex * section.bucketStorageSizeBytes;
 			centers[ i3 ] = ( view.getUint16( rowOffset, true ) - section.compressionScaleRange ) * compressionScaleFactor + view.getFloat32( bucketBase, true );
 			centers[ i3 + 1 ] = ( view.getUint16( rowOffset + 2, true ) - section.compressionScaleRange ) * compressionScaleFactor + view.getFloat32( bucketBase + 4, true );
 			centers[ i3 + 2 ] = ( view.getUint16( rowOffset + 4, true ) - section.compressionScaleRange ) * compressionScaleFactor + view.getFloat32( bucketBase + 8, true );
@@ -343,21 +356,21 @@ function readSection( view, bytes, section, compression, sectionBase, bucketsMet
 			bytes[ rowOffset + compression.colorOffsetBytes + 3 ]
 		);
 
-		for ( let degree = 1; degree <= section.sphericalHarmonicsDegree; degree ++ ) {
+	}
 
-			writeKSPLATSphericalHarmonicsBand(
-				sphericalHarmonicsBytes[ `sh${ degree }` ],
-				outIndex,
-				SH_BAND_COMPONENTS[ degree ],
-				SH_BAND_WORDS[ degree ] * 4,
-				SH_BAND_INDEX[ degree ],
-				view,
-				rowOffset + sphericalHarmonicsOffset,
-				compression.bytesPerSphericalHarmonicsComponent,
-				header
-			);
+	for ( let degree = 1; degree <= section.sphericalHarmonicsDegree; degree ++ ) {
 
-		}
+		writeKSPLATSphericalHarmonicsBand(
+			sphericalHarmonicsBytes[ `sh${ degree }` ],
+			splatOffset,
+			section.splatCount,
+			degree,
+			view,
+			dataBase + sphericalHarmonicsOffset,
+			bytesPerSplat,
+			compression.bytesPerSphericalHarmonicsComponent,
+			header
+		);
 
 	}
 
@@ -379,54 +392,29 @@ function ensureSphericalHarmonics( sphericalHarmonics, sphericalHarmonicsBytes, 
 
 }
 
-function writeKSPLATSphericalHarmonicsBand( target, index, bandComponents, byteStride, componentIndexes, view, rowOffset, bytesPerComponent, header ) {
+function writeKSPLATSphericalHarmonicsBand( target, splatOffset, count, degree, view, offset, bytesPerSplat, bytesPerComponent, header ) {
 
-	const targetOffset = index * byteStride;
+	const components = SH_BAND_COMPONENTS[ degree ];
+	const byteStride = SH_BAND_WORDS[ degree ] * 4;
+	const componentIndexes = SH_BAND_INDEX[ degree ];
 
-	for ( let i = 0; i < bandComponents; i ++ ) {
+	for ( let i = 0; i < count; i ++ ) {
 
-		target[ targetOffset + i ] = readCompressedSphericalHarmonic(
-			view,
-			rowOffset + componentIndexes[ i ] * bytesPerComponent,
-			bytesPerComponent,
-			header
-		) * 128 + 128;
+		const rowOffset = offset + i * bytesPerSplat;
+		const targetOffset = ( splatOffset + i ) * byteStride;
 
-	}
+		for ( let j = 0; j < components; j ++ ) {
 
-}
-
-function getBucketIndex( view, section, sectionBase, splatIndex, fullBucketSplats, partialBucketIndex, partialBucketBase ) {
-
-	if ( section.bucketCount === 0 ) {
-
-		return { value: 0 };
-
-	}
-
-	if ( splatIndex < fullBucketSplats ) {
-
-		return { value: Math.floor( splatIndex / section.bucketSize ) };
-
-	}
-
-	while ( partialBucketIndex < section.bucketCount ) {
-
-		const partialIndex = partialBucketIndex - section.fullBucketCount;
-		const bucketLength = view.getUint32( sectionBase + partialIndex * 4, true );
-
-		if ( splatIndex < partialBucketBase + bucketLength ) {
-
-			return { value: partialBucketIndex, partialBucketIndex, partialBucketBase };
+			target[ targetOffset + j ] = readCompressedSphericalHarmonic(
+				view,
+				rowOffset + componentIndexes[ j ] * bytesPerComponent,
+				bytesPerComponent,
+				header
+			) * 128 + 128;
 
 		}
 
-		partialBucketIndex ++;
-		partialBucketBase += bucketLength;
-
 	}
-
-	throw new Error( 'THREE.KSPLATLoader: Invalid KSPLAT bucket data.' );
 
 }
 

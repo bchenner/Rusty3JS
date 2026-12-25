@@ -18,10 +18,10 @@ import {
 	Matrix3,
 	Matrix4,
 	Quaternion,
-	Raycaster,
 	Vector2,
 	Vector3
 } from 'three';
+import { TreeRaycaster } from '../utils/TreeRaycaster.js';
 import { wasmPoissonDiskSample2D } from '../wasm/RustyWasmCore.js';
 
 const _up = /*@__PURE__*/ new Vector3( 0, 1, 0 );
@@ -41,7 +41,13 @@ const _normalMatrix = /*@__PURE__*/ new Matrix3();
 const _box3 = /*@__PURE__*/ new Box3();
 const _zoneBox = /*@__PURE__*/ new Box3();
 const _frustum = /*@__PURE__*/ new Frustum();
-const _raycaster = /*@__PURE__*/ new Raycaster();
+let _sin = 0, _cos = 0;
+
+// The cells around a cell whose points can be too near, the nearest first
+const _NEAR_CELLS = [
+	[ 0, 0 ], [ 0, - 1 ], [ - 1, 0 ], [ 1, 0 ], [ 0, 1 ], [ - 1, - 1 ], [ 1, - 1 ], [ - 1, 1 ], [ 1, 1 ],
+	[ - 1, - 2 ], [ 0, - 2 ], [ 1, - 2 ], [ - 2, - 1 ], [ 2, - 1 ], [ - 2, 0 ], [ 2, 0 ], [ - 2, 1 ], [ 2, 1 ], [ - 1, 2 ], [ 0, 2 ], [ 1, 2 ]
+];
 
 function _hashSeed( seed ) {
 
@@ -215,6 +221,25 @@ function createNoise2D( seed = 0, options = {} ) {
 
 }
 
+/**
+ * Computes sine and cosine of an angle from 0 to 2 pi, to `_sin` and `_cos`, with the formula of the kernel in
+ * `smp/scatter.smp`, so that both find the same points.
+ *
+ * @private
+ * @param {number} angle - The angle.
+ */
+function _turn( angle ) {
+
+	const left = angle > Math.PI / 2 && angle <= Math.PI * 1.5;
+	const y = left ? Math.PI - angle : angle <= Math.PI / 2 ? angle : angle - 2 * Math.PI;
+	const up = Math.abs( y ), steep = up > Math.PI / 4, r = steep ? Math.PI / 2 - up : up, q = r * r;
+	const s = r * ( 1 + q * ( - 0.16666666666666666 + q * ( 0.008333333333333333 + q * ( - 0.0001984126984126984 + q * ( 0.0000027557319223985893 - q * 0.00000002505210838544172 ) ) ) ) );
+	const c = 1 + q * ( - 0.5 + q * ( 0.041666666666666664 + q * ( - 0.001388888888888889 + q * ( 0.0000248015873015873 + q * ( - 0.0000002755731922398589 + q * 0.00000000208767569878681 ) ) ) ) );
+	_sin = y < 0 ? - ( steep ? c : s ) : ( steep ? c : s );
+	_cos = left ? - ( steep ? s : c ) : ( steep ? s : c );
+
+}
+
 function _normalizeBounds2D( bounds ) {
 
 	if ( ! bounds ) return null;
@@ -300,71 +325,43 @@ function poissonDiskSample( options = {} ) {
 
 	if ( densityMask === null ) {
 
-		const hashedSeed = _hashSeed( seed );
-		const coords = wasmPoissonDiskSample2D( b.minX, b.maxX, b.minZ, b.maxZ, minDistance, maxPoints, k, hashedSeed );
-
-		if ( coords !== null ) {
-
-			const count = coords.length >> 1;
-			const outPoints = new Array( count );
-
-			for ( let i = 0; i < count; i ++ ) {
-
-				outPoints[ i ] = new Vector2( coords[ i * 2 ], coords[ i * 2 + 1 ] );
-
-			}
-
-			return outPoints;
-
-		}
+		const coords = wasmPoissonDiskSample2D( b.minX, b.maxX, b.minZ, b.maxZ, minDistance, maxPoints, Math.ceil( k ), _hashSeed( seed ) );
+		if ( coords !== null ) return Array.from( { length: coords.length / 2 }, ( _, i ) => new Vector2( coords[ i * 2 ], coords[ i * 2 + 1 ] ) );
 
 	}
 
 	const rng = Mulberry32( seed );
-	const cellSize = minDistance / Math.SQRT2;
-	const cols = Math.max( 1, Math.ceil( width / cellSize ) );
-	const rows = Math.max( 1, Math.ceil( height / cellSize ) );
-	const grid = new Int32Array( cols * rows );
-	grid.fill( - 1 );
+	const cellsPerUnit = 1 / ( minDistance / Math.SQRT2 );
+	const cols = Math.max( 1, Math.ceil( width / ( minDistance / Math.SQRT2 ) ) );
+	const rows = Math.max( 1, Math.ceil( height / ( minDistance / Math.SQRT2 ) ) );
+
+	// At most one point fits in a cell; two empty cells are around the grid
+	const line = cols + 4;
+	const grid = new Int32Array( line * ( rows + 4 ) ).fill( - 1 );
+	const nearCells = _NEAR_CELLS.map( ( [ x, z ] ) => z * line + x );
 
 	const points = [];
 	const active = [];
 	const minDistSq = minDistance * minDistance;
 
-	const gridIndex = ( px, pz ) => {
-
-		const gx = Math.min( cols - 1, Math.max( 0, Math.floor( ( px - b.minX ) / cellSize ) ) );
-		const gz = Math.min( rows - 1, Math.max( 0, Math.floor( ( pz - b.minZ ) / cellSize ) ) );
-		return { gx, gz, idx: gz * cols + gx };
-
-	};
+	const cellOf = ( px, pz ) => ( Math.min( rows - 1, Math.floor( ( pz - b.minZ ) * cellsPerUnit ) ) + 2 ) * line + Math.min( cols - 1, Math.floor( ( px - b.minX ) * cellsPerUnit ) ) + 2;
 
 	const canPlace = ( px, pz ) => {
 
 		if ( px < b.minX || px > b.maxX || pz < b.minZ || pz > b.maxZ ) return false;
 
-		const { gx, gz } = gridIndex( px, pz );
-		const x0 = Math.max( 0, gx - 2 );
-		const x1 = Math.min( cols - 1, gx + 2 );
-		const z0 = Math.max( 0, gz - 2 );
-		const z1 = Math.min( rows - 1, gz + 2 );
+		const cell = cellOf( px, pz );
 
-		for ( let cz = z0; cz <= z1; cz ++ ) {
+		for ( let i = 0; i < nearCells.length; i ++ ) {
 
-			const rowOffset = cz * cols;
+			const index = grid[ cell + nearCells[ i ] ];
 
-			for ( let cx = x0; cx <= x1; cx ++ ) {
+			if ( index !== - 1 ) {
 
-				const pIdx = grid[ rowOffset + cx ];
+				const dx = points[ index ].x - px;
+				const dz = points[ index ].y - pz;
 
-				if ( pIdx !== - 1 ) {
-
-					const dx = points[ pIdx ].x - px;
-					const dz = points[ pIdx ].y - pz;
-
-					if ( dx * dx + dz * dz < minDistSq ) return false;
-
-				}
+				if ( dx * dx + dz * dz < minDistSq ) return false;
 
 			}
 
@@ -391,7 +388,7 @@ function poissonDiskSample( options = {} ) {
 		const idx = points.length;
 		points.push( p );
 		active.push( idx );
-		grid[ gridIndex( px, pz ).idx ] = idx;
+		grid[ cellOf( px, pz ) ] = idx;
 
 	};
 
@@ -407,8 +404,9 @@ function poissonDiskSample( options = {} ) {
 
 				const angle = rng() * Math.PI * 2;
 				const radius = minDistance * Math.sqrt( 1 + 3 * rng() );
-				const cx = origin.x + Math.cos( angle ) * radius;
-				const cz = origin.y + Math.sin( angle ) * radius;
+				_turn( angle );
+				const cx = origin.x + _cos * radius;
+				const cz = origin.y + _sin * radius;
 
 				if ( canPlace( cx, cz ) && acceptsDensity( cx, cz ) ) {
 
@@ -822,8 +820,8 @@ class ProceduralScatter {
 			? options.rayOriginY
 			: ( ! _box3.isEmpty() ? _box3.max.y + 10 : groundY + 10 );
 
-		_raycaster.near = 0;
-		_raycaster.far = options.rayMaxDistance !== undefined ? options.rayMaxDistance : Infinity;
+		const raycaster = new TreeRaycaster();
+		raycaster.far = options.rayMaxDistance !== undefined ? options.rayMaxDistance : Infinity;
 
 		// Prepare frustum culling if camera provided
 		const frustumCamera = options.frustumCamera || null;
@@ -873,9 +871,9 @@ class ProceduralScatter {
 			if ( targets.length > 0 ) {
 
 				_rayOrigin.set( sx, rayOriginY, sz );
-				_raycaster.set( _rayOrigin, _rayDir );
+				raycaster.set( _rayOrigin, _rayDir );
 
-				const hits = _raycaster.intersectObjects( targets, true );
+				const hits = raycaster.intersectObjects( targets, true );
 				if ( hits.length === 0 ) continue;
 
 				const hit = hits[ 0 ];

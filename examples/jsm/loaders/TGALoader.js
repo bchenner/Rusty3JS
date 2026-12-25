@@ -146,13 +146,13 @@ class TGALoader extends DataTextureLoader {
 
 						// copy pixel array
 
+						if ( shift + pixel_size * count > pixel_total ) throw new RangeError( 'offset is out of bounds' );
+
 						for ( i = 0; i < count; ++ i ) {
 
-							pixel_data.set( pixels, shift + i * pixel_size );
+							for ( let j = 0; j < pixel_size; ++ j ) pixel_data[ shift ++ ] = pixels[ j ];
 
 						}
-
-						shift += pixel_size * count;
 
 					} else {
 
@@ -189,7 +189,7 @@ class TGALoader extends DataTextureLoader {
 
 		}
 
-		function tgaGetImageData8bits( imageData, y_start, y_step, y_end, x_start, x_step, x_end, image, palettes ) {
+		function tgaGetImageData8bits( pixels, y_start, y_step, y_end, x_start, x_step, x_end, image, palettes ) {
 
 			const colormap = palettes;
 			const colormap_index = header.colormap_index;
@@ -201,20 +201,15 @@ class TGALoader extends DataTextureLoader {
 				for ( x = x_start; x !== x_end; x += x_step, i ++ ) {
 
 					index = image[ i ] - colormap_index; // map from full color map index to stored palette index
-					imageData[ ( x + width * y ) * 4 + 3 ] = 255;
-					imageData[ ( x + width * y ) * 4 + 2 ] = colormap[ ( index * 3 ) + 0 ];
-					imageData[ ( x + width * y ) * 4 + 1 ] = colormap[ ( index * 3 ) + 1 ];
-					imageData[ ( x + width * y ) * 4 + 0 ] = colormap[ ( index * 3 ) + 2 ];
+					pixels[ x + width * y ] = 0xff000000 | colormap[ ( index * 3 ) + 0 ] << 16 | colormap[ ( index * 3 ) + 1 ] << 8 | colormap[ ( index * 3 ) + 2 ];
 
 				}
 
 			}
 
-			return imageData;
-
 		}
 
-		function tgaGetImageData16bits( imageData, y_start, y_step, y_end, x_start, x_step, x_end, image ) {
+		function tgaGetImageData16bits( pixels, y_start, y_step, y_end, x_start, x_step, x_end, image ) {
 
 			let color, i = 0, x, y;
 			const width = header.width;
@@ -224,20 +219,15 @@ class TGALoader extends DataTextureLoader {
 				for ( x = x_start; x !== x_end; x += x_step, i += 2 ) {
 
 					color = image[ i + 0 ] + ( image[ i + 1 ] << 8 );
-					imageData[ ( x + width * y ) * 4 + 0 ] = ( color & 0x7C00 ) >> 7;
-					imageData[ ( x + width * y ) * 4 + 1 ] = ( color & 0x03E0 ) >> 2;
-					imageData[ ( x + width * y ) * 4 + 2 ] = ( color & 0x001F ) << 3;
-					imageData[ ( x + width * y ) * 4 + 3 ] = ( color & 0x8000 ) ? 0 : 255;
+					pixels[ x + width * y ] = ( ( color & 0x8000 ) ? 0 : 0xff000000 ) | ( color & 0x001F ) << 19 | ( color & 0x03E0 ) << 6 | ( color & 0x7C00 ) >> 7;
 
 				}
 
 			}
 
-			return imageData;
-
 		}
 
-		function tgaGetImageData24bits( imageData, y_start, y_step, y_end, x_start, x_step, x_end, image ) {
+		function tgaGetImageData24bits( pixels, y_start, y_step, y_end, x_start, x_step, x_end, image ) {
 
 			let i = 0, x, y;
 			const width = header.width;
@@ -246,20 +236,15 @@ class TGALoader extends DataTextureLoader {
 
 				for ( x = x_start; x !== x_end; x += x_step, i += 3 ) {
 
-					imageData[ ( x + width * y ) * 4 + 3 ] = 255;
-					imageData[ ( x + width * y ) * 4 + 2 ] = image[ i + 0 ];
-					imageData[ ( x + width * y ) * 4 + 1 ] = image[ i + 1 ];
-					imageData[ ( x + width * y ) * 4 + 0 ] = image[ i + 2 ];
+					pixels[ x + width * y ] = 0xff000000 | image[ i + 0 ] << 16 | image[ i + 1 ] << 8 | image[ i + 2 ];
 
 				}
 
 			}
 
-			return imageData;
-
 		}
 
-		function tgaGetImageData32bits( imageData, y_start, y_step, y_end, x_start, x_step, x_end, image ) {
+		function tgaGetImageData32bits( pixels, y_start, y_step, y_end, x_start, x_step, x_end, image ) {
 
 			let i = 0, x, y;
 			const width = header.width;
@@ -268,20 +253,15 @@ class TGALoader extends DataTextureLoader {
 
 				for ( x = x_start; x !== x_end; x += x_step, i += 4 ) {
 
-					imageData[ ( x + width * y ) * 4 + 2 ] = image[ i + 0 ];
-					imageData[ ( x + width * y ) * 4 + 1 ] = image[ i + 1 ];
-					imageData[ ( x + width * y ) * 4 + 0 ] = image[ i + 2 ];
-					imageData[ ( x + width * y ) * 4 + 3 ] = image[ i + 3 ];
+					pixels[ x + width * y ] = image[ i + 3 ] << 24 | image[ i + 0 ] << 16 | image[ i + 1 ] << 8 | image[ i + 2 ];
 
 				}
 
 			}
 
-			return imageData;
-
 		}
 
-		function tgaGetImageDataGrey8bits( imageData, y_start, y_step, y_end, x_start, x_step, x_end, image ) {
+		function tgaGetImageDataGrey8bits( pixels, y_start, y_step, y_end, x_start, x_step, x_end, image ) {
 
 			let color, i = 0, x, y;
 			const width = header.width;
@@ -291,20 +271,15 @@ class TGALoader extends DataTextureLoader {
 				for ( x = x_start; x !== x_end; x += x_step, i ++ ) {
 
 					color = image[ i ];
-					imageData[ ( x + width * y ) * 4 + 0 ] = color;
-					imageData[ ( x + width * y ) * 4 + 1 ] = color;
-					imageData[ ( x + width * y ) * 4 + 2 ] = color;
-					imageData[ ( x + width * y ) * 4 + 3 ] = 255;
+					pixels[ x + width * y ] = 0xff000000 | color << 16 | color << 8 | color;
 
 				}
 
 			}
 
-			return imageData;
-
 		}
 
-		function tgaGetImageDataGrey16bits( imageData, y_start, y_step, y_end, x_start, x_step, x_end, image ) {
+		function tgaGetImageDataGrey16bits( pixels, y_start, y_step, y_end, x_start, x_step, x_end, image ) {
 
 			let i = 0, x, y;
 			const width = header.width;
@@ -313,20 +288,18 @@ class TGALoader extends DataTextureLoader {
 
 				for ( x = x_start; x !== x_end; x += x_step, i += 2 ) {
 
-					imageData[ ( x + width * y ) * 4 + 0 ] = image[ i + 0 ];
-					imageData[ ( x + width * y ) * 4 + 1 ] = image[ i + 0 ];
-					imageData[ ( x + width * y ) * 4 + 2 ] = image[ i + 0 ];
-					imageData[ ( x + width * y ) * 4 + 3 ] = image[ i + 1 ];
+					pixels[ x + width * y ] = image[ i + 1 ] << 24 | image[ i + 0 ] << 16 | image[ i + 0 ] << 8 | image[ i + 0 ];
 
 				}
 
 			}
 
-			return imageData;
-
 		}
 
 		function getTgaRGBA( data, width, height, image, palette ) {
+
+			// One number per pixel, 0xaabbggrr
+			const pixels = new Uint32Array( data.buffer );
 
 			let x_start,
 				y_start,
@@ -381,11 +354,11 @@ class TGALoader extends DataTextureLoader {
 				switch ( header.pixel_size ) {
 
 					case 8:
-						tgaGetImageDataGrey8bits( data, y_start, y_step, y_end, x_start, x_step, x_end, image );
+						tgaGetImageDataGrey8bits( pixels, y_start, y_step, y_end, x_start, x_step, x_end, image );
 						break;
 
 					case 16:
-						tgaGetImageDataGrey16bits( data, y_start, y_step, y_end, x_start, x_step, x_end, image );
+						tgaGetImageDataGrey16bits( pixels, y_start, y_step, y_end, x_start, x_step, x_end, image );
 						break;
 
 					default:
@@ -398,19 +371,19 @@ class TGALoader extends DataTextureLoader {
 				switch ( header.pixel_size ) {
 
 					case 8:
-						tgaGetImageData8bits( data, y_start, y_step, y_end, x_start, x_step, x_end, image, palette );
+						tgaGetImageData8bits( pixels, y_start, y_step, y_end, x_start, x_step, x_end, image, palette );
 						break;
 
 					case 16:
-						tgaGetImageData16bits( data, y_start, y_step, y_end, x_start, x_step, x_end, image );
+						tgaGetImageData16bits( pixels, y_start, y_step, y_end, x_start, x_step, x_end, image );
 						break;
 
 					case 24:
-						tgaGetImageData24bits( data, y_start, y_step, y_end, x_start, x_step, x_end, image );
+						tgaGetImageData24bits( pixels, y_start, y_step, y_end, x_start, x_step, x_end, image );
 						break;
 
 					case 32:
-						tgaGetImageData32bits( data, y_start, y_step, y_end, x_start, x_step, x_end, image );
+						tgaGetImageData32bits( pixels, y_start, y_step, y_end, x_start, x_step, x_end, image );
 						break;
 
 					default:

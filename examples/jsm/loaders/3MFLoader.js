@@ -136,6 +136,7 @@ class ThreeMFLoader extends Loader {
 		const textureLoader = new TextureLoader( this.manager );
 		textureLoader.setPriority( this.priority );
 		textureLoader.setCache( this.cache );
+		const lists = []; // see takeLists()
 
 		function loadDocument( data ) {
 
@@ -224,7 +225,11 @@ class ThreeMFLoader extends Loader {
 				const modelPart = modelPartNames[ i ];
 				const view = zip[ modelPart ];
 
-				const fileText = textDecoder.decode( view );
+				let fileText = textDecoder.decode( view );
+
+				// extensions get the XML with all of its elements
+				if ( scope.availableExtensions.length === 0 ) fileText = takeLists( fileText, lists );
+
 				const xmlData = new DOMParser().parseFromString( fileText, 'application/xml' );
 
 				if ( xmlData.documentElement.nodeName.toLowerCase() !== 'model' ) {
@@ -541,42 +546,24 @@ class ThreeMFLoader extends Loader {
 
 			const meshData = {};
 
-			const vertices = [];
-			const vertexNodes = meshNode.querySelectorAll( 'vertices vertex' );
-
-			for ( let i = 0; i < vertexNodes.length; i ++ ) {
-
-				const vertexNode = vertexNodes[ i ];
-				const x = vertexNode.getAttribute( 'x' );
-				const y = vertexNode.getAttribute( 'y' );
-				const z = vertexNode.getAttribute( 'z' );
-
-				vertices.push( parseFloat( x ), parseFloat( y ), parseFloat( z ) );
-
-			}
-
-			meshData[ 'vertices' ] = new Float32Array( vertices );
+			meshData[ 'vertices' ] = Float32Array.from( readLists( meshNode, 'vertices', lists ), parseFloat );
 
 			const triangleProperties = [];
 			const triangles = [];
-			const triangleNodes = meshNode.querySelectorAll( 'triangles triangle' );
+			const values = readLists( meshNode, 'triangles', lists );
 
-			for ( let i = 0; i < triangleNodes.length; i ++ ) {
+			for ( let i = 0; i < values.length; i += 7 ) {
 
-				const triangleNode = triangleNodes[ i ];
-				const v1 = triangleNode.getAttribute( 'v1' );
-				const v2 = triangleNode.getAttribute( 'v2' );
-				const v3 = triangleNode.getAttribute( 'v3' );
-				const p1 = triangleNode.getAttribute( 'p1' );
-				const p2 = triangleNode.getAttribute( 'p2' );
-				const p3 = triangleNode.getAttribute( 'p3' );
-				const pid = triangleNode.getAttribute( 'pid' );
+				const p1 = values[ i + 3 ];
+				const p2 = values[ i + 4 ];
+				const p3 = values[ i + 5 ];
+				const pid = values[ i + 6 ];
 
 				const triangleProperty = {};
 
-				triangleProperty[ 'v1' ] = parseInt( v1, 10 );
-				triangleProperty[ 'v2' ] = parseInt( v2, 10 );
-				triangleProperty[ 'v3' ] = parseInt( v3, 10 );
+				triangleProperty[ 'v1' ] = parseInt( values[ i ], 10 );
+				triangleProperty[ 'v2' ] = parseInt( values[ i + 1 ], 10 );
+				triangleProperty[ 'v3' ] = parseInt( values[ i + 2 ], 10 );
 
 				triangles.push( triangleProperty[ 'v1' ], triangleProperty[ 'v2' ], triangleProperty[ 'v3' ] );
 
@@ -606,11 +593,7 @@ class ThreeMFLoader extends Loader {
 
 				}
 
-				if ( 0 < Object.keys( triangleProperty ).length ) {
-
-					triangleProperties.push( triangleProperty );
-
-				}
+				triangleProperties.push( triangleProperty );
 
 			}
 
@@ -1816,6 +1799,98 @@ class ThreeMFLoader extends Loader {
 		this.availableExtensions.push( extension );
 
 	}
+
+}
+
+const LIST_ATTRIBUTE = 'rusty3js-list';
+
+// The elements of the long lists of a mesh, and the attributes the loader reads
+const LISTS = {
+	vertices: { element: 'vertex', attributes: [ 'x', 'y', 'z' ] },
+	triangles: { element: 'triangle', attributes: [ 'v1', 'v2', 'v3', 'p1', 'p2', 'p3', 'pid' ] }
+};
+
+// Vertices and triangles are most of a file, and an XML document of them takes long. Reads them from the text and
+// returns the text with an empty element for each list that has its place in `lists` as an attribute.
+function takeLists( text, lists ) {
+
+	const open = /<(vertices|triangles)>/g;
+	let result = '';
+	let end = 0;
+	let match;
+
+	while ( ( match = open.exec( text ) ) !== null ) {
+
+		const list = scanList( text, open.lastIndex, match[ 1 ] );
+		if ( list === null ) continue; // it stays in the document
+
+		result += `${ text.slice( end, match.index ) }<${ match[ 1 ] } ${ LIST_ATTRIBUTE }="${ lists.length }"/>`;
+		lists.push( list.values );
+		end = open.lastIndex = list.end;
+
+	}
+
+	return result + text.slice( end );
+
+}
+
+// Returns the values of the attributes of all elements, or null if the list has anything but elements with attributes.
+function scanList( text, start, name ) {
+
+	const { element, attributes } = LISTS[ name ];
+	const tag = new RegExp( `\\s*<(${ element }(?=[\\s/])|/${ name }\\s*>)`, 'y' );
+	const attribute = /\s+([^\s=<>"'/]+)\s*=\s*(?:"([^"<&]*)"|'([^'<&]*)')/y;
+	const close = /\s*\/>/y;
+	const values = [];
+
+	tag.lastIndex = start;
+
+	for ( ;; ) {
+
+		const opened = tag.exec( text );
+		if ( opened === null ) return null;
+		if ( opened[ 1 ] !== element ) return { values, end: tag.lastIndex };
+
+		const first = values.length;
+		for ( let i = 0; i < attributes.length; i ++ ) values.push( null );
+
+		let match;
+		close.lastIndex = attribute.lastIndex = tag.lastIndex;
+
+		while ( ( match = attribute.exec( text ) ) !== null ) {
+
+			const i = attributes.indexOf( match[ 1 ] );
+			if ( i !== - 1 ) values[ first + i ] = match[ 2 ] ?? match[ 3 ];
+			close.lastIndex = attribute.lastIndex;
+
+		}
+
+		if ( close.test( text ) === false ) return null;
+		tag.lastIndex = close.lastIndex;
+
+	}
+
+}
+
+// Returns the values of the attributes of all vertices or triangles of a mesh, null for those that are not there.
+function readLists( meshNode, name, lists ) {
+
+	const { element, attributes } = LISTS[ name ];
+	let values = [];
+
+	for ( const listNode of meshNode.querySelectorAll( name ) ) {
+
+		values = values.concat( lists[ listNode.getAttribute( LIST_ATTRIBUTE ) ] || [] );
+
+		for ( const node of listNode.querySelectorAll( element ) ) {
+
+			for ( const attribute of attributes ) values.push( node.getAttribute( attribute ) );
+
+		}
+
+	}
+
+	return values;
 
 }
 

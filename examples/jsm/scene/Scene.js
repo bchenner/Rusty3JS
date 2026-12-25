@@ -12,6 +12,9 @@ export {
 	ProceduralScatter
 } from './ProceduralScatter.js';
 
+export { TreeRaycaster } from '../utils/TreeRaycaster.js';
+export { createEdgesGeometry, createWireframeGeometry } from '../utils/FastEdges.js';
+
 export {
 	registerSockets,
 	getSockets,

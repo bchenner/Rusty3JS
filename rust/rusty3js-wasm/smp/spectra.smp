@@ -1,0 +1,169 @@
+// How loud a sound is and which frequencies it has, piece by piece, for examples/jsm/fx/AudioSpectra.js.
+mod spectra;
+
+const PIECES: usize = 8; // looked at together: four in the lanes of real numbers, four in those of imaginary ones
+
+fn all(v: f32) F32x4 { ret F32x4::splat(v); }
+
+// Natural logarithm of numbers from 1 to infinity.
+fn ln(v: F32x4) F32x4 {
+  let bits = v.to_bits().to_i32();
+  let e = bits.sub(I32x4::splat(0x3f3504f3)).shr(23);
+  let m = F32x4::from_bits(bits.sub(e.shl(23)).to_u32());
+  let s = m.sub(all(1.0)).div(m.add(all(1.0))); let q = s.mul(s);
+  let row = q.mul(all(0.22222222)).add(all(0.28571429)).mul(q).add(all(0.4)).mul(q).add(all(0.66666667)).mul(q).add(all(2.0));
+  ret e.to_f32().mul(all(0.69314718)).add(s.mul(row));
+}
+
+// Sine of an angle that is counted in whole turns.
+fn wave(turn: f64) f64 {
+  let mut x: f64 = turn - floor_f64(turn + 0.5);
+  if x > 0.25 { x = 0.5 - x; }
+  if x < -0.25 { x = -0.5 - x; }
+  let a: f64 = x * 6.283185307179586; let q: f64 = a * a;
+  ret a * (1.0 - q / 6.0 * (1.0 - q / 20.0 * (1.0 - q / 42.0 * (1.0 - q / 72.0 * (1.0 - q / 110.0 * (1.0 - q / 156.0 * (1.0 - q / 210.0)))))));
+}
+
+// The angles for transform(): cosine and sine of one, two and three times the angle at each place of each round.
+fn turns_for(size: usize) Vec[f32] {
+  let mut turns: Vec[f32] = vec_new();
+  let mut step: usize = first_step(size);
+  while step < size {
+    for k in 0..step {
+      for times in 1..4 {
+        let turn: f64 = (times * k) as f64 / (4 * step) as f64;
+        turns.push(wave(turn + 0.25) as f32); turns.push(-wave(turn) as f32);
+      }
+    }
+    step *= 4;
+  }
+  ret turns;
+}
+
+// Each round of transform() joins four transforms. When the size is not a power of four, a round of two is first.
+fn first_step(size: usize) usize {
+  let mut step: usize = 1;
+  while step < size { step *= 4; }
+  ret if step == size { 1 } else { 2 };
+}
+
+// Fourier transforms of the numbers in each lane, whose real and imaginary parts take turns in `z`, in bit-reversed order.
+fn transform(mut z: Vec[F32x4], turns: Vec[f32], size: usize) {
+  let mut step: usize = first_step(size);
+  if step == 2 {
+    for i in 0..size / 2 {
+      let o: usize = 4 * i;
+      let r = z[o]; let m = z[o + 1]; let s = z[o + 2]; let n = z[o + 3];
+      z[o] = r.add(s); z[o + 1] = m.add(n); z[o + 2] = r.sub(s); z[o + 3] = m.sub(n);
+    }
+  }
+  let mut table: usize = 0;
+  while step < size {
+    let mut block: usize = 0;
+    while block < size {
+      for k in 0..step {
+        let a: usize = 2 * (block + k); let b: usize = a + 2 * step; let c: usize = b + 2 * step; let d: usize = c + 2 * step; let t: usize = table + 6 * k;
+        let c1 = all(turns[t]); let s1 = all(turns[t + 1]); let c2 = all(turns[t + 2]); let s2 = all(turns[t + 3]); let c3 = all(turns[t + 4]); let s3 = all(turns[t + 5]);
+        let ar = z[a]; let ai = z[a + 1]; let br = z[b]; let bi = z[b + 1]; let cr = z[c]; let ci = z[c + 1]; let dr = z[d]; let di = z[d + 1];
+        // The second quarter turns twice as far as the third one, as the order is bit-reversed
+        let pr = br.mul(c2).sub(bi.mul(s2)); let pi = br.mul(s2).add(bi.mul(c2));
+        let qr = cr.mul(c1).sub(ci.mul(s1)); let qi = cr.mul(s1).add(ci.mul(c1));
+        let rr = dr.mul(c3).sub(di.mul(s3)); let ri = dr.mul(s3).add(di.mul(c3));
+        let er = ar.add(pr); let ei = ai.add(pi); let fr = ar.sub(pr); let fi = ai.sub(pi);
+        let gr = qr.add(rr); let gi = qi.add(ri); let hr = qr.sub(rr); let hi = qi.sub(ri);
+        z[a] = er.add(gr); z[a + 1] = ei.add(gi); z[b] = fr.add(hi); z[b + 1] = fi.sub(hr);
+        z[c] = er.sub(gr); z[c + 1] = ei.sub(gi); z[d] = fr.sub(hi); z[d + 1] = fi.add(hr);
+      }
+      block += 4 * step;
+    }
+    table += 6 * step;
+    step *= 4;
+  }
+}
+
+// Looks at the piece of `samples` from each of `starts` on, as long as `window` and multiplied by it. Outside of the samples
+// it is silent. `edges` are the first frequencies of the bands and the end of the last band, counted in turns per piece.
+// For each piece `out` gets the sum of squares and the peak without the window, then the power in each band and then how
+// much the frequencies in each band got stronger since the piece before, by amplitude or, with `loud`, by its logarithm.
+pub fn spectra(samples: []f32, window: []f32, starts: []i32, edges: []u32, mut out: []f32, loud: u32) u32 {
+  let size: usize = window.len; let half: usize = size / 2; let count: usize = samples.len;
+  let mut bits: u32 = 0;
+  while shl_u32(1, bits) < size as u32 { bits += 1; }
+  if size < 8 || shl_u32(1, bits) as usize != size || edges.len < 2 { ret 0; }
+  let bands: usize = edges.len - 1; let wide: usize = 2 + 2 * bands;
+  if out.len != starts.len * wide || edges[bands] as usize > half + 1 || edges[0] == 0 { ret 0; }
+
+  let turns = turns_for(size);
+  let mut place: Vec[u32] = vec_new();
+  for i in 0..size {
+    let mut to: u32 = 0;
+    for k in 0..bits { to = to * 2 + (shr_u32(i as u32, k) & 1); }
+    place.push(2 * to);
+  }
+
+  let mut z: Vec[F32x4] = vec_filled(all(0.0), 2 * size);
+  let mut before: Vec[F32x4] = vec_filled(all(3.0e38), half + 1); // the amplitudes of the last four pieces, or none
+  let mut piece: Vec[f32] = vec_filled(0.0, PIECES * size);
+  let mut lanes: Vec[F32x4] = vec_filled(all(0.0), 2 * wide);
+  let scale = all(1.0 / size as f32); let hundred = all(100.0); let one = all(1.0); let none = all(0.0); let part = all(0.5);
+
+  let mut first: usize = 0;
+  while first < starts.len {
+    for p in 0..PIECES {
+      let o: usize = p * size;
+      let start: i32 = if first + p < starts.len { starts[first + p] } else { count as i32 };
+      if start >= 0 && start as usize + size <= count {
+        let from: usize = start as usize;
+        for i in 0..size / 4 { F32x4::load(samples, from + 4 * i).store(mut piece, o + 4 * i); }
+      } else {
+        for i in 0..size { let at: i32 = start + i as i32; piece[o + i] = if at >= 0 && at < count as i32 { samples[at as usize] } else { 0.0 }; }
+      }
+    }
+
+    for side in 0..2 {
+      let o: usize = 4 * side * size;
+      let mut squares = none; let mut peak = none;
+      for i in 0..size / 4 {
+        let n: usize = 4 * i;
+        let a = F32x4::load(piece, o + n); let b = F32x4::load(piece, o + size + n); let c = F32x4::load(piece, o + 2 * size + n); let d = F32x4::load(piece, o + 3 * size + n);
+        let ab = a.shuffle(b, 0, 4, 1, 5); let cd = c.shuffle(d, 0, 4, 1, 5); let ef = a.shuffle(b, 2, 6, 3, 7); let gh = c.shuffle(d, 2, 6, 3, 7);
+        let v0 = ab.shuffle(cd, 0, 1, 4, 5); let v1 = ab.shuffle(cd, 2, 3, 6, 7); let v2 = ef.shuffle(gh, 0, 1, 4, 5); let v3 = ef.shuffle(gh, 2, 3, 6, 7);
+        squares = squares.add(v0.mul(v0).add(v1.mul(v1)).add(v2.mul(v2)).add(v3.mul(v3)));
+        peak = peak.max(v0.abs()).max(v1.abs()).max(v2.abs()).max(v3.abs());
+        z[place[n] as usize + side] = v0.mul(all(window[n])); z[place[n + 1] as usize + side] = v1.mul(all(window[n + 1]));
+        z[place[n + 2] as usize + side] = v2.mul(all(window[n + 2])); z[place[n + 3] as usize + side] = v3.mul(all(window[n + 3]));
+      }
+      lanes[side] = squares; lanes[2 + side] = peak;
+    }
+    transform(mut z, turns, size);
+
+    for band in 0..bands {
+      let mut power_a = none; let mut power_b = none; let mut rise_a = none; let mut rise_b = none;
+      for k in edges[band] as usize..edges[band + 1] as usize {
+        // Two real sounds in one transform: the parts that are and are not the mirror of the other end
+        let r = z[2 * k]; let i = z[2 * k + 1]; let s = z[2 * (size - k)]; let j = z[2 * (size - k) + 1];
+        let ar = r.add(s).mul(part); let ai = i.sub(j).mul(part); let br = i.add(j).mul(part); let bi = s.sub(r).mul(part);
+        let pa = ar.mul(ar).add(ai.mul(ai)); let pb = br.mul(br).add(bi.mul(bi));
+        let share = if k == half { part } else { one };
+        power_a = power_a.add(pa.mul(share)); power_b = power_b.add(pb.mul(share));
+        let mut a = pa.sqrt().mul(scale); let mut b = pb.sqrt().mul(scale);
+        if loud == 1 { a = ln(a.mul(hundred).add(one)); b = ln(b.mul(hundred).add(one)); }
+        rise_a = rise_a.add(a.sub(before[k].shuffle(a, 3, 4, 5, 6)).max(none));
+        rise_b = rise_b.add(b.sub(a.shuffle(b, 3, 4, 5, 6)).max(none));
+        before[k] = b;
+      }
+      let o: usize = 4 + 2 * band;
+      lanes[o] = power_a; lanes[o + 1] = power_b; lanes[o + 2 * bands] = rise_a; lanes[o + 2 * bands + 1] = rise_b;
+    }
+
+    for k in 0..wide {
+      for side in 0..2 {
+        let v = lanes[2 * k + side];
+        let all4 = [v.lane(0), v.lane(1), v.lane(2), v.lane(3)];
+        for p in 0..4 { let f: usize = first + 4 * side + p; if f < starts.len { out[f * wide + k] = all4[p]; } }
+      }
+    }
+    first += PIECES;
+  }
+  ret 1;
+}

@@ -204,6 +204,7 @@ class SpringChain {
 		this._restDirs = [];
 		this._lengths = new Float64Array( Math.max( 0, n - 1 ) );
 		this._time = 0;
+		this._resume = null;
 
 		for ( let i = 0; i < n; i ++ ) {
 
@@ -284,6 +285,7 @@ class SpringChain {
 		}
 
 		this._time = 0;
+		this._resume = null;
 
 		return this;
 
@@ -344,20 +346,11 @@ class SpringChain {
 
 		if ( n === 0 ) return this;
 
-		this._restoreRestLocalPose();
-
-		if ( typeof evaluateBasePoseAtTime === 'function' ) {
-
-			evaluateBasePoseAtTime( startTime );
-
-		}
-
-		this._updateChainWorldMatrices();
+		this._evaluateBaseTargets( startTime, evaluateBasePoseAtTime );
 		this._measureSegmentLengths();
 
 		for ( let i = 0; i < n; i ++ ) {
 
-			this._targetPositions[ i ].setFromMatrixPosition( this.bones[ i ].matrixWorld );
 			this._positions[ i ].copy( this._targetPositions[ i ] );
 			this._prevPositions[ i ].copy( this._targetPositions[ i ] );
 			this._velocities[ i ].set( 0, 0, 0 );
@@ -400,6 +393,9 @@ class SpringChain {
 	 * Guarantees bit-for-bit identical poses under arbitrary random-access seeking,
 	 * parallel chunk rendering, and sub-frame motion blur sampling.
 	 *
+	 * When a later time follows, only the steps in between are simulated. The result is the same.
+	 * After a change to the animation between `startTime` and now, call `reset()` first.
+	 *
 	 * @param {number} targetTime - Target timeline time in seconds.
 	 * @param {Function} evaluateBasePoseAtTime - Callback `( t ) => void` that updates the base animated pose at time `t`.
 	 * @param {Object} [options={}] - Determinism window options.
@@ -411,7 +407,21 @@ class SpringChain {
 
 		if ( this.bones.length === 0 ) return this;
 
-		this.preRoll( preRollSeconds, evaluateBasePoseAtTime, startTime );
+		let done = this._resumeAt( targetTime, evaluateBasePoseAtTime, startTime, preRollSeconds );
+		let start = null;
+
+		if ( done === - 1 ) {
+
+			this.preRoll( preRollSeconds, evaluateBasePoseAtTime, startTime );
+
+			start = this._readSurroundings( startTime );
+			done = 0;
+
+		} else {
+
+			start = this._resume.start;
+
+		}
 
 		const elapsed = targetTime - startTime;
 
@@ -421,11 +431,21 @@ class SpringChain {
 			const numFull = Math.floor( elapsed * this.substepHz + 1e-9 );
 			const rem = elapsed - numFull * h;
 
-			for ( let i = 1; i <= numFull; i ++ ) {
+			for ( let i = done + 1; i <= numFull; i ++ ) {
 
 				const simT = startTime + i * h;
 				this._evaluateBaseTargets( simT, evaluateBasePoseAtTime );
 				this._substep( h, simT, this._targetPositions );
+
+			}
+
+			if ( numFull > 0 ) {
+
+				this._resume = {
+					evaluateBasePoseAtTime, startTime, preRollSeconds, start,
+					done: numFull, end: this._readSurroundings( startTime + numFull * h ),
+					state: [ this._positions, this._prevPositions, this._velocities ].map( ( list ) => list.map( ( v ) => v.clone() ) )
+				};
 
 			}
 
@@ -442,6 +462,85 @@ class SpringChain {
 		this._writeBackToBones();
 
 		return this;
+
+	}
+
+	// Goes back to the last full step of the evaluation before, if it is on the way to the target time. Returns the number of the step or - 1.
+	_resumeAt( targetTime, evaluateBasePoseAtTime, startTime, preRollSeconds ) {
+
+		const resume = this._resume;
+
+		if ( resume === null || ! this.enabled || resume.startTime !== startTime || resume.preRollSeconds !== preRollSeconds ) return - 1;
+		if ( resume.done > Math.floor( ( targetTime - startTime ) * this.substepHz + 1e-9 ) ) return - 1;
+		if ( String( resume.evaluateBasePoseAtTime ) !== String( evaluateBasePoseAtTime ) ) return - 1;
+
+		const isSame = ( a, b ) => a.length === b.length && a.every( ( value, i ) => value === b[ i ] );
+
+		this._evaluateBaseTargets( startTime, evaluateBasePoseAtTime );
+		this._measureSegmentLengths();
+
+		if ( isSame( resume.start, this._readSurroundings( startTime ) ) === false ) return - 1;
+
+		const time = startTime + resume.done * ( 1 / Math.max( 1, this.substepHz ) );
+
+		this._evaluateBaseTargets( time, evaluateBasePoseAtTime );
+
+		if ( isSame( resume.end, this._readSurroundings( time ) ) === false ) return - 1;
+
+		[ this._positions, this._prevPositions, this._velocities ].forEach( ( list, k ) => list.forEach( ( v, i ) => v.copy( resume.state[ k ][ i ] ) ) );
+
+		return resume.done;
+
+	}
+
+	// Everything the particles react to, for the current pose
+	_readSurroundings( time ) {
+
+		const values = [
+			this.substepHz, this.stiffness, this.damping, this.drag, Number( this.lengthConstraint ), Number( this.pinRoot ),
+			...this._lengths
+		];
+
+		const add = ( v ) => values.push( v.x, v.y, v.z );
+
+		add( this.gravity );
+
+		for ( const position of this._targetPositions ) {
+
+			const wind = typeof this.wind === 'function' ? this.wind( time, position ) : this.wind;
+
+			add( position );
+			if ( wind ) add( wind );
+
+		}
+
+		for ( const { type, isSphere, isPlane, center, radius, normal, point, constant } of this.colliders ) {
+
+			if ( type === 'sphere' || isSphere ) {
+
+				if ( center && center.isObject3D ) {
+
+					center.updateWorldMatrix( true, false );
+					add( _vCenter.setFromMatrixPosition( center.matrixWorld ) );
+
+				} else if ( center ) {
+
+					add( center );
+
+				}
+
+				values.push( radius );
+
+			} else if ( ( type === 'plane' || isPlane ) && normal ) {
+
+				add( normal );
+				add( point ?? { x: constant } );
+
+			}
+
+		}
+
+		return values;
 
 	}
 

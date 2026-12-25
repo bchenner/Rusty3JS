@@ -1,0 +1,241 @@
+mod geometry_utils;
+
+// Kernels behind examples/jsm/utils/BufferGeometryUtils.js. Both return 0 when the input is not
+// something they handle, and the caller then runs the JavaScript version.
+
+fn inv_len(x: f64, y: f64, z: f64) f64 {
+  let l: f64 = sqrt_f64(x * x + y * y + z * z);
+  if l > 0.0 { ret 1.0 / l; }
+  ret 1.0;
+}
+
+fn mix(h: u64, v: f64) u64 {
+  let x: u64 = (h ^ v.to_bits()).wrapping_mul(7046029254386353131);
+  ret x ^ (x / 4294967296);
+}
+
+// Quantized integers have empty low mantissa bits, so the state needs a full avalanche
+// before its low bits can pick a slot.
+fn finish(h: u64) u32 {
+  let a: u64 = (h ^ (h / 8589934592)).wrapping_mul(4354685564936845355);
+  ret (a ^ (a / 8589934592)) as u32;
+}
+
+// Rebuilds a hash table (0 = empty, otherwise id + 1) at `size` slots from the stored hashes.
+fn rehash(hashes: []u32, n: usize, size: usize) Vec[u32] {
+  let mut t: Vec[u32] = vec_filled(0, size);
+  let mask: usize = size - 1;
+  for i in 0..n {
+    let mut s: usize = (hashes[i] as usize) & mask;
+    while t[s] != 0 { s = (s + 1) & mask; }
+    t[s] = (i as u32) + 1;
+  }
+  ret t;
+}
+
+fn source_of(index: []u32, i: usize) usize {
+  if index.len > 0 { ret index[i] as usize; }
+  ret i;
+}
+
+// Vertex welding with the order and result of mergeVertices(). `data` holds the attributes one
+// after another, `items` their sizes. Keys are kept for unique vertices only and the table grows
+// with them, so the working set follows the output size, not the input size.
+pub fn weld_vertices_f32(data: []f32, items: []u32, count: usize, mult: f64, add: f64, index: []u32, mut out_index: []u32, mut out_src: []u32) u32 {
+  let mut stride: usize = 0;
+  for a in 0..items.len { stride += items[a] as usize; }
+  if stride == 0 || data.len < stride * count || out_src.len < count { ret 0; }
+  if index.len > 0 && index.len != out_index.len { ret 0; }
+  if index.len == 0 && out_index.len > count { ret 0; }
+  for i in 0..index.len { if (index[i] as usize) >= count { ret 0; } }
+  let mut key: Vec[f64] = vec_filled(0.0, stride);
+  let mut keys: Vec[f64] = vec_new();
+  let mut hashes: Vec[u32] = vec_new();
+  let mut remap: Vec[u32] = vec_filled(0, count);
+  let mut size: usize = 1024;
+  let mut table: Vec[u32] = vec_filled(0, size);
+  let mut next: usize = 0;
+  for i in 0..out_index.len {
+    let v: usize = source_of(index, i);
+    let mut merged: u32 = remap[v];
+    if merged == 0 {
+      let mut h: u64 = 1469598103934665603;
+      let mut block: usize = 0;
+      let mut c: usize = 0;
+      for a in 0..items.len {
+        let item: usize = items[a] as usize;
+        let p: usize = block + v * item;
+        for k in 0..item {
+          let q: f64 = trunc_f64(data[p + k] as f64 * mult + add) + 0.0;
+          let qq: f64 = if q == q { q } else { 0.5 };
+          key[c] = qq;
+          h = mix(h, qq);
+          c += 1;
+        }
+        block += count * item;
+      }
+      let h32: u32 = finish(h);
+      let mut s: usize = (h32 as usize) & (size - 1);
+      let mut open: bool = true;
+      while open {
+        let e: u32 = table[s];
+        if e == 0 {
+          for k in 0..stride { keys.push(key[k]); }
+          hashes.push(h32);
+          out_src[next] = v as u32;
+          next += 1;
+          merged = next as u32;
+          table[s] = merged;
+          open = false;
+          if next * 2 > size {
+            size = size * 4;
+            table = rehash(hashes, next, size);
+          }
+        } else {
+          let id: usize = (e - 1) as usize;
+          let mut same: bool = hashes[id] == h32;
+          if same {
+            let ob: usize = id * stride;
+            for k in 0..stride { if keys[ob + k] != key[k] { same = false; break; } }
+          }
+          if same { merged = e; open = false; } else { s = (s + 1) & (size - 1); }
+        }
+      }
+      remap[v] = merged;
+    }
+    out_index[i] = merged - 1;
+  }
+  ret next as u32;
+}
+
+// Same results, bit for bit, as toCreasedNormals() in BufferGeometryUtils.js.
+pub fn creased_normals_f32(pos: []f32, crease_dot: f64, hash_mult: f64, mut out_n: []f32) u32 {
+  let verts: usize = pos.len / 3;
+  let faces: usize = verts / 3;
+  if out_n.len < verts * 3 || faces * 3 != verts { ret 0; }
+
+  let mut fnrm: Vec[f64] = vec_filled(0.0, faces * 3);
+  for f in 0..faces {
+    let p: usize = 9 * f;
+    let bx: f64 = pos[p + 3] as f64; let by: f64 = pos[p + 4] as f64; let bz: f64 = pos[p + 5] as f64;
+    let v1x: f64 = pos[p + 6] as f64 - bx; let v1y: f64 = pos[p + 7] as f64 - by; let v1z: f64 = pos[p + 8] as f64 - bz;
+    let v2x: f64 = pos[p] as f64 - bx; let v2y: f64 = pos[p + 1] as f64 - by; let v2z: f64 = pos[p + 2] as f64 - bz;
+    let nx: f64 = v1y * v2z - v1z * v2y;
+    let ny: f64 = v1z * v2x - v1x * v2z;
+    let nz: f64 = v1x * v2y - v1y * v2x;
+    let il: f64 = inv_len(nx, ny, nz);
+    fnrm[3 * f] = nx * il; fnrm[3 * f + 1] = ny * il; fnrm[3 * f + 2] = nz * il;
+  }
+
+  let mut size: usize = 1024;
+  let mut table: Vec[u32] = vec_filled(0, size);
+  let mut ids: Vec[u32] = vec_filled(0, verts);
+  let mut quant: Vec[f64] = vec_new();
+  let mut hashes: Vec[u32] = vec_new();
+  let mut n: usize = 0;
+  for i in 0..verts {
+    let qx: f64 = trunc_f64(pos[3 * i] as f64 * hash_mult) + 0.0;
+    let qy: f64 = trunc_f64(pos[3 * i + 1] as f64 * hash_mult) + 0.0;
+    let qz: f64 = trunc_f64(pos[3 * i + 2] as f64 * hash_mult) + 0.0;
+    let h32: u32 = finish(mix(mix(mix(1469598103934665603, qx), qy), qz));
+    let mut s: usize = (h32 as usize) & (size - 1);
+    let mut open: bool = true;
+    while open {
+      let e: u32 = table[s];
+      if e == 0 {
+        quant.push(qx); quant.push(qy); quant.push(qz);
+        hashes.push(h32);
+        ids[i] = n as u32;
+        n += 1;
+        table[s] = n as u32;
+        open = false;
+        if n * 2 > size {
+          size = size * 4;
+          table = rehash(hashes, n, size);
+        }
+      } else {
+        let q: usize = 3 * ((e - 1) as usize);
+        if quant[q] == qx && quant[q + 1] == qy && quant[q + 2] == qz {
+          ids[i] = e - 1;
+          open = false;
+        } else {
+          s = (s + 1) & (size - 1);
+        }
+      }
+    }
+  }
+
+  let mut offs: Vec[u32] = vec_filled(0, n + 1);
+  for i in 0..verts { offs[(ids[i] as usize) + 1] += 1; }
+  for i in 0..n { offs[i + 1] += offs[i]; }
+  let mut cur: Vec[u32] = vec_filled(0, n);
+  for i in 0..n { cur[i] = offs[i]; }
+  let mut bucket: Vec[f64] = vec_filled(0.0, verts * 3);
+  for i in 0..verts {
+    let id: usize = ids[i] as usize;
+    let b: usize = 3 * (cur[id] as usize);
+    let f: usize = 3 * (i / 3);
+    bucket[b] = fnrm[f]; bucket[b + 1] = fnrm[f + 1]; bucket[b + 2] = fnrm[f + 2];
+    cur[id] += 1;
+  }
+
+  for i in 0..verts {
+    let f: usize = 3 * (i / 3);
+    let nx: f64 = fnrm[f]; let ny: f64 = fnrm[f + 1]; let nz: f64 = fnrm[f + 2];
+    let id: usize = ids[i] as usize;
+    let mut sx: f64 = 0.0; let mut sy: f64 = 0.0; let mut sz: f64 = 0.0;
+    for k in (offs[id] as usize)..(offs[id + 1] as usize) {
+      let ox: f64 = bucket[3 * k]; let oy: f64 = bucket[3 * k + 1]; let oz: f64 = bucket[3 * k + 2];
+      if nx * ox + ny * oy + nz * oz > crease_dot { sx += ox; sy += oy; sz += oz; }
+    }
+    let il: f64 = inv_len(sx, sy, sz);
+    out_n[3 * i] = (sx * il) as f32; out_n[3 * i + 1] = (sy * il) as f32; out_n[3 * i + 2] = (sz * il) as f32;
+  }
+  ret n as u32;
+}
+
+// Groups half edges `start[h] -> end[h]` that connect the same two vertices, in either direction.
+// `first` gets the first half edge of each group, `next` the following half edge of the same group
+// (4294967295 = none), both in input order. Half edges that start at 4294967295 are left out.
+// Returns the number of groups.
+pub fn group_half_edges(start: []u32, end: []u32, mut next: []u32, mut first: []u32) u32 {
+  let none: u32 = 4294967295;
+  let mut size: usize = 1024;
+  while size < start.len + start.len / 2 { size = size * 2; }
+  let mut table: Vec[u32] = vec_filled(none, size);
+  let mut last: Vec[u32] = vec_filled(0, start.len);
+  let mut groups: usize = 0;
+  for h in 0..start.len {
+    next[h] = none;
+    let a: u32 = start[h];
+    if a == none { cont; }
+    let b: u32 = end[h];
+    let lo: u32 = if a < b { a } else { b };
+    let hi: u32 = if a < b { b } else { a };
+    // Neighboring vertices mostly have the same few differences, so equal differences stay together
+    // in the table: large meshes then cause far fewer cache misses.
+    let spread: u32 = finish(((hi - lo) as u64).wrapping_mul(7046029254386353131));
+    let mut s: usize = (spread.wrapping_add(lo.wrapping_mul(3)) as usize) & (size - 1);
+    let mut open: bool = true;
+    while open {
+      let f: u32 = table[s];
+      if f == none {
+        table[s] = h as u32;
+        last[h] = h as u32;
+        first[groups] = h as u32;
+        groups += 1;
+        open = false;
+      } else {
+        let g: usize = f as usize;
+        if (start[g] == a && end[g] == b) || (start[g] == b && end[g] == a) {
+          next[last[g] as usize] = h as u32;
+          last[g] = h as u32;
+          open = false;
+        } else {
+          s = (s + 1) & (size - 1);
+        }
+      }
+    }
+  }
+  ret groups as u32;
+}

@@ -703,39 +703,120 @@ class UltraHDRLoader extends Loader {
 				const toHalfFloat = DataUtils.toHalfFloat;
 				const srgbToLinear = this._srgbToLinear;
 
-				const hdrBuffer = isHalfFloat
-					? new Uint16Array( dataLength ).fill( 15360 )
-					: new Float32Array( dataLength ).fill( 1.0 );
+				const gainBoost = new Float64Array( 256 );
 
-				for ( let i = 0; i < dataLength; i += 4 ) {
+				for ( let g = 0; g < 256; g ++ ) {
 
-					for ( let c = 0; c < 3; c ++ ) {
+					const gainmapValue = g * 0.00392156862745098; // 1/255
+					const logRecovery = useGammaOne
+						? gainmapValue
+						: Math.pow( gainmapValue, invGamma );
+					const logBoost = gainMapMin + ( gainMapMax - gainMapMin ) * logRecovery;
+					gainBoost[ g ] = logBoost * weightFactor === 0.0
+						? 1.0
+						: Math.pow( 2, logBoost * weightFactor );
 
-						const idx = i + c;
-						const sdrValue = sdrData[ idx ];
-						const gainmapValue = gainmapData[ idx ] * 0.00392156862745098; // 1/255
+				}
 
-						const logRecovery = useGammaOne
-							? gainmapValue
-							: Math.pow( gainmapValue, invGamma );
+				let hdrBuffer;
 
-						const logBoost = gainMapMin + ( gainMapMax - gainMapMin ) * logRecovery;
+				if ( isHalfFloat ) {
 
-						const hdrValue =
-							( sdrValue + offsetSDR ) *
-								( logBoost * weightFactor === 0.0
-									? 1.0
-									: Math.pow( 2, logBoost * weightFactor ) ) -
-							offsetHDR;
+					hdrBuffer = new Uint16Array( dataLength );
 
-						const linearHDRValue = Math.min(
-							Math.max( srgbToLinear( hdrValue ), 0 ),
-							65504
-						);
+					if ( dataLength >= 65536 ) {
 
-						hdrBuffer[ idx ] = isHalfFloat
-							? toHalfFloat( linearHDRValue )
-							: linearHDRValue;
+						const lut = new Uint16Array( 65536 );
+
+						for ( let s = 0; s < 256; s ++ ) {
+
+							const sdrPlusOffset = s + offsetSDR;
+							const rowOffset = s << 8;
+
+							for ( let g = 0; g < 256; g ++ ) {
+
+								const hdrValue = sdrPlusOffset * gainBoost[ g ] - offsetHDR;
+								const linearHDRValue = Math.min( Math.max( srgbToLinear( hdrValue ), 0 ), 65504 );
+								lut[ rowOffset | g ] = toHalfFloat( linearHDRValue );
+
+							}
+
+						}
+
+						for ( let i = 0; i < dataLength; i += 4 ) {
+
+							hdrBuffer[ i ] = lut[ ( sdrData[ i ] << 8 ) | gainmapData[ i ] ];
+							hdrBuffer[ i + 1 ] = lut[ ( sdrData[ i + 1 ] << 8 ) | gainmapData[ i + 1 ] ];
+							hdrBuffer[ i + 2 ] = lut[ ( sdrData[ i + 2 ] << 8 ) | gainmapData[ i + 2 ] ];
+							hdrBuffer[ i + 3 ] = 15360;
+
+						}
+
+					} else {
+
+						for ( let i = 0; i < dataLength; i += 4 ) {
+
+							for ( let c = 0; c < 3; c ++ ) {
+
+								const idx = i + c;
+								const hdrValue = ( sdrData[ idx ] + offsetSDR ) * gainBoost[ gainmapData[ idx ] ] - offsetHDR;
+								const linearHDRValue = Math.min( Math.max( srgbToLinear( hdrValue ), 0 ), 65504 );
+								hdrBuffer[ idx ] = toHalfFloat( linearHDRValue );
+
+							}
+
+							hdrBuffer[ i + 3 ] = 15360;
+
+						}
+
+					}
+
+				} else {
+
+					hdrBuffer = new Float32Array( dataLength );
+
+					if ( dataLength >= 65536 ) {
+
+						const lut = new Float32Array( 65536 );
+
+						for ( let s = 0; s < 256; s ++ ) {
+
+							const sdrPlusOffset = s + offsetSDR;
+							const rowOffset = s << 8;
+
+							for ( let g = 0; g < 256; g ++ ) {
+
+								const hdrValue = sdrPlusOffset * gainBoost[ g ] - offsetHDR;
+								lut[ rowOffset | g ] = Math.min( Math.max( srgbToLinear( hdrValue ), 0 ), 65504 );
+
+							}
+
+						}
+
+						for ( let i = 0; i < dataLength; i += 4 ) {
+
+							hdrBuffer[ i ] = lut[ ( sdrData[ i ] << 8 ) | gainmapData[ i ] ];
+							hdrBuffer[ i + 1 ] = lut[ ( sdrData[ i + 1 ] << 8 ) | gainmapData[ i + 1 ] ];
+							hdrBuffer[ i + 2 ] = lut[ ( sdrData[ i + 2 ] << 8 ) | gainmapData[ i + 2 ] ];
+							hdrBuffer[ i + 3 ] = 1.0;
+
+						}
+
+					} else {
+
+						for ( let i = 0; i < dataLength; i += 4 ) {
+
+							for ( let c = 0; c < 3; c ++ ) {
+
+								const idx = i + c;
+								const hdrValue = ( sdrData[ idx ] + offsetSDR ) * gainBoost[ gainmapData[ idx ] ] - offsetHDR;
+								hdrBuffer[ idx ] = Math.min( Math.max( srgbToLinear( hdrValue ), 0 ), 65504 );
+
+							}
+
+							hdrBuffer[ i + 3 ] = 1.0;
+
+						}
 
 					}
 

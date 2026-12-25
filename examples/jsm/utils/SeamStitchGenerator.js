@@ -1,5 +1,6 @@
-import { Box3, BufferGeometry, Float32BufferAttribute, HalfFloatType, Matrix3, NodeMaterial, OrthographicCamera, Points, QuadMesh, RendererUtils, RenderTarget, Scene, StorageBufferAttribute, Vector2, Vector3 } from 'three/webgpu';
+import { Box3, BufferAttribute, BufferGeometry, Float32BufferAttribute, HalfFloatType, Matrix3, NodeMaterial, OrthographicCamera, Points, QuadMesh, RendererUtils, RenderTarget, Scene, StorageBufferAttribute, Vector3 } from 'three/webgpu';
 import { Fn, If, Loop, float, instanceIndex, ivec2, positionGeometry, screenCoordinate, storage, texture, varying, vec3, vec4, vertexIndex } from 'three/tsl';
+import { NO_EDGE, groupHalfEdges, weldExact } from '../wasm/RustyTopology.js';
 
 // the minimum cosine between the world-space normals of both sides of a seam, sharper edges are not stitched.
 // Smooth surfaces with welded normals have the same normal on both sides, but the normals of a curved surface
@@ -506,11 +507,17 @@ function collectMeshes( root, channel ) {
 function findSeams( objects, normalThreshold, channel ) {
 
 	const parts = [];
+	let vertexCount = 0, cornerCount = 0;
 
 	for ( const object of objects ) {
 
+		const geometry = object.geometry, index = geometry.getIndex(), position = geometry.getAttribute( 'position' );
+
 		object.updateWorldMatrix( true, false );
-		parts.push( { geometry: object.geometry, matrix: object.matrixWorld, uv: object.geometry.getAttribute( uvName( channel ) ) } );
+		parts.push( { geometry, index, position, matrix: object.matrixWorld, uv: geometry.getAttribute( uvName( channel ) ) } );
+
+		vertexCount += position.count;
+		cornerCount += Math.floor( ( index !== null ? index.count : position.count ) / 3 ) * 3;
 
 	}
 
@@ -526,74 +533,71 @@ function findSeams( objects, normalThreshold, channel ) {
 	}
 
 	const tolerance = Math.max( ...bounds.getSize( _a ).toArray(), 1e-6 ) * 1e-6;
-	const welds = new Map();
-	const meshes = [];
+	const cells = new Float32Array( vertexCount * 6 );
+	const normals = new Float32Array( vertexCount * 3 ), hasNormal = new Uint8Array( vertexCount );
+	const uvs = new Float64Array( vertexCount * 2 );
+	const corners = new Uint32Array( cornerCount );
+	let vertex = 0, corner = 0;
 
-	for ( const { geometry, matrix, uv } of parts ) {
+	for ( const { geometry, index, position, matrix, uv } of parts ) {
 
-		const position = geometry.getAttribute( 'position' );
 		const normal = geometry.getAttribute( 'normal' );
-		const weld = new Int32Array( position.count );
-		const normals = new Float32Array( position.count * 3 );
+		const firstVertex = vertex, lastCorner = corner + Math.floor( ( index !== null ? index.count : position.count ) / 3 ) * 3;
 
 		_normalMatrix.getNormalMatrix( matrix );
 
-		for ( let i = 0; i < position.count; i ++ ) {
+		for ( let i = 0; i < position.count; i ++, vertex ++ ) {
 
 			_a.fromBufferAttribute( position, i ).applyMatrix4( matrix );
 
-			const key = `${ Math.round( _a.x / tolerance ) },${ Math.round( _a.y / tolerance ) },${ Math.round( _a.z / tolerance ) }`;
-			let id = welds.get( key );
+			// two Float32 hold the whole integer, also for a small scene far from the origin
 
-			if ( id === undefined ) welds.set( key, id = welds.size );
-			weld[ i ] = id;
+			for ( let c = 0; c < 3; c ++ ) {
 
-			if ( normal !== undefined ) _b.fromBufferAttribute( normal, i ).applyMatrix3( _normalMatrix ).normalize().toArray( normals, i * 3 );
+				const cell = Math.round( _a.getComponent( c ) / tolerance ), high = Math.floor( cell / 0x1000000 );
+				cells[ vertex * 6 + c * 2 ] = high;
+				cells[ vertex * 6 + c * 2 + 1 ] = cell - high * 0x1000000;
+
+			}
+
+			uvs[ vertex * 2 ] = uv.getX( i );
+			uvs[ vertex * 2 + 1 ] = uv.getY( i );
+
+			if ( normal === undefined ) continue;
+
+			_b.fromBufferAttribute( normal, i ).applyMatrix3( _normalMatrix ).normalize().toArray( normals, vertex * 3 );
+			hasNormal[ vertex ] = 1;
 
 		}
 
-		meshes.push( { geometry, uv, weld, normals: normal !== undefined ? normals : null } );
+		for ( let i = 0; corner < lastCorner; i ++, corner ++ ) corners[ corner ] = firstVertex + ( index !== null ? index.getX( i ) : i );
 
 	}
 
-	// the half edges of each welded edge, as mesh, start and end vertex
+	const welds = weldExact( [ new BufferAttribute( cells, 6 ) ] );
 
-	const weldCount = welds.size;
-	const edges = new Map();
-	const uvA = new Vector2(), uvB = new Vector2(), uvC = new Vector2();
+	// the half edges of the triangles, `h` starts at corner `h`
 
-	for ( let m = 0; m < meshes.length; m ++ ) {
+	const start = new Uint32Array( cornerCount ).fill( NO_EDGE ), end = new Uint32Array( cornerCount );
+	const endCorner = ( h ) => h % 3 === 2 ? h - 2 : h + 1;
 
-		const { geometry, uv, weld } = meshes[ m ];
-		const index = geometry.getIndex();
-		const count = index !== null ? index.count : geometry.getAttribute( 'position' ).count;
+	for ( let i = 0; i < cornerCount; i += 3 ) {
 
-		for ( let i = 0; i + 2 < count; i += 3 ) {
+		// triangles without area in the atlas, e.g. the degenerate ones of unwrapUVs(), are left out
 
-			const vertices = [ i, i + 1, i + 2 ].map( ( j ) => index !== null ? index.getX( j ) : j );
+		const a = corners[ i ] * 2, b = corners[ i + 1 ] * 2, c = corners[ i + 2 ] * 2;
+		const area = ( uvs[ b ] - uvs[ a ] ) * ( uvs[ c + 1 ] - uvs[ a + 1 ] ) - ( uvs[ b + 1 ] - uvs[ a + 1 ] ) * ( uvs[ c ] - uvs[ a ] );
 
-			// triangles without area in the atlas, e.g. the degenerate ones of unwrapUVs(), are left out
+		if ( Math.abs( area ) < 1e-12 ) continue;
 
-			uvA.fromBufferAttribute( uv, vertices[ 0 ] );
-			uvB.fromBufferAttribute( uv, vertices[ 1 ] ).sub( uvA );
-			uvC.fromBufferAttribute( uv, vertices[ 2 ] ).sub( uvA );
+		for ( let h = i; h < i + 3; h ++ ) {
 
-			if ( Math.abs( uvB.cross( uvC ) ) < 1e-12 ) continue;
+			const from = welds[ corners[ h ] ], to = welds[ corners[ endCorner( h ) ] ];
 
-			for ( let j = 0; j < 3; j ++ ) {
+			if ( from === to ) continue;
 
-				const a = vertices[ j ], b = vertices[ ( j + 1 ) % 3 ];
-				const wa = weld[ a ], wb = weld[ b ];
-
-				if ( wa === wb ) continue;
-
-				const key = Math.min( wa, wb ) * weldCount + Math.max( wa, wb );
-				const list = edges.get( key );
-
-				if ( list === undefined ) edges.set( key, [ m, a, b ] );
-				else list.push( m, a, b );
-
-			}
+			start[ h ] = from;
+			end[ h ] = to;
 
 		}
 
@@ -601,29 +605,26 @@ function findSeams( objects, normalThreshold, channel ) {
 
 	// manifold edges whose sides have different UVs and similar normals
 
+	const { first, next } = groupHalfEdges( start, end );
 	const seams = [];
-	const normalA = new Vector3(), normalB = new Vector3();
+	const similar = ( a, b ) => hasNormal[ a ] === 0 || hasNormal[ b ] === 0 || ! ( _a.fromArray( normals, a * 3 ).dot( _b.fromArray( normals, b * 3 ) ) < normalThreshold );
 
-	for ( const list of edges.values() ) {
+	for ( const h of first ) {
 
-		if ( list.length !== 6 ) continue;
+		const other = next[ h ];
 
-		const [ m0, a0, b0, m1 ] = list;
-		const mesh0 = meshes[ m0 ], mesh1 = meshes[ m1 ];
-		const [ a1, b1 ] = mesh1.weld[ list[ 4 ] ] === mesh0.weld[ a0 ] ? [ list[ 4 ], list[ 5 ] ] : [ list[ 5 ], list[ 4 ] ];
+		if ( other === NO_EDGE || next[ other ] !== NO_EDGE ) continue;
 
-		const uv0 = mesh0.uv, uv1 = mesh1.uv;
+		const a = corners[ h ], b = corners[ endCorner( h ) ];
+		let c = corners[ other ], d = corners[ endCorner( other ) ];
 
-		if ( uv0.getX( a0 ) === uv1.getX( a1 ) && uv0.getY( a0 ) === uv1.getY( a1 ) && uv0.getX( b0 ) === uv1.getX( b1 ) && uv0.getY( b0 ) === uv1.getY( b1 ) ) continue;
+		if ( start[ other ] !== start[ h ] ) [ c, d ] = [ d, c ];
 
-		if ( mesh0.normals !== null && mesh1.normals !== null ) {
+		if ( uvs[ a * 2 ] === uvs[ c * 2 ] && uvs[ a * 2 + 1 ] === uvs[ c * 2 + 1 ] && uvs[ b * 2 ] === uvs[ d * 2 ] && uvs[ b * 2 + 1 ] === uvs[ d * 2 + 1 ] ) continue;
 
-			if ( normalA.fromArray( mesh0.normals, a0 * 3 ).dot( normalB.fromArray( mesh1.normals, a1 * 3 ) ) < normalThreshold ) continue;
-			if ( normalA.fromArray( mesh0.normals, b0 * 3 ).dot( normalB.fromArray( mesh1.normals, b1 * 3 ) ) < normalThreshold ) continue;
+		if ( ! similar( a, c ) || ! similar( b, d ) ) continue;
 
-		}
-
-		seams.push( uv0.getX( a0 ), uv0.getY( a0 ), uv0.getX( b0 ), uv0.getY( b0 ), uv1.getX( a1 ), uv1.getY( a1 ), uv1.getX( b1 ), uv1.getY( b1 ) );
+		for ( const v of [ a, b, c, d ] ) seams.push( uvs[ v * 2 ], uvs[ v * 2 + 1 ] );
 
 	}
 

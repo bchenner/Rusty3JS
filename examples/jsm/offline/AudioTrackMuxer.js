@@ -16,7 +16,7 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import { wasmGenerateSynthTrack, wasmEncodeWavPCM16Stereo } from '../wasm/RustyWasmCore.js';
+import { wasmRenderNotes, wasmPcm16 } from '../wasm/RustyWasmCore.js';
 
 const TWO_PI = Math.PI * 2;
 const WAV_FORMAT_PCM = 1;
@@ -42,11 +42,24 @@ function _mulberry32( seed ) {
 	return function () {
 
 		a = ( a + 0x6D2B79F5 ) | 0;
-		let t = Math.imul( a ^ ( a >>> 15 ), 1 | a );
-		t = ( t + Math.imul( t ^ ( t >>> 7 ), 61 | t ) ) ^ t;
-		return ( ( t ^ ( t >>> 14 ) ) >>> 0 ) / 4294967296;
+		return _scramble( a );
 
 	};
+
+}
+
+/**
+ * The number that `_mulberry32()` makes of its state.
+ *
+ * @private
+ * @param {number} a - A 32-bit integer.
+ * @return {number} A value in `[0, 1)`.
+ */
+function _scramble( a ) {
+
+	let t = Math.imul( a ^ ( a >>> 15 ), 1 | a );
+	t = ( t + Math.imul( t ^ ( t >>> 7 ), 61 | t ) ) ^ t;
+	return ( ( t ^ ( t >>> 14 ) ) >>> 0 ) / 4294967296;
 
 }
 
@@ -248,23 +261,21 @@ function encodeWavBuffer( channels, sampleRate = 44100, bitDepth = 16 ) {
 	_writeAscii( view, 36, 'data' );
 	view.setUint32( 40, dataSize, true );
 
-	let offset = 44;
-
 	if ( bitDepth === 16 ) {
 
-		const usedWasm = numChannels === 2 && wasmEncodeWavPCM16Stereo( channelList[ 0 ], channelList[ 1 ], bytes, offset );
+		const out = new Int16Array( bytes.buffer, 44, numFrames * numChannels );
+		const stereo = numChannels === 2 && channelList.every( ( samples ) => samples instanceof Float32Array );
 
-		if ( ! usedWasm ) {
+		if ( ! ( stereo && wasmPcm16( channelList[ 0 ], channelList[ 1 ], out ) ) ) {
 
-			for ( let frame = 0; frame < numFrames; frame ++ ) {
+			for ( let ch = 0; ch < numChannels; ch ++ ) {
 
-				for ( let ch = 0; ch < numChannels; ch ++ ) {
+				const samples = channelList[ ch ];
 
-					const raw = channelList[ ch ][ frame ];
-					const clamped = Number.isFinite( raw ) ? _clamp( raw, - 1, 1 ) : 0;
-					const scaled = clamped < 0 ? Math.round( clamped * 32768 ) : Math.round( clamped * 32767 );
-					view.setInt16( offset, _clamp( scaled, - 32768, 32767 ), true );
-					offset += 2;
+				for ( let frame = 0, o = ch; frame < numFrames; frame ++, o += numChannels ) {
+
+					const v = samples[ frame ];
+					out[ o ] = v - v === 0 ? Math.floor( ( v < 0 ? Math.max( v, - 1 ) * 32768 : Math.min( v, 1 ) * 32767 ) + 0.5 ) : 0;
 
 				}
 
@@ -274,14 +285,16 @@ function encodeWavBuffer( channels, sampleRate = 44100, bitDepth = 16 ) {
 
 	} else {
 
-		for ( let frame = 0; frame < numFrames; frame ++ ) {
+		const out = new Float32Array( bytes.buffer, 44, numFrames * numChannels );
 
-			for ( let ch = 0; ch < numChannels; ch ++ ) {
+		for ( let ch = 0; ch < numChannels; ch ++ ) {
 
-				const raw = channelList[ ch ][ frame ];
-				const clamped = Number.isFinite( raw ) ? _clamp( raw, - 1, 1 ) : 0;
-				view.setFloat32( offset, clamped, true );
-				offset += 4;
+			const samples = channelList[ ch ];
+
+			for ( let frame = 0, o = ch; frame < numFrames; frame ++, o += numChannels ) {
+
+				const v = samples[ frame ];
+				out[ o ] = v - v === 0 ? _clamp( v, - 1, 1 ) : 0;
 
 			}
 
@@ -293,8 +306,280 @@ function encodeWavBuffer( channels, sampleRate = 44100, bitDepth = 16 ) {
 
 }
 
+const NOTE_FIELDS = 20;
+
 /**
- * Generates a deterministic, zero-asset stereo studio soundtrack synthesized entirely in JS
+ * Writes the notes of a soundtrack. Each has the 20 numbers that `render_notes()` in `rust/rusty3js-wasm/smp/sound.smp`
+ * explains.
+ *
+ * @private
+ * @param {string} style - One of `SYNTH_STYLES`.
+ * @param {number} bpm - Beats per minute.
+ * @param {number} sampleRate - Samples per second.
+ * @param {number} count - The samples of the track.
+ * @param {number} seed - The seed of the track.
+ * @return {Float64Array} The numbers of all notes.
+ */
+function _composeTrack( style, bpm, sampleRate, count, seed ) {
+
+	const rng = _mulberry32( seed ), list = [];
+	const beat = 60 / bpm, eighth = beat / 2, bar = beat * 4, end = count / sampleRate;
+
+	// Seed-driven subtle tonal & timbre variations while remaining 100% deterministic
+	const detune = Math.pow( 2, ( rng() - 0.5 ) * 6 / 1200 );
+
+	// Random starting chord offset from seed (keeps musical phrasing consistent across seeds)
+	const chordOffset = Math.floor( rng() * 4 );
+
+	/**
+	 * Adds a note that starts at `from` and is over at `to`, in seconds. Its tone started at `since`, its attack at `attackSince`.
+	 * `attack` and `glide` are an amount and the time in which most of it is over, `decay` is the time to a third. `sway` has
+	 * an amount, a frequency and two angles. `noise` is 1 or 2, and `mono` puts the left noise on both sides.
+	 */
+	function note( from, to, { since = from, attackSince = from, hz = 0, hzRight = hz, glide = [ 0, 1 ], second = 0, third = 0, gain = 0, gainRight = gain, attack = [ 0, 1 ], decay = Infinity, sway = [ 0, 0, 0, 0 ], noise = 0, mono = false } ) {
+
+		const first = Math.max( 0, Math.ceil( from * sampleRate - 1e-6 ) ), start = first / sampleRate;
+		const last = Math.min( count, Math.ceil( to * sampleRate - 1e-6 ), first + Math.ceil( 18 * decay * sampleRate ) );
+		if ( last <= first ) return;
+
+		const left = ( time, tau ) => Math.exp( - Math.max( 0, time ) / tau );
+		const each = ( tau ) => Math.exp( - 1 / ( tau * sampleRate ) );
+		const loud = left( start - from, decay );
+
+		list.push(
+			first, last - first, noise,
+			noise ? 0 : hz / sampleRate, noise ? ( mono ? 0 : 1 ) : hzRight / sampleRate,
+			hz * ( start - since ) + glide[ 0 ], hzRight * ( start - since ) + glide[ 0 ],
+			glide[ 0 ] * left( start - from, glide[ 1 ] ), each( glide[ 1 ] ),
+			second, third, gain * loud, gainRight * loud,
+			attack[ 0 ] * left( start - attackSince, attack[ 1 ] ), each( attack[ 1 ] ), each( decay ),
+			sway[ 0 ], sway[ 1 ] / sampleRate, sway[ 1 ] * start + sway[ 2 ] / TWO_PI, sway[ 1 ] * start + sway[ 3 ] / TWO_PI
+		);
+
+	}
+
+	if ( style === 'AMBIENT_PAD' ) {
+
+		// Lush breathing stereo chord pad + gentle downbeat sub-pulse + shimmer, all fading in
+		const chords = [
+			[ 130.81, 196.0, 246.94, 293.66, 392.0 ], // Cmaj9
+			[ 146.83, 220.0, 261.63, 329.63, 440.0 ] // Dm9
+		];
+		const fadeIn = { since: 0, attackSince: 0, attack: [ 1, 0.18 ] };
+
+		for ( let b = 0; b * bar < end; b ++ ) {
+
+			const from = b * bar, to = from + bar, chord = chords[ ( b + chordOffset ) % 2 ];
+
+			chord.forEach( ( f, n ) => {
+
+				const spread = 0.0032 * ( n + 1 );
+				note( from, to, { ...fadeIn, hz: f * detune * ( 1 - spread ), hzRight: f * detune * ( 1 + spread ), second: 0.18, gain: 0.11 * 0.72, sway: [ 0.28 / 0.72, 0.25, 0, 0.65 ] } );
+
+			} );
+
+			const shimmer = chord[ 4 ] * 2 * detune;
+			note( from, to, { ...fadeIn, hz: shimmer * 0.999, hzRight: shimmer * 1.001, gain: 0.5 * 0.045, sway: [ 1, 0.5, 1.2, 1.2 ] } );
+
+			// The pulse without the fade, minus what the fade takes away
+			const pulse = { since: 0, hz: 65.41, attack: [ 1, 0.04 ] };
+			note( from, to, { ...pulse, gain: 0.28, decay: 0.65 } );
+			note( from, to, { ...pulse, gain: - 0.28 * Math.exp( - from / 0.18 ), decay: 1 / ( 1 / 0.65 + 1 / 0.18 ) } );
+
+		}
+
+		return Float64Array.from( list );
+
+	}
+
+	const cinema = style === 'CINEMA_PULSE';
+	const chords = cinema ? [
+		[ 146.83, 220.0, 261.63, 329.63 ], // Dm9
+		[ 116.54, 174.61, 220.0, 293.66 ], // Bbmaj7
+		[ 130.81, 196.0, 246.94, 293.66 ], // Cmaj9
+		[ 110.0, 164.81, 220.0, 261.63 ] // Am7
+	] : [
+		[ 261.63, 329.63, 392.0, 493.88 ], // Cmaj7
+		[ 220.0, 261.63, 329.63, 392.0 ], // Am7
+		[ 174.61, 220.0, 261.63, 329.63 ], // Fmaj7
+		[ 196.0, 246.94, 293.66, 392.0 ] // G6
+	];
+	const arpeggio = cinema
+		? [ 293.66, 349.23, 440.0, 523.25, 659.25, 523.25, 440.0, 349.23 ]
+		: [ 523.25, 659.25, 783.99, 987.77, 783.99, 659.25, 587.33, 493.88 ];
+
+	for ( let b = 0; b * beat < end; b ++ ) {
+
+		const from = b * beat, to = from + beat;
+
+		if ( cinema ) {
+
+			// Punchy studio kick + sub-bass (fast 1.2ms attack, crisp pitch sweep 165Hz -> 54Hz)
+			note( from, to, { hz: 54, glide: [ 111 * 0.026, 0.026 ], gain: 0.78, attack: [ 1, 0.0012 ], decay: 0.11 } );
+
+			// Sharp beater click transient for strong spectral flux onset right on beat timestamps
+			note( from, to, { hz: 1650, gain: 0.5 * 0.36, decay: 0.0045 } );
+			note( from, to, { noise: 1, mono: true, gain: 0.35 * 0.36, decay: 0.0045 } );
+
+		} else {
+
+			// Tight punchy kick (60Hz fundamental, 175Hz sweep)
+			note( from, to, { hz: 60, glide: [ 115 * 0.022, 0.022 ], gain: 0.72, attack: [ 1, 0.001 ], decay: 0.095 } );
+			note( from, to, { hz: 1900, gain: 0.45 * 0.32, decay: 0.004 } );
+			note( from, to, { noise: 1, mono: true, gain: 0.3 * 0.32, decay: 0.004 } );
+
+			if ( b % 2 === 1 ) {
+
+				// Crisp backbeat snare/clap on beats 2 and 4
+				note( from, to, { hz: 190, gain: 0.22, decay: 0.045 } );
+				note( from, to, { noise: 1, gain: 0.16, decay: 0.055 } );
+
+			}
+
+		}
+
+		// Warm harmonic chord pad (ducks right on beat hit so onset contrast stays crisp)
+		chords[ ( Math.floor( b / 4 ) + chordOffset ) % 4 ].forEach( ( f, n ) => {
+
+			const spread = cinema ? 0.0022 * ( n + 1 ) : 0.0015;
+			note( from, to, { since: 0, hz: f * detune * ( 1 - spread ), hzRight: f * detune * ( 1 + spread ), second: cinema ? 0.22 : 0, gain: cinema ? 0.042 : 0.03, attack: cinema ? [ 0.72, 0.12 ] : [ 0.65, 0.1 ] } );
+
+		} );
+
+	}
+
+	for ( let e = 0; e * eighth < end; e ++ ) {
+
+		const from = e * eighth, to = from + eighth, hz = arpeggio[ ( e + chordOffset ) % 8 ] * detune;
+
+		if ( cinema ) {
+
+			// Crisp off-beat hi-hat, and a stereo pluck (subtle mid-high sparkle)
+			const pan = e % 2 === 0 ? 0.32 : 0.68;
+			if ( e % 2 === 1 ) note( from, to, { noise: 2, gain: 0.075, decay: 0.022 } );
+			note( from, to, { hz, second: 0.35, gain: 0.1 * ( 1 - pan ), gainRight: 0.1 * pan, attack: [ 1, 0.002 ], decay: 0.085 } );
+
+		} else {
+
+			// Crisp hi-hats with groove accents, and warm electric-piano / marimba stereo plucks
+			const pan = 0.5 + 0.28 * Math.sin( e * 1.1 );
+			note( from, to, { noise: 2, gain: e % 2 === 0 ? 0.05 : 0.09, decay: 0.018 } );
+			note( from, to, { hz, second: 0.28, third: 0.1, gain: 0.13 * ( 1 - pan ), gainRight: 0.13 * pan, attack: [ 1, 0.0015 ], decay: 0.11 } );
+
+		}
+
+	}
+
+	return Float64Array.from( list );
+
+}
+
+/**
+ * The same as `render_notes()` in `rust/rusty3js-wasm/smp/sound.smp`.
+ *
+ * @private
+ * @param {Float64Array} notes - The notes from `_composeTrack()`.
+ * @param {number} count - How many samples to make.
+ * @param {number} seed - The seed of the noise.
+ * @param {number} fade - The samples of the fade at the end.
+ * @return {{ left: Float32Array, right: Float32Array, mono: Float32Array }} The sound.
+ */
+function _jsRenderNotes( notes, count, seed, fade ) {
+
+	const sides = [ new Float32Array( count ), new Float32Array( count ) ];
+
+	// Noise at a sample: two random numbers were used before the first one, and there are two for each sample
+	const noise = ( i, side ) => i < 0 ? 0 : _scramble( seed + Math.imul( 2 * i + side + 3, 0x6D2B79F5 ) | 0 ) * 2 - 1;
+
+	for ( let o = 0; o < notes.length; o += NOTE_FIELDS ) {
+
+		const [ first, length, kind ] = notes.subarray( o, o + 3 );
+		const [ glide, lagKeep, second, third ] = notes.subarray( o + 7, o + 11 );
+		const [ missing, missingKeep, keep, sway, swayTurns ] = notes.subarray( o + 13, o + 18 );
+
+		for ( let side = 0; side < 2; side ++ ) {
+
+			const out = sides[ side ], turns = notes[ o + 3 + side ], angle = TWO_PI * turns;
+			const turnCos = Math.cos( angle ), turnSin = Math.sin( angle );
+			let sin = Math.sin( TWO_PI * notes[ o + 5 + side ] ), cos = Math.cos( TWO_PI * notes[ o + 5 + side ] );
+			let loud = notes[ o + 11 + side ], dip = missing, lag = glide;
+			let one = kind ? noise( first - 1, turns ) : 0, two = kind ? noise( first - 2, turns ) : 0;
+
+			for ( let i = 0; i < length; i ++ ) {
+
+				let v;
+
+				if ( kind === 0 ) {
+
+					if ( glide !== 0 ) {
+
+						v = Math.sin( TWO_PI * ( notes[ o + 5 + side ] + turns * i - lag ) );
+						lag *= lagKeep;
+
+					} else {
+
+						v = sin * ( 1 + 2 * second * cos + third * ( 3 - 4 * sin * sin ) );
+						const next = sin * turnCos + cos * turnSin;
+						cos = cos * turnCos - sin * turnSin;
+						sin = next;
+
+					}
+
+				} else {
+
+					const now = noise( first + i, turns );
+					v = kind === 1 ? now - one : now - 2 * one + two;
+					two = one;
+					one = now;
+
+				}
+
+				if ( sway !== 0 ) v *= 1 + sway * Math.sin( TWO_PI * ( notes[ o + 18 + side ] + swayTurns * i ) );
+				out[ first + i ] += v * loud * ( 1 - dip );
+				loud *= keep;
+				dip *= missingKeep;
+
+			}
+
+		}
+
+	}
+
+	// Gentle studio soft-saturation to guarantee clean warmth with zero harsh digital clipping, and a micro tail fade-out to
+	// avoid a click at the exact buffer boundary
+	const [ left, right ] = sides, mono = new Float32Array( count );
+	const scale = 1 / Math.tanh( 1.15 );
+	let peak = 0;
+
+	for ( const out of sides ) {
+
+		for ( let i = 0; i < count; i ++ ) {
+
+			const v = Math.tanh( out[ i ] * 1.15 ) * scale * ( i >= count - fade ? ( count - 1 - i ) / fade : 1 );
+			out[ i ] = v;
+			peak = Math.max( peak, Math.abs( v ) );
+
+		}
+
+	}
+
+	// Normalize safely to 0.95 headroom if peak exceeds 0.95
+	const level = peak > 0.95 ? 0.95 / peak : 1;
+
+	for ( let i = 0; i < count; i ++ ) {
+
+		left[ i ] *= level;
+		right[ i ] *= level;
+		mono[ i ] = 0.5 * ( left[ i ] + right[ i ] );
+
+	}
+
+	return { left, right, mono };
+
+}
+
+/**
+ * Generates a deterministic, zero-asset stereo studio soundtrack synthesized from notes
  * and encoded to a ready-to-use RIFF/WAVE buffer.
  *
  * Styles:
@@ -349,286 +634,9 @@ function generateSynthTrack( options = {} ) {
 
 	const numSamples = Math.max( 1, Math.round( duration * sampleRate ) );
 
-	const styleId = style === 'CINEMA_PULSE' ? 0 : ( style === 'EXPLAINER_BEAT' ? 1 : 2 );
-	const wasmSynth = wasmGenerateSynthTrack( numSamples, sampleRate, bpm, styleId, seed >>> 0 );
-
-	if ( wasmSynth !== null ) {
-
-		const wavBuffer = encodeWavBuffer( [ wasmSynth.left, wasmSynth.right ], sampleRate, bitDepth );
-
-		return {
-			left: wasmSynth.left,
-			right: wasmSynth.right,
-			mono: wasmSynth.mono,
-			sampleRate,
-			duration: numSamples / sampleRate,
-			bpm,
-			style,
-			seed,
-			wavBuffer
-		};
-
-	}
-
-	const left = new Float32Array( numSamples );
-	const right = new Float32Array( numSamples );
-	const mono = new Float32Array( numSamples );
-
-	const rng = _mulberry32( seed );
-	const beatDuration = 60 / bpm;
-	const eighthDuration = beatDuration * 0.5;
-	const barDuration = beatDuration * 4;
-
-	// Seed-driven subtle tonal & timbre variations while remaining 100% deterministic
-	const detuneCents = ( rng() - 0.5 ) * 6;
-	const detuneRatio = Math.pow( 2, detuneCents / 1200 );
-
-	// Harmonic chord voicings (Hz) for each style
-	const cinemaChords = [
-		[ 146.83, 220.0, 261.63, 329.63 ], // Dm9
-		[ 116.54, 174.61, 220.0, 293.66 ], // Bbmaj7
-		[ 130.81, 196.0, 246.94, 293.66 ], // Cmaj9
-		[ 110.0, 164.81, 220.0, 261.63 ] // Am7
-	];
-	const explainerChords = [
-		[ 261.63, 329.63, 392.0, 493.88 ], // Cmaj7
-		[ 220.0, 261.63, 329.63, 392.0 ], // Am7
-		[ 174.61, 220.0, 261.63, 329.63 ], // Fmaj7
-		[ 196.0, 246.94, 293.66, 392.0 ] // G6
-	];
-	const ambientChords = [
-		[ 130.81, 196.0, 246.94, 293.66, 392.0 ], // Cmaj9
-		[ 146.83, 220.0, 261.63, 329.63, 440.0 ] // Dm9
-	];
-
-	const arpNotesCinema = [ 293.66, 349.23, 440.0, 523.25, 659.25, 523.25, 440.0, 349.23 ];
-	const arpNotesExplainer = [ 523.25, 659.25, 783.99, 987.77, 783.99, 659.25, 587.33, 493.88 ];
-
-	// Random starting chord offset from seed (keeps musical phrasing consistent across seeds)
-	const chordOffset = Math.floor( rng() * 4 );
-
-	// Filter state for deterministic high-pass noise (hi-hat / snare)
-	let prevNoiseL = 0;
-	let prevNoiseR = 0;
-	let prevNoise2L = 0;
-	let prevNoise2R = 0;
-
-	const fadeOutSamples = Math.min( Math.round( sampleRate * 0.008 ), Math.floor( numSamples * 0.1 ) );
-	const fadeOutStart = numSamples - fadeOutSamples;
-
-	let peakAbs = 0;
-
-	for ( let i = 0; i < numSamples; i ++ ) {
-
-		const t = i / sampleRate;
-		const beatPos = t / beatDuration;
-		const beatIdx = Math.floor( beatPos );
-		const tauBeat = t - beatIdx * beatDuration;
-
-		const eighthPos = t / eighthDuration;
-		const eighthIdx = Math.floor( eighthPos );
-		const tauEighth = t - eighthIdx * eighthDuration;
-
-		const barIdx = Math.floor( t / barDuration );
-		const tauBar = t - barIdx * barDuration;
-
-		// Deterministic stereo white noise + 2-stage high-pass for crisp hats & transient clicks
-		const rawNoiseL = rng() * 2 - 1;
-		const rawNoiseR = rng() * 2 - 1;
-		const hp1L = rawNoiseL - prevNoiseL;
-		const hp1R = rawNoiseR - prevNoiseR;
-		const hp2L = hp1L - prevNoise2L;
-		const hp2R = hp1R - prevNoise2R;
-		prevNoiseL = rawNoiseL;
-		prevNoiseR = rawNoiseR;
-		prevNoise2L = hp1L;
-		prevNoise2R = hp1R;
-
-		let sampleL = 0;
-		let sampleR = 0;
-
-		if ( style === 'CINEMA_PULSE' ) {
-
-			// 1. Punchy studio kick + sub-bass on every beat (fast 1.2ms attack, crisp pitch sweep 165Hz -> 54Hz)
-			const kickAttack = 1 - Math.exp( - tauBeat / 0.0012 );
-			const kickAmp = kickAttack * Math.exp( - tauBeat / 0.11 );
-			const kickSweepDecay = 0.026;
-			const kickPhase = TWO_PI * ( 54 * tauBeat + 111 * kickSweepDecay * ( 1 - Math.exp( - tauBeat / kickSweepDecay ) ) );
-			const kickBody = Math.sin( kickPhase ) * kickAmp * 0.78;
-
-			// Sharp beater click transient for strong spectral flux onset right on beat timestamps
-			const clickAmp = Math.exp( - tauBeat / 0.0045 );
-			const clickTone = ( Math.sin( TWO_PI * 1650 * tauBeat ) * 0.5 + hp1L * 0.35 ) * clickAmp * 0.36;
-			const kick = kickBody + clickTone;
-
-			sampleL += kick;
-			sampleR += kick;
-
-			// 2. Sidechained warm harmonic chord pad (ducks right on beat hit so onset contrast stays crisp)
-			const sidechain = 0.28 + 0.72 * ( 1 - Math.exp( - tauBeat / 0.12 ) );
-			const chord = cinemaChords[ ( barIdx + chordOffset ) % cinemaChords.length ];
-			let padL = 0;
-			let padR = 0;
-
-			for ( let n = 0; n < chord.length; n ++ ) {
-
-				const f = chord[ n ] * detuneRatio;
-				const fL = f * ( 1 - 0.0022 * ( n + 1 ) );
-				const fR = f * ( 1 + 0.0022 * ( n + 1 ) );
-				padL += Math.sin( TWO_PI * fL * t ) + 0.22 * Math.sin( TWO_PI * fL * 2 * t );
-				padR += Math.sin( TWO_PI * fR * t ) + 0.22 * Math.sin( TWO_PI * fR * 2 * t );
-
-			}
-
-			const padGain = 0.042 * sidechain;
-			sampleL += padL * padGain;
-			sampleR += padR * padGain;
-
-			// 3. Crisp off-beat hi-hat (on odd 8th-note subdivisions)
-			if ( ( eighthIdx & 1 ) === 1 ) {
-
-				const hatEnv = Math.exp( - tauEighth / 0.022 );
-				sampleL += hp2L * hatEnv * 0.075;
-				sampleR += hp2R * hatEnv * 0.075;
-
-			}
-
-			// 4. Stereo arpeggiated pluck on every 8th note (subtle mid-high sparkle)
-			const pluckFreq = arpNotesCinema[ ( eighthIdx + chordOffset ) % arpNotesCinema.length ] * detuneRatio;
-			const pluckAttack = 1 - Math.exp( - tauEighth / 0.002 );
-			const pluckEnv = pluckAttack * Math.exp( - tauEighth / 0.085 );
-			const pluckSig = ( Math.sin( TWO_PI * pluckFreq * tauEighth ) + 0.35 * Math.sin( TWO_PI * pluckFreq * 2 * tauEighth ) ) * pluckEnv * 0.10;
-			const pan = ( eighthIdx & 1 ) === 0 ? 0.32 : 0.68;
-			sampleL += pluckSig * ( 1 - pan );
-			sampleR += pluckSig * pan;
-
-		} else if ( style === 'EXPLAINER_BEAT' ) {
-
-			// 1. Tight punchy kick on every beat (60Hz fundamental, 175Hz sweep)
-			const kickAttack = 1 - Math.exp( - tauBeat / 0.001 );
-			const kickAmp = kickAttack * Math.exp( - tauBeat / 0.095 );
-			const kickPhase = TWO_PI * ( 60 * tauBeat + 115 * 0.022 * ( 1 - Math.exp( - tauBeat / 0.022 ) ) );
-			const clickAmp = Math.exp( - tauBeat / 0.004 );
-			const kick = Math.sin( kickPhase ) * kickAmp * 0.72 + ( Math.sin( TWO_PI * 1900 * tauBeat ) * 0.45 + hp1L * 0.3 ) * clickAmp * 0.32;
-
-			sampleL += kick;
-			sampleR += kick;
-
-			// 2. Crisp backbeat snare/clap on beats 2 and 4 (odd beatIdx)
-			if ( ( beatIdx & 1 ) === 1 ) {
-
-				const snareBody = Math.sin( TWO_PI * 190 * tauBeat ) * Math.exp( - tauBeat / 0.045 ) * 0.22;
-				const snareSnap = Math.exp( - tauBeat / 0.055 ) * 0.16;
-				sampleL += snareBody + hp1L * snareSnap;
-				sampleR += snareBody + hp1R * snareSnap;
-
-			}
-
-			// 3. Crisp 8th-note hi-hats with groove accents
-			const hatAccent = ( eighthIdx & 1 ) === 0 ? 0.05 : 0.09;
-			const hatEnv = Math.exp( - tauEighth / 0.018 );
-			sampleL += hp2L * hatEnv * hatAccent;
-			sampleR += hp2R * hatEnv * hatAccent;
-
-			// 4. Warm major-7th electric-piano / marimba stereo plucks
-			const pluckFreq = arpNotesExplainer[ ( eighthIdx + chordOffset ) % arpNotesExplainer.length ] * detuneRatio;
-			const pluckEnv = ( 1 - Math.exp( - tauEighth / 0.0015 ) ) * Math.exp( - tauEighth / 0.11 );
-			const pluckSig = (
-				Math.sin( TWO_PI * pluckFreq * tauEighth )
-				+ 0.28 * Math.sin( TWO_PI * pluckFreq * 2 * tauEighth )
-				+ 0.10 * Math.sin( TWO_PI * pluckFreq * 3 * tauEighth )
-			) * pluckEnv * 0.13;
-			const pan = 0.5 + 0.28 * Math.sin( eighthIdx * 1.1 );
-			sampleL += pluckSig * ( 1 - pan );
-			sampleR += pluckSig * pan;
-
-			// 5. Light warm chord bed
-			const chord = explainerChords[ ( barIdx + chordOffset ) % explainerChords.length ];
-			const sidechain = 0.35 + 0.65 * ( 1 - Math.exp( - tauBeat / 0.1 ) );
-			let padL = 0;
-			let padR = 0;
-
-			for ( let n = 0; n < chord.length; n ++ ) {
-
-				const f = chord[ n ] * detuneRatio;
-				padL += Math.sin( TWO_PI * f * 0.9985 * t );
-				padR += Math.sin( TWO_PI * f * 1.0015 * t );
-
-			}
-
-			sampleL += padL * 0.03 * sidechain;
-			sampleR += padR * 0.03 * sidechain;
-
-		} else {
-
-			// AMBIENT_PAD: Lush breathing stereo chord pad + gentle downbeat sub-pulse + shimmer
-			const chord = ambientChords[ ( barIdx + chordOffset ) % ambientChords.length ];
-			const breathL = 0.72 + 0.28 * Math.sin( TWO_PI * 0.25 * t );
-			const breathR = 0.72 + 0.28 * Math.sin( TWO_PI * 0.25 * t + 0.65 );
-			const padFadeIn = 1 - Math.exp( - t / 0.18 );
-
-			let padL = 0;
-			let padR = 0;
-
-			for ( let n = 0; n < chord.length; n ++ ) {
-
-				const f = chord[ n ] * detuneRatio;
-				const spread = 0.0032 * ( n + 1 );
-				padL += Math.sin( TWO_PI * f * ( 1 - spread ) * t ) + 0.18 * Math.sin( TWO_PI * f * 2 * ( 1 - spread ) * t );
-				padR += Math.sin( TWO_PI * f * ( 1 + spread ) * t ) + 0.18 * Math.sin( TWO_PI * f * 2 * ( 1 + spread ) * t );
-
-			}
-
-			// Soft warm sub-pulse on each bar downbeat
-			const subPulseEnv = ( 1 - Math.exp( - tauBar / 0.04 ) ) * Math.exp( - tauBar / 0.65 );
-			const subPulse = Math.sin( TWO_PI * 65.41 * t ) * subPulseEnv * 0.28;
-
-			// Gentle upper harmonic shimmer
-			const shimmerFreq = chord[ chord.length - 1 ] * 2 * detuneRatio;
-			const shimmerEnv = 0.5 + 0.5 * Math.sin( TWO_PI * 0.5 * t + 1.2 );
-			const shimmerL = Math.sin( TWO_PI * shimmerFreq * 0.999 * t ) * shimmerEnv * 0.045;
-			const shimmerR = Math.sin( TWO_PI * shimmerFreq * 1.001 * t ) * shimmerEnv * 0.045;
-
-			sampleL = ( padL * 0.11 * breathL + shimmerL + subPulse ) * padFadeIn;
-			sampleR = ( padR * 0.11 * breathR + shimmerR + subPulse ) * padFadeIn;
-
-		}
-
-		// Gentle studio soft-saturation to guarantee clean warmth with zero harsh digital clipping
-		sampleL = Math.tanh( sampleL * 1.15 ) / Math.tanh( 1.15 );
-		sampleR = Math.tanh( sampleR * 1.15 ) / Math.tanh( 1.15 );
-
-		// Micro tail fade-out to avoid click at exact buffer boundary
-		if ( i >= fadeOutStart && fadeOutSamples > 0 ) {
-
-			const fade = ( numSamples - 1 - i ) / fadeOutSamples;
-			sampleL *= fade;
-			sampleR *= fade;
-
-		}
-
-		left[ i ] = sampleL;
-		right[ i ] = sampleR;
-
-		const absL = sampleL < 0 ? - sampleL : sampleL;
-		const absR = sampleR < 0 ? - sampleR : sampleR;
-		if ( absL > peakAbs ) peakAbs = absL;
-		if ( absR > peakAbs ) peakAbs = absR;
-
-	}
-
-	// Normalize safely to 0.95 headroom if peak exceeds 0.95
-	const normScale = peakAbs > 0.95 ? 0.95 / peakAbs : 1.0;
-
-	for ( let i = 0; i < numSamples; i ++ ) {
-
-		const l = _clamp( left[ i ] * normScale, - 1, 1 );
-		const r = _clamp( right[ i ] * normScale, - 1, 1 );
-		left[ i ] = l;
-		right[ i ] = r;
-		mono[ i ] = 0.5 * ( l + r );
-
-	}
+	const notes = _composeTrack( style, bpm, sampleRate, numSamples, seed );
+	const fade = Math.min( Math.round( sampleRate * 0.008 ), Math.floor( numSamples * 0.1 ) );
+	const { left, right, mono } = wasmRenderNotes( notes, numSamples, seed >>> 0, fade ) ?? _jsRenderNotes( notes, numSamples, seed, fade );
 
 	const wavBuffer = encodeWavBuffer( [ left, right ], sampleRate, bitDepth );
 

@@ -11,7 +11,7 @@
  * @module LightingMetrics
  */
 
-import { wasmAnalyzeLighting } from '../wasm/RustyWasmCore.js';
+import { wasmMeasureLight } from '../wasm/RustyWasmCore.js';
 
 const REC709_R = 0.2126;
 const REC709_G = 0.7152;
@@ -461,6 +461,47 @@ function _colorToHex( color ) {
 }
 
 /**
+ * Measures a frame of bytes with the Schrimp kernel, which gives the same numbers as the code below.
+ *
+ * @private
+ * @param {(Uint8Array|Uint8ClampedArray|Float32Array|Array<number>)} rgba - RGBA pixel buffer.
+ * @param {number} width - Frame width.
+ * @param {number} height - Frame height.
+ * @param {number} stride - Sampling stride.
+ * @param {boolean} isLinear - Whether the bytes are linear light.
+ * @param {?(Uint8Array|Array<number>)} mask - Subject mask.
+ * @param {?(Uint8Array|Float32Array|Array<number>)} normals - Normal buffer to split the subject with.
+ * @param {Array<number>} direction - Direction to the key light.
+ * @return {?Float64Array} See `wasmMeasureLight`, or `null` when JavaScript must do it.
+ */
+function _measureBytes( rgba, width, height, stride, isLinear, mask, normals, direction ) {
+
+	if ( rgba instanceof Float32Array ) return null;
+
+	const light = new Float64Array( 768 ), shown = new Float64Array( 768 ), plain = new Float64Array( 256 );
+	const srgbLUT = _getSRGBToLinearLUT();
+	let clip = 256;
+
+	for ( let i = 255; i >= 0; i -- ) {
+
+		plain[ i ] = isLinear ? _linearToSRGB( i / 255 ) : i / 255;
+		if ( plain[ i ] >= CLIP_DISPLAY_THRESHOLD ) clip = i;
+
+		const linear = isLinear ? i / 255 : srgbLUT[ i ];
+		[ REC709_R, REC709_G, REC709_B ].forEach( ( weight, channel ) => {
+
+			light[ 256 * channel + i ] = weight * linear;
+			shown[ 256 * channel + i ] = weight * plain[ i ];
+
+		} );
+
+	}
+
+	return wasmMeasureLight( rgba, width, height, { stride, mask, normals, direction, light, shown, plain, clip, bins: _wcCounts, reds: _wcSumRB } );
+
+}
+
+/**
  * Evaluates photometric cinematography lighting quality from an RGBA framebuffer.
  *
  * Computes physical linear-light Key:Fill ratio, signed and unsigned subject-to-background
@@ -562,45 +603,28 @@ function evaluateLightingQuality( rgba, width, height, options = {} ) {
 	let shadowHemiCount = 0;
 	let clippedCount = 0;
 	let crushedCount = 0;
-	let keyToFillRatio;
+	let litMedian = 0;
+	let shadowMedian = 0;
+	let subP85;
+	let subP20;
 	let subjectMedianLinear;
 	let bgMedianLinear;
 	let shadowFloorLuma;
 	let highlightP99Luma;
 	let p25Linear;
 	let p75Linear;
-	let warmCoolContrast;
 
-	const wasmLight = ( ! isFloat && ( ! useHemispheres || ! normalIsFloat ) )
-		? wasmAnalyzeLighting( rgba, width, height, {
-			stride,
-			isLinear,
-			subjectMask,
-			normalRGBA,
-			kx,
-			ky,
-			kz,
-			useHemispheres
-		} )
-		: null;
+	_wcCounts.fill( 0 );
+	_wcSumRB.fill( 0 );
 
-	if ( wasmLight !== null ) {
+	const measured = _measureBytes( rgba, width, height, stride, isLinear, subjectMask, useHemispheres ? normalRGBA : null, [ kx, ky, kz ] );
 
-		totalSamples = wasmLight.totalSamples;
-		subjectCount = wasmLight.subjectCount;
-		bgCount = wasmLight.bgCount;
-		litHemiCount = wasmLight.litHemiCount;
-		shadowHemiCount = wasmLight.shadowHemiCount;
-		clippedCount = wasmLight.clippedCount;
-		crushedCount = wasmLight.crushedCount;
-		keyToFillRatio = wasmLight.keyToFillRatio;
-		subjectMedianLinear = wasmLight.subjectMedianLinear;
-		bgMedianLinear = wasmLight.bgMedianLinear;
-		shadowFloorLuma = wasmLight.shadowFloorLuma;
-		highlightP99Luma = wasmLight.highlightP99Luma;
-		p25Linear = wasmLight.p25Linear;
-		p75Linear = wasmLight.p75Linear;
-		warmCoolContrast = wasmLight.warmCoolContrast;
+	if ( measured !== null ) {
+
+		[
+			totalSamples, subjectCount, bgCount, litHemiCount, shadowHemiCount, clippedCount, crushedCount, litMedian, shadowMedian,
+			subP85, subP20, subjectMedianLinear, bgMedianLinear, shadowFloorLuma, highlightP99Luma, p25Linear, p75Linear
+		] = measured;
 
 	} else {
 
@@ -622,9 +646,6 @@ function evaluateLightingQuality( rgba, width, height, options = {} ) {
 		const bgLinear = new Float32Array( maxSamples );
 		const litHemiLinear = useHemispheres ? new Float32Array( maxSamples ) : null;
 		const shadowHemiLinear = useHemispheres ? new Float32Array( maxSamples ) : null;
-
-		_wcCounts.fill( 0 );
-		_wcSumRB.fill( 0 );
 
 		for ( let y = 0; y < height; y += stride ) {
 
@@ -753,40 +774,33 @@ function evaluateLightingQuality( rgba, width, height, options = {} ) {
 		if ( subjectCount > 0 ) subView.sort();
 		if ( bgCount > 0 ) bgView.sort();
 
-		// 1. Key:Fill Ratio (hemispherical normal split when available, else subject p85 / p20)
-		if ( useHemispheres && litHemiCount > 0 && shadowHemiCount > 0 ) {
+		if ( litHemiCount > 0 && shadowHemiCount > 0 ) {
 
-			const litView = litHemiLinear.subarray( 0, litHemiCount );
-			const shadView = shadowHemiLinear.subarray( 0, shadowHemiCount );
-			litView.sort();
-			shadView.sort();
-
-			const litMedian = _quantileSorted( litView, litHemiCount, 0.50 );
-			const shadowMedian = _quantileSorted( shadView, shadowHemiCount, 0.50 );
-			keyToFillRatio = Math.max( litMedian, MIN_LINEAR_FLOOR ) / Math.max( shadowMedian, MIN_LINEAR_FLOOR );
-
-		} else {
-
-			const subP85 = _quantileSorted( subView, subView.length, 0.85 );
-			const subP20 = _quantileSorted( subView, subView.length, 0.20 );
-			keyToFillRatio = Math.max( subP85, MIN_LINEAR_FLOOR ) / Math.max( subP20, MIN_LINEAR_FLOOR );
+			litMedian = _quantileSorted( litHemiLinear.subarray( 0, litHemiCount ).sort(), litHemiCount, 0.50 );
+			shadowMedian = _quantileSorted( shadowHemiLinear.subarray( 0, shadowHemiCount ).sort(), shadowHemiCount, 0.50 );
 
 		}
 
-		// 2. Subject-to-Background Separation (stops)
+		subP85 = _quantileSorted( subView, subView.length, 0.85 );
+		subP20 = _quantileSorted( subView, subView.length, 0.20 );
 		subjectMedianLinear = _quantileSorted( subView, subView.length, 0.50 );
 		bgMedianLinear = _quantileSorted( bgView, bgView.length, 0.50 );
 
-		// 3. Display-referred tone endpoints & clipping / crushing percentages
 		shadowFloorLuma = _quantileSorted( frameDispView, totalSamples, 0.05 );
 		highlightP99Luma = _quantileSorted( frameDispView, totalSamples, 0.99 );
 
-		// 4. Midtone contrast (stops) & warm-cool color temperature contrast
 		p25Linear = _quantileSorted( frameLinView, totalSamples, 0.25 );
 		p75Linear = _quantileSorted( frameLinView, totalSamples, 0.75 );
-		warmCoolContrast = _computeWarmCoolContrast( totalSamples );
 
 	}
+
+	// 1. Key:Fill Ratio (hemispherical normal split when available, else subject p85 / p20)
+	const byNormals = litHemiCount > 0 && shadowHemiCount > 0;
+	const keyToFillRatio = Math.max( byNormals ? litMedian : subP85, MIN_LINEAR_FLOOR ) / Math.max( byNormals ? shadowMedian : subP20, MIN_LINEAR_FLOOR );
+
+	// 2. Subject-to-Background Separation (stops), display-referred tone endpoints & clipping / crushing percentages,
+	// midtone contrast (stops) & warm-cool color temperature contrast
+	const warmCoolContrast = _computeWarmCoolContrast( totalSamples );
 
 	const keyToFillStops = Math.log2( keyToFillRatio );
 	const subjectSeparationStops = Math.log2( ( subjectMedianLinear + MIN_LINEAR_FLOOR ) / ( bgMedianLinear + MIN_LINEAR_FLOOR ) );

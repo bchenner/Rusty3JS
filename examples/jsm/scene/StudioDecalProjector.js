@@ -34,12 +34,12 @@ import {
 	MeshStandardMaterial,
 	PlaneGeometry,
 	Quaternion,
-	Raycaster,
 	RGBAFormat,
 	SRGBColorSpace,
 	UnsignedByteType,
 	Vector3
 } from 'three';
+import { TreeRaycaster } from '../utils/TreeRaycaster.js';
 
 // Module-scoped scratch math objects
 const _pos = new Vector3();
@@ -58,7 +58,7 @@ const _basisMat = new Matrix4();
 const _invWorldMat = new Matrix4();
 const _normalMat = new Matrix3();
 const _rollQuat = new Quaternion();
-const _raycaster = new Raycaster();
+const _raycaster = new TreeRaycaster();
 const _scratchBox = new Box3();
 const _scratchColor = new Color();
 

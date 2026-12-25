@@ -1,41 +1,12 @@
-//! Rusty3JS Core Rust/WebAssembly Acceleration Kernels.
+//! Rusty3JS WebAssembly kernels.
 //!
-//! Pure zero-dependency `cdylib` targeting `wasm32-unknown-unknown` with a flat
-//! C ABI over WASM linear memory so both Node.js and browsers can execute heavy
-//! image QA, broadcast scope, audio DSP/FFT, and procedural geometry loops at
-//! near-native speed with zero `wasm-bindgen` runtime overhead.
+//! The kernels are written in Schrimp, in `smp/`. `smp/embed.mjs` turns them into the modules of `src/smp/`, whose functions
+//! JavaScript calls through a flat C ABI over WASM linear memory, in Node.js and in browsers, without `wasm-bindgen`.
+//! What is left here is the memory that JavaScript fills for them.
 
-mod audio;
-mod baking;
-mod image_to_pbr;
-mod metrics;
-mod micropbr;
-mod modeling;
-mod music;
-mod pathtrace;
-mod physics;
-mod probes;
-mod procedural;
-mod sdf;
-mod tracker;
-mod vfx;
+mod smp;
 
 use std::alloc::{alloc, dealloc, Layout};
-
-pub use audio::*;
-pub use baking::*;
-pub use image_to_pbr::*;
-pub use metrics::*;
-pub use micropbr::*;
-pub use modeling::*;
-pub use music::*;
-pub use pathtrace::*;
-pub use physics::*;
-pub use probes::*;
-pub use procedural::*;
-pub use sdf::*;
-pub use tracker::*;
-pub use vfx::*;
 
 /// ABI version returned to JavaScript bridge for compatibility checks.
 #[no_mangle]

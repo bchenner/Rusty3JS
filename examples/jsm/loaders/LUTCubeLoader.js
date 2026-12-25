@@ -7,6 +7,7 @@ import {
 	UnsignedByteType,
 	Vector3,
 } from 'three';
+import { wasmParseTriples } from '../wasm/RustyWasmCore.js';
 
 /**
  * A loader for the Cube LUT format.
@@ -156,13 +157,25 @@ export class LUTCubeLoader extends Loader {
 		}
 
 		const scale = this.type === UnsignedByteType ? 255 : 1;
-		let i = 0;
+		let points = wasmParseTriples( input );
 
-		while ( ( result = regExpDataPoints.exec( input ) ) !== null ) {
+		if ( points === null ) {
 
-			data[ i ++ ] = Number( result[ 1 ] ) * scale;
-			data[ i ++ ] = Number( result[ 2 ] ) * scale;
-			data[ i ++ ] = Number( result[ 3 ] ) * scale;
+			points = [];
+
+			while ( ( result = regExpDataPoints.exec( input ) ) !== null ) {
+
+				points.push( Number( result[ 1 ] ), Number( result[ 2 ] ), Number( result[ 3 ] ) );
+
+			}
+
+		}
+
+		for ( let i = 0, j = 0; j < points.length; j += 3 ) {
+
+			data[ i ++ ] = points[ j ] * scale;
+			data[ i ++ ] = points[ j + 1 ] * scale;
+			data[ i ++ ] = points[ j + 2 ] * scale;
 			data[ i ++ ] = scale;
 
 		}

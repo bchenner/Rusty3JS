@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -22,6 +23,7 @@ import {
 	restoreCameraJitter
 } from '../../examples/jsm/offline/OfflineAccumulator.js';
 import { CaptureServer } from '../../examples/jsm/offline/CaptureServer.js';
+import { removeFolder } from '../../examples/jsm/offline/HeadlessRunner.js';
 
 describe( 'Rusty3JS Offline Sampling', () => {
 
@@ -246,6 +248,26 @@ describe( 'Rusty3JS Thin-Lens Optical Aperture Jitter', () => {
 		assert.ok( Math.abs( meanApX ) < 1e-12, `expected zero mean apertureX, got ${ meanApX }` );
 		assert.ok( Math.abs( meanApY ) < 1e-12, `expected zero mean apertureY, got ${ meanApY }` );
 		assert.notEqual( schedA[ 0 ].seed, schedB[ 0 ].seed, 'per-frame shader seed still decorrelates across frames' );
+
+	} );
+
+} );
+
+describe( 'Rusty3JS HeadlessRunner', () => {
+
+	it( 'removes a folder that another process still uses for a moment', async () => {
+
+		const folder = mkdtempSync( path.join( os.tmpdir(), 'rusty3js-remove-' ) );
+		const code = 'process.chdir( process.argv[ 1 ] ); require( "fs" ).openSync( "file", "w" ); console.log( "open" ); setTimeout( () => process.exit(), 300 )';
+		const other = spawn( process.execPath, [ '-e', code, folder ], { stdio: [ 'ignore', 'pipe', 'inherit' ] } );
+		const exited = new Promise( ( resolve ) => other.once( 'exit', resolve ) );
+
+		await new Promise( ( resolve ) => other.stdout.once( 'data', resolve ) );
+
+		assert.equal( removeFolder( folder ), true );
+		assert.equal( existsSync( folder ), false );
+		assert.equal( removeFolder( folder ), true, 'a missing folder is fine' );
+		await exited;
 
 	} );
 

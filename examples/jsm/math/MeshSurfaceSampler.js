@@ -1,5 +1,9 @@
 import {
+	BufferAttribute,
+	Float32BufferAttribute,
 	Triangle,
+	Uint16BufferAttribute,
+	Uint32BufferAttribute,
 	Vector2,
 	Vector3
 } from 'three';
@@ -63,6 +67,7 @@ class MeshSurfaceSampler {
 		this.weightAttribute = null;
 
 		this.distribution = null;
+		this._firstFaces = null;
 
 	}
 
@@ -98,57 +103,94 @@ class MeshSurfaceSampler {
 		const weightAttribute = this.weightAttribute;
 
 		const totalFaces = indexAttribute ? ( indexAttribute.count / 3 ) : ( positionAttribute.count / 3 );
-		const faceWeights = new Float32Array( totalFaces );
+		const distribution = new Float32Array( totalFaces );
 
-		// Accumulate weights for each mesh face.
+		const isPlain = ( attr, isIdx ) => attr.isBufferAttribute && ! attr.isInterleavedBufferAttribute && ! attr.normalized && (
+			isIdx
+				? ( attr.itemSize === 1 && ( attr.constructor === BufferAttribute || attr.constructor === Uint16BufferAttribute || attr.constructor === Uint32BufferAttribute ) )
+				: ( attr.constructor === BufferAttribute || attr.constructor === Float32BufferAttribute )
+		);
 
-		for ( let i = 0; i < totalFaces; i ++ ) {
+		let posArr = isPlain( positionAttribute, false ) && positionAttribute.itemSize === 3 ? positionAttribute.array : null;
+		if ( posArr === null ) {
 
-			let faceWeight = 1;
+			posArr = new Float64Array( positionAttribute.count * 3 );
+			for ( let i = 0, o = 0; i < positionAttribute.count; i ++, o += 3 ) {
 
-			let i0 = 3 * i;
-			let i1 = 3 * i + 1;
-			let i2 = 3 * i + 2;
-
-			if ( indexAttribute ) {
-
-				i0 = indexAttribute.getX( i0 );
-				i1 = indexAttribute.getX( i1 );
-				i2 = indexAttribute.getX( i2 );
+				posArr[ o ] = positionAttribute.getX( i ); posArr[ o + 1 ] = positionAttribute.getY( i ); posArr[ o + 2 ] = positionAttribute.getZ( i );
 
 			}
-
-			if ( weightAttribute ) {
-
-				faceWeight = weightAttribute.getX( i0 )
-					+ weightAttribute.getX( i1 )
-					+ weightAttribute.getX( i2 );
-
-			}
-
-			_face.a.fromBufferAttribute( positionAttribute, i0 );
-			_face.b.fromBufferAttribute( positionAttribute, i1 );
-			_face.c.fromBufferAttribute( positionAttribute, i2 );
-			faceWeight *= _face.getArea();
-
-			faceWeights[ i ] = faceWeight;
 
 		}
 
-		// Store cumulative total face weights in an array, where weight index
-		// corresponds to face index.
+		let idxArr = null;
+		if ( indexAttribute ) {
 
-		const distribution = new Float32Array( totalFaces );
+			idxArr = isPlain( indexAttribute, true ) ? indexAttribute.array : new Uint32Array( indexAttribute.count );
+			if ( idxArr !== indexAttribute.array ) {
+
+				for ( let i = 0; i < indexAttribute.count; i ++ ) idxArr[ i ] = indexAttribute.getX( i );
+
+			}
+
+		}
+
+		let weightArr = null, weightStride = 1;
+		if ( weightAttribute ) {
+
+			if ( isPlain( weightAttribute, false ) ) {
+
+				weightArr = weightAttribute.array;
+				weightStride = weightAttribute.itemSize;
+
+			} else {
+
+				weightArr = new Float64Array( weightAttribute.count );
+				for ( let i = 0; i < weightAttribute.count; i ++ ) weightArr[ i ] = weightAttribute.getX( i );
+
+			}
+
+		}
+
+		// Accumulate weights for each mesh face and build cumulative distribution.
+
 		let cumulativeTotal = 0;
 
-		for ( let i = 0; i < totalFaces; i ++ ) {
+		for ( let i = 0, f = 0; i < totalFaces; i ++, f += 3 ) {
 
-			cumulativeTotal += faceWeights[ i ];
+			const i0 = idxArr ? idxArr[ f ] : f;
+			const i1 = idxArr ? idxArr[ f + 1 ] : f + 1;
+			const i2 = idxArr ? idxArr[ f + 2 ] : f + 2;
+
+			let faceWeight = weightArr
+				? ( weightArr[ i0 * weightStride ] + weightArr[ i1 * weightStride ] + weightArr[ i2 * weightStride ] )
+				: 1;
+
+			const p0 = i0 * 3, p1 = i1 * 3, p2 = i2 * 3;
+			const v0x = posArr[ p2 ] - posArr[ p1 ], v0y = posArr[ p2 + 1 ] - posArr[ p1 + 1 ], v0z = posArr[ p2 + 2 ] - posArr[ p1 + 2 ];
+			const v1x = posArr[ p0 ] - posArr[ p1 ], v1y = posArr[ p0 + 1 ] - posArr[ p1 + 1 ], v1z = posArr[ p0 + 2 ] - posArr[ p1 + 2 ];
+			const cx = v0y * v1z - v0z * v1y, cy = v0z * v1x - v0x * v1z, cz = v0x * v1y - v0y * v1x;
+
+			faceWeight *= Math.sqrt( cx * cx + cy * cy + cz * cz ) * 0.5;
+			cumulativeTotal += Math.fround( faceWeight );
 			distribution[ i ] = cumulativeTotal;
 
 		}
 
+		// The first face that can be the answer, for each of as many equal parts of the total as there are faces
+
+		const firstFaces = new Uint32Array( distribution.length );
+
+		for ( let i = 0, face = 0; i < firstFaces.length; i ++ ) {
+
+			const x = i / firstFaces.length * cumulativeTotal;
+			while ( face < distribution.length - 1 && distribution[ face ] <= x ) face ++;
+			firstFaces[ i ] = face;
+
+		}
+
 		this.distribution = distribution;
+		this._firstFaces = firstFaces;
 		return this;
 
 	}
@@ -189,41 +231,20 @@ class MeshSurfaceSampler {
 	_sampleFaceIndex() {
 
 		const cumulativeTotal = this.distribution[ this.distribution.length - 1 ];
-		return this._binarySearch( this.randomFunction() * cumulativeTotal );
+		return this._findFace( this.randomFunction() * cumulativeTotal );
 
 	}
 
-	_binarySearch( x ) {
+	_findFace( x ) {
 
-		const dist = this.distribution;
-		let start = 0;
-		let end = dist.length - 1;
+		const { distribution, _firstFaces } = this, last = distribution.length - 1;
+		if ( ! ( x < distribution[ last ] ) ) return last;
 
-		let index = - 1;
+		let face = _firstFaces[ Math.min( last, Math.floor( x / distribution[ last ] * distribution.length ) ) ];
+		while ( distribution[ face ] <= x ) face ++;
+		while ( face > 0 && distribution[ face - 1 ] > x ) face --;
 
-		while ( start <= end ) {
-
-			const mid = Math.ceil( ( start + end ) / 2 );
-
-			if ( mid === 0 || dist[ mid - 1 ] <= x && dist[ mid ] > x ) {
-
-				index = mid;
-
-				break;
-
-			} else if ( x < dist[ mid ] ) {
-
-				end = mid - 1;
-
-			} else {
-
-				start = mid + 1;
-
-			}
-
-		}
-
-		return index;
+		return face;
 
 	}
 

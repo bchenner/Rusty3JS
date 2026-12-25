@@ -55,72 +55,33 @@ class IESLoader extends Loader {
 		const height = 180;
 		const size = width * height;
 
-		const data = new Array( size );
+		const data = new Array( size ).fill( 0 );
 
-		function interpolateCandelaValues( phi, theta ) {
+		// finds the measured angles around the given angle, and its place between them
+		function findInterval( angles, count, angle ) {
 
-			let phiIndex = 0, thetaIndex = 0;
-			let startTheta = 0, endTheta = 0, startPhi = 0, endPhi = 0;
+			let index = 0;
+			while ( index < count - 2 && ! ( angle < angles[ index + 1 ] ) ) index ++;
 
-			for ( let i = 0; i < iesLamp.numHorAngles - 1; ++ i ) {
+			const start = count > 1 ? angles[ index ] : 0;
+			const delta = count > 1 ? angles[ index + 1 ] - start : 0;
 
-				if ( theta < iesLamp.horAngles[ i + 1 ] || i == iesLamp.numHorAngles - 2 ) {
-
-					thetaIndex = i;
-					startTheta = iesLamp.horAngles[ i ];
-					endTheta = iesLamp.horAngles[ i + 1 ];
-
-					break;
-
-				}
-
-			}
-
-			for ( let i = 0; i < iesLamp.numVerAngles - 1; ++ i ) {
-
-				if ( phi < iesLamp.verAngles[ i + 1 ] || i == iesLamp.numVerAngles - 2 ) {
-
-					phiIndex = i;
-					startPhi = iesLamp.verAngles[ i ];
-					endPhi = iesLamp.verAngles[ i + 1 ];
-
-					break;
-
-				}
-
-			}
-
-			const deltaTheta = endTheta - startTheta;
-			const deltaPhi = endPhi - startPhi;
-
-			if ( deltaPhi === 0 ) // Outside range
-				return 0;
-
-			const t1 = deltaTheta === 0 ? 0 : ( theta - startTheta ) / deltaTheta;
-			const t2 = ( phi - startPhi ) / deltaPhi;
-
-			const nextThetaIndex = deltaTheta === 0 ? thetaIndex : thetaIndex + 1;
-
-			const v1 = MathUtils.lerp( iesLamp.candelaValues[ thetaIndex ][ phiIndex ], iesLamp.candelaValues[ nextThetaIndex ][ phiIndex ], t1 );
-			const v2 = MathUtils.lerp( iesLamp.candelaValues[ thetaIndex ][ phiIndex + 1 ], iesLamp.candelaValues[ nextThetaIndex ][ phiIndex + 1 ], t1 );
-			const v = MathUtils.lerp( v1, v2, t2 );
-
-			return v;
+			return { index, delta, t: delta === 0 ? 0 : ( angle - start ) / delta };
 
 		}
 
+		// the vertical angles span [0, 180]
+		const phis = Array.from( { length: height }, ( _, phi ) => findInterval( iesLamp.verAngles, iesLamp.numVerAngles, phi * 180 / ( height - 1 ) ) );
+
 		const endTheta = iesLamp.horAngles[ iesLamp.numHorAngles - 1 ];
 
-		for ( let i = 0; i < size; ++ i ) {
-
-			// the horizontal angles cover 0 to 359 degrees
-			const theta = i % width;
-			const phi = Math.floor( i / width );
+		// the horizontal angles cover 0 to 359 degrees
+		for ( let theta = 0; theta < width; ++ theta ) {
 
 			let sampleTheta = theta;
 
- 			// mirror the measured range around the cycle
- 			if ( endTheta !== 0 && sampleTheta > endTheta ) {
+			// mirror the measured range around the cycle
+			if ( endTheta !== 0 && sampleTheta > endTheta ) {
 
 				sampleTheta %= endTheta * 2;
 
@@ -132,9 +93,21 @@ class IESLoader extends Loader {
 
 			}
 
-			// the vertical angles span [0, 180]
-			const samplePhi = phi * 180 / ( height - 1 );
-			data[ phi + theta * height ] = interpolateCandelaValues( samplePhi, sampleTheta );
+			const { index, delta, t } = findInterval( iesLamp.horAngles, iesLamp.numHorAngles, sampleTheta );
+			const values = iesLamp.candelaValues[ index ];
+			const nextValues = iesLamp.candelaValues[ delta === 0 ? index : index + 1 ];
+
+			for ( let phi = 0; phi < height; ++ phi ) {
+
+				const { index: i, delta: deltaPhi, t: tPhi } = phis[ phi ];
+
+				if ( deltaPhi === 0 ) continue; // Outside range
+
+				const v1 = MathUtils.lerp( values[ i ], nextValues[ i ], t );
+				const v2 = MathUtils.lerp( values[ i + 1 ], nextValues[ i + 1 ], t );
+				data[ phi + theta * height ] = MathUtils.lerp( v1, v2, tPhi );
+
+			}
 
 		}
 

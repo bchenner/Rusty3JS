@@ -1,0 +1,60 @@
+mod hdr;
+
+// Rows of a Radiance .hdr picture behind examples/jsm/loaders/HDRLoader.js: opens the run length code and
+// writes RGBA as half floats or as floats. `halves` and `floats` hold the value of each pair of exponent and
+// mantissa, as the loader makes them. Returns 0 for a file that is damaged or cut off, the loader then reads
+// it again itself and reports what is wrong.
+
+fn open_row(data: []u8, from: usize, mut row: []u8) usize {
+  let ends: usize = row.len; let size: usize = data.len;
+  let mut at: usize = from; let mut to: usize = 0;
+  while to < ends {
+    if at >= size { ret 0; }
+    let mut count: usize = data[at] as usize; at += 1;
+    if count > 128 {
+      count -= 128;
+      if at >= size || to + count > ends { ret 0; }
+      let same: u8 = data[at]; at += 1;
+      for i in to..to + count { row[i] = same; }
+    } else {
+      if count == 0 || to + count > ends || at + count > size { ret 0; }
+      for i in 0..count { row[to + i] = data[at + i]; }
+      at += count;
+    }
+    to += count;
+  }
+  ret at;
+}
+
+pub fn hdr_rows(data: []u8, halves: []u16, floats: []f32, mut half: []u16, mut float: []f32, width: usize) i32 {
+  if width == 0 || width > 32767 || (halves.len != 65536 && floats.len != 65536) { ret 0; }
+  let ends: usize = width * 4;
+  let rows: usize = (half.len + float.len) / ends;
+  let mut row: Vec[u8] = vec_filled(0, ends);
+  let mut at: usize = 0;
+  for y in 0..rows {
+    if at + 4 > data.len { ret 0; }
+    if data[at] != 2 || data[at + 1] != 2 || (data[at + 2] as usize) * 256 + (data[at + 3] as usize) != width { ret 0; }
+    at = open_row(data, at + 4, mut row);
+    if at == 0 { ret 0; }
+    let from: usize = y * ends;
+    if half.len > 0 {
+      for x in 0..width {
+        let scale: usize = (row[width * 3 + x] as usize) * 256; let o: usize = from + x * 4;
+        half[o] = halves[scale + (row[x] as usize)];
+        half[o + 1] = halves[scale + (row[width + x] as usize)];
+        half[o + 2] = halves[scale + (row[width * 2 + x] as usize)];
+        half[o + 3] = 15360;
+      }
+    } else {
+      for x in 0..width {
+        let scale: usize = (row[width * 3 + x] as usize) * 256; let o: usize = from + x * 4;
+        float[o] = floats[scale + (row[x] as usize)];
+        float[o + 1] = floats[scale + (row[width + x] as usize)];
+        float[o + 2] = floats[scale + (row[width * 2 + x] as usize)];
+        float[o + 3] = 1.0;
+      }
+    }
+  }
+  ret 1;
+}

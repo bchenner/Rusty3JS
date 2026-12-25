@@ -23,6 +23,7 @@ import { applyIrradianceVolumeToScene } from '../tsl/lighting/IrradianceVolumeNo
 import { createFilmLUT } from './CubeLUTLoader.js';
 import { applyLookPreset } from './LookPresets.js';
 import { applyCinemaLens } from './LensPresetLibrary.js';
+import { FrameClock } from '../offline/FrameClock.js';
 import { OfflineAccumulatorWebGPU } from '../offline/OfflineAccumulatorWebGPU.js';
 
 let _ltcInitialized = false;
@@ -1094,6 +1095,12 @@ class CinemaPipeline {
 	 */
 	warmUpShotCut( count = this.warmUpFrames, updateSceneFn = null, options = {} ) {
 
+		return FrameClock.of( this.renderer ).run( ( clock ) => this._warmUpShotCut( clock, count, updateSceneFn, options ) );
+
+	}
+
+	_warmUpShotCut( clock, count, updateSceneFn, options ) {
+
 		const total = Number.isFinite( count ) && count > 0 ? Math.floor( count ) : 0;
 		const opts = options || {};
 		const tickCallback = typeof opts.onWarmUpTick === 'function'
@@ -1124,6 +1131,8 @@ class CinemaPipeline {
 
 			const warmUpFrame = mode === 'preroll' ? baseFrame - ( total - w ) : baseFrame;
 			const warmUpTime = warmUpFrame / fps;
+
+			clock.set( warmUpTime, dt, baseFrame - ( total - w ) );
 
 			if ( typeof tickCallback === 'function' ) {
 
@@ -1348,6 +1357,12 @@ class CinemaPipeline {
 	 */
 	renderFrame( frameIndex, updateSceneFn = null, outputTarget = null ) {
 
+		return FrameClock.of( this.renderer ).run( ( clock ) => this._renderFrame( clock, frameIndex, updateSceneFn, outputTarget ) );
+
+	}
+
+	_renderFrame( clock, frameIndex, updateSceneFn, outputTarget ) {
+
 		this._currentFrameIndex = frameIndex | 0;
 
 		let warmUpExecuted = 0;
@@ -1421,6 +1436,8 @@ class CinemaPipeline {
 		}
 
 		const timeSeconds = frameIndex / Math.max( 1e-4, this._fps );
+
+		clock.set( timeSeconds, 1 / Math.max( 1e-4, this._fps ), frameIndex );
 
 		if ( typeof updateSceneFn === 'function' ) {
 

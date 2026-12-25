@@ -1,0 +1,165 @@
+mod scopes;
+
+// Counts for the colour scopes of examples/jsm/cine/ColorGradingScopes.js, which makes the pictures and numbers from
+// them. Colours and brightness (Rec. 709) go from 0 to 255 here.
+
+fn f4(x: f32) F32x4 { ret F32x4::splat(x); }
+
+// Which of `steps` equal steps from 0 to 255 a value is in. A hair is added so that grey stays in the middle in spite
+// of rounding. To round down it takes a half off and lets the sum with 2^23 have no room for a fraction.
+struct Steps { part: F32x4, start: F32x4, last: I32x4 }
+
+fn steps(steps: usize, offset: f32) Steps {
+  let part: f32 = steps as f32 / 255.0;
+  ret Steps { part: f4(part), start: f4((offset + 0.00005) * part - 0.5), last: I32x4::splat(steps as i32 - 1) };
+}
+
+fn step_of(x: F32x4, s: Steps) I32x4 {
+  let sum = x.mul(s.part).add(s.start).add(f4(8388608.0));
+  ret sum.to_bits().to_i32().sub(I32x4::splat(1258291200)).max(I32x4::splat(0)).min(s.last);
+}
+
+fn log2(x: F32x4) F32x4 {
+  let bits = x.to_bits().to_i32();
+  let e = bits.sub(I32x4::splat(1060439283)).shr(23); // so that the rest is between sqrt(0.5) and sqrt(2)
+  let m = F32x4::from_bits(bits.sub(e.shl(23)).to_u32());
+  let t = m.sub(f4(1.0)).div(m.add(f4(1.0))); let s = t.mul(t);
+  let series = s.mul(f4(0.4121986)).add(f4(0.5770780)).mul(s).add(f4(0.9617967)).mul(s).add(f4(2.885390));
+  ret e.to_f32().add(t.mul(series));
+}
+
+// Every `step`-th pixel of a row.
+fn take(frame: []u32, start: usize, w: usize, step: usize, mut row: Vec[u32]) usize {
+  let n: usize = (w + step - 1) / step;
+  for i in 0..n { row[i] = frame[start + i * step]; }
+  ret n;
+}
+
+// Where the pixels of each column of a scope start in such a row.
+fn column_starts(w: usize, step: usize, columns: usize) Vec[usize] {
+  let mut starts: Vec[usize] = vec_new();
+  for i in 0..(w + step - 1) / step {
+    let column: f64 = (i * step) as f64 / w as f64 * columns as f64;
+    while starts.len <= column as usize && starts.len < columns { starts.push(i); }
+  }
+  while starts.len <= columns { starts.push((w + step - 1) / step); }
+  ret starts;
+}
+
+fn colour(table: []f32, p: U32x4) F32x4 { ret F32x4::new(table[p.lane(0) as usize], table[p.lane(1) as usize], table[p.lane(2) as usize], table[p.lane(3) as usize]); }
+
+struct Colours { r: F32x4, g: F32x4, b: F32x4 }
+
+fn colours(p: U32x4, shown: []f32, linear: bool) Colours {
+  let byte = U32x4::splat(255);
+  let r = p.and(byte); let g = p.shr(8).and(byte); let b = p.shr(16).and(byte);
+  if linear { ret Colours { r: colour(shown, r), g: colour(shown, g), b: colour(shown, b) }; }
+  ret Colours { r: r.to_i32().to_f32(), g: g.to_i32().to_f32(), b: b.to_i32().to_f32() };
+}
+
+fn brightness(c: Colours) F32x4 { ret c.r.mul(f4(0.2126)).add(c.g.mul(f4(0.7152))).add(c.b.mul(f4(0.0722))); }
+
+// There are never so many pixels that a count wraps.
+fn count(mut counts: []u32, at: usize) { counts[at] = counts[at].wrapping_add(1); }
+
+// Counts the bytes of each colour for each column, 256 numbers each, and adds up the light of each pixel.
+fn count_bytes(row: Vec[u32], starts: Vec[usize], light: []f32, mut counts: []u32, mut lights: Vec[f32]) {
+  for c in 0..starts.len - 1 {
+    let first: usize = 768 * c;
+    for i in starts[c]..starts[c + 1] {
+      let p: u32 = row[i];
+      let r: usize = (p & 255) as usize; let g: usize = 256 + (p / 256 & 255) as usize; let b: usize = 512 + (p / 65536 & 255) as usize;
+      count(mut counts, first + r); count(mut counts, first + g); count(mut counts, first + b);
+      lights[i] = light[r] + light[g] + light[b];
+    }
+  }
+}
+
+// Counts the steps of brightness of each column, and keeps the lowest and the highest brightness.
+fn count_waves(starts: Vec[usize], fine: Vec[u32], bright: Vec[f32], mut waves: []u32, mut ranges: []f32) {
+  let columns: usize = starts.len - 1;
+  for c in 0..columns {
+    let first: usize = c * (waves.len / columns);
+    let mut low: f32 = ranges[2 * c]; let mut high: f32 = ranges[2 * c + 1];
+    for i in starts[c]..starts[c + 1] {
+      count(mut waves, first + fine[i] as usize);
+      let y: f32 = bright[i];
+      if y < low { low = y; }
+      if y > high { high = y; }
+    }
+    ranges[2 * c] = low; ranges[2 * c + 1] = high;
+  }
+}
+
+// `bytes` gets 3 x 256 counts for the frame and `parade` for each column; `waves` steps of brightness for each column
+// with its range in `ranges` (low, high); `levels`, `cells` and `stops` the counts for the brightness, for blue-yellow
+// and red-green, and for the light in 512 steps of its logarithm. `sums`: of the saturation, the largest one, clipped
+// and crushed pixels, warm ones, those like skin, and the range of the light. `shown` is how bright a byte is on the
+// screen, `light` how much light it gives as red, green and blue.
+pub fn count_scopes(frame: []u32, shown: []f32, light: []f32, mut bytes: []u32, mut parade: []u32, mut waves: []u32, mut ranges: []f32, mut levels: []u32, mut cells: []u32, mut stops: []u32, mut sums: []f64, w: u32, h: u32, stride: u32, size: u32, linear: u32) u32 {
+  let w: usize = w as usize; let h: usize = h as usize; let stride: usize = stride as usize; let linear: bool = linear != 0;
+  let columns: usize = ranges.len / 2; let parade_columns: usize = parade.len / 768;
+  if w == 0 || h == 0 || stride == 0 || size == 0 || columns == 0 || parade_columns == 0 || levels.len == 0 || waves.len < columns || frame.len != w * h || shown.len != 256 || light.len != 768 || bytes.len != 768 || cells.len != (size * size) as usize || stops.len != 512 || sums.len != 8 { ret 0; }
+  let step: usize = min_u32(stride as u32, max_u32((w / columns) as u32, 1)) as usize;
+  let parade_step: usize = min_u32(stride as u32, max_u32((w / parade_columns) as u32, 1)) as usize;
+  let starts = column_starts(w, step, columns); let parade_starts = column_starts(w, parade_step, parade_columns); let all = column_starts(w, stride, 1);
+  // Black pixels follow a row. They change nothing but `crushed`.
+  let mut row: Vec[u32] = vec_filled(0, w + 4); let mut other: Vec[u32] = vec_filled(0, w + 4);
+  let mut lights: Vec[f32] = vec_filled(0.0, w + 4); let mut bright: Vec[f32] = vec_filled(0.0, w + 4);
+  let mut fine: Vec[u32] = vec_filled(0, w + 4); let mut level: Vec[u32] = vec_filled(0, w + 4); let mut cell: Vec[u32] = vec_filled(0, w + 4); let mut stop: Vec[u32] = vec_filled(0, w + 4);
+  for c in 0..columns { ranges[2 * c] = 999.0; ranges[2 * c + 1] = -999.0; }
+  let of_waves = steps(waves.len / columns, 0.0); let of_levels = steps(levels.len, 0.0); let of_cells = steps(size as usize, 127.5);
+  let one = I32x4::splat(1); let none = I32x4::splat(0); let across = I32x4::splat(size as i32);
+  let mut clipped = none; let mut crushed = none; let mut warm = none; let mut skin = none;
+  let mut most = f4(0.0); let mut darkest = f4(9.0); let mut brightest = f4(-9.0);
+  let mut saturation: f64 = 0.0; let mut black: usize = 0;
+  let mut y: usize = 0;
+  while y < h {
+    let n: usize = take(frame, y * w, w, stride, mut row);
+    if parade_step == stride { count_bytes(row, parade_starts, light, mut parade, mut lights); }
+    else {
+      take(frame, y * w, w, parade_step, mut other);
+      count_bytes(other, parade_starts, light, mut parade, mut lights);
+      count_bytes(row, all, light, mut bytes, mut lights);
+    }
+    for i in n..n + 4 { lights[i] = lights[0]; }
+    let mut some = f4(0.0);
+    let mut i: usize = 0;
+    while i < n {
+      let c = colours(U32x4::load(row, i), shown, linear); let y = brightness(c);
+      let blue = c.b.sub(y).mul(f4(1.0 / 1.8556)); let red = c.r.sub(y).mul(f4(1.0 / 1.5748));
+      let chroma = blue.mul(blue).add(red.mul(red)).sqrt();
+      let s = chroma.min(f4(127.5)); some = some.add(s); most = most.max(s);
+      let top = c.r.max(c.g).max(c.b);
+      clipped = clipped.add(top.ge(f4(252.45)).select(one, none)); crushed = crushed.add(top.le(f4(2.55)).select(one, none));
+      let is_warm = y.ge(f4(38.25)).and(y.le(f4(216.75))).and(chroma.ge(f4(7.65))).and(red.gt(f4(0.0))).and(blue.le(f4(12.75)));
+      warm = warm.add(is_warm.select(one, none));
+      skin = skin.add(is_warm.and(red.mul(f4(0.838670567945424)).sub(blue.mul(f4(0.5446390350150271))).ge(chroma.mul(f4(0.9510565162951535)))).select(one, none));
+      y.store(mut bright, i);
+      step_of(y, of_waves).to_u32().store(mut fine, i); step_of(y, of_levels).to_u32().store(mut level, i);
+      step_of(red, of_cells).mul(across).add(step_of(blue, of_cells)).to_u32().store(mut cell, i);
+      let l = F32x4::load(lights, i); darkest = darkest.min(l); brightest = brightest.max(l);
+      let stops = log2(l.max(f4(0.0001))).add(f4(13.287712379549449)).mul(f4(21.985844));
+      stops.max(f4(0.0)).to_i32().to_u32().store(mut stop, i);
+      i += 4;
+    }
+    black += i - n;
+    for i in 0..n { count(mut levels, level[i] as usize); count(mut cells, cell[i] as usize); count(mut stops, stop[i] as usize); }
+    if step != stride {
+      take(frame, y * w, w, step, mut other);
+      i = 0;
+      while i < starts[columns] {
+        let y = brightness(colours(U32x4::load(other, i), shown, linear));
+        y.store(mut bright, i); step_of(y, of_waves).to_u32().store(mut fine, i);
+        i += 4;
+      }
+    }
+    count_waves(starts, fine, bright, mut waves, mut ranges);
+    saturation += some.hsum() as f64;
+    y += stride;
+  }
+  if parade_step == stride { for c in 0..parade_columns { for i in 0..768 { bytes[i] += parade[768 * c + i]; } } }
+  sums[0] = saturation; sums[1] = most.hmax() as f64; sums[2] = clipped.hsum() as f64; sums[3] = crushed.hsum() as f64 - black as f64;
+  sums[4] = warm.hsum() as f64; sums[5] = skin.hsum() as f64; sums[6] = darkest.hmin() as f64; sums[7] = brightest.hmax() as f64;
+  ret 1;
+}

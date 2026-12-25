@@ -1,0 +1,90 @@
+mod colours;
+
+// Gives a frame the colours of another one, for examples/jsm/scene/ColorMatcher.js, after Reinhard et al., "Color
+// Transfer between Images" (2001). JavaScript has the same code and gives the same bytes.
+
+fn channel(p: U32x4, shift: u32) U32x4 { ret p.shr(shift).and(U32x4::splat(255)); }
+
+// Four pixels, or as many as there are.
+fn four(frame: []u32, i: usize) U32x4 {
+  if i + 4 <= frame.len { ret U32x4::load(frame, i); }
+  let mut p = U32x4::splat(0);
+  for j in i..frame.len { p = p.with_lane(j - i, frame[j]); }
+  ret p;
+}
+
+// Fills `stats` with the means of l = 0.299 r + 0.587 g + 0.114 b, a = r - g and b = 0.5 (r + g) - b, from 0 to 1,
+// and then their standard deviations. They follow from the sums of the colours and of their products.
+pub fn colour_stats(frame: []u32, mut stats: []f64) u32 {
+  if frame.len == 0 || stats.len != 6 { ret 0; }
+  let none = U32x4::splat(0);
+  let mut r: f64 = 0.0; let mut g: f64 = 0.0; let mut b: f64 = 0.0;
+  let mut rr: f64 = 0.0; let mut gg: f64 = 0.0; let mut bb: f64 = 0.0;
+  let mut rg: f64 = 0.0; let mut rb: f64 = 0.0; let mut gb: f64 = 0.0;
+  let mut i: usize = 0;
+  while i < frame.len {
+    let end: usize = if i + 65536 < frame.len { i + 65536 } else { frame.len }; // so few that the sums fit
+    let mut r1 = none; let mut g1 = none; let mut b1 = none;
+    let mut r2 = none; let mut g2 = none; let mut b2 = none;
+    let mut r3 = none; let mut g3 = none; let mut b3 = none;
+    while i < end {
+      let p = four(frame, i);
+      let x = channel(p, 0); let y = channel(p, 8); let z = channel(p, 16);
+      r1 = r1.add(x); g1 = g1.add(y); b1 = b1.add(z);
+      r2 = r2.add(x.mul(x)); g2 = g2.add(y.mul(y)); b2 = b2.add(z.mul(z));
+      r3 = r3.add(x.mul(y)); g3 = g3.add(y.mul(z)); b3 = b3.add(z.mul(x));
+      i += 4;
+    }
+    r += r1.hsum() as f64; g += g1.hsum() as f64; b += b1.hsum() as f64;
+    rr += r2.hsum() as f64; gg += g2.hsum() as f64; bb += b2.hsum() as f64;
+    rg += r3.hsum() as f64; gb += g3.hsum() as f64; rb += b3.hsum() as f64;
+  }
+  let n: f64 = 255.0 * (frame.len as f64);
+  let nn: f64 = 255.0 * n;
+  let l1: f64 = (0.299 * r + 0.587 * g + 0.114 * b) / n;
+  let a1: f64 = (r - g) / n;
+  let b1: f64 = (0.5 * (r + g) - b) / n;
+  let l2: f64 = (0.089401 * rr + 0.344569 * gg + 0.012996 * bb + 0.351026 * rg + 0.068172 * rb + 0.133836 * gb) / nn;
+  let a2: f64 = (rr + gg - 2.0 * rg) / nn;
+  let b2: f64 = (0.25 * (rr + gg) + bb + 0.5 * rg - rb - gb) / nn;
+  stats[0] = l1; stats[1] = a1; stats[2] = b1;
+  stats[3] = sqrt_f64(max_f64(0.0, l2 - l1 * l1));
+  stats[4] = sqrt_f64(max_f64(0.0, a2 - a1 * a1));
+  stats[5] = sqrt_f64(max_f64(0.0, b2 - b1 * b1));
+  ret 1;
+}
+
+fn scale(from: f64, to: f64) f64 { ret max_f64(0.25, min_f64(3.0, to / max_f64(from, 0.015))); }
+
+fn mix(r: F32x4, g: F32x4, b: F32x4, x: f64, y: f64, z: f64, w: f64) U32x4 {
+  let sum = r.mul(F32x4::splat(x as f32)).add(g.mul(F32x4::splat(y as f32))).add(b.mul(F32x4::splat(z as f32))).add(F32x4::splat(w as f32));
+  ret sum.max(F32x4::splat(0.0)).min(F32x4::splat(255.0)).to_i32().to_u32();
+}
+
+// Moves the colours of the frame from its own statistics, which it writes to `stats`, towards those of `target`.
+pub fn match_colours(mut frame: []u32, target: []f32, mut stats: []f64, strength: f64) u32 {
+  if target.len != 6 { ret 0; }
+  if colour_stats(frame, mut stats) != 1 { ret 0; }
+  let sl: f64 = strength * scale(stats[3], target[3] as f64);
+  let sa: f64 = strength * scale(stats[4], target[4] as f64);
+  let sb: f64 = strength * scale(stats[5], target[5] as f64);
+  // What one of red, green or blue and 1 add to l, a and b
+  let lr: f64 = 0.299 * sl; let lg: f64 = 0.587 * sl; let lb: f64 = 0.114 * sl;
+  let l1: f64 = strength * (target[0] as f64) - stats[0] * sl;
+  let a1: f64 = strength * (target[1] as f64) - stats[1] * sa;
+  let b1: f64 = strength * (target[2] as f64) - stats[2] * sb;
+  let keep: f64 = 1.0 - strength;
+  let half: f64 = 0.5 * sb;
+  let mut i: usize = 0;
+  while i < frame.len {
+    let p = four(frame, i);
+    let r = channel(p, 0).to_i32().to_f32(); let g = channel(p, 8).to_i32().to_f32(); let b = channel(p, 16).to_i32().to_f32();
+    let red = mix(r, g, b, keep + lr + 0.644 * sa + 0.114 * half, lg - 0.644 * sa + 0.114 * half, lb - 0.114 * sb, 255.0 * (l1 + 0.644 * a1 + 0.114 * b1) + 0.5);
+    let green = mix(r, g, b, lr - 0.356 * sa + 0.114 * half, keep + lg + 0.356 * sa + 0.114 * half, lb - 0.114 * sb, 255.0 * (l1 - 0.356 * a1 + 0.114 * b1) + 0.5);
+    let blue = mix(r, g, b, lr + 0.144 * sa - 0.886 * half, lg - 0.144 * sa - 0.886 * half, keep + lb + 0.886 * sb, 255.0 * (l1 + 0.144 * a1 - 0.886 * b1) + 0.5);
+    let q = p.and(U32x4::splat(4278190080)).or(red).or(green.shl(8)).or(blue.shl(16));
+    if i + 4 <= frame.len { q.store(mut frame, i); } else { for j in i..frame.len { frame[j] = q.lane(j - i); } }
+    i += 4;
+  }
+  ret 1;
+}

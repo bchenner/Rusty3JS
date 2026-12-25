@@ -1,5 +1,6 @@
 import {
 	Box2,
+	BufferAttribute,
 	BufferGeometry,
 	CanvasTexture,
 	ClampToEdgeWrapping,
@@ -22,6 +23,8 @@ import {
 } from 'three';
 
 const COLOR_SPACE_SVG = SRGBColorSpace;
+
+let _strokeVertices = new Float64Array( 0 ), _strokeUVs = new Float32Array( 0 );
 
 /**
  * A loader for the SVG format.
@@ -2270,20 +2273,28 @@ class SVGLoader extends Loader {
 	 */
 	static pointsToStroke( points, style, arcDivisions, minDistance ) {
 
-		const vertices = [];
-		const normals = [];
-		const uvs = [];
+		// A point adds at most seven triangles, or four and a round join. Each end can add a round cap.
+		const arcs = arcDivisions || 12;
+		const maxVertices = ( points.length * Math.max( 7, style.strokeLineJoin === 'round' ? 4 + arcs : 0 ) + 2 * arcs + 7 ) * 3;
 
-		if ( SVGLoader.pointsToStrokeWithBuffers( points, style, arcDivisions, minDistance, vertices, normals, uvs ) === 0 ) {
+		if ( _strokeVertices.length < maxVertices * 3 ) {
 
-			return null;
+			_strokeVertices = new Float64Array( maxVertices * 3 );
+			_strokeUVs = new Float32Array( maxVertices * 2 );
 
 		}
 
+		const floats = SVGLoader.pointsToStrokeWithBuffers( points, style, arcDivisions, minDistance, _strokeVertices, undefined, _strokeUVs );
+
+		if ( floats === 0 ) return null;
+
+		const normals = new Float32Array( floats );
+		for ( let i = 2; i < normals.length; i += 3 ) normals[ i ] = 1;
+
 		const geometry = new BufferGeometry();
-		geometry.setAttribute( 'position', new Float32BufferAttribute( vertices, 3 ) );
-		geometry.setAttribute( 'normal', new Float32BufferAttribute( normals, 3 ) );
-		geometry.setAttribute( 'uv', new Float32BufferAttribute( uvs, 2 ) );
+		geometry.setAttribute( 'position', new Float32BufferAttribute( _strokeVertices.subarray( 0, floats ), 3 ) );
+		geometry.setAttribute( 'normal', new BufferAttribute( normals, 3 ) );
+		geometry.setAttribute( 'uv', new BufferAttribute( _strokeUVs.slice( 0, floats / 3 * 2 ), 2 ) );
 
 		return geometry;
 
@@ -2839,9 +2850,12 @@ class SVGLoader extends Loader {
 
 			tempV2_3.copy( p1 );
 
+			const cosine = Math.cos( angle ), sine = Math.sin( angle );
+
 			for ( let i = 0, il = arcDivisions - 1; i < il; i ++ ) {
 
-				tempV2_4.copy( tempV2_3 ).rotateAround( center, angle );
+				const x = tempV2_3.x - center.x, y = tempV2_3.y - center.y;
+				tempV2_4.set( x * cosine - y * sine + center.x, x * sine + y * cosine + center.y );
 
 				addVertex( tempV2_3, u, v );
 				addVertex( tempV2_4, u, v );
@@ -3036,7 +3050,7 @@ class SVGLoader extends Loader {
 						tempV2_3.addVectors( tempV2_1, tempV2_2 ).add( center );
 						tempV2_4.subVectors( tempV2_2, tempV2_1 ).add( center );
 
-						const vl = vertices.length;
+						const vl = currentCoordinate;
 
 						// Modify already existing vertices
 						if ( joinIsOnLeftSide ) {

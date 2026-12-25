@@ -2218,6 +2218,14 @@ class CollisionBody {
 		this._aabbMaxY = 0;
 		this._aabbMaxZ = 0;
 
+		// The space around that box in which the pairs of `_findPairs()` stay complete
+		this._reachMinX = 0;
+		this._reachMinY = 0;
+		this._reachMinZ = 0;
+		this._reachMaxX = 0;
+		this._reachMaxY = 0;
+		this._reachMaxZ = 0;
+
 		this._unregistered = false;
 		this._refreshWorldBounds();
 
@@ -2628,6 +2636,20 @@ class SceneCollisionSystem {
 		this._contacts = [];
 		/** @private */
 		this._stepContactIndex = new Map();
+
+		// Pairs of bodies that can touch, as `i * bodies.length + j` in ascending order
+		/** @private */
+		this._kinematicStaticPairs = [];
+		/** @private */
+		this._dynamicPairs = [];
+		/** @private */
+		this._dynamicStaticPairs = [];
+		/** @private */
+		this._sweepOrder = [];
+		/** @private */
+		this._pairsStale = true;
+		/** @private */
+		this._reach = 0;
 
 		// Deterministic offline evaluation state & keyframe snapshot cache
 		/** @private */
@@ -3654,7 +3676,7 @@ class SceneCollisionSystem {
 			a.position.x += nx * penetration;
 			a.position.y += ny * penetration;
 			a.position.z += nz * penetration;
-			a._refreshWorldBounds();
+			this._refreshBounds( a );
 			return;
 
 		}
@@ -3670,7 +3692,7 @@ class SceneCollisionSystem {
 			b.position.x -= nx * penetration;
 			b.position.y -= ny * penetration;
 			b.position.z -= nz * penetration;
-			b._refreshWorldBounds();
+			this._refreshBounds( b );
 			return;
 
 		}
@@ -3706,7 +3728,7 @@ class SceneCollisionSystem {
 				a.position.x += nx * da;
 				a.position.y += ny * da;
 				a.position.z += nz * da;
-				a._refreshWorldBounds();
+				this._refreshBounds( a );
 
 			}
 
@@ -3716,7 +3738,7 @@ class SceneCollisionSystem {
 				b.position.x -= nx * db;
 				b.position.y -= ny * db;
 				b.position.z -= nz * db;
-				b._refreshWorldBounds();
+				this._refreshBounds( b );
 
 			}
 
@@ -3796,6 +3818,159 @@ class SceneCollisionSystem {
 				b.velocity.x -= ux * fb;
 				b.velocity.y -= uy * fb;
 				b.velocity.z -= uz * fb;
+
+			}
+
+		}
+
+	}
+
+	/**
+	 * Updates the bounds of a body that has moved, and notices when it leaves its reach.
+	 *
+	 * @private
+	 * @param {CollisionBody} body - The body.
+	 */
+	_refreshBounds( body ) {
+
+		body._refreshWorldBounds();
+
+		if ( ! ( body._aabbMinX >= body._reachMinX && body._aabbMaxX <= body._reachMaxX
+			&& body._aabbMinY >= body._reachMinY && body._aabbMaxY <= body._reachMaxY
+			&& body._aabbMinZ >= body._reachMinZ && body._aabbMaxZ <= body._reachMaxZ ) ) this._pairsStale = true;
+
+	}
+
+	/**
+	 * Finds all pairs of bodies that can touch before one of them leaves its reach, by sorting the
+	 * bodies along x. The lists have the order in which loops over all bodies would find the pairs.
+	 *
+	 * @private
+	 */
+	_findPairs() {
+
+		const bodies = this._bodies;
+		const count = bodies.length;
+		const order = this._sweepOrder;
+		const lists = [ this._kinematicStaticPairs, this._dynamicPairs, this._dynamicStaticPairs ];
+
+		for ( const list of lists ) list.length = 0;
+
+		for ( let i = 0; i < count; i ++ ) {
+
+			const b = bodies[ i ];
+			const size = Math.max( b._aabbMaxX - b._aabbMinX, b._aabbMaxY - b._aabbMinY, b._aabbMaxZ - b._aabbMinZ );
+			const margin = b.mode === COLLISION_MODES.STATIC ? 0 : this._reach * ( b.velocity.length() + 3 * size );
+
+			b._reachMinX = b._aabbMinX - margin;
+			b._reachMinY = b._aabbMinY - margin;
+			b._reachMinZ = b._aabbMinZ - margin;
+			b._reachMaxX = b._aabbMaxX + margin;
+			b._reachMaxY = b._aabbMaxY + margin;
+			b._reachMaxZ = b._aabbMaxZ + margin;
+
+		}
+
+		if ( order.length !== count ) {
+
+			order.length = 0;
+			for ( let i = 0; i < count; i ++ ) order.push( i );
+
+		}
+
+		order.sort( ( i, j ) => bodies[ i ]._reachMinX - bodies[ j ]._reachMinX );
+
+		for ( let m = 0; m < count; m ++ ) {
+
+			const a = bodies[ order[ m ] ];
+			if ( ! a.collisionEnabled ) continue;
+
+			for ( let n = m + 1; n < count; n ++ ) {
+
+				const b = bodies[ order[ n ] ];
+				if ( b._reachMinX > a._reachMaxX ) break;
+				if ( a._reachMaxY < b._reachMinY || a._reachMinY > b._reachMaxY ) continue;
+				if ( a._reachMaxZ < b._reachMinZ || a._reachMinZ > b._reachMaxZ ) continue;
+				if ( ! b.collisionEnabled || ! _layersCompatible( a, b ) ) continue;
+
+				const isStaticA = a.mode === COLLISION_MODES.STATIC;
+				const isStaticB = b.mode === COLLISION_MODES.STATIC;
+
+				if ( isStaticA && isStaticB ) continue;
+
+				if ( isStaticA || isStaticB ) {
+
+					const mover = isStaticA ? b : a;
+					const key = isStaticA ? order[ n ] * count + order[ m ] : order[ m ] * count + order[ n ];
+
+					if ( mover.mode === COLLISION_MODES.DYNAMIC ) this._dynamicStaticPairs.push( key );
+					else if ( mover.preventPhasing ) this._kinematicStaticPairs.push( key );
+
+				} else if ( a.mode === COLLISION_MODES.DYNAMIC || b.mode === COLLISION_MODES.DYNAMIC ) {
+
+					this._dynamicPairs.push( Math.min( order[ m ], order[ n ] ) * count + Math.max( order[ m ], order[ n ] ) );
+
+				}
+
+			}
+
+		}
+
+		for ( const list of lists ) list.sort( ( a, b ) => a - b );
+
+		this._reach *= 2; // in case that this was not enough
+		this._pairsStale = false;
+
+	}
+
+	/**
+	 * Solves the contacts of a list of pairs, one after the other.
+	 *
+	 * @private
+	 * @param {Array<number>} pairs - One of the lists of `_findPairs()`.
+	 */
+	_solvePairs( pairs ) {
+
+		const bodies = this._bodies;
+		const count = bodies.length;
+		let last = - 1;
+		let k = 0;
+
+		while ( true ) {
+
+			if ( this._pairsStale ) {
+
+				this._findPairs();
+				k = 0;
+				while ( k < pairs.length && pairs[ k ] <= last ) k ++;
+
+			}
+
+			if ( k >= pairs.length ) return;
+
+			last = pairs[ k ++ ];
+
+			const i = Math.floor( last / count );
+			const a = bodies[ i ];
+			const b = bodies[ last - i * count ];
+
+			if ( a._aabbMaxX < b._aabbMinX || a._aabbMinX > b._aabbMaxX ) continue;
+			if ( a._aabbMaxY < b._aabbMinY || a._aabbMinY > b._aabbMaxY ) continue;
+			if ( a._aabbMaxZ < b._aabbMinZ || a._aabbMinZ > b._aabbMaxZ ) continue;
+
+			if ( _collideBodyPair( a, b ) ) {
+
+				this._solveContact(
+					a,
+					b,
+					_manifold.nx,
+					_manifold.ny,
+					_manifold.nz,
+					_manifold.penetration,
+					_manifold.px,
+					_manifold.py,
+					_manifold.pz
+				);
 
 			}
 
@@ -3899,6 +4074,9 @@ class SceneCollisionSystem {
 
 		}
 
+		this._reach = dt;
+		this._pairsStale = true;
+
 		// Substep loop
 		for ( let s = 0; s < substeps; s ++ ) {
 
@@ -3925,14 +4103,14 @@ class SceneCollisionSystem {
 					b.position.x += b.velocity.x * subDt;
 					b.position.y += b.velocity.y * subDt;
 					b.position.z += b.velocity.z * subDt;
-					b._refreshWorldBounds();
+					this._refreshBounds( b );
 
 				} else if ( b.mode === COLLISION_MODES.KINEMATIC ) {
 
 					b.position.x += b._subDeltaX;
 					b.position.y += b._subDeltaY;
 					b.position.z += b._subDeltaZ;
-					b._refreshWorldBounds();
+					this._refreshBounds( b );
 
 				}
 
@@ -3944,110 +4122,13 @@ class SceneCollisionSystem {
 			for ( let iter = 0; iter < this.solverIterations; iter ++ ) {
 
 				// 2a. KINEMATIC vs STATIC anti-phasing
-				for ( let i = 0; i < count; i ++ ) {
-
-					const a = bodies[ i ];
-					if ( ! a.collisionEnabled || a.mode !== COLLISION_MODES.KINEMATIC || ! a.preventPhasing ) continue;
-
-					for ( let j = 0; j < count; j ++ ) {
-
-						const b = bodies[ j ];
-						if ( ! b.collisionEnabled || b.mode !== COLLISION_MODES.STATIC ) continue;
-						if ( ! _layersCompatible( a, b ) ) continue;
-						if ( a._aabbMaxX < b._aabbMinX || a._aabbMinX > b._aabbMaxX ) continue;
-						if ( a._aabbMaxY < b._aabbMinY || a._aabbMinY > b._aabbMaxY ) continue;
-						if ( a._aabbMaxZ < b._aabbMinZ || a._aabbMinZ > b._aabbMaxZ ) continue;
-
-						if ( _collideBodyPair( a, b ) ) {
-
-							this._solveContact(
-								a,
-								b,
-								_manifold.nx,
-								_manifold.ny,
-								_manifold.nz,
-								_manifold.penetration,
-								_manifold.px,
-								_manifold.py,
-								_manifold.pz
-							);
-
-						}
-
-					}
-
-				}
+				this._solvePairs( this._kinematicStaticPairs );
 
 				// 2b. DYNAMIC vs DYNAMIC and DYNAMIC vs KINEMATIC
-				for ( let i = 0; i < count; i ++ ) {
-
-					const a = bodies[ i ];
-					if ( ! a.collisionEnabled || a.mode === COLLISION_MODES.STATIC ) continue;
-
-					for ( let j = i + 1; j < count; j ++ ) {
-
-						const b = bodies[ j ];
-						if ( ! b.collisionEnabled || b.mode === COLLISION_MODES.STATIC ) continue;
-						if ( a.mode === COLLISION_MODES.KINEMATIC && b.mode === COLLISION_MODES.KINEMATIC ) continue;
-						if ( ! _layersCompatible( a, b ) ) continue;
-						if ( a._aabbMaxX < b._aabbMinX || a._aabbMinX > b._aabbMaxX ) continue;
-						if ( a._aabbMaxY < b._aabbMinY || a._aabbMinY > b._aabbMaxY ) continue;
-						if ( a._aabbMaxZ < b._aabbMinZ || a._aabbMinZ > b._aabbMaxZ ) continue;
-
-						if ( _collideBodyPair( a, b ) ) {
-
-							this._solveContact(
-								a,
-								b,
-								_manifold.nx,
-								_manifold.ny,
-								_manifold.nz,
-								_manifold.penetration,
-								_manifold.px,
-								_manifold.py,
-								_manifold.pz
-							);
-
-						}
-
-					}
-
-				}
+				this._solvePairs( this._dynamicPairs );
 
 				// 2c. DYNAMIC vs STATIC (resolved after dynamic-dynamic for zero sinking on plinths/walls)
-				for ( let i = 0; i < count; i ++ ) {
-
-					const a = bodies[ i ];
-					if ( ! a.collisionEnabled || a.mode !== COLLISION_MODES.DYNAMIC ) continue;
-
-					for ( let j = 0; j < count; j ++ ) {
-
-						const b = bodies[ j ];
-						if ( ! b.collisionEnabled || b.mode !== COLLISION_MODES.STATIC ) continue;
-						if ( ! _layersCompatible( a, b ) ) continue;
-						if ( a._aabbMaxX < b._aabbMinX || a._aabbMinX > b._aabbMaxX ) continue;
-						if ( a._aabbMaxY < b._aabbMinY || a._aabbMinY > b._aabbMaxY ) continue;
-						if ( a._aabbMaxZ < b._aabbMinZ || a._aabbMinZ > b._aabbMaxZ ) continue;
-
-						if ( _collideBodyPair( a, b ) ) {
-
-							this._solveContact(
-								a,
-								b,
-								_manifold.nx,
-								_manifold.ny,
-								_manifold.nz,
-								_manifold.penetration,
-								_manifold.px,
-								_manifold.py,
-								_manifold.pz
-							);
-
-						}
-
-					}
-
-				}
+				this._solvePairs( this._dynamicStaticPairs );
 
 				// 2d. Infinite floor plane collisions (resolved last in each iteration for zero sinking)
 				if ( hasFloor ) {

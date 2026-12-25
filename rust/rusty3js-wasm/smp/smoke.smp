@@ -1,0 +1,169 @@
+mod smoke;
+
+// Smoke, ink and fire on a grid, after Stam, "Stable Fluids" (SIGGRAPH 1999), with the swirls of Fedkiw et al.,
+// "Visual Simulation of Smoke" (SIGGRAPH 2001). Inside the step a row has `s` cells: the first and the last cell of
+// the grid's row, and between them so many that every loop can take four at a time.
+
+const SWEEPS: usize = 16;
+
+fn f4(x: f32) F32x4 { ret F32x4::splat(x); }
+
+// A number for each cell, and up to three more so that `mix` can take four at a time.
+fn cells(s: usize, ny: usize) Vec[f32] { ret vec_filled(0.0, (s * ny + 3) / 4 * 4); }
+
+fn widen(xs: []f32, nx: usize, ny: usize, s: usize) Vec[f32] {
+  let mut ys: Vec[f32] = cells(s, ny);
+  for y in 0..ny { for x in 0..nx { ys[y * s + x] = xs[y * nx + x]; } }
+  ret ys;
+}
+
+fn narrow(ys: []f32, mut xs: []f32, nx: usize, ny: usize, s: usize) {
+  for y in 0..ny { for x in 0..nx { xs[y * nx + x] = ys[y * s + x]; } }
+}
+
+fn empty_edge(mut xs: []f32, s: usize, ny: usize) {
+  for x in 0..s { xs[x] = 0.0; xs[(ny - 1) * s + x] = 0.0; }
+  for y in 1..ny - 1 { xs[y * s] = 0.0; xs[y * s + s - 1] = 0.0; }
+}
+
+// Two fields as one, cell by cell.
+fn mix(a: []f32, b: []f32, mut pairs: []f32) {
+  for i in 0..a.len / 4 {
+    let p = F32x4::load(a, 4 * i); let q = F32x4::load(b, 4 * i);
+    p.shuffle(q, 0, 4, 1, 5).store(mut pairs, 8 * i);
+    p.shuffle(q, 2, 6, 3, 7).store(mut pairs, 8 * i + 4);
+  }
+}
+
+struct Two { a: F32x4, b: F32x4 }
+
+// Two mixed fields at four places, each from the four cells around it.
+fn sample(pairs: []f32, s: usize, x: F32x4, y: F32x4, right: f32, top: f32) Two {
+  let cx = x.max(f4(0.5)).min(f4(right)); let cy = y.max(f4(0.5)).min(f4(top));
+  let column = cx.to_i32(); let row = cy.to_i32();
+  let fx = cx.sub(column.to_f32()); let fy = cy.sub(row.to_f32());
+  let at = row.mul(I32x4::splat(s as i32)).add(column).shl(1);
+  let i: usize = at.lane(0) as usize; let j: usize = at.lane(1) as usize; let k: usize = at.lane(2) as usize; let l: usize = at.lane(3) as usize;
+  let ij = halfway(pairs, i, j, 2 * s, fx.swizzle(0, 0, 1, 1), fy.swizzle(0, 0, 1, 1));
+  let kl = halfway(pairs, k, l, 2 * s, fx.swizzle(2, 2, 3, 3), fy.swizzle(2, 2, 3, 3));
+  ret Two { a: ij.shuffle(kl, 0, 2, 4, 6), b: ij.shuffle(kl, 1, 3, 5, 7) };
+}
+
+fn halfway(pairs: []f32, i: usize, j: usize, up: usize, fx: F32x4, fy: F32x4) F32x4 {
+  let a = F32x4::load(pairs, i); let b = F32x4::load(pairs, j);
+  let c = F32x4::load(pairs, i + up); let d = F32x4::load(pairs, j + up);
+  let ab = a.shuffle(b, 0, 1, 4, 5); let cd = c.shuffle(d, 0, 1, 4, 5);
+  let low = ab.add(a.shuffle(b, 2, 3, 6, 7).sub(ab).mul(fx));
+  let high = cd.add(c.shuffle(d, 2, 3, 6, 7).sub(cd).mul(fx));
+  ret low.add(high.sub(low).mul(fy));
+}
+
+// The pressure in a row, from that in the cells around.
+fn sweep(from: []f32, mut to: []f32, sources: []f32, open: []u32, row: usize, s: usize) {
+  for g in 0..(s - 2) / 4 {
+    let i: usize = row + 1 + 4 * g;
+    let sum = F32x4::load(sources, i).add(F32x4::load(from, i - 1)).add(F32x4::load(from, i + 1)).add(F32x4::load(from, i - s)).add(F32x4::load(from, i + s));
+    F32x4::from_bits(sum.mul(f4(0.25)).to_bits().and(U32x4::load(open, i))).store(mut to, i);
+  }
+}
+
+fn kept(x: F32x4, open: U32x4) F32x4 { ret F32x4::from_bits(x.to_bits().and(open)); }
+
+// Moves the speeds `u` and `v`, the density and the heat of `nx` by `ny` cells on by `dt` seconds. `solid` cells, if
+// there are any, are not zero.
+pub fn step_fluid_smoke_2d(
+  mut u_cells: []f32, mut v_cells: []f32, mut density: []f32, mut heat: []f32, solid: []u8,
+  nx: u32, ny: u32, dt: f32, swirl: f32, lift: f32, fading: f32
+) u32 {
+  let w: usize = nx as usize; let h: usize = ny as usize; let n: usize = u_cells.len;
+  if w < 4 || h < 4 || n / w != h || n % w != 0 || v_cells.len != n || density.len != n || heat.len != n { ret 0; }
+  if solid.len != 0 && solid.len != n { ret 0; }
+  let s: usize = (w + 1) / 4 * 4 + 2;
+  let groups: usize = (s - 2) / 4;
+  let time: f32 = min_f32(max_f32(dt, 0.0001), 0.25);
+  let mut u: Vec[f32] = widen(u_cells, w, h, s); let mut v: Vec[f32] = widen(v_cells, w, h, s);
+  let mut d: Vec[f32] = widen(density, w, h, s); let mut t: Vec[f32] = widen(heat, w, h, s);
+  let mut open: Vec[u32] = vec_filled(0, s * h); // all bits of a cell that smoke can be in
+  for y in 1..h - 1 { for x in 1..w - 1 { open[y * s + x] = 4294967295; } }
+
+  // Hot smoke rises, dense smoke sinks
+  let push: f32 = time * lift;
+  for i in 0..s * h { v[i] = v[i] + push * (t[i] - 0.15 * d[i]); }
+  if solid.len == n {
+    for y in 0..h { for x in 0..w {
+      if solid[y * w + x] > 0 { let i: usize = y * s + x; u[i] = 0.0; v[i] = 0.0; d[i] = 0.0; t[i] = 0.0; open[i] = 0; }
+    } }
+  }
+
+  let half = f4(0.5);
+  let mut from: Vec[f32] = cells(s, h); let mut to: Vec[f32] = cells(s, h);
+  if swirl > 0.0001 || swirl < -0.0001 {
+    let turn = f4(time * swirl);
+    for y in 1..h - 1 {
+      for g in 0..groups {
+        let i: usize = y * s + 1 + 4 * g;
+        let across = half.mul(F32x4::load(v, i + 1).sub(F32x4::load(v, i - 1)));
+        let along = half.mul(F32x4::load(u, i + s).sub(F32x4::load(u, i - s)));
+        across.sub(along).store(mut to, i);
+      }
+      to[y * s + w - 1] = 0.0;
+    }
+    for y in 1..h - 1 { for g in 0..groups {
+      let i: usize = y * s + 1 + 4 * g;
+      let gx = half.mul(F32x4::load(to, i + 1).abs().sub(F32x4::load(to, i - 1).abs()));
+      let gy = half.mul(F32x4::load(to, i + s).abs().sub(F32x4::load(to, i - s).abs()));
+      let scale = f4(1.0).div(gx.mul(gx).add(gy.mul(gy)).sqrt().add(f4(0.00001)));
+      let force = F32x4::load(to, i).mul(turn).mul(scale);
+      let here = U32x4::load(open, i).ne(U32x4::splat(0)); let a = F32x4::load(u, i); let b = F32x4::load(v, i);
+      here.select(a.add(gy.mul(force)), a).store(mut u, i);
+      here.select(b.sub(gx.mul(force)), b).store(mut v, i);
+    } }
+  }
+
+  // The air carries its own speed
+  let mut pairs: Vec[f32] = vec_filled(0.0, 2 * u.len);
+  mix(u, v, mut pairs);
+  let right: f32 = w as f32 - 1.5; let top: f32 = h as f32 - 1.5; let back = f4(time);
+  let slowed = f4(exp_f32(-time * 0.15));
+  empty_edge(mut u, s, h); empty_edge(mut v, s, h);
+  for y in 1..h - 1 { for g in 0..groups {
+    let i: usize = y * s + 1 + 4 * g; let x: f32 = (1 + 4 * g) as f32; let here = U32x4::load(open, i);
+    let two = sample(pairs, s, F32x4::new(x, x + 1.0, x + 2.0, x + 3.0).sub(back.mul(F32x4::load(u, i))), f4(y as f32).sub(back.mul(F32x4::load(v, i))), right, top);
+    kept(two.a.mul(slowed), here).store(mut u, i);
+    kept(two.b.mul(slowed), here).store(mut v, i);
+  } }
+
+  // A pressure that takes away what flows together or apart. Sweep k + 1 follows sweep k one row behind.
+  let mut sources: Vec[f32] = cells(s, h);
+  for y in 1..h - 1 { for g in 0..groups {
+    let i: usize = y * s + 1 + 4 * g;
+    let flow = F32x4::load(u, i + 1).sub(F32x4::load(u, i - 1)).add(F32x4::load(v, i + s)).sub(F32x4::load(v, i - s));
+    kept(f4(-0.5).mul(flow), U32x4::load(open, i)).store(mut sources, i);
+  } }
+  for i in 0..s * h { from[i] = 0.0; to[i] = 0.0; }
+  for front in 1..h - 2 + SWEEPS { for k in 0..SWEEPS {
+    if front > k && front - k < h - 1 {
+      if k % 2 == 0 { sweep(from, mut to, sources, open, (front - k) * s, s); } else { sweep(to, mut from, sources, open, (front - k) * s, s); }
+    }
+  } }
+  for y in 1..h - 1 { for g in 0..groups {
+    let i: usize = y * s + 1 + 4 * g; let here = U32x4::load(open, i);
+    kept(F32x4::load(u, i).sub(half.mul(F32x4::load(from, i + 1).sub(F32x4::load(from, i - 1)))), here).store(mut u, i);
+    kept(F32x4::load(v, i).sub(half.mul(F32x4::load(from, i + s).sub(F32x4::load(from, i - s)))), here).store(mut v, i);
+  } }
+
+  // It carries smoke and heat, which fade
+  mix(d, t, mut pairs);
+  let fade: f32 = max_f32(fading, 0.0);
+  let less_smoke = f4(exp_f32(-time * fade)); let less_heat = f4(exp_f32(-time * (fade * 1.45 + 0.15)));
+  empty_edge(mut d, s, h); empty_edge(mut t, s, h);
+  for y in 1..h - 1 { for g in 0..groups {
+    let i: usize = y * s + 1 + 4 * g; let x: f32 = (1 + 4 * g) as f32; let here = U32x4::load(open, i);
+    let two = sample(pairs, s, F32x4::new(x, x + 1.0, x + 2.0, x + 3.0).sub(back.mul(F32x4::load(u, i))), f4(y as f32).sub(back.mul(F32x4::load(v, i))), right, top);
+    kept(two.a.mul(less_smoke).max(f4(0.0)).min(f4(2.5)), here).store(mut d, i);
+    kept(two.b.mul(less_heat).max(f4(0.0)).min(f4(2.5)), here).store(mut t, i);
+  } }
+  narrow(u, mut u_cells, w, h, s); narrow(v, mut v_cells, w, h, s);
+  narrow(d, mut density, w, h, s); narrow(t, mut heat, w, h, s);
+  ret 1;
+}

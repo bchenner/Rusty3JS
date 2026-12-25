@@ -1,0 +1,245 @@
+mod unwrap;
+
+// Kernels behind examples/jsm/utils/unwrapUVs.js. Both do the same operations in the same order as
+// the JavaScript version, so the results are bit-identical.
+
+struct Frame { length: f64, x: f64, y: f64, cross: f64 }
+
+fn min2(a: f64, b: f64) f64 { if a < b { ret a; } ret b; }
+fn max2(a: f64, b: f64) f64 { if a > b { ret a; } ret b; }
+
+fn triangle_frame(p: []f64, a: usize, b: usize, c: usize) Frame {
+  let ux: f64 = p[b] - p[a]; let uy: f64 = p[b + 1] - p[a + 1]; let uz: f64 = p[b + 2] - p[a + 2];
+  let vx: f64 = p[c] - p[a]; let vy: f64 = p[c + 1] - p[a + 1]; let vz: f64 = p[c + 2] - p[a + 2];
+  let length: f64 = sqrt_f64(ux * ux + uy * uy + uz * uz);
+  let cx: f64 = uy * vz - uz * vy; let cy: f64 = uz * vx - ux * vz; let cz: f64 = ux * vy - uy * vx;
+  let cross: f64 = sqrt_f64(cx * cx + cy * cy + cz * cz);
+  ret Frame { length: length, x: (vx * ux + vy * uy + vz * uz) / length, y: cross / length, cross: cross };
+}
+
+// Whether an edge normal of triangle `a` separates it from triangle `b`. A record in `t` has the
+// three points, then per edge: normal, own range on that normal, tolerance.
+fn separated(t: []f64, a: usize, b: usize) bool {
+  let ax: f64 = t[b]; let ay: f64 = t[b + 1];
+  let bx: f64 = t[b + 2]; let by: f64 = t[b + 3];
+  let cx: f64 = t[b + 4]; let cy: f64 = t[b + 5];
+  for j in 0..3 {
+    let e: usize = a + 6 + 5 * j;
+    let nx: f64 = t[e]; let ny: f64 = t[e + 1];
+    let p: f64 = ax * nx + ay * ny; let q: f64 = bx * nx + by * ny; let r: f64 = cx * nx + cy * ny;
+    let lo: f64 = min2(p, min2(q, r)); let hi: f64 = max2(p, max2(q, r));
+    if min2(t[e + 3], hi) - max2(t[e + 2], lo) <= t[e + 4] { ret true; }
+  }
+  ret false;
+}
+
+fn has_overlap(tris: []u32, uv: []f64, x0: f64, y0: f64, extent: f64) bool {
+  let n: usize = tris.len / 3;
+  let root: f64 = max2(1.0, sqrt_f64(n as f64));
+  let cell: f64 = extent / root;
+  let side: usize = (root as usize) + 3;
+  let mut t: Vec[f64] = vec_filled(0.0, 21 * n);
+  let mut seen: Vec[u32] = vec_filled(0, n);
+  let mut head: Vec[u32] = vec_filled(0, side * side);
+  let mut next: Vec[u32] = vec_filled(0, 1);
+  let mut item: Vec[u32] = vec_filled(0, 1);
+  for i in 0..n {
+    let o: usize = 21 * i;
+    for k in 0..3 {
+      let v: usize = 2 * (tris[3 * i + k] as usize);
+      t[o + 2 * k] = uv[v]; t[o + 2 * k + 1] = uv[v + 1];
+    }
+    let ax: f64 = t[o]; let ay: f64 = t[o + 1];
+    let bx: f64 = t[o + 2]; let by: f64 = t[o + 3];
+    let cx: f64 = t[o + 4]; let cy: f64 = t[o + 5];
+    for j in 0..3 {
+      let p: usize = o + 2 * j;
+      let q: usize = if j == 2 { o } else { p + 2 };
+      let nx: f64 = t[p + 1] - t[q + 1]; let ny: f64 = t[q] - t[p];
+      let da: f64 = ax * nx + ay * ny; let db: f64 = bx * nx + by * ny; let dc: f64 = cx * nx + cy * ny;
+      let e: usize = o + 6 + 5 * j;
+      t[e] = nx; t[e + 1] = ny;
+      t[e + 2] = min2(da, min2(db, dc)); t[e + 3] = max2(da, max2(db, dc));
+      t[e + 4] = extent * 0.0000000001 * sqrt_f64(nx * nx + ny * ny);
+    }
+    let x1: usize = floor_f64((min2(ax, min2(bx, cx)) - x0) / cell) as usize;
+    let x2: usize = floor_f64((max2(ax, max2(bx, cx)) - x0) / cell) as usize;
+    let y1: usize = floor_f64((min2(ay, min2(by, cy)) - y0) / cell) as usize;
+    let y2: usize = floor_f64((max2(ay, max2(by, cy)) - y0) / cell) as usize;
+    let stamp: u32 = (i as u32) + 1;
+    for x in x1..(x2 + 1) {
+      for y in y1..(y2 + 1) {
+        let c: usize = x * side + y;
+        let mut entry: u32 = head[c];
+        while entry != 0 {
+          let other: usize = item[entry as usize] as usize;
+          if seen[other] != stamp {
+            seen[other] = stamp;
+            let b: usize = 21 * other;
+            if !separated(t, o, b) && !separated(t, b, o) { ret true; }
+          }
+          entry = next[entry as usize];
+        }
+        next.push(head[c]);
+        item.push(i as u32);
+        head[c] = (item.len() as u32) - 1;
+      }
+    }
+  }
+  ret false;
+}
+
+// checkChart(): 0 = not valid, 1 = valid with the UV area and the largest stretch in `out`,
+// 2 = the JavaScript version must run.
+pub fn unwrap_check_chart(pos: []f64, tris: []u32, uv: []f64, world_area: f64, stretch_limit: f64, ratio_limit: f64, mut out: []f64) u32 {
+  if out.len < 2 || uv.len < 2 { ret 2; }
+  let mut x0: f64 = uv[0]; let mut x1: f64 = x0;
+  let mut y0: f64 = uv[1]; let mut y1: f64 = y0;
+  for i in 0..(uv.len / 2) {
+    let u: f64 = uv[2 * i]; let v: f64 = uv[2 * i + 1];
+    if !(u + v).is_finite() { ret 0; }
+    x0 = min2(x0, u); x1 = max2(x1, u);
+    y0 = min2(y0, v); y1 = max2(y1, v);
+  }
+  let mut area: f64 = 0.0;
+  let mut most: f64 = 1.0;
+  let mut lo: f64 = 1.0e300; let mut hi: f64 = 0.0;
+  for i in 0..(tris.len / 3) {
+    let a: usize = tris[3 * i] as usize; let b: usize = tris[3 * i + 1] as usize; let c: usize = tris[3 * i + 2] as usize;
+    let f: Frame = triangle_frame(pos, 3 * a, 3 * b, 3 * c);
+    let px: f64 = uv[2 * a]; let py: f64 = uv[2 * a + 1];
+    let qx: f64 = uv[2 * b]; let qy: f64 = uv[2 * b + 1];
+    let rx: f64 = uv[2 * c]; let ry: f64 = uv[2 * c + 1];
+    let det: f64 = (qx - px) * (ry - py) - (qy - py) * (rx - px);
+    if !(det > 0.0) { ret 0; }
+    area += det * 0.5;
+    let ux: f64 = (qx - px) / f.length; let vx: f64 = (qy - py) / f.length;
+    let uy: f64 = (rx - px - ux * f.x) / f.y; let vy: f64 = (ry - py - vx * f.x) / f.y;
+    let aa: f64 = ux * ux + vx * vx; let bb: f64 = uy * uy + vy * vy; let cc: f64 = ux * uy + vx * vy;
+    let diff: f64 = aa - bb;
+    let largest: f64 = (aa + bb + sqrt_f64(diff * diff + 4.0 * cc * cc)) * 0.5;
+    let ratio: f64 = det / f.cross;
+    let stretch: f64 = largest / ratio;
+    if !stretch.is_finite() || stretch > stretch_limit * (1.0 + 0.00000001) { ret 0; }
+    most = max2(most, stretch);
+    lo = min2(lo, ratio); hi = max2(hi, ratio);
+  }
+  let mean: f64 = area / world_area;
+  if lo / mean < 1.0 / ratio_limit - 0.00000001 || hi / mean > ratio_limit + 0.00000001 { ret 0; }
+  let extent: f64 = max2(x1 - x0, y1 - y0);
+  if !extent.is_finite() || !(extent > 1.0e-200) { ret 2; }
+  if has_overlap(tris, uv, x0, y0, extent) { ret 0; }
+  out[0] = area; out[1] = most;
+  ret 1;
+}
+
+// output = A^T A input. The two rows of a triangle share the vertices in `tris`; the values for u
+// and v of its three vertices follow each other. Columns of pinned vertices are zero.
+fn multiply(tris: []u32, rows: []f64, input: []f64, mut output: []f64) {
+  for i in 0..output.len { output[i] = 0.0; }
+  for t in 0..(tris.len / 3) {
+    let a: usize = 2 * (tris[3 * t] as usize); let b: usize = 2 * (tris[3 * t + 1] as usize); let c: usize = 2 * (tris[3 * t + 2] as usize);
+    let au: f64 = input[a]; let av: f64 = input[a + 1];
+    let bu: f64 = input[b]; let bv: f64 = input[b + 1];
+    let cu: f64 = input[c]; let cv: f64 = input[c + 1];
+    let p0: f64 = rows[12 * t]; let p1: f64 = rows[12 * t + 1]; let p2: f64 = rows[12 * t + 2];
+    let p3: f64 = rows[12 * t + 3]; let p4: f64 = rows[12 * t + 4]; let p5: f64 = rows[12 * t + 5];
+    let q0: f64 = rows[12 * t + 6]; let q1: f64 = rows[12 * t + 7]; let q2: f64 = rows[12 * t + 8];
+    let q3: f64 = rows[12 * t + 9]; let q4: f64 = rows[12 * t + 10]; let q5: f64 = rows[12 * t + 11];
+    let p: f64 = 0.0 + p0 * au + p1 * av + p2 * bu + p3 * bv + p4 * cu + p5 * cv;
+    let q: f64 = 0.0 + q0 * au + q1 * av + q2 * bu + q3 * bv + q4 * cu + q5 * cv;
+    output[a] = output[a] + p0 * p + q0 * q; output[a + 1] = output[a + 1] + p1 * p + q1 * q;
+    output[b] = output[b] + p2 * p + q2 * q; output[b + 1] = output[b + 1] + p3 * p + q3 * q;
+    output[c] = output[c] + p4 * p + q4 * q; output[c + 1] = output[c + 1] + p5 * p + q5 * q;
+  }
+}
+
+// solveLSCM(): replaces the start values in `uv` with the solution. Returns 0 when it fails.
+pub fn unwrap_lscm(pos: []f64, tris: []u32, mut uv: []f64) u32 {
+  let n: usize = uv.len;
+  let mut pin_a: usize = 0; let mut pin_b: usize = 0; let mut distance: f64 = 0.0;
+  for i in 1..(n / 2) { if uv[2 * i] < uv[2 * pin_a] { pin_a = i; } }
+  for i in 0..(n / 2) {
+    let dx: f64 = uv[2 * i] - uv[2 * pin_a]; let dy: f64 = uv[2 * i + 1] - uv[2 * pin_a + 1];
+    let d: f64 = dx * dx + dy * dy;
+    if d > distance { distance = d; pin_b = i; }
+  }
+  if distance == 0.0 { ret 0; }
+
+  let count: usize = tris.len / 3;
+  let mut rows: Vec[f64] = vec_filled(0.0, 12 * count);
+  let mut diagonal: Vec[f64] = vec_filled(0.0, n);
+  let mut rhs: Vec[f64] = vec_filled(0.0, n);
+  let mut gx: Vec[f64] = vec_filled(0.0, 3);
+  let mut gy: Vec[f64] = vec_filled(0.0, 3);
+  for t in 0..count {
+    let f: Frame = triangle_frame(pos, 3 * (tris[3 * t] as usize), 3 * (tris[3 * t + 1] as usize), 3 * (tris[3 * t + 2] as usize));
+    if !(f.y > 0.0 && f.length > 0.0) { ret 0; }
+    let weight: f64 = sqrt_f64(f.length * f.y * 0.5);
+    gx[0] = -1.0 / f.length; gx[1] = 1.0 / f.length;
+    gy[0] = (f.x - f.length) / (f.length * f.y); gy[1] = -f.x / (f.length * f.y); gy[2] = 1.0 / f.y;
+    for k in 0..3 {
+      let o: usize = 12 * t + 2 * k;
+      rows[o] = gx[k] * weight; rows[o + 1] = -gy[k] * weight;
+      rows[o + 6] = gy[k] * weight; rows[o + 7] = gx[k] * weight;
+    }
+    for r in 0..2 {
+      let o: usize = 12 * t + 6 * r;
+      let mut offset: f64 = 0.0;
+      for j in 0..6 {
+        let v: usize = tris[3 * t + j / 2] as usize;
+        if v == pin_a || v == pin_b {
+          offset += rows[o + j] * uv[2 * v + j % 2];
+          rows[o + j] = 0.0;
+        }
+      }
+      for j in 0..6 {
+        let v: usize = tris[3 * t + j / 2] as usize;
+        if v != pin_a && v != pin_b {
+          let i: usize = 2 * v + j % 2;
+          diagonal[i] += rows[o + j] * rows[o + j];
+          rhs[i] -= rows[o + j] * offset;
+        }
+      }
+    }
+  }
+
+  let mut solution: Vec[f64] = vec_filled(0.0, n);
+  for i in 0..n { if i / 2 != pin_a && i / 2 != pin_b { solution[i] = uv[i]; } }
+  let mut residual: Vec[f64] = vec_filled(0.0, n);
+  let mut direction: Vec[f64] = vec_filled(0.0, n);
+  let mut product: Vec[f64] = vec_filled(0.0, n);
+  multiply(tris, rows, solution, product);
+  let mut rz: f64 = 0.0;
+  for i in 0..n {
+    residual[i] = rhs[i] - product[i];
+    direction[i] = if diagonal[i] > 0.0 { residual[i] / diagonal[i] } else { 0.0 };
+    rz += residual[i] * direction[i];
+  }
+
+  let tolerance: f64 = rz * 0.000000000001;
+  let mut left: usize = if n < 300 { n } else { 300 };
+  while left > 0 && rz > tolerance && rz > 1.0e-24 {
+    left -= 1;
+    multiply(tris, rows, direction, product);
+    let mut denominator: f64 = 0.0;
+    for i in 0..n { denominator += direction[i] * product[i]; }
+    if !(denominator > 0.0) { ret 0; }
+    let alpha: f64 = rz / denominator;
+    let mut next: f64 = 0.0;
+    for i in 0..n {
+      solution[i] += alpha * direction[i];
+      residual[i] -= alpha * product[i];
+      if diagonal[i] > 0.0 { next += residual[i] * residual[i] / diagonal[i]; }
+    }
+    let beta: f64 = next / rz;
+    for i in 0..n {
+      let z: f64 = if diagonal[i] > 0.0 { residual[i] / diagonal[i] } else { 0.0 };
+      direction[i] = z + beta * direction[i];
+    }
+    rz = next;
+  }
+
+  for i in 0..n { if i / 2 != pin_a && i / 2 != pin_b { uv[i] = solution[i]; } }
+  ret 1;
+}

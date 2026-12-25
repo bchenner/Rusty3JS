@@ -13,7 +13,7 @@ import {
 	buildProceduralCity
 } from '../../examples/jsm/scene/ProceduralCityGenerator.js';
 
-import { buildStylizedCar } from '../../examples/jsm/scene/StudioPropKit.js';
+import { buildStreetLamp, buildStylizedCar, buildStylizedTree } from '../../examples/jsm/scene/StudioPropKit.js';
 import { VehicleRig } from '../../examples/jsm/animation/VehicleRig.js';
 
 const EXPECTED_STYLES = [
@@ -611,6 +611,57 @@ describe( 'Rusty3JS ProceduralCityGenerator', () => {
 		}
 
 		city.dispose();
+
+	} );
+
+
+	it( 'gives all street lamps the geometries of the first one, and each looks like a lamp of its own', () => {
+
+		const city = buildProceduralCity( { seed: 42 } );
+		const lamps = city.group.getObjectByName( 'City_Props' ).children.filter( ( prop ) => prop.userData.cityPropType === 'streetLamp' );
+		const single = buildStreetLamp( { scale: lamps[ 0 ].scale.x } );
+
+		assert.ok( lamps.length > 5 );
+		assert.equal( new Set( lamps.map( ( lamp ) => lamp.name ) ).size, lamps.length );
+		assert.ok( new Set( lamps.map( ( lamp ) => lamp.userData.seed ) ).size > 1 );
+
+		for ( const lamp of lamps ) {
+
+			assert.deepEqual( lamp.userData.bounds, single.userData.bounds );
+			assert.deepEqual( lamp.userData.lightAnchor, single.userData.lightAnchor );
+			assert.equal( lamp.children.length, single.children.length );
+
+			lamp.children.forEach( ( mesh, i ) => {
+
+				assert.equal( mesh.geometry, lamps[ 0 ].children[ i ].geometry );
+				assert.deepEqual( mesh.matrix.elements, single.children[ i ].matrix.elements );
+				if ( mesh.isMesh ) assert.deepEqual( mesh.geometry.attributes.position.array, single.children[ i ].geometry.attributes.position.array );
+
+			} );
+
+		}
+
+		city.dispose();
+
+	} );
+
+	it( 'keeps the canopies of trees closed', () => {
+
+		const tree = buildStylizedTree( { seed: 7 } );
+
+		for ( const { geometry } of tree.children.filter( ( mesh ) => mesh.userData.role === 'foliage' ) ) {
+
+			// every edge of a closed surface is used by two triangles, once in each direction
+			const corners = [], edges = new Set(), { array } = geometry.attributes.position;
+			for ( let i = 0; i < array.length; i += 3 ) corners.push( [ array[ i ], array[ i + 1 ], array[ i + 2 ] ].map( ( v ) => Math.round( v * 1e4 ) ).join() );
+			for ( let i = 0; i < corners.length; i ++ ) edges.add( corners[ i ] + '|' + corners[ i % 3 === 2 ? i - 2 : i + 1 ] );
+
+			assert.equal( edges.size, corners.length );
+			for ( const edge of edges ) assert.ok( edges.has( edge.split( '|' ).reverse().join( '|' ) ) );
+
+		}
+
+		tree.dispose();
 
 	} );
 

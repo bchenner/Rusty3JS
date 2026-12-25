@@ -7,7 +7,7 @@
  * ballistic + multi-bounce ground simulation (`FracturedBody.evaluate( timeSeconds )`), and
  * seamless attachment to Rusty3JS's XPBD `PhysicsWorld` (`attachToPhysicsWorld`).
  *
- * Automatically accelerates cell clipping through Rust/WebAssembly (`wasmFractureVoronoiBox`)
+ * Automatically accelerates cell clipping through WebAssembly (`wasmFractureVoronoiBox`)
  * when available, with a 100% numerically equivalent pure-JavaScript fallback.
  *
  * 100% WebGL + WebGPU safe (imports strictly from `'three'` and `'../wasm/RustyWasmCore.js'`).
@@ -67,7 +67,7 @@ let _fractureWasmBridge = typeof RustyWasm.wasmFractureVoronoiBox === 'function'
 	: null;
 
 /**
- * Registers or clears the Rust/WebAssembly Voronoi fracture bridge function.
+ * Registers or clears the WebAssembly Voronoi fracture bridge function.
  * Pass `null` to force the pure-JavaScript Sutherland-Hodgman fallback.
  *
  * @param {?Function} fn - WASM fracture bridge `( sx, sy, sz, seeds, seedCount ) => result | null`, or `null`.
@@ -79,7 +79,7 @@ export function setFractureWasmBridge( fn ) {
 }
 
 /**
- * Returns the active Rust/WebAssembly Voronoi fracture bridge, or `null` when using pure JS.
+ * Returns the active WebAssembly Voronoi fracture bridge, or `null` when using pure JS.
  *
  * @return {?Function} Active WASM bridge function or `null`.
  */
@@ -502,7 +502,7 @@ export function generateVoronoiSeeds( boxSize = [ 1, 1, 1 ], count = 16, options
 
 // ---------------------------------------------------------------------------
 // Exact 3D Sutherland-Hodgman Convex Polyhedron Voronoi Clipper (Pure-JS)
-// Numerically mirrors rust/rusty3js-wasm/src/vfx.rs::fracture_voronoi_box
+// Gives the same numbers as rust/rusty3js-wasm/smp/fracture.smp
 // ---------------------------------------------------------------------------
 
 function _dot3( a, b ) {
@@ -554,7 +554,36 @@ function _buildBoxFaces( hx, hy, hz ) {
 
 }
 
+/**
+ * How far the furthest corner is from a point, squared.
+ *
+ * @private
+ * @param {Array<Array<Array<number>>>} faces - Faces of the polyhedron.
+ * @param {Array<number>} from - The point.
+ * @return {number} The squared distance.
+ */
+function _reachSq( faces, from ) {
+
+	let reachSq = 0;
+
+	for ( const face of faces ) {
+
+		for ( const p of face ) {
+
+			const x = p[ 0 ] - from[ 0 ], y = p[ 1 ] - from[ 1 ], z = p[ 2 ] - from[ 2 ];
+			reachSq = Math.max( reachSq, x * x + y * y + z * z );
+
+		}
+
+	}
+
+	return reachSq;
+
+}
+
 function _clipConvexPolyhedron( faces, planePt, planeN ) {
+
+	if ( ! faces.some( ( face ) => face.some( ( p ) => _dot3( _sub3( p, planePt ), planeN ) > CLIP_EPS ) ) ) return faces;
 
 	const newFaces = [];
 	const capPts = [];
@@ -752,6 +781,7 @@ function _fractureBoxVoronoiJS( sx, sy, sz, seeds, seedCount ) {
 
 		const si = [ seeds[ i * 3 ], seeds[ i * 3 + 1 ], seeds[ i * 3 + 2 ] ];
 		let faces = _buildBoxFaces( hx, hy, hz );
+		let reachSq = _reachSq( faces, si );
 
 		for ( let j = 0; j < seedCount; j ++ ) {
 
@@ -760,7 +790,7 @@ function _fractureBoxVoronoiJS( sx, sy, sz, seeds, seedCount ) {
 			const sj = [ seeds[ j * 3 ], seeds[ j * 3 + 1 ], seeds[ j * 3 + 2 ] ];
 			const diff = _sub3( sj, si );
 			const lenSq = _dot3( diff, diff );
-			if ( lenSq < 1e-10 ) continue;
+			if ( lenSq < 1e-10 || lenSq * 0.25 > reachSq ) continue; // the plane is too far away to cut
 
 			const invLen = 1.0 / Math.sqrt( lenSq );
 			const n = [ diff[ 0 ] * invLen, diff[ 1 ] * invLen, diff[ 2 ] * invLen ];
@@ -770,7 +800,11 @@ function _fractureBoxVoronoiJS( sx, sy, sz, seeds, seedCount ) {
 				( si[ 2 ] + sj[ 2 ] ) * 0.5
 			];
 
-			faces = _clipConvexPolyhedron( faces, mid, n );
+			const clipped = _clipConvexPolyhedron( faces, mid, n );
+			if ( clipped === faces ) continue;
+
+			faces = clipped;
+			reachSq = _reachSq( faces, si );
 			if ( faces.length === 0 ) break;
 
 		}
@@ -1008,7 +1042,7 @@ function _partitionExteriorInteriorGroups( geometry, centroid, hx, hy, hz ) {
 
 /**
  * Fractures a centered 3D box into exact convex Voronoi polyhedron shards via Sutherland-Hodgman
- * half-space clipping, using Rust/WebAssembly acceleration when available and falling back
+ * half-space clipping, using WebAssembly acceleration when available and falling back
  * transparently to the numerically identical pure-JS implementation.
  *
  * Each returned shard's `BufferGeometry` has valid finite `position`, `normal`, and `uv`

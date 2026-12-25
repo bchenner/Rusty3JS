@@ -5,20 +5,21 @@
  * kinematics, equal-power stereo panning, physically based distance attenuation, atmospheric
  * air-absorption low-pass filtering, acoustic Doppler pitch-shifting via cubic Hermite resampling,
  * and subtle Schroeder comb/allpass stereo room reverb:
- * - Imports ONLY from `./AudioTrackMuxer.js` (zero `'three'` imports, automatic Rust/WASM
- *   PCM16 stereo WAV encoding).
+ * - Imports ONLY from `./AudioTrackMuxer.js` and the WASM kernels (zero `'three'` imports).
  * - Exported {@link ATTENUATION_MODELS}, {@link computeSpatialGains}, and {@link mixSpatialAudioScene}.
  *
  * @module SpatialAudioMixer
  */
 
 import { encodeWavBuffer } from './AudioTrackMuxer.js';
+import { wasmMixSources } from '../wasm/RustyWasmCore.js';
 
 const TWO_PI = Math.PI * 2;
 const QUARTER_PI = Math.PI * 0.25;
 const DEFAULT_SAMPLE_RATE = 44100;
 const DEFAULT_SPEED_OF_SOUND = 343.0;
 const CONTROL_BLOCK_SAMPLES = 64;
+const BLOCK_FIELDS = 8; // numbers of a block, explained in `rust/rusty3js-wasm/smp/mixer.smp`
 
 /**
  * Supported 3D distance attenuation models for {@link computeSpatialGains} and {@link mixSpatialAudioScene}.
@@ -116,7 +117,7 @@ function _readVec3( input, fallback ) {
  */
 function _normalizeVec3( v, fallback ) {
 
-	const len = Math.hypot( v[ 0 ], v[ 1 ], v[ 2 ] );
+	const len = Math.sqrt( v[ 0 ] * v[ 0 ] + v[ 1 ] * v[ 1 ] + v[ 2 ] * v[ 2 ] );
 
 	if ( len > 1e-8 ) {
 
@@ -206,64 +207,69 @@ function _toMonoSamples( samples ) {
 }
 
 /**
- * Evaluates a 4-point Catmull-Rom cubic Hermite sample at fractional index `pos` for artifact-free
- * acoustic Doppler pitch-shifting.
+ * The same as `play_source()` in `rust/rusty3js-wasm/smp/mixer.smp`: adds a source to both sides of the mix, with cubic
+ * interpolation and a low-pass, and a share of that to what goes to the room.
  *
  * @private
- * @param {Float32Array} buf - Mono source sample buffer.
- * @param {number} pos - Fractional sample position.
- * @param {boolean} loop - Whether to wrap around cyclically.
- * @return {number} Interpolated sample value.
+ * @param {{ samples: Float32Array, blocks: Float64Array, first: number, share: number, loop: boolean }} source - The source.
+ * @param {Array<Float32Array>} mix - Left and right side of the mix, then of what goes to the room.
  */
-function _sampleCubic( buf, pos, loop ) {
+function _playSource( { samples, blocks, first, share, loop }, mix ) {
 
-	const len = buf.length;
-	if ( len === 0 ) return 0;
+	const length = samples.length, [ left, right, roomL, roomR ] = mix;
+	let low = 0;
 
-	let p = pos;
+	for ( let o = 0; o < blocks.length; o += BLOCK_FIELDS ) {
 
-	if ( loop ) {
+		const speed = blocks[ o + 1 ], bend = blocks[ o + 2 ], smooth = blocks[ o + 3 ];
+		const gainL = blocks[ o + 4 ], slopeL = blocks[ o + 5 ], gainR = blocks[ o + 6 ], slopeR = blocks[ o + 7 ];
+		const start = first + o / BLOCK_FIELDS * CONTROL_BLOCK_SAMPLES, count = Math.min( CONTROL_BLOCK_SAMPLES, left.length - start );
+		let place = blocks[ o ];
 
-		p = ( ( p % len ) + len ) % len;
+		for ( let k = 0; k < count; k ++ ) {
 
-	} else if ( p < 0 || p >= len ) {
+			if ( place >= length ) {
 
-		return 0;
+				if ( ! loop ) break;
+				place %= length;
+
+			}
+
+			const i = Math.floor( place ), f = place - i;
+			let y0, y1, y2, y3;
+
+			if ( i > 0 && i + 2 < length ) {
+
+				y0 = samples[ i - 1 ];
+				y1 = samples[ i ];
+				y2 = samples[ i + 1 ];
+				y3 = samples[ i + 2 ];
+
+			} else {
+
+				const last = length - 1;
+				y0 = samples[ i > 0 ? i - 1 : loop ? last : 0 ];
+				y1 = samples[ i ];
+				y2 = samples[ loop ? ( i + 1 ) % length : Math.min( i + 1, last ) ];
+				y3 = samples[ loop ? ( i + 2 ) % length : Math.min( i + 2, last ) ];
+
+			}
+
+			const a = 0.5 * ( y3 - y0 ) + 1.5 * ( y1 - y2 ), b = y0 - 2.5 * y1 + 2 * y2 - 0.5 * y3, c = 0.5 * ( y2 - y0 );
+			low += smooth * ( ( ( a * f + b ) * f + c ) * f + y1 - low );
+
+			const l = low * ( gainL + slopeL * k ), r = low * ( gainR + slopeR * k );
+			left[ start + k ] += l;
+			right[ start + k ] += r;
+			roomL[ start + k ] += l * share;
+			roomR[ start + k ] += r * share;
+			place += speed + bend * k;
+
+		}
+
+		if ( Math.abs( low ) < 1e-15 ) low = 0; // tiny numbers are slow
 
 	}
-
-	const i1 = Math.floor( p );
-	const frac = p - i1;
-
-	let i0 = i1 - 1;
-	let i2 = i1 + 1;
-	let i3 = i1 + 2;
-
-	if ( loop ) {
-
-		i0 = ( i0 + len ) % len;
-		i2 = i2 % len;
-		i3 = i3 % len;
-
-	} else {
-
-		if ( i0 < 0 ) i0 = 0;
-		if ( i2 >= len ) i2 = len - 1;
-		if ( i3 >= len ) i3 = len - 1;
-
-	}
-
-	const y0 = buf[ i0 ];
-	const y1 = buf[ i1 ];
-	const y2 = buf[ i2 ];
-	const y3 = buf[ i3 ];
-
-	const a0 = - 0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3;
-	const a1 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
-	const a2 = - 0.5 * y0 + 0.5 * y2;
-	const a3 = y1;
-
-	return ( ( a0 * frac + a1 ) * frac + a2 ) * frac + a3;
 
 }
 
@@ -330,100 +336,96 @@ function _sampleSourcePos( source, t ) {
 }
 
 /**
- * Applies a subtle, unconditionally stable stereo Schroeder room reverb (4 damped parallel
- * comb filters + 2 series allpass diffusers per channel) onto stereo send buffers and mixes
- * the wet tail into `outLeft` and `outRight`.
+ * The same as `add_room()` in `rust/rusty3js-wasm/smp/mixer.smp`: adds the sound of a room to one side. Four echoes that lose
+ * their high notes, side by side, then two all-pass filters that spread them (Schroeder).
  *
  * @private
- * @param {Float32Array} sendL - Left reverb send bus.
- * @param {Float32Array} sendR - Right reverb send bus.
- * @param {Float32Array} outLeft - Destination left mix buffer.
- * @param {Float32Array} outRight - Destination right mix buffer.
- * @param {number} sampleRate - Sample rate in Hz.
- * @param {number} reverbDecay - Room decay factor in `( 0, 0.92 ]`.
- * @param {number} wetGain - Wet return level multiplier.
+ * @param {Float32Array} near - What this side sends to the room.
+ * @param {Float32Array} far - What the other side sends to it.
+ * @param {Uint32Array} delays - The samples that each of the six keeps.
+ * @param {Float32Array} out - This side of the mix, added to.
+ * @param {{ from: number, to: number, keep: number, gain: number }} room - The first and the end of the samples with sound,
+ * how much of an echo comes back, and the loudness of the room.
  */
-function _applySchroederReverb( sendL, sendR, outLeft, outRight, sampleRate, reverbDecay, wetGain ) {
+function _addRoom( near, far, delays, out, { from, to, keep, gain } ) {
 
-	const n = outLeft.length;
-	const rateScale = sampleRate / 44100.0;
+	const lines = Array.from( delays, ( d ) => new Float32Array( d ) ), places = [ 0, 0, 0, 0, 0, 0 ], lows = [ 0, 0, 0, 0 ];
+	const input = new Float64Array( 1024 ), sum = new Float64Array( 1024 );
 
-	const combBaseL = [ 1557, 1617, 1491, 1422 ];
-	const combBaseR = [ 1580, 1640, 1514, 1445 ];
-	const allpassBaseL = [ 225, 556 ];
-	const allpassBaseR = [ 248, 579 ];
+	for ( let start = from; start < to; start += 1024 ) {
 
-	const feedback = _clamp( 0.42 + reverbDecay * 0.48, 0.0, 0.88 );
-	const damp = 0.24;
-	const invDamp = 1.0 - damp;
-	const apGain = 0.5;
+		const count = Math.min( 1024, to - start );
 
-	const createCombs = ( baseDelays ) => baseDelays.map( ( d ) => {
+		// Never quite silent, as tiny numbers are slow
+		for ( let i = 0; i < count; i ++ ) input[ i ] = near[ start + i ] * 0.8 + far[ start + i ] * 0.2 + 1e-18;
+		sum.fill( 0 );
 
-		const len = Math.max( 16, Math.round( d * rateScale ) );
-		return { buf: new Float32Array( len ), len, idx: 0, lp: 0 };
+		for ( let l = 0; l < 4; l ++ ) {
 
-	} );
+			const line = lines[ l ];
+			let at = places[ l ], low = lows[ l ];
 
-	const createAllpasses = ( baseDelays ) => baseDelays.map( ( d ) => {
+			for ( let i = 0; i < count; i ++ ) {
 
-		const len = Math.max( 8, Math.round( d * rateScale ) );
-		return { buf: new Float32Array( len ), len, idx: 0 };
+				const old = line[ at ];
+				low = old * 0.76 + low * 0.24;
+				line[ at ] = input[ i ] + low * keep;
+				sum[ i ] += old * 0.25;
+				if ( ++ at === line.length ) at = 0;
 
-	} );
+			}
 
-	const combsL = createCombs( combBaseL );
-	const combsR = createCombs( combBaseR );
-	const apsL = createAllpasses( allpassBaseL );
-	const apsR = createAllpasses( allpassBaseR );
-
-	const stepChannel = ( input, combs, aps ) => {
-
-		let acc = 0;
-
-		for ( let c = 0; c < 4; c ++ ) {
-
-			const comb = combs[ c ];
-			const delayed = comb.buf[ comb.idx ];
-			comb.lp = delayed * invDamp + comb.lp * damp;
-			comb.buf[ comb.idx ] = input + comb.lp * feedback;
-			comb.idx ++;
-			if ( comb.idx >= comb.len ) comb.idx = 0;
-			acc += delayed;
+			places[ l ] = at;
+			lows[ l ] = low;
 
 		}
 
-		let sig = acc * 0.25;
+		for ( let l = 4; l < 6; l ++ ) {
 
-		for ( let a = 0; a < 2; a ++ ) {
+			const line = lines[ l ];
+			let at = places[ l ];
 
-			const ap = aps[ a ];
-			const delayed = ap.buf[ ap.idx ];
-			const out = - sig + delayed;
-			ap.buf[ ap.idx ] = sig + delayed * apGain;
-			ap.idx ++;
-			if ( ap.idx >= ap.len ) ap.idx = 0;
-			sig = out;
+			for ( let i = 0; i < count; i ++ ) {
+
+				const old = line[ at ];
+				line[ at ] = sum[ i ] + old * 0.5;
+				sum[ i ] = old - sum[ i ];
+				if ( ++ at === line.length ) at = 0;
+
+			}
+
+			places[ l ] = at;
 
 		}
 
-		return sig;
-
-	};
-
-	for ( let i = 0; i < n; i ++ ) {
-
-		// Subtle cross-feed between L and R reverb inputs creates a cohesive shared room
-		const inL = sendL[ i ] * 0.8 + sendR[ i ] * 0.2;
-		const inR = sendR[ i ] * 0.8 + sendL[ i ] * 0.2;
-
-		const wetL = stepChannel( inL, combsL, apsL );
-		const wetR = stepChannel( inR, combsR, apsR );
-
-		outLeft[ i ] += wetL * wetGain;
-		outRight[ i ] += wetR * wetGain;
+		for ( let i = 0; i < count; i ++ ) out[ start + i ] += sum[ i ] * gain;
 
 	}
+
+}
+
+/**
+ * Mixes sources without the kernels.
+ *
+ * @private
+ * @param {Array<Object>} sources - The sources, for `_playSource()`.
+ * @param {number} count - How many samples to make.
+ * @param {?Object} room - The room, for `_addRoom()`, with the delays of the left and then of the right side.
+ * @return {{ left: Float32Array, right: Float32Array }} The mix.
+ */
+function _jsMixSources( sources, count, room ) {
+
+	const mix = [ 0, 0, 0, 0 ].map( () => new Float32Array( count ) ), [ left, right, roomL, roomR ] = mix;
+	for ( const source of sources ) _playSource( source, mix );
+
+	if ( room !== null ) {
+
+		_addRoom( roomL, roomR, room.delays.subarray( 0, 6 ), left, room );
+		_addRoom( roomR, roomL, room.delays.subarray( 6 ), right, room );
+
+	}
+
+	return { left, right };
 
 }
 
@@ -618,16 +620,38 @@ export function mixSpatialAudioScene( options = {} ) {
 	const listenerTrack = opts.listenerTrack !== undefined ? opts.listenerTrack : opts.listener;
 
 	const numSamples = Math.max( 1, Math.round( duration * sampleRate ) );
-	const left = new Float32Array( numSamples );
-	const right = new Float32Array( numSamples );
 	const useReverb = reverbDecay > 1e-4 && reverbMix > 1e-4;
-	const reverbSendL = useReverb ? new Float32Array( numSamples ) : null;
-	const reverbSendR = useReverb ? new Float32Array( numSamples ) : null;
 
-	const invSampleRate = 1.0 / sampleRate;
 	const velDt = 0.002;
-	const invTwoVelDt = 0.5 / velDt;
-	let hasReverbEnergy = false;
+	const velocity = ( position, t ) => {
+
+		const before = position( t - velDt ), after = position( t + velDt ), scale = 0.5 / velDt;
+		return [ ( after[ 0 ] - before[ 0 ] ) * scale, ( after[ 1 ] - before[ 1 ] ) * scale, ( after[ 2 ] - before[ 2 ] ) * scale ];
+
+	};
+
+	// Sources that start together hear the listener at the same times
+	const listenerMoves = typeof listenerTrack === 'function', listeners = new Map();
+	const listenerPosition = ( t ) => _readVec3( listenerTrack( t )?.position, [ 0, 0, 0 ] );
+	const listenerAt = ( t ) => {
+
+		const key = listenerMoves ? t : 0;
+		let listener = listeners.get( key );
+
+		if ( listener === undefined ) {
+
+			listener = _sampleListener( listenerTrack, t );
+			listener.velocity = listenerMoves ? velocity( listenerPosition, t ) : [ 0, 0, 0 ];
+			listeners.set( key, listener );
+
+		}
+
+		return listener;
+
+	};
+
+	const played = [];
+	let roomStart = numSamples, roomEnd = 0;
 
 	for ( let sIdx = 0; sIdx < sources.length; sIdx ++ ) {
 
@@ -644,124 +668,95 @@ export function mixSpatialAudioScene( options = {} ) {
 		const volume = Number.isFinite( Number( src.volume ) ) ? Number( src.volume ) : 1.0;
 		if ( volume === 0 ) continue;
 
-		const refDistance = src.refDistance !== undefined ? Number( src.refDistance ) : 1.0;
-		const maxDistance = src.maxDistance !== undefined ? Number( src.maxDistance ) : 100.0;
-		const rolloff = src.rolloff !== undefined ? Number( src.rolloff ) : 1.0;
-		const model = src.model !== undefined ? src.model : ATTENUATION_MODELS.INVERSE;
 		const dopplerScale = src.dopplerScale !== undefined ? Number( src.dopplerScale ) : 1.0;
-		const airAbsorption = src.airAbsorption !== undefined ? Number( src.airAbsorption ) : 1.0;
-		const reverbSend = _clamp( src.reverbSend !== undefined ? Number( src.reverbSend ) : 0.25, 0.0, 2.0 );
 		const loop = Boolean( src.loop );
-
-		const firstOut = Math.max( 0, startSample );
-		let readPos = firstOut > startSample ? ( firstOut - startSample ) : 0.0;
-		let lpState = 0.0;
+		const sourcePosition = ( t ) => _sampleSourcePos( src, t );
+		const sourceMoves = typeof src.positionTrack === 'function' || typeof src.position === 'function';
 
 		const evalSpatialAt = ( t ) => {
 
-			const lCur = _sampleListener( listenerTrack, t );
-			const sCur = _sampleSourcePos( src, t );
+			const listener = listenerAt( t );
 
-			let lVel;
-			let sVel;
-
-			if ( dopplerScale !== 0 ) {
-
-				const lPrev = _sampleListener( listenerTrack, t - velDt ).position;
-				const lNext = _sampleListener( listenerTrack, t + velDt ).position;
-				lVel = [
-					( lNext[ 0 ] - lPrev[ 0 ] ) * invTwoVelDt,
-					( lNext[ 1 ] - lPrev[ 1 ] ) * invTwoVelDt,
-					( lNext[ 2 ] - lPrev[ 2 ] ) * invTwoVelDt
-				];
-
-				const sPrev = _sampleSourcePos( src, t - velDt );
-				const sNext = _sampleSourcePos( src, t + velDt );
-				sVel = [
-					( sNext[ 0 ] - sPrev[ 0 ] ) * invTwoVelDt,
-					( sNext[ 1 ] - sPrev[ 1 ] ) * invTwoVelDt,
-					( sNext[ 2 ] - sPrev[ 2 ] ) * invTwoVelDt
-				];
-
-			}
-
-			return computeSpatialGains( lCur.position, lCur.right, lCur.forward, sCur, {
-				refDistance,
-				maxDistance,
-				rolloff,
-				model,
+			return computeSpatialGains( listener.position, listener.right, listener.forward, sourcePosition( t ), {
+				refDistance: src.refDistance !== undefined ? Number( src.refDistance ) : 1.0,
+				maxDistance: src.maxDistance !== undefined ? Number( src.maxDistance ) : 100.0,
+				rolloff: src.rolloff !== undefined ? Number( src.rolloff ) : 1.0,
+				model: src.model !== undefined ? src.model : ATTENUATION_MODELS.INVERSE,
 				speedOfSound,
 				dopplerScale,
-				airAbsorption,
-				sourceVelocity: sVel,
-				listenerVelocity: lVel
+				airAbsorption: src.airAbsorption !== undefined ? Number( src.airAbsorption ) : 1.0,
+				sourceVelocity: sourceMoves && dopplerScale !== 0 ? velocity( sourcePosition, t ) : undefined,
+				listenerVelocity: listener.velocity
 			} );
 
 		};
 
-		let curState = evalSpatialAt( firstOut * invSampleRate );
+		// How the source is heard changes evenly in each block
+		const first = Math.max( 0, startSample );
+		const blocks = new Float64Array( Math.ceil( ( numSamples - first ) / CONTROL_BLOCK_SAMPLES ) * BLOCK_FIELDS );
+		let place = first - startSample, state = evalSpatialAt( first / sampleRate ), used = 0;
 
-		for ( let blockStart = firstOut; blockStart < numSamples; blockStart += CONTROL_BLOCK_SAMPLES ) {
+		for ( let start = first; start < numSamples; start += CONTROL_BLOCK_SAMPLES, used += BLOCK_FIELDS ) {
 
-			if ( ! loop && readPos >= mono.length ) break;
+			if ( place >= mono.length ) {
 
-			const blockEnd = Math.min( numSamples, blockStart + CONTROL_BLOCK_SAMPLES );
-			const blockLen = blockEnd - blockStart;
-			const nextState = evalSpatialAt( blockEnd * invSampleRate );
-
-			const invBlockLen = 1.0 / blockLen;
-			const lGain0 = curState.leftGain * volume;
-			const lGainStep = ( nextState.leftGain * volume - lGain0 ) * invBlockLen;
-			const rGain0 = curState.rightGain * volume;
-			const rGainStep = ( nextState.rightGain * volume - rGain0 ) * invBlockLen;
-			const dopp0 = curState.dopplerRatio;
-			const doppStep = ( nextState.dopplerRatio - dopp0 ) * invBlockLen;
-
-			// 1-pole air-absorption low-pass coefficient computed from midpoint cutoffHz
-			const midCutoff = 0.5 * ( curState.cutoffHz + nextState.cutoffHz );
-			const lpAlpha = _clamp( 1.0 - Math.exp( - ( TWO_PI * midCutoff ) * invSampleRate ), 0.02, 1.0 );
-
-			const revScaleL = useReverb && reverbSend > 0 ? reverbSend : 0;
-
-			for ( let k = 0; k < blockLen; k ++ ) {
-
-				if ( ! loop && readPos >= mono.length ) break;
-
-				const dry = _sampleCubic( mono, readPos, loop );
-				lpState += lpAlpha * ( dry - lpState );
-
-				const lGain = lGain0 + lGainStep * k;
-				const rGain = rGain0 + rGainStep * k;
-				const outIdx = blockStart + k;
-
-				const sampleL = lpState * lGain;
-				const sampleR = lpState * rGain;
-				left[ outIdx ] += sampleL;
-				right[ outIdx ] += sampleR;
-
-				if ( revScaleL > 0 ) {
-
-					reverbSendL[ outIdx ] += sampleL * revScaleL;
-					reverbSendR[ outIdx ] += sampleR * revScaleL;
-					hasReverbEnergy = true;
-
-				}
-
-				readPos += dopp0 + doppStep * k;
+				if ( ! loop ) break;
+				place %= mono.length;
 
 			}
 
-			curState = nextState;
+			const count = Math.min( CONTROL_BLOCK_SAMPLES, numSamples - start );
+			const next = sourceMoves || listenerMoves ? evalSpatialAt( ( start + count ) / sampleRate ) : state;
+			const speed = state.dopplerRatio, bend = ( next.dopplerRatio - speed ) / count;
+
+			// Air takes away high notes: 1-pole low-pass for the middle of the block
+			const cutoff = 0.5 * ( state.cutoffHz + next.cutoffHz );
+
+			blocks[ used ] = place;
+			blocks[ used + 1 ] = speed;
+			blocks[ used + 2 ] = bend;
+			blocks[ used + 3 ] = _clamp( 1.0 - Math.exp( - TWO_PI * cutoff / sampleRate ), 0.02, 1.0 );
+			blocks[ used + 4 ] = state.leftGain * volume;
+			blocks[ used + 5 ] = ( next.leftGain - state.leftGain ) * volume / count;
+			blocks[ used + 6 ] = state.rightGain * volume;
+			blocks[ used + 7 ] = ( next.rightGain - state.rightGain ) * volume / count;
+
+			place += count * speed + bend * count * ( count - 1 ) / 2;
+			state = next;
+
+		}
+
+		const share = useReverb ? _clamp( src.reverbSend !== undefined ? Number( src.reverbSend ) : 0.25, 0.0, 2.0 ) : 0;
+		played.push( { samples: mono, blocks: blocks.subarray( 0, used ), first, share, loop } );
+
+		if ( share > 0 && used > 0 ) {
+
+			roomStart = Math.min( roomStart, first );
+			roomEnd = Math.max( roomEnd, first + used / BLOCK_FIELDS * CONTROL_BLOCK_SAMPLES );
 
 		}
 
 	}
 
-	if ( useReverb && hasReverbEnergy ) {
+	let room = null;
 
-		_applySchroederReverb( reverbSendL, reverbSendR, left, right, sampleRate, reverbDecay, reverbMix );
+	if ( roomEnd > 0 ) {
+
+		const delays = [ 1557, 1617, 1491, 1422, 225, 556, 1580, 1640, 1514, 1445, 248, 579 ];
+		const keep = _clamp( 0.42 + reverbDecay * 0.48, 0.0, 0.88 );
+
+		room = {
+			delays: Uint32Array.from( delays, ( d ) => Math.max( 16, Math.round( d * sampleRate / 44100 ) ) ),
+			from: roomStart,
+			// The echoes go on until they are 180 dB quieter
+			to: Math.min( numSamples, roomEnd + Math.ceil( Math.log( 1e-9 ) / Math.log( keep ) * 0.04 * sampleRate ) ),
+			keep,
+			gain: reverbMix
+		};
 
 	}
+
+	const { left, right } = wasmMixSources( played, numSamples, room ) ?? _jsMixSources( played, numSamples, room );
 
 	// Mastering soft-knee limiter & true peak dBFS measurement
 	let peakAbs = 0;

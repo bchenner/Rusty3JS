@@ -22,9 +22,9 @@ import {
 	Matrix3,
 	Matrix4,
 	Quaternion,
-	Raycaster,
 	Vector3
 } from 'three';
+import { TreeRaycaster } from '../utils/TreeRaycaster.js';
 
 import {
 	Mulberry32,
@@ -40,7 +40,7 @@ const _qAlign = /*@__PURE__*/ new Quaternion();
 const _qTarget = /*@__PURE__*/ new Quaternion();
 const _qYaw = /*@__PURE__*/ new Quaternion();
 const _normalMatrix = /*@__PURE__*/ new Matrix3();
-const _raycaster = /*@__PURE__*/ new Raycaster();
+const _raycaster = /*@__PURE__*/ new TreeRaycaster();
 const _RAD_TO_DEG = 180 / Math.PI;
 
 function _toVec3( p, fallbackY = 0 ) {

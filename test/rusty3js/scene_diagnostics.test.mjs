@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 
 import {
 	BackSide,
+	Bone,
 	BoxGeometry,
+	BufferAttribute,
 	Group,
 	InstancedMesh,
 	Line,
@@ -17,9 +19,12 @@ import {
 	Points,
 	PointsMaterial,
 	Scene,
+	Skeleton,
+	SkinnedMesh,
 	SphereGeometry,
 	Sprite,
 	SpriteMaterial,
+	TorusKnotGeometry,
 	Vector3
 } from 'three';
 
@@ -582,6 +587,63 @@ describe( 'Rusty3JS SceneDiagnostics — Mesh Phasing / Interpenetration & Floor
 		assert.strictEqual( emptyDiag.issueCount, 0 );
 		assert.strictEqual( emptyDiag.blockage.severity, DIAGNOSTIC_SEVERITY.CLEAR );
 		assert.strictEqual( emptyDiag.phasing.hasPhasing, false );
+
+	} );
+
+	it( 'compares detailed meshes as it compares simple ones', () => {
+
+		const material = new MeshStandardMaterial();
+		const place = ( geometry, x, y = 0, z = 0 ) => {
+
+			const mesh = new Mesh( geometry, material );
+			mesh.position.set( x, y, z );
+			return mesh;
+
+		};
+
+		// Many triangles that cross
+		const knot = new TorusKnotGeometry( 1, 0.3, 100, 20 );
+		const crossing = detectMeshPhasing( [ place( knot, 0 ), place( knot, 0.4 ) ] );
+		assert.strictEqual( crossing.pairs[ 0 ].intersectionCount, 693 );
+		assert.ok( Math.abs( crossing.pairs[ 0 ].penetrationDepth - 1.5985351204872131 ) < 1e-9 );
+		assert.ok( Math.abs( crossing.pairs[ 0 ].contactCenter[ 0 ] - 0.22002813905739393 ) < 1e-9 );
+
+		// Close to each other, and one inside of the other
+		const ball = new SphereGeometry( 1, 200, 120 );
+		assert.strictEqual( detectMeshPhasing( [ place( ball, 0 ), place( ball, 1.5, 1.5, 0.5 ) ] ).pairCount, 0 );
+		const inside = detectMeshPhasing( [ place( ball, 0 ), place( new SphereGeometry( 0.2, 12, 8 ), 0.3, 0.2, 0.1 ) ] );
+		assert.strictEqual( inside.pairs[ 0 ].severity, DIAGNOSTIC_SEVERITY.DEEP_EMBED );
+
+	} );
+
+	it( 'compares skinned meshes in their pose', () => {
+
+		const geometry = new BoxGeometry( 0.4, 2, 0.4, 1, 8, 1 );
+		const { position } = geometry.attributes;
+		const indices = new Uint16Array( position.count * 4 ), weights = new Float32Array( position.count * 4 );
+
+		for ( let i = 0; i < position.count; i ++ ) {
+
+			indices[ 4 * i ] = position.getY( i ) > 0 ? 1 : 0;
+			weights[ 4 * i ] = 1;
+
+		}
+
+		geometry.setAttribute( 'skinIndex', new BufferAttribute( indices, 4 ) );
+		geometry.setAttribute( 'skinWeight', new BufferAttribute( weights, 4 ) );
+
+		const mesh = new SkinnedMesh( geometry, new MeshStandardMaterial() );
+		const root = new Bone(), upper = new Bone();
+		root.add( upper );
+		mesh.add( root );
+		mesh.bind( new Skeleton( [ root, upper ] ) );
+
+		const scene = new Scene();
+		scene.add( mesh, makeBox( 'Lamp', 0.4, 0.4, 0.4, 0.7, 0, 0 ) );
+		assert.strictEqual( detectMeshPhasing( scene ).pairCount, 0 );
+
+		upper.rotation.z = - Math.PI / 2;
+		assert.strictEqual( detectMeshPhasing( scene ).pairCount, 1 );
 
 	} );
 

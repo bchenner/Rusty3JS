@@ -10,10 +10,9 @@ import {
 	Matrix4,
 	Mesh,
 	MeshStandardMaterial,
-	SRGBColorSpace,
-	Vector3,
-	Ray
+	SRGBColorSpace
 } from 'three';
+import { PairTable } from '../utils/FastEdges.js';
 
 // Special surface finish tag types.
 // Note: "MATERIAL" tag (e.g. GLITTER, SPECKLE) is not implemented
@@ -39,10 +38,6 @@ const MAIN_EDGE_COLOUR_CODE = '24';
 
 const COLOR_SPACE_LDRAW = SRGBColorSpace;
 
-const _tempVec0 = new Vector3();
-const _tempVec1 = new Vector3();
-
-
 class ConditionalLineSegments extends LineSegments {
 
 	constructor( geometry, material ) {
@@ -54,328 +49,522 @@ class ConditionalLineSegments extends LineSegments {
 
 }
 
-function generateFaceNormals( faces ) {
+/**
+ * Faces, lines or conditional lines in flat arrays. Each takes the same number of points: 2 for a line, 4 for a
+ * conditional line, the last two of them control points, and 4 for a face, where a triangle does not use the last one.
+ *
+ * @private
+ */
+class ElementList {
 
-	for ( let i = 0, l = faces.length; i < l; i ++ ) {
+	/**
+	 * Makes an empty list.
+	 *
+	 * @param {number} size - The number of points of each element.
+	 */
+	constructor( size ) {
 
-		const face = faces[ i ];
-		const vertices = face.vertices;
-		const v0 = vertices[ 0 ];
-		const v1 = vertices[ 1 ];
-		const v2 = vertices[ 2 ];
+		this.size = size;
+		this.length = 0;
+		this.points = new Float64Array( 0 );
+		this.corners = []; // how many points each element uses
+		this.colorCodes = [];
+		this.materials = [];
+		this.doubleSided = [];
 
-		_tempVec0.subVectors( v1, v0 );
-		_tempVec1.subVectors( v2, v1 );
-		face.faceNormal = new Vector3()
-			.crossVectors( _tempVec0, _tempVec1 )
-			.normalize();
+	}
+
+	/**
+	 * Copies the list.
+	 *
+	 * @return {ElementList} The copy.
+	 */
+	clone() {
+
+		const list = new ElementList( this.size );
+		list.length = this.length;
+		list.points = this.points.slice( 0, 3 * this.size * this.length );
+		list.corners = this.corners.slice();
+		list.colorCodes = this.colorCodes.slice();
+		list.materials = this.materials.slice();
+		list.doubleSided = this.doubleSided.slice();
+		return list;
+
+	}
+
+	/**
+	 * Makes room for more elements.
+	 *
+	 * @param {number} count - How many.
+	 */
+	reserve( count ) {
+
+		const needed = 3 * this.size * ( this.length + count );
+
+		if ( needed > this.points.length ) {
+
+			const points = new Float64Array( Math.max( needed, 2 * this.points.length ) );
+			points.set( this.points );
+			this.points = points;
+
+		}
+
+	}
+
+	/**
+	 * Adds an element.
+	 *
+	 * @param {number} corners - How many points it has.
+	 * @param {string} colorCode - Its color code.
+	 * @param {?Material} material - Its material, if it is known.
+	 * @param {boolean} [doubleSided=false] - Whether a face is seen from both sides.
+	 * @return {number} The place of its first coordinate in `points`.
+	 */
+	add( corners, colorCode, material, doubleSided = false ) {
+
+		if ( 3 * this.size * ( this.length + 1 ) > this.points.length ) this.reserve( 8 );
+
+		this.corners.push( corners );
+		this.colorCodes.push( colorCode );
+		this.materials.push( material );
+		this.doubleSided.push( doubleSided );
+		return 3 * this.size * this.length ++;
+
+	}
+
+	/**
+	 * Adds an element from a line of a file.
+	 *
+	 * @param {LineParser} lp - The parser, in front of the first coordinate.
+	 * @param {number} corners - How many points it has.
+	 * @param {string} colorCode - Its color code.
+	 * @param {?Material} material - Its material, if it is known.
+	 * @param {boolean} [ccw=true] - Whether to keep the order of the points, or to turn it round.
+	 * @param {boolean} [doubleSided=false] - Whether a face is seen from both sides.
+	 */
+	read( lp, corners, colorCode, material, ccw = true, doubleSided = false ) {
+
+		const start = this.add( corners, colorCode, material, doubleSided );
+
+		for ( let i = 0; i < corners; i ++ ) {
+
+			const at = start + 3 * ( ccw ? i : corners - 1 - i );
+			this.points[ at ] = parseFloat( lp.getToken() );
+			this.points[ at + 1 ] = parseFloat( lp.getToken() );
+			this.points[ at + 2 ] = parseFloat( lp.getToken() );
+
+		}
+
+	}
+
+	/**
+	 * Adds the elements of a subobject.
+	 *
+	 * @param {ElementList} list - Its elements.
+	 * @param {Matrix4} matrix - Where it is in this object.
+	 * @param {boolean} reverse - Whether to turn the order of points round.
+	 * @param {string} passthroughCode - The color code that stands for the color of the subobject.
+	 * @param {string} colorCode - The color code of the subobject.
+	 * @param {Object<string, Material>} materials - The materials of this object.
+	 */
+	append( list, matrix, reverse, passthroughCode, colorCode, materials ) {
+
+		const from = list.points, to = this.points, stride = 3 * this.size;
+		const [ m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15 ] = matrix.elements;
+
+		for ( let i = 0, l = list.length; i < l; i ++ ) {
+
+			const code = list.colorCodes[ i ] === passthroughCode ? colorCode : list.colorCodes[ i ];
+			const corners = list.corners[ i ];
+			const start = this.add( corners, code, list.materials[ i ] || materials[ code ] || null, list.doubleSided[ i ] );
+
+			for ( let j = 0; j < corners; j ++ ) {
+
+				const at = i * stride + 3 * j;
+				const target = start + 3 * ( reverse ? corners - 1 - j : j );
+				const x = from[ at ], y = from[ at + 1 ], z = from[ at + 2 ];
+				const w = 1 / ( m3 * x + m7 * y + m11 * z + m15 );
+
+				to[ target ] = ( m0 * x + m4 * y + m8 * z + m12 ) * w;
+				to[ target + 1 ] = ( m1 * x + m5 * y + m9 * z + m13 ) * w;
+				to[ target + 2 ] = ( m2 * x + m6 * y + m10 * z + m14 ) * w;
+
+			}
+
+		}
 
 	}
 
 }
 
-const _ray = new Ray();
-function smoothNormals( faces, lineSegments, checkSubSegments = false ) {
+function generateFaceNormals( faces ) {
 
-	// NOTE: 1e2 is pretty coarse but was chosen to quantize the resulting value because
-	// it allows edges to be smoothed as expected (see minifig arms).
-	// --
-	// And the vector values are initialize multiplied by 1 + 1e-10 to account for floating
-	// point errors on vertices along quantization boundaries. Ie after matrix multiplication
-	// vertices that should be merged might be set to "1.7" and "1.6999..." meaning they won't
-	// get merged. This added epsilon attempts to push these error values to the same quantized
-	// value for the sake of hashing. See "AT-ST mini" dishes. See mrdoob/three#23169.
+	const points = faces.points;
+	const normals = new Float64Array( 3 * faces.length );
 
-	const hashMultiplier = ( 1 + 1e-10 ) * 1e2;
-	function hashVertex( v ) {
+	for ( let i = 0, l = faces.length; i < l; i ++ ) {
 
-		const x = ~ ~ ( v.x * hashMultiplier );
-		const y = ~ ~ ( v.y * hashMultiplier );
-		const z = ~ ~ ( v.z * hashMultiplier );
-
-		return `${ x },${ y },${ z }`;
+		const v = 12 * i;
+		const ax = points[ v + 3 ] - points[ v ], ay = points[ v + 4 ] - points[ v + 1 ], az = points[ v + 5 ] - points[ v + 2 ];
+		const bx = points[ v + 6 ] - points[ v + 3 ], by = points[ v + 7 ] - points[ v + 4 ], bz = points[ v + 8 ] - points[ v + 5 ];
+		normals[ 3 * i ] = ay * bz - az * by;
+		normals[ 3 * i + 1 ] = az * bx - ax * bz;
+		normals[ 3 * i + 2 ] = ax * by - ay * bx;
+		normalize( normals, 3 * i );
 
 	}
 
-	function hashEdge( v0, v1 ) {
+	return normals;
 
-		return `${ hashVertex( v0 ) }_${ hashVertex( v1 ) }`;
+}
+
+function normalize( vectors, i ) {
+
+	const x = vectors[ i ], y = vectors[ i + 1 ], z = vectors[ i + 2 ];
+	const scale = 1 / ( Math.sqrt( x * x + y * y + z * z ) || 1 );
+	vectors[ i ] = x * scale;
+	vectors[ i + 1 ] = y * scale;
+	vectors[ i + 2 ] = z * scale;
+
+}
+
+/**
+ * Numbers points, those in the same cell of a grid with the same number.
+ *
+ * @private
+ */
+class PointNumbers {
+
+	constructor() {
+
+		this.cells = new Int32Array( 3 * 1024 );
+		this.table = new Uint32Array( 4096 ); // the number of a cell + 1
+		this.count = 0;
 
 	}
 
-	// converts the two vertices to a ray with a normalized direction and origin of 0, 0, 0 projected
-	// onto the original line.
-	function toNormalizedRay( v0, v1, targetRay ) {
+	/**
+	 * Returns the number of the cell of a point.
+	 *
+	 * @param {number} px - The x coordinate.
+	 * @param {number} py - The y coordinate.
+	 * @param {number} pz - The z coordinate.
+	 * @param {boolean} [add=true] - Whether to number a new cell.
+	 * @return {number} The number, or - 1 when the cell is new and not added.
+	 */
+	get( px, py, pz, add = true ) {
 
-		targetRay.direction.subVectors( v1, v0 ).normalize();
+		// NOTE: 1e2 is pretty coarse but was chosen to quantize the resulting value because
+		// it allows edges to be smoothed as expected (see minifig arms).
+		// --
+		// And the vector values are initialize multiplied by 1 + 1e-10 to account for floating
+		// point errors on vertices along quantization boundaries. Ie after matrix multiplication
+		// vertices that should be merged might be set to "1.7" and "1.6999..." meaning they won't
+		// get merged. This added epsilon attempts to push these error values to the same quantized
+		// value for the sake of hashing. See "AT-ST mini" dishes. See mrdoob/three#23169.
 
-		const scalar = v0.dot( targetRay.direction );
-		targetRay.origin.copy( v0 ).addScaledVector( targetRay.direction, - scalar );
+		const hashMultiplier = ( 1 + 1e-10 ) * 1e2;
+		const x = ~ ~ ( px * hashMultiplier );
+		const y = ~ ~ ( py * hashMultiplier );
+		const z = ~ ~ ( pz * hashMultiplier );
 
-		return targetRay;
+		const cells = this.cells, table = this.table, mask = table.length - 1;
+		let slot = hashCell( x, y, z ) & mask;
+
+		while ( table[ slot ] !== 0 ) {
+
+			const cell = 3 * ( table[ slot ] - 1 );
+			if ( cells[ cell ] === x && cells[ cell + 1 ] === y && cells[ cell + 2 ] === z ) return table[ slot ] - 1;
+			slot = slot + 1 & mask;
+
+		}
+
+		if ( add === false ) return - 1;
+
+		if ( 3 * this.count === cells.length ) {
+
+			this._grow();
+			return this.get( px, py, pz );
+
+		}
+
+		cells[ 3 * this.count ] = x;
+		cells[ 3 * this.count + 1 ] = y;
+		cells[ 3 * this.count + 2 ] = z;
+		table[ slot ] = ++ this.count;
+
+		return this.count - 1;
 
 	}
 
-	function hashRay( ray ) {
+	/**
+	 * Makes room for four times as many cells.
+	 *
+	 * @private
+	 */
+	_grow() {
 
-		return hashEdge( ray.origin, ray.direction );
+		const cells = new Int32Array( 4 * this.cells.length ), table = new Uint32Array( 4 * this.table.length ), mask = table.length - 1;
+		cells.set( this.cells );
+
+		for ( let i = 0; i < this.count; i ++ ) {
+
+			let slot = hashCell( cells[ 3 * i ], cells[ 3 * i + 1 ], cells[ 3 * i + 2 ] ) & mask;
+			while ( table[ slot ] !== 0 ) slot = slot + 1 & mask;
+			table[ slot ] = i + 1;
+
+		}
+
+		this.cells = cells;
+		this.table = table;
 
 	}
 
-	const hardEdges = new Set();
-	const hardEdgeRays = new Map();
-	const halfEdgeList = new Map();
-	const normals = [];
+}
 
-	// Save the list of hard edges by hash
+function hashCell( x, y, z ) {
+
+	const hash = Math.imul( x, 0x9e3779b1 ) ^ Math.imul( y, 0x85ebca77 ) ^ Math.imul( z, 0xc2b2ae3d );
+	return hash ^ hash >>> 15;
+
+}
+
+const _ray = new Float64Array( 6 );
+
+// converts the line between two points to a ray with a normalized direction and origin of 0, 0, 0 projected
+// onto the original line.
+function toNormalizedRay( points, v0, v1 ) {
+
+	_ray[ 3 ] = points[ v1 ] - points[ v0 ];
+	_ray[ 4 ] = points[ v1 + 1 ] - points[ v0 + 1 ];
+	_ray[ 5 ] = points[ v1 + 2 ] - points[ v0 + 2 ];
+	normalize( _ray, 3 );
+
+	const scalar = dot( _ray, 3, points, v0 );
+	_ray[ 0 ] = points[ v0 ] + _ray[ 3 ] * - scalar;
+	_ray[ 1 ] = points[ v0 + 1 ] + _ray[ 4 ] * - scalar;
+	_ray[ 2 ] = points[ v0 + 2 ] + _ray[ 5 ] * - scalar;
+
+	return _ray;
+
+}
+
+function dot( a, i, b, j ) {
+
+	return a[ i ] * b[ j ] + a[ i + 1 ] * b[ j + 1 ] + a[ i + 2 ] * b[ j + 2 ];
+
+}
+
+// Returns the normals of the four corners of all faces.
+function smoothNormals( faces, faceNormals, lineSegments, checkSubSegments = false ) {
+
+	const faceCount = faces.length;
+	const points = faces.points;
+	const linePoints = lineSegments.points;
+	const numbers = new PointNumbers();
+	const cornerPoints = new Uint32Array( 4 * faceCount );
+
+	// The edges between two points, those of faces and lines, one for each direction
+	const edges = new PairTable( 4 * faceCount + 2 * lineSegments.length );
+
+	const hardEdgeRays = checkSubSegments ? new PairTable( 2 * lineSegments.length ) : null;
+	const rayInfos = [];
+
+	// Save the list of hard edges
 	for ( let i = 0, l = lineSegments.length; i < l; i ++ ) {
 
-		const ls = lineSegments[ i ];
-		const vertices = ls.vertices;
-		const v0 = vertices[ 0 ];
-		const v1 = vertices[ 1 ];
-		hardEdges.add( hashEdge( v0, v1 ) );
-		hardEdges.add( hashEdge( v1, v0 ) );
+		const v0 = 6 * i, v1 = v0 + 3;
+		const p0 = numbers.get( linePoints[ v0 ], linePoints[ v0 + 1 ], linePoints[ v0 + 2 ] );
+		const p1 = numbers.get( linePoints[ v1 ], linePoints[ v1 + 1 ], linePoints[ v1 + 2 ] );
+		edges.number( p0, p1 );
+		edges.number( p1, p0 );
 
 		// only generate the hard edge ray map if we're checking subsegments because it's more expensive to check
 		// and requires more memory.
 		if ( checkSubSegments ) {
 
 			// add both ray directions to the map
-			const ray = toNormalizedRay( v0, v1, new Ray() );
-			const rh1 = hashRay( ray );
-			if ( ! hardEdgeRays.has( rh1 ) ) {
+			const number = numberRay( toNormalizedRay( linePoints, v0, v1 ) );
 
-				toNormalizedRay( v1, v0, ray );
-				const rh2 = hashRay( ray );
+			if ( rayInfos[ number ] === undefined ) {
 
-				const info = {
-					ray,
-					distances: [],
-				};
-
-				hardEdgeRays.set( rh1, info );
-				hardEdgeRays.set( rh2, info );
+				const ray = toNormalizedRay( linePoints, v1, v0 );
+				rayInfos[ number ] = rayInfos[ numberRay( ray ) ] = { direction: ray.slice( 3 ), distances: [] };
 
 			}
 
 			// store both segments ends in min, max order in the distances array to check if a face edge is a
 			// subsegment later.
-			const info = hardEdgeRays.get( rh1 );
-			let d0 = info.ray.direction.dot( v0 );
-			let d1 = info.ray.direction.dot( v1 );
-			if ( d0 > d1 ) {
-
-				[ d0, d1 ] = [ d1, d0 ];
-
-			}
-
-			info.distances.push( d0, d1 );
+			const { direction, distances } = rayInfos[ number ];
+			const d0 = dot( direction, 0, linePoints, v0 );
+			const d1 = dot( direction, 0, linePoints, v1 );
+			if ( d0 > d1 ) distances.push( d1, d0 );
+			else distances.push( d0, d1 );
 
 		}
 
 	}
 
+	function numberRay( ray ) {
+
+		return hardEdgeRays.number( numbers.get( ray[ 0 ], ray[ 1 ], ray[ 2 ] ), numbers.get( ray[ 3 ], ray[ 4 ], ray[ 5 ] ) );
+
+	}
+
+	// Whether the edge of a face is a subsegment of a line edge, meaning the edge will have "hard" normals
+	function isSubSegment( v0, v1 ) {
+
+		const ray = toNormalizedRay( points, v0, v1 );
+		const p0 = numbers.get( ray[ 0 ], ray[ 1 ], ray[ 2 ], false );
+		const p1 = p0 === - 1 ? - 1 : numbers.get( ray[ 3 ], ray[ 4 ], ray[ 5 ], false );
+		const number = p1 === - 1 ? 0 : hardEdgeRays.values[ hardEdgeRays.find( p0, p1 ) ];
+		if ( number === 0 ) return false;
+
+		const { direction, distances } = rayInfos[ number - 1 ];
+		let d0 = dot( direction, 0, points, v0 );
+		let d1 = dot( direction, 0, points, v1 );
+		if ( d0 > d1 ) [ d0, d1 ] = [ d1, d0 ];
+
+		for ( let i = 0, l = distances.length; i < l; i += 2 ) {
+
+			if ( d0 >= distances[ i ] && d1 <= distances[ i + 1 ] ) return true;
+
+		}
+
+		return false;
+
+	}
+
+	const hardEdgeCount = edges.count;
+
+	// The corner where each half edge starts + 1, or 0 for a hard edge and one that has been visited. When several
+	// faces have the same half edge, the last one counts.
+	const halfEdges = new Uint32Array( hardEdgeCount + 4 * faceCount );
+
 	// track the half edges associated with each triangle
-	for ( let i = 0, l = faces.length; i < l; i ++ ) {
+	for ( let i = 0; i < faceCount; i ++ ) {
 
-		const tri = faces[ i ];
-		const vertices = tri.vertices;
-		const vertCount = vertices.length;
-		for ( let i2 = 0; i2 < vertCount; i2 ++ ) {
+		const start = 4 * i;
+		const end = start + faces.corners[ i ];
 
-			const index = i2;
-			const next = ( i2 + 1 ) % vertCount;
-			const v0 = vertices[ index ];
-			const v1 = vertices[ next ];
-			const hash = hashEdge( v0, v1 );
+		for ( let corner = start; corner < end; corner ++ ) {
+
+			cornerPoints[ corner ] = numbers.get( points[ 3 * corner ], points[ 3 * corner + 1 ], points[ 3 * corner + 2 ] );
+
+		}
+
+		for ( let corner = start; corner < end; corner ++ ) {
+
+			const next = corner + 1 < end ? corner + 1 : start;
 
 			// don't add the triangle if the edge is supposed to be hard
-			if ( hardEdges.has( hash ) ) {
-
-				continue;
-
-			}
+			const place = edges.find( cornerPoints[ corner ], cornerPoints[ next ] );
+			if ( edges.values[ place ] !== 0 && edges.values[ place ] <= hardEdgeCount ) continue;
 
 			// if checking subsegments then check to see if this edge lies on a hard edge ray and whether its within any ray bounds
-			if ( checkSubSegments ) {
+			if ( checkSubSegments && isSubSegment( 3 * corner, 3 * next ) ) continue;
 
-				toNormalizedRay( v0, v1, _ray );
+			halfEdges[ edges.number( cornerPoints[ corner ], cornerPoints[ next ] ) ] = corner + 1;
 
-				const rayHash = hashRay( _ray );
-				if ( hardEdgeRays.has( rayHash ) ) {
+		}
 
-					const info = hardEdgeRays.get( rayHash );
-					const { ray, distances } = info;
-					let d0 = ray.direction.dot( v0 );
-					let d1 = ray.direction.dot( v1 );
+	}
 
-					if ( d0 > d1 ) {
+	// Corners share normals, and shared normals that meet become one: cornerNormals has the shared normal of a corner + 1,
+	// sharedNormals the vector of that normal.
+	const cornerNormals = new Uint32Array( 4 * faceCount );
+	const sharedNormals = [];
+	const normals = new Float64Array( 12 * faceCount );
 
-						[ d0, d1 ] = [ d1, d0 ];
+	function addNormal( shared, vectors, i ) {
 
-					}
+		const n = 3 * sharedNormals[ shared - 1 ];
+		normals[ n ] += vectors[ i ];
+		normals[ n + 1 ] += vectors[ i + 1 ];
+		normals[ n + 2 ] += vectors[ i + 2 ];
 
-					// return early if the face edge is found to be a subsegment of a line edge meaning the edge will have "hard" normals
-					let found = false;
-					for ( let i = 0, l = distances.length; i < l; i += 2 ) {
+	}
 
-						if ( d0 >= distances[ i ] && d1 <= distances[ i + 1 ] ) {
+	function share( corner, other ) {
 
-							found = true;
-							break;
+		if (
+			cornerNormals[ corner ] !== 0 && cornerNormals[ other ] !== 0 &&
+			cornerNormals[ corner ] !== cornerNormals[ other ]
+		) {
 
-						}
+			addNormal( cornerNormals[ other ], normals, 3 * sharedNormals[ cornerNormals[ corner ] - 1 ] );
+			sharedNormals[ cornerNormals[ corner ] - 1 ] = sharedNormals[ cornerNormals[ other ] - 1 ];
 
-					}
+		}
 
-					if ( found ) {
+		// it's possible to encounter an edge of a triangle that has already been traversed meaning
+		// both edges already have different normals defined and shared. To work around this there is
+		// a list of shared normals, so when those edges are merged the normals can be updated everywhere.
+		const shared = cornerNormals[ corner ] || cornerNormals[ other ] || sharedNormals.push( sharedNormals.length );
 
-						continue;
+		if ( cornerNormals[ corner ] === 0 ) {
 
-					}
+			cornerNormals[ corner ] = shared;
+			addNormal( shared, faceNormals, 3 * ( corner >> 2 ) );
 
-				}
+		}
 
-			}
+		if ( cornerNormals[ other ] === 0 ) {
 
-			const info = {
-				index: index,
-				tri: tri
-			};
-			halfEdgeList.set( hash, info );
+			cornerNormals[ other ] = shared;
+			addNormal( shared, faceNormals, 3 * ( other >> 2 ) );
 
 		}
 
 	}
 
 	// Iterate until we've tried to connect all faces to share normals
-	// Map iterators skip entries deleted during iteration, so each face is visited once
-	for ( const halfEdge of halfEdgeList.values() ) {
+	const queue = [];
+	for ( let i = hardEdgeCount, l = edges.count; i < l; i ++ ) {
+
+		if ( halfEdges[ i ] === 0 ) continue;
 
 		// Exhaustively find all connected faces
-		const queue = [ halfEdge ];
+		queue.push( halfEdges[ i ] - 1 >> 2 );
 		while ( queue.length > 0 ) {
 
-			// initialize all vertex normals in this triangle
-			const tri = queue.pop().tri;
-			const vertices = tri.vertices;
-			const vertNormals = tri.normals;
-			const faceNormal = tri.faceNormal;
+			const face = queue.pop();
+			const start = 4 * face;
+			const end = start + faces.corners[ face ];
 
 			// Check if any edge is connected to another triangle edge
-			const vertCount = vertices.length;
-			for ( let i2 = 0; i2 < vertCount; i2 ++ ) {
+			for ( let corner = start; corner < end; corner ++ ) {
 
-				const index = i2;
-				const next = ( i2 + 1 ) % vertCount;
-				const v0 = vertices[ index ];
-				const v1 = vertices[ next ];
+				const next = corner + 1 < end ? corner + 1 : start;
+				const p0 = cornerPoints[ corner ];
+				const p1 = cornerPoints[ next ];
 
 				// delete this triangle from the list so it won't be found again
-				const hash = hashEdge( v0, v1 );
-				halfEdgeList.delete( hash );
+				const number = edges.values[ edges.find( p0, p1 ) ];
+				if ( number !== 0 ) halfEdges[ number - 1 ] = 0;
 
-				const reverseHash = hashEdge( v1, v0 );
-				const otherInfo = halfEdgeList.get( reverseHash );
-				if ( otherInfo ) {
+				const reverse = edges.values[ edges.find( p1, p0 ) ];
+				if ( reverse === 0 || halfEdges[ reverse - 1 ] === 0 ) continue;
 
-					const otherTri = otherInfo.tri;
-					const otherIndex = otherInfo.index;
-					const otherNormals = otherTri.normals;
-					const otherVertCount = otherNormals.length;
-					const otherFaceNormal = otherTri.faceNormal;
+				const other = halfEdges[ reverse - 1 ] - 1;
+				const otherFace = other >> 2;
 
-					// NOTE: If the angle between faces is > 67.5 degrees then assume it's
-					// hard edge. There are some cases where the line segments do not line up exactly
-					// with or span multiple triangle edges (see Lunar Vehicle wheels).
-					if ( Math.abs( otherTri.faceNormal.dot( tri.faceNormal ) ) < 0.25 ) {
+				// NOTE: If the angle between faces is > 67.5 degrees then assume it's
+				// hard edge. There are some cases where the line segments do not line up exactly
+				// with or span multiple triangle edges (see Lunar Vehicle wheels).
+				if ( Math.abs( dot( faceNormals, 3 * otherFace, faceNormals, 3 * face ) ) < 0.25 ) {
 
-						continue;
-
-					}
-
-					// if this triangle has already been traversed then it won't be in
-					// the halfEdgeList. If it has not then add it to the queue and delete
-					// it so it won't be found again.
-					if ( halfEdgeList.has( reverseHash ) ) {
-
-						queue.push( otherInfo );
-						halfEdgeList.delete( reverseHash );
-
-					}
-
-					// share the first normal
-					const otherNext = ( otherIndex + 1 ) % otherVertCount;
-					if (
-						vertNormals[ index ] && otherNormals[ otherNext ] &&
-						vertNormals[ index ] !== otherNormals[ otherNext ]
-					) {
-
-						otherNormals[ otherNext ].norm.add( vertNormals[ index ].norm );
-						vertNormals[ index ].norm = otherNormals[ otherNext ].norm;
-
-					}
-
-					let sharedNormal1 = vertNormals[ index ] || otherNormals[ otherNext ];
-					if ( sharedNormal1 === null ) {
-
-						// it's possible to encounter an edge of a triangle that has already been traversed meaning
-						// both edges already have different normals defined and shared. To work around this we create
-						// a wrapper object so when those edges are merged the normals can be updated everywhere.
-						sharedNormal1 = { norm: new Vector3() };
-						normals.push( sharedNormal1.norm );
-
-					}
-
-					if ( vertNormals[ index ] === null ) {
-
-						vertNormals[ index ] = sharedNormal1;
-						sharedNormal1.norm.add( faceNormal );
-
-					}
-
-					if ( otherNormals[ otherNext ] === null ) {
-
-						otherNormals[ otherNext ] = sharedNormal1;
-						sharedNormal1.norm.add( otherFaceNormal );
-
-					}
-
-					// share the second normal
-					if (
-						vertNormals[ next ] && otherNormals[ otherIndex ] &&
-						vertNormals[ next ] !== otherNormals[ otherIndex ]
-					) {
-
-						otherNormals[ otherIndex ].norm.add( vertNormals[ next ].norm );
-						vertNormals[ next ].norm = otherNormals[ otherIndex ].norm;
-
-					}
-
-					let sharedNormal2 = vertNormals[ next ] || otherNormals[ otherIndex ];
-					if ( sharedNormal2 === null ) {
-
-						sharedNormal2 = { norm: new Vector3() };
-						normals.push( sharedNormal2.norm );
-
-					}
-
-					if ( vertNormals[ next ] === null ) {
-
-						vertNormals[ next ] = sharedNormal2;
-						sharedNormal2.norm.add( faceNormal );
-
-					}
-
-					if ( otherNormals[ otherIndex ] === null ) {
-
-						otherNormals[ otherIndex ] = sharedNormal2;
-						sharedNormal2.norm.add( otherFaceNormal );
-
-					}
+					continue;
 
 				}
+
+				// Visit the other face, and don't find it again.
+				queue.push( otherFace );
+				halfEdges[ reverse - 1 ] = 0;
+
+				// share the first normal, then the second one
+				share( corner, ( other & 3 ) + 1 < faces.corners[ otherFace ] ? other + 1 : 4 * otherFace );
+				share( next, other );
 
 			}
 
@@ -384,11 +573,25 @@ function smoothNormals( faces, lineSegments, checkSubSegments = false ) {
 	}
 
 	// The normals of each face have been added up so now we average them by normalizing the vector.
-	for ( let i = 0, l = normals.length; i < l; i ++ ) {
+	for ( let i = 0, l = sharedNormals.length; i < l; i ++ ) {
 
-		normals[ i ].normalize();
+		normalize( normals, 3 * i );
 
 	}
+
+	const result = new Float64Array( 12 * faceCount );
+	for ( let i = 0, l = 4 * faceCount; i < l; i ++ ) {
+
+		const shared = cornerNormals[ i ];
+		const from = shared !== 0 ? normals : faceNormals;
+		const n = shared !== 0 ? 3 * sharedNormals[ shared - 1 ] : 3 * ( i >> 2 );
+		result[ 3 * i ] = from[ n ];
+		result[ 3 * i + 1 ] = from[ n + 1 ];
+		result[ 3 * i + 2 ] = from[ n + 2 ];
+
+	}
+
+	return result;
 
 }
 
@@ -461,12 +664,6 @@ class LineParser {
 
 	}
 
-	getVector() {
-
-		return new Vector3( parseFloat( this.getToken() ), parseFloat( this.getToken() ), parseFloat( this.getToken() ) );
-
-	}
-
 	getRemainingString() {
 
 		return this.line.substring( this.currentCharIndex, this.lineLength );
@@ -507,40 +704,11 @@ class LDrawParsedCache {
 
 		const result = {};
 
-		// vertices are transformed and normals computed before being converted to geometry
-		// so these pieces must be cloned.
-		result.faces = original.faces.map( face => {
-
-			return {
-				colorCode: face.colorCode,
-				material: face.material,
-				vertices: face.vertices.map( v => v.clone() ),
-				normals: face.normals.map( () => null ),
-				faceNormal: null
-			};
-
-		} );
-
-		result.conditionalSegments = original.conditionalSegments.map( face => {
-
-			return {
-				colorCode: face.colorCode,
-				material: face.material,
-				vertices: face.vertices.map( v => v.clone() ),
-				controlPoints: face.controlPoints.map( v => v.clone() )
-			};
-
-		} );
-
-		result.lineSegments = original.lineSegments.map( face => {
-
-			return {
-				colorCode: face.colorCode,
-				material: face.material,
-				vertices: face.vertices.map( v => v.clone() )
-			};
-
-		} );
+		// the elements of subobjects are added to those of the piece, so these lists must be cloned.
+		const isChanged = original.subobjects.length > 0;
+		result.faces = isChanged ? original.faces.clone() : original.faces;
+		result.conditionalSegments = isChanged ? original.conditionalSegments.clone() : original.conditionalSegments;
+		result.lineSegments = isChanged ? original.lineSegments.clone() : original.lineSegments;
 
 		// none if this is subsequently modified
 		result.type = original.type;
@@ -641,9 +809,9 @@ class LDrawParsedCache {
 		const loader = this.loader;
 
 		// final results
-		const faces = [];
-		const lineSegments = [];
-		const conditionalSegments = [];
+		const faces = new ElementList( 4 );
+		const lineSegments = new ElementList( 2 );
+		const conditionalSegments = new ElementList( 4 );
 		const subobjects = [];
 		const materials = {};
 
@@ -724,10 +892,7 @@ class LDrawParsedCache {
 
 			let material;
 			let colorCode;
-			let segment;
-			let ccw;
 			let doubleSided;
-			let v0, v1, v2, v3, c0, c1;
 
 			switch ( lineType ) {
 
@@ -941,16 +1106,7 @@ class LDrawParsedCache {
 
 					colorCode = lp.getToken();
 					material = getLocalMaterial( colorCode );
-					v0 = lp.getVector();
-					v1 = lp.getVector();
-
-					segment = {
-						material: material,
-						colorCode: colorCode,
-						vertices: [ v0, v1 ],
-					};
-
-					lineSegments.push( segment );
+					lineSegments.read( lp, 2, colorCode, material );
 
 					break;
 
@@ -959,19 +1115,7 @@ class LDrawParsedCache {
 
 					colorCode = lp.getToken();
 					material = getLocalMaterial( colorCode );
-					v0 = lp.getVector();
-					v1 = lp.getVector();
-					c0 = lp.getVector();
-					c1 = lp.getVector();
-
-					segment = {
-						material: material,
-						colorCode: colorCode,
-						vertices: [ v0, v1 ],
-						controlPoints: [ c0, c1 ],
-					};
-
-					conditionalSegments.push( segment );
+					conditionalSegments.read( lp, 4, colorCode, material );
 
 					break;
 
@@ -980,31 +1124,8 @@ class LDrawParsedCache {
 
 					colorCode = lp.getToken();
 					material = getLocalMaterial( colorCode );
-					ccw = bfcCCW;
 					doubleSided = ! bfcCertified || ! bfcCull;
-
-					if ( ccw === true ) {
-
-						v0 = lp.getVector();
-						v1 = lp.getVector();
-						v2 = lp.getVector();
-
-					} else {
-
-						v2 = lp.getVector();
-						v1 = lp.getVector();
-						v0 = lp.getVector();
-
-					}
-
-					faces.push( {
-						material: material,
-						colorCode: colorCode,
-						faceNormal: null,
-						vertices: [ v0, v1, v2 ],
-						normals: [ null, null, null ],
-						doubleSided: doubleSided,
-					} );
+					faces.read( lp, 3, colorCode, material, bfcCCW, doubleSided );
 					totalFaces += doubleSided ? 2 : 1;
 
 					break;
@@ -1014,35 +1135,8 @@ class LDrawParsedCache {
 
 					colorCode = lp.getToken();
 					material = getLocalMaterial( colorCode );
-					ccw = bfcCCW;
 					doubleSided = ! bfcCertified || ! bfcCull;
-
-					if ( ccw === true ) {
-
-						v0 = lp.getVector();
-						v1 = lp.getVector();
-						v2 = lp.getVector();
-						v3 = lp.getVector();
-
-					} else {
-
-						v3 = lp.getVector();
-						v2 = lp.getVector();
-						v1 = lp.getVector();
-						v0 = lp.getVector();
-
-					}
-
-					// specifically place the triangle diagonal in the v0 and v1 slots so we can
-					// account for the doubling of vertices later when smoothing normals.
-					faces.push( {
-						material: material,
-						colorCode: colorCode,
-						faceNormal: null,
-						vertices: [ v0, v1, v2, v3 ],
-						normals: [ null, null, null, null ],
-						doubleSided: doubleSided,
-					} );
+					faces.read( lp, 4, colorCode, material, bfcCCW, doubleSided );
 					totalFaces += doubleSided ? 4 : 2;
 
 					break;
@@ -1133,21 +1227,6 @@ class LDrawParsedCache {
 
 }
 
-// returns the material for an associated color code. If the color code is 16 for a face or 24 for
-// an edge then the passthroughColorCode is used.
-function getMaterialFromCode( colorCode, parentColorCode, materialHierarchy, forEdge ) {
-
-	const isPassthrough = ! forEdge && colorCode === MAIN_COLOUR_CODE || forEdge && colorCode === MAIN_EDGE_COLOUR_CODE;
-	if ( isPassthrough ) {
-
-		colorCode = parentColorCode;
-
-	}
-
-	return materialHierarchy[ colorCode ] || null;
-
-}
-
 // Class used to parse and build LDraw parts as three.js objects and cache them if they're a "Part" type.
 class LDrawPartsGeometryCache {
 
@@ -1164,7 +1243,26 @@ class LDrawPartsGeometryCache {
 
 		const loader = this.loader;
 		const parseCache = this.parseCache;
-		const faceMaterials = new Set();
+		const faceMaterials = new Set(); // to see if we need to use the normal smooth slow path for hard edges.
+
+		// Returns the group of a part. Most subobjects are primitives without objects of their own and never get one.
+		const getGroup = ( info ) => {
+
+			if ( info.group === null ) {
+
+				const group = new Group();
+				group.userData.category = info.category;
+				group.userData.keywords = info.keywords;
+				group.userData.author = info.author;
+				group.userData.type = info.type;
+				group.userData.fileName = info.fileName;
+				info.group = group;
+
+			}
+
+			return info.group;
+
+		};
 
 		// Processes the part subobject information to load child parts and merge geometry onto part
 		// piece object.
@@ -1200,15 +1298,13 @@ class LDrawPartsGeometryCache {
 
 			}
 
-			const group = new Group();
-			group.userData.category = info.category;
-			group.userData.keywords = info.keywords;
-			group.userData.author = info.author;
-			group.userData.type = info.type;
-			group.userData.fileName = info.fileName;
-			info.group = group;
-
 			const subobjectInfos = await Promise.all( promises );
+			for ( const key of [ 'faces', 'lineSegments', 'conditionalSegments' ] ) {
+
+				info[ key ].reserve( subobjectInfos.reduce( ( sum, subobjectInfo ) => sum + ( subobjectInfo?.[ key ]?.length || 0 ), 0 ) );
+
+			}
+
 			for ( let i = 0, l = subobjectInfos.length; i < l; i ++ ) {
 
 				const subobject = info.subobjects[ i ];
@@ -1232,88 +1328,33 @@ class LDrawPartsGeometryCache {
 					loader.applyMaterialsToMesh( subobjectGroup, subobject.colorCode, info.materials );
 					subobjectGroup.userData.colorCode = subobject.colorCode;
 
-					group.add( subobjectGroup );
+					getGroup( info ).add( subobjectGroup );
 					continue;
 
 				}
 
 				// add the subobject group if it has children in case it has both children and primitives
-				if ( subobjectInfo.group.children.length ) {
+				if ( subobjectInfo.group !== null ) {
 
-					group.add( subobjectInfo.group );
+					getGroup( info ).add( subobjectInfo.group );
 
 				}
 
 				// transform the primitives into the local space of the parent piece and append them to
 				// to the parent primitives list.
-				const parentLineSegments = info.lineSegments;
-				const parentConditionalSegments = info.conditionalSegments;
-				const parentFaces = info.faces;
-
-				const lineSegments = subobjectInfo.lineSegments;
-				const conditionalSegments = subobjectInfo.conditionalSegments;
-
-				const faces = subobjectInfo.faces;
-				const matrix = subobject.matrix;
-				const inverted = subobject.inverted;
-				const matrixScaleInverted = matrix.determinant() < 0;
-				const colorCode = subobject.colorCode;
+				const { matrix, inverted, colorCode } = subobject;
+				const { faces, lineSegments, conditionalSegments } = subobjectInfo;
 
 				const lineColorCode = colorCode === MAIN_COLOUR_CODE ? MAIN_EDGE_COLOUR_CODE : colorCode;
-				for ( let i = 0, l = lineSegments.length; i < l; i ++ ) {
+				info.lineSegments.append( lineSegments, matrix, false, MAIN_EDGE_COLOUR_CODE, lineColorCode, info.materials );
+				info.conditionalSegments.append( conditionalSegments, matrix, false, MAIN_EDGE_COLOUR_CODE, lineColorCode, info.materials );
 
-					const ls = lineSegments[ i ];
-					const vertices = ls.vertices;
-					vertices[ 0 ].applyMatrix4( matrix );
-					vertices[ 1 ].applyMatrix4( matrix );
-					ls.colorCode = ls.colorCode === MAIN_EDGE_COLOUR_CODE ? lineColorCode : ls.colorCode;
-					ls.material = ls.material || getMaterialFromCode( ls.colorCode, ls.colorCode, info.materials, true );
-
-					parentLineSegments.push( ls );
-
-				}
-
-				for ( let i = 0, l = conditionalSegments.length; i < l; i ++ ) {
-
-					const os = conditionalSegments[ i ];
-					const vertices = os.vertices;
-					const controlPoints = os.controlPoints;
-					vertices[ 0 ].applyMatrix4( matrix );
-					vertices[ 1 ].applyMatrix4( matrix );
-					controlPoints[ 0 ].applyMatrix4( matrix );
-					controlPoints[ 1 ].applyMatrix4( matrix );
-					os.colorCode = os.colorCode === MAIN_EDGE_COLOUR_CODE ? lineColorCode : os.colorCode;
-					os.material = os.material || getMaterialFromCode( os.colorCode, os.colorCode, info.materials, true );
-
-					parentConditionalSegments.push( os );
-
-				}
-
-				for ( let i = 0, l = faces.length; i < l; i ++ ) {
-
-					const tri = faces[ i ];
-					const vertices = tri.vertices;
-					for ( let i = 0, l = vertices.length; i < l; i ++ ) {
-
-						vertices[ i ].applyMatrix4( matrix );
-
-					}
-
-					tri.colorCode = tri.colorCode === MAIN_COLOUR_CODE ? colorCode : tri.colorCode;
-					tri.material = tri.material || getMaterialFromCode( tri.colorCode, colorCode, info.materials, false );
-					faceMaterials.add( tri.colorCode );
-
-					// If the scale of the object is negated then the triangle winding order
-					// needs to be flipped.
-					if ( matrixScaleInverted !== inverted ) {
-
-						vertices.reverse();
-
-					}
-
-					parentFaces.push( tri );
-
-				}
+				// If the scale of the object is negated then the triangle winding order
+				// needs to be flipped.
+				const start = info.faces.length;
+				const matrixScaleInverted = matrix.determinant() < 0;
+				info.faces.append( faces, matrix, matrixScaleInverted !== inverted, MAIN_COLOUR_CODE, colorCode, info.materials );
+				for ( let i = start, l = info.faces.length; i < l; i ++ ) faceMaterials.add( info.faces.colorCodes[ i ] );
 
 				info.totalFaces += subobjectInfo.totalFaces;
 
@@ -1321,10 +1362,10 @@ class LDrawPartsGeometryCache {
 
 			// Apply the parent subobjects pass through material code to this object. This is done several times due
 			// to material scoping.
-			if ( subobject ) {
+			if ( subobject && info.group !== null ) {
 
-				loader.applyMaterialsToMesh( group, subobject.colorCode, info.materials );
-				group.userData.colorCode = subobject.colorCode;
+				loader.applyMaterialsToMesh( info.group, subobject.colorCode, info.materials );
+				info.group.userData.colorCode = subobject.colorCode;
 
 			}
 
@@ -1332,28 +1373,23 @@ class LDrawPartsGeometryCache {
 
 		};
 
-		// Track material use to see if we need to use the normal smooth slow path for hard edges.
-		for ( let i = 0, l = info.faces; i < l; i ++ ) {
-
-			faceMaterials.add( info.faces[ i ].colorCode );
-
-		}
-
 		await processInfoSubobjects( info );
+
+		const faceNormals = generateFaceNormals( info.faces );
+		let normals = null;
 
 		if ( loader.smoothNormals ) {
 
 			const checkSubSegments = faceMaterials.size > 1;
-			generateFaceNormals( info.faces );
-			smoothNormals( info.faces, info.lineSegments, checkSubSegments );
+			normals = smoothNormals( info.faces, faceNormals, info.lineSegments, checkSubSegments );
 
 		}
 
 		// Add the primitive objects and metadata.
-		const group = info.group;
+		const group = getGroup( info );
 		if ( info.faces.length > 0 ) {
 
-			group.add( createObject( this.loader, info.faces, 3, false, info.totalFaces ) );
+			group.add( createObject( this.loader, info.faces, 3, false, info.totalFaces, faceNormals, normals ) );
 
 		}
 
@@ -1455,132 +1491,79 @@ class LDrawPartsGeometryCache {
 
 }
 
-function sortByMaterial( a, b ) {
+// Returns the elements ordered by color code.
+function sortByMaterial( elements ) {
 
-	if ( a.colorCode === b.colorCode ) {
+	const { colorCodes } = elements;
+	const lists = new Map();
 
-		return 0;
+	for ( let i = 0, l = elements.length; i < l; i ++ ) {
+
+		const list = lists.get( colorCodes[ i ] );
+		if ( list !== undefined ) list.push( i );
+		else lists.set( colorCodes[ i ], [ i ] );
 
 	}
 
-	if ( a.colorCode < b.colorCode ) {
-
-		return - 1;
-
-	}
-
-	return 1;
+	return [ ...lists.keys() ].sort().flatMap( ( colorCode ) => lists.get( colorCode ) );
 
 }
 
-function createObject( loader, elements, elementSize, isConditionalSegments = false, totalElements = null ) {
+// The corners of a line, of a triangle and of the two triangles of a quad
+const LINE_CORNERS = [ 0, 1 ];
+const TRIANGLE_CORNERS = [ 0, 1, 2 ];
+const QUAD_CORNERS = [ 0, 1, 2, 0, 2, 3 ];
+
+function createObject( loader, elements, elementSize, isConditionalSegments = false, totalElements = elements.length, faceNormals = null, cornerNormals = null ) {
 
 	// Creates a LineSegments (elementSize = 2) or a Mesh (elementSize = 3 )
 	// With per face / segment material, implemented with mesh groups and materials array
 
 	// Sort the faces or line segments by color code to make later the mesh groups
-	elements.sort( sortByMaterial );
+	const order = sortByMaterial( elements );
 
-	if ( totalElements === null ) {
-
-		totalElements = elements.length;
-
-	}
-
+	const { points, size } = elements;
 	const positions = new Float32Array( elementSize * totalElements * 3 );
 	const normals = elementSize === 3 ? new Float32Array( elementSize * totalElements * 3 ) : null;
 	const materials = [];
 
-	const quadArray = new Array( 6 );
 	const bufferGeometry = new BufferGeometry();
 	let prevMaterial = null;
 	let index0 = 0;
 	let numGroupVerts = 0;
 	let offset = 0;
 
-	for ( let iElem = 0, nElem = elements.length; iElem < nElem; iElem ++ ) {
+	for ( let iElem = 0, nElem = order.length; iElem < nElem; iElem ++ ) {
 
-		const elem = elements[ iElem ];
-		let vertices = elem.vertices;
-		if ( vertices.length === 4 ) {
+		const elem = order[ iElem ];
+		const colorCode = elements.colorCodes[ elem ];
+		const corners = elementSize === 2 ? LINE_CORNERS : elements.corners[ elem ] === 4 ? QUAD_CORNERS : TRIANGLE_CORNERS;
 
-			quadArray[ 0 ] = vertices[ 0 ];
-			quadArray[ 1 ] = vertices[ 1 ];
-			quadArray[ 2 ] = vertices[ 2 ];
-			quadArray[ 3 ] = vertices[ 0 ];
-			quadArray[ 4 ] = vertices[ 2 ];
-			quadArray[ 5 ] = vertices[ 3 ];
-			vertices = quadArray;
-
-		}
-
-		const sideCount = elementSize === 3 && elem.doubleSided ? 2 : 1;
-		const sideVertCount = vertices.length;
+		const sideCount = elementSize === 3 && elements.doubleSided[ elem ] ? 2 : 1;
+		const sideVertCount = corners.length;
 		const totalVertCount = sideVertCount * sideCount;
 
 		for ( let s = 0; s < sideCount; s ++ ) {
 
+			// front side: original order; back side: reversed winding, with the normals in the other direction
+			const sign = s === 0 ? 1 : - 1;
+
 			for ( let j = 0; j < sideVertCount; j ++ ) {
 
-				// front side: original order; back side: reversed winding
-				const v = vertices[ s === 0 ? j : sideVertCount - 1 - j ];
+				const corner = corners[ s === 0 ? j : sideVertCount - 1 - j ];
+				const v = 3 * ( elem * size + corner );
 				const index = offset + ( s * sideVertCount + j ) * 3;
-				positions[ index + 0 ] = v.x;
-				positions[ index + 1 ] = v.y;
-				positions[ index + 2 ] = v.z;
+				positions[ index ] = points[ v ];
+				positions[ index + 1 ] = points[ v + 1 ];
+				positions[ index + 2 ] = points[ v + 2 ];
 
-			}
+				if ( normals !== null ) {
 
-		}
-
-		// create the normals array if this is a set of faces
-		if ( elementSize === 3 ) {
-
-			if ( ! elem.faceNormal ) {
-
-				const v0 = vertices[ 0 ];
-				const v1 = vertices[ 1 ];
-				const v2 = vertices[ 2 ];
-				_tempVec0.subVectors( v1, v0 );
-				_tempVec1.subVectors( v2, v1 );
-				elem.faceNormal = new Vector3()
-					.crossVectors( _tempVec0, _tempVec1 )
-					.normalize();
-
-			}
-
-			let elemNormals = elem.normals;
-			if ( elemNormals.length === 4 ) {
-
-				quadArray[ 0 ] = elemNormals[ 0 ];
-				quadArray[ 1 ] = elemNormals[ 1 ];
-				quadArray[ 2 ] = elemNormals[ 2 ];
-				quadArray[ 3 ] = elemNormals[ 0 ];
-				quadArray[ 4 ] = elemNormals[ 2 ];
-				quadArray[ 5 ] = elemNormals[ 3 ];
-				elemNormals = quadArray;
-
-			}
-
-			const normalCount = elemNormals.length;
-			for ( let s = 0; s < sideCount; s ++ ) {
-
-				const sign = s === 0 ? 1 : - 1;
-				for ( let j = 0; j < normalCount; j ++ ) {
-
-					// back side reuses the front normals in reversed order, with negated direction
-					const idx = s === 0 ? j : normalCount - 1 - j;
-					let n = elem.faceNormal;
-					if ( elemNormals[ idx ] ) {
-
-						n = elemNormals[ idx ].norm;
-
-					}
-
-					const index = offset + ( s * normalCount + j ) * 3;
-					normals[ index + 0 ] = sign * n.x;
-					normals[ index + 1 ] = sign * n.y;
-					normals[ index + 2 ] = sign * n.z;
+					const from = cornerNormals || faceNormals;
+					const n = cornerNormals !== null ? v : 3 * elem;
+					normals[ index ] = sign * from[ n ];
+					normals[ index + 1 ] = sign * from[ n + 1 ];
+					normals[ index + 2 ] = sign * from[ n + 2 ];
 
 				}
 
@@ -1588,7 +1571,7 @@ function createObject( loader, elements, elementSize, isConditionalSegments = fa
 
 		}
 
-		if ( prevMaterial !== elem.colorCode ) {
+		if ( prevMaterial !== colorCode ) {
 
 			if ( prevMaterial !== null ) {
 
@@ -1596,7 +1579,7 @@ function createObject( loader, elements, elementSize, isConditionalSegments = fa
 
 			}
 
-			const material = elem.material;
+			const material = elements.materials[ elem ];
 
 			if ( material !== null ) {
 
@@ -1624,11 +1607,11 @@ function createObject( loader, elements, elementSize, isConditionalSegments = fa
 
 				// If a material has not been made available yet then keep the color code string in the material array
 				// to save the spot for the material once a parent scopes materials are being applied to the object.
-				materials.push( elem.colorCode );
+				materials.push( colorCode );
 
 			}
 
-			prevMaterial = elem.colorCode;
+			prevMaterial = colorCode;
 			index0 = offset / 3;
 			numGroupVerts = totalVertCount;
 
@@ -1683,36 +1666,19 @@ function createObject( loader, elements, elementSize, isConditionalSegments = fa
 		const controlArray0 = new Float32Array( elements.length * 3 * 2 );
 		const controlArray1 = new Float32Array( elements.length * 3 * 2 );
 		const directionArray = new Float32Array( elements.length * 3 * 2 );
-		for ( let i = 0, l = elements.length; i < l; i ++ ) {
+		for ( let i = 0, l = order.length; i < l; i ++ ) {
 
-			const os = elements[ i ];
-			const vertices = os.vertices;
-			const controlPoints = os.controlPoints;
-			const c0 = controlPoints[ 0 ];
-			const c1 = controlPoints[ 1 ];
-			const v0 = vertices[ 0 ];
-			const v1 = vertices[ 1 ];
+			const v = 12 * order[ i ];
 			const index = i * 3 * 2;
-			controlArray0[ index + 0 ] = c0.x;
-			controlArray0[ index + 1 ] = c0.y;
-			controlArray0[ index + 2 ] = c0.z;
-			controlArray0[ index + 3 ] = c0.x;
-			controlArray0[ index + 4 ] = c0.y;
-			controlArray0[ index + 5 ] = c0.z;
 
-			controlArray1[ index + 0 ] = c1.x;
-			controlArray1[ index + 1 ] = c1.y;
-			controlArray1[ index + 2 ] = c1.z;
-			controlArray1[ index + 3 ] = c1.x;
-			controlArray1[ index + 4 ] = c1.y;
-			controlArray1[ index + 5 ] = c1.z;
+			for ( let j = 0; j < 6; j ++ ) {
 
-			directionArray[ index + 0 ] = v1.x - v0.x;
-			directionArray[ index + 1 ] = v1.y - v0.y;
-			directionArray[ index + 2 ] = v1.z - v0.z;
-			directionArray[ index + 3 ] = v1.x - v0.x;
-			directionArray[ index + 4 ] = v1.y - v0.y;
-			directionArray[ index + 5 ] = v1.z - v0.z;
+				const axis = j % 3;
+				controlArray0[ index + j ] = points[ v + 6 + axis ];
+				controlArray1[ index + j ] = points[ v + 9 + axis ];
+				directionArray[ index + j ] = points[ v + 3 + axis ] - points[ v + axis ];
+
+			}
 
 		}
 

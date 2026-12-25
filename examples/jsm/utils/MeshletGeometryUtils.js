@@ -1,8 +1,9 @@
-import { Box3, StorageBufferAttribute, Vector4 } from 'three/webgpu';
+import { Box3, BufferAttribute, StorageBufferAttribute, Vector4 } from 'three/webgpu';
 import { vec2, storage, uniform, uniformArray } from 'three/tsl';
 
 import { MeshoptClusterizer } from '../libs/meshopt_clusterizer.module.js';
 import { MeshoptSimplifier } from '../libs/meshopt_simplifier.module.js';
+import { NO_EDGE, groupHalfEdges, weldExact } from '../wasm/RustyTopology.js';
 
 /**
  * Utilities to process geometries into clusters (meshlets) of 64 triangles with a chain of simplified
@@ -288,10 +289,12 @@ export function createMeshlets( geometry, group = null, { hierarchy = false } = 
 
 	// the levels: arrays of clusters with the vertices of their triangles and their bounds
 
-	hierarchy = hierarchy === true && getBoundaryRatio( sourceIndices, positions ) <= OPEN_BOUNDARY_RATIO;
+	const positionIds = hierarchy === true ? getPositionIds( positions ) : null;
+
+	hierarchy = hierarchy === true && getBoundaryRatio( sourceIndices, positionIds ) <= OPEN_BOUNDARY_RATIO;
 
 	const lods = hierarchy === true
-		? buildBands( buildHierarchy( sourceIndices, positions, simplifierAttributes, boundingSphere ) )
+		? buildBands( buildHierarchy( sourceIndices, positions, positionIds, simplifierAttributes, boundingSphere ) )
 		: buildLevels( sourceIndices, positions, simplifierAttributes, sourceScale );
 
 	let totalChunks = 0;
@@ -512,56 +515,30 @@ function buildLevels( sourceIndices, positions, simplifierAttributes, sourceScal
 
 function getPositionIds( positions ) {
 
-	const ids = new Map();
-	const position = new Uint32Array( positions.length / 3 );
-	const bits = new Uint32Array( positions.buffer, positions.byteOffset, positions.length );
+	// the positions are compared by their bits, in halves that a float holds exactly
 
-	for ( let v = 0; v < position.length; v ++ ) {
+	const halves = new Uint16Array( positions.buffer, positions.byteOffset, positions.length * 2 );
 
-		const key = bits[ v * 3 ] + ',' + bits[ v * 3 + 1 ] + ',' + bits[ v * 3 + 2 ];
-		let id = ids.get( key );
-
-		if ( id === undefined ) {
-
-			id = ids.size;
-			ids.set( key, id );
-
-		}
-
-		position[ v ] = id;
-
-	}
-
-	return { position, count: ids.size };
+	return weldExact( [ new BufferAttribute( new Float32Array( halves ), 6 ) ] );
 
 }
 
 // the fraction of the edges used by one triangle only, by position: high for open surfaces like foliage cards
 
-function getBoundaryRatio( indices, positions ) {
+function getBoundaryRatio( indices, position ) {
 
-	const { position, count } = getPositionIds( positions );
+	const start = new Uint32Array( indices.length ), end = new Uint32Array( indices.length );
 
-	const edges = new Map();
+	for ( let i = 0; i < indices.length; i ++ ) {
 
-	for ( let i = 0; i < indices.length; i += 3 ) {
-
-		for ( let k = 0; k < 3; k ++ ) {
-
-			const a = position[ indices[ i + k ] ], b = position[ indices[ i + ( k + 1 ) % 3 ] ];
-			const key = Math.min( a, b ) * count + Math.max( a, b );
-
-			edges.set( key, ( edges.get( key ) || 0 ) + 1 );
-
-		}
+		start[ i ] = position[ indices[ i ] ];
+		end[ i ] = position[ indices[ i % 3 === 2 ? i - 2 : i + 1 ] ];
 
 	}
 
-	let boundary = 0;
+	const { first, next } = groupHalfEdges( start, end );
 
-	for ( const count of edges.values() ) if ( count === 1 ) boundary ++;
-
-	return boundary / Math.max( 1, edges.size );
+	return first.filter( ( edge ) => next[ edge ] === NO_EDGE ).length / Math.max( 1, first.length );
 
 }
 
@@ -775,7 +752,7 @@ function groupClusters( clusters, positionIds ) {
 // clusters store them as their own: the parents are drawn instead of the clusters of the group once their error is small
 // enough on the screen. the errors grow and the spheres contain the spheres of the children, so the choice is consistent
 
-function buildHierarchy( sourceIndices, positions, simplifierAttributes, boundingSphere ) {
+function buildHierarchy( sourceIndices, positions, position, simplifierAttributes, boundingSphere ) {
 
 	const vertexCount = positions.length / 3;
 	const all = [];
@@ -800,10 +777,8 @@ function buildHierarchy( sourceIndices, positions, simplifierAttributes, boundin
 
 	// the borders of the groups are found by position, so the vertices of a seam crossing a border are locked on both sides
 
-	const { position, count: positionCount } = getPositionIds( positions );
-
-	const groupOf = new Int32Array( positionCount );
-	const locked = new Uint8Array( positionCount );
+	const groupOf = new Int32Array( vertexCount );
+	const locked = new Uint8Array( vertexCount );
 	const local = new Int32Array( vertexCount ).fill( - 1 );
 
 	for ( let level = 0; level < MAX_HIERARCHY_LEVELS && current.length > 1; level ++ ) {

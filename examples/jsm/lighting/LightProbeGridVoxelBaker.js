@@ -53,6 +53,7 @@ import {
 } from 'three/tsl';
 
 import { ATLAS_PADDING, evaluateGridIrradiance } from '../tsl/lighting/LightProbeGridNode.js';
+import { wasmFloodFillAir, wasmVoxelizeTriangles } from '../wasm/RustyWasmCore.js';
 
 const IMAGE_SAMPLE_SIZE = 64;
 const DILATION_PASSES = 12;
@@ -233,6 +234,305 @@ function getMaterialInfo( material, cache, imageCache ) {
 }
 
 /**
+ * Evaluates the material of a triangle. `_emissive` receives the emitted color.
+ *
+ * @private
+ * @param {Object} info - Material info from `getMaterialInfo()`.
+ * @param {number} minOpacity - Triangles below this opacity are left out.
+ * @param {?BufferAttribute} uvAttr - Texture coordinates of the map.
+ * @param {?BufferAttribute} emissiveUVAttr - Texture coordinates of the emissive map.
+ * @param {number} ia - First vertex.
+ * @param {number} ib - Second vertex.
+ * @param {number} ic - Third vertex.
+ * @return {number} The diffuse color as `0xffbbggrr`, or `0` when the triangle is left out.
+ */
+function shadeTriangle( info, minOpacity, uvAttr, emissiveUVAttr, ia, ib, ic ) {
+
+	let alpha = info.opacity;
+	if ( info.color !== null ) _albedo.copy( info.color ); else _albedo.setRGB( 1, 1, 1 );
+
+	if ( uvAttr !== null ) {
+
+		_uva.fromBufferAttribute( uvAttr, ia );
+		_uvb.fromBufferAttribute( uvAttr, ib );
+		_uvc.fromBufferAttribute( uvAttr, ic );
+		_uva.add( _uvb ).add( _uvc ).multiplyScalar( 1 / 3 );
+
+		const texAlpha = sampleTexture( info.map, info.mapSampler, _uva, _texColor );
+		if ( info.mapAlpha === true ) alpha *= texAlpha;
+		_albedo.multiply( _texColor );
+
+	}
+
+	if ( info.alphaTest > 0 && alpha < info.alphaTest ) return 0;
+	if ( alpha < minOpacity ) return 0;
+
+	if ( info.unlit ) {
+
+		_emissive.copy( _albedo );
+		_albedo.setRGB( 0, 0, 0 );
+
+	} else if ( info.emissive !== null ) {
+
+		_emissive.copy( info.emissive ).multiplyScalar( info.emissiveIntensity );
+
+		if ( emissiveUVAttr !== null ) {
+
+			_uva.fromBufferAttribute( emissiveUVAttr, ia );
+			_uvb.fromBufferAttribute( emissiveUVAttr, ib );
+			_uvc.fromBufferAttribute( emissiveUVAttr, ic );
+			_uva.add( _uvb ).add( _uvc ).multiplyScalar( 1 / 3 );
+
+			sampleTexture( info.emissiveMap, info.emissiveMapSampler, _uva, _texColor );
+			_emissive.multiply( _texColor );
+
+		}
+
+	} else {
+
+		_emissive.setRGB( 0, 0, 0 );
+
+	}
+
+	_emissive.setRGB( Math.max( 0, _emissive.r ), Math.max( 0, _emissive.g ), Math.max( 0, _emissive.b ) );
+
+	// Metals have no diffuse albedo, but only diffuse bounces are traced:
+	// keep part of it to stand in for the light they reflect specularly
+	const diffuseScale = 1 - info.metalness * 0.7;
+	const r8 = Math.min( 255, Math.max( 0, Math.round( _albedo.r * diffuseScale * 255 ) ) );
+	const g8 = Math.min( 255, Math.max( 0, Math.round( _albedo.g * diffuseScale * 255 ) ) );
+	const b8 = Math.min( 255, Math.max( 0, Math.round( _albedo.b * diffuseScale * 255 ) ) );
+
+	return ( 0xff000000 | b8 << 16 | g8 << 8 | r8 ) >>> 0;
+
+}
+
+/**
+ * Returns the positions of a geometry as numbers in a row.
+ *
+ * @private
+ * @param {(BufferAttribute|InterleavedBufferAttribute)} attribute - The position attribute.
+ * @return {(Float32Array|Float64Array)} The positions.
+ */
+function getPositions( attribute ) {
+
+	const { array, count } = attribute;
+
+	if ( array instanceof Float32Array && attribute.itemSize === 3 && attribute.isInterleavedBufferAttribute !== true ) {
+
+		return array.subarray( 0, count * 3 );
+
+	}
+
+	const positions = new Float64Array( count * 3 );
+	for ( let i = 0; i < count; i ++ ) _va.fromBufferAttribute( attribute, i ).toArray( positions, i * 3 );
+	return positions;
+
+}
+
+/**
+ * Adds the colors of all triangles to the voxels they pass through and writes the means.
+ * JavaScript version of `wasmVoxelizeTriangles()`, which documents the parameters.
+ *
+ * @private
+ * @param {Array<Object>} geometries - Positions and indices.
+ * @param {Array<Object>} draws - What to voxelize.
+ * @param {Vector3} lo - World minimum of the voxels.
+ * @param {number} voxelSize - World size of one voxel.
+ * @param {Vector3} dims - Number of voxels per axis.
+ * @param {Uint8Array} voxels - Receives RGBA8 voxels.
+ * @return {{ triangles: number, emissive: ?Uint16Array }} The number of triangles in the grid and the emissive voxels.
+ */
+function voxelizeTriangles( geometries, draws, lo, voxelSize, dims, voxels ) {
+
+	const { x: vx, y: vy, z: vz } = dims;
+	const { x: loX, y: loY, z: loZ } = lo;
+	const hiX = loX + vx * voxelSize;
+	const hiY = loY + vy * voxelSize;
+	const hiZ = loZ + vz * voxelSize;
+	const invVoxel = 1 / voxelSize;
+	const stepSize = voxelSize / 3;
+	const voxelCount = vx * vy * vz;
+
+	const sumR = new Uint32Array( voxelCount );
+	const sumG = new Uint32Array( voxelCount );
+	const sumB = new Uint32Array( voxelCount );
+	const counts = new Uint32Array( voxelCount );
+	let sumER = null;
+	let sumEG = null;
+	let sumEB = null;
+	let triangles = 0;
+
+	const rasterizeTriangle = ( ax, ay, az, bx, by, bz, cx, cy, cz, r8, g8, b8, er, eg, eb ) => {
+
+		const hasTriEmissive = er > 0 || eg > 0 || eb > 0;
+
+		let dAB = ( bx - ax ) * ( bx - ax ) + ( by - ay ) * ( by - ay ) + ( bz - az ) * ( bz - az );
+		const dBC = ( cx - bx ) * ( cx - bx ) + ( cy - by ) * ( cy - by ) + ( cz - bz ) * ( cz - bz );
+		const dCA = ( ax - cx ) * ( ax - cx ) + ( ay - cy ) * ( ay - cy ) + ( az - cz ) * ( az - cz );
+
+		if ( dBC >= dAB && dBC >= dCA ) {
+
+			const tx = ax, ty = ay, tz = az;
+			ax = bx; ay = by; az = bz;
+			bx = cx; by = cy; bz = cz;
+			cx = tx; cy = ty; cz = tz;
+			dAB = dBC;
+
+		} else if ( dCA >= dAB && dCA >= dBC ) {
+
+			const tx = ax, ty = ay, tz = az;
+			ax = cx; ay = cy; az = cz;
+			cx = bx; cy = by; cz = bz;
+			bx = tx; by = ty; bz = tz;
+			dAB = dCA;
+
+		}
+
+		const abX = bx - ax, abY = by - ay, abZ = bz - az;
+		const acX = cx - ax, acY = cy - ay, acZ = cz - az;
+		const baseLen = Math.sqrt( dAB ) || 1e-9;
+
+		const crX = abY * acZ - abZ * acY;
+		const crY = abZ * acX - abX * acZ;
+		const crZ = abX * acY - abY * acX;
+		const altitude = Math.sqrt( crX * crX + crY * crY + crZ * crZ ) / baseLen;
+
+		const nRows = Math.max( 1, Math.ceil( altitude / stepSize ) );
+
+		for ( let row = 0; row <= nRows; row ++ ) {
+
+			const v = row / nRows;
+			const oneMinusV = 1 - v;
+			const nCols = Math.max( 1, Math.ceil( baseLen * oneMinusV / stepSize ) );
+
+			const px0 = ax + acX * v;
+			const py0 = ay + acY * v;
+			const pz0 = az + acZ * v;
+			const sx = abX * oneMinusV;
+			const sy = abY * oneMinusV;
+			const sz = abZ * oneMinusV;
+
+			for ( let col = 0; col <= nCols; col ++ ) {
+
+				const u = col / nCols;
+				const ix = Math.floor( ( px0 + sx * u - loX ) * invVoxel );
+				const iy = Math.floor( ( py0 + sy * u - loY ) * invVoxel );
+				const iz = Math.floor( ( pz0 + sz * u - loZ ) * invVoxel );
+
+				if ( ix < 0 || iy < 0 || iz < 0 || ix >= vx || iy >= vy || iz >= vz ) continue;
+
+				const idx = ix + vx * ( iy + vy * iz );
+				sumR[ idx ] += r8;
+				sumG[ idx ] += g8;
+				sumB[ idx ] += b8;
+				counts[ idx ] ++;
+
+				if ( hasTriEmissive ) {
+
+					sumER[ idx ] += er;
+					sumEG[ idx ] += eg;
+					sumEB[ idx ] += eb;
+
+				}
+
+			}
+
+		}
+
+	};
+
+	for ( const draw of draws ) {
+
+		const { positions, index } = geometries[ draw.geometry ];
+		const { start, colors, emissive } = draw;
+		_matrix.fromArray( draw.matrix );
+
+		for ( let t = 0; t < colors.length; t ++ ) {
+
+			const color = colors[ t ];
+			if ( color === 0 ) continue;
+
+			const i = start + t * 3;
+			_va.fromArray( positions, ( index !== null ? index[ i ] : i ) * 3 ).applyMatrix4( _matrix );
+			_vb.fromArray( positions, ( index !== null ? index[ i + 1 ] : i + 1 ) * 3 ).applyMatrix4( _matrix );
+			_vc.fromArray( positions, ( index !== null ? index[ i + 2 ] : i + 2 ) * 3 ).applyMatrix4( _matrix );
+
+			if ( Math.max( _va.x, _vb.x, _vc.x ) < loX || Math.min( _va.x, _vb.x, _vc.x ) > hiX ) continue;
+			if ( Math.max( _va.y, _vb.y, _vc.y ) < loY || Math.min( _va.y, _vb.y, _vc.y ) > hiY ) continue;
+			if ( Math.max( _va.z, _vb.z, _vc.z ) < loZ || Math.min( _va.z, _vb.z, _vc.z ) > hiZ ) continue;
+
+			const er = emissive !== null ? emissive[ t * 3 ] : 0;
+			const eg = emissive !== null ? emissive[ t * 3 + 1 ] : 0;
+			const eb = emissive !== null ? emissive[ t * 3 + 2 ] : 0;
+
+			if ( ( er > 0 || eg > 0 || eb > 0 ) && sumER === null ) {
+
+				sumER = new Float32Array( voxelCount );
+				sumEG = new Float32Array( voxelCount );
+				sumEB = new Float32Array( voxelCount );
+
+			}
+
+			rasterizeTriangle( _va.x, _va.y, _va.z, _vb.x, _vb.y, _vb.z, _vc.x, _vc.y, _vc.z, color & 255, color >>> 8 & 255, color >>> 16 & 255, er, eg, eb );
+			triangles ++;
+
+		}
+
+	}
+
+	for ( let i = 0; i < voxelCount; i ++ ) {
+
+		const c = counts[ i ];
+		const off = i * 4;
+
+		if ( c > 0 ) {
+
+			voxels[ off ] = Math.min( 255, Math.round( Math.sqrt( sumR[ i ] / ( c * 255 ) ) * 255 ) );
+			voxels[ off + 1 ] = Math.min( 255, Math.round( Math.sqrt( sumG[ i ] / ( c * 255 ) ) * 255 ) );
+			voxels[ off + 2 ] = Math.min( 255, Math.round( Math.sqrt( sumB[ i ] / ( c * 255 ) ) * 255 ) );
+			voxels[ off + 3 ] = 255;
+
+		} else {
+
+			voxels[ off ] = 0;
+			voxels[ off + 1 ] = 0;
+			voxels[ off + 2 ] = 0;
+			voxels[ off + 3 ] = 0;
+
+		}
+
+	}
+
+	let texels = null;
+
+	if ( sumER !== null ) {
+
+		for ( let i = 0; i < voxelCount; i ++ ) {
+
+			const c = counts[ i ];
+
+			if ( c > 0 && ( sumER[ i ] > 0 || sumEG[ i ] > 0 || sumEB[ i ] > 0 ) ) {
+
+				if ( texels === null ) texels = new Uint16Array( voxelCount * 4 );
+
+				const off = i * 4;
+				const invC = 1 / c;
+				texels[ off ] = toHalfFloat( sumER[ i ] * invC );
+				texels[ off + 1 ] = toHalfFloat( sumEG[ i ] * invC );
+				texels[ off + 2 ] = toHalfFloat( sumEB[ i ] * invC );
+
+			}
+
+		}
+
+	}
+
+	return { triangles, emissive: texels };
+
+}
+
+/**
  * Flood-fills air voxels reachable from world-space seed points.
  *
  * @private
@@ -248,22 +548,8 @@ function floodFillAir( voxels, dims, lo, voxelSize, seeds ) {
 	const { x: vx, y: vy, z: vz } = dims;
 	const total = vx * vy * vz;
 	const strideZ = vx * vy;
-	const mask = new Uint8Array( total );
-	const queue = new Int32Array( total );
-	let head = 0;
-	let tail = 0;
-
-	// Marks an air voxel as reachable and queues it, once
-	const visit = ( idx ) => {
-
-		if ( mask[ idx ] === 0 && voxels[ idx * 4 + 3 ] === 0 ) {
-
-			mask[ idx ] = 1;
-			queue[ tail ++ ] = idx;
-
-		}
-
-	};
+	const starts = [];
+	let open = false;
 
 	for ( let s = 0; s < seeds.length; s ++ ) {
 
@@ -271,30 +557,60 @@ function floodFillAir( voxels, dims, lo, voxelSize, seeds ) {
 		const ix = Math.max( 0, Math.min( vx - 1, Math.floor( ( seed[ 0 ] - lo.x ) / voxelSize ) ) );
 		const iy = Math.max( 0, Math.min( vy - 1, Math.floor( ( seed[ 1 ] - lo.y ) / voxelSize ) ) );
 		const iz = Math.max( 0, Math.min( vz - 1, Math.floor( ( seed[ 2 ] - lo.z ) / voxelSize ) ) );
+		const idx = ix + vx * ( iy + vy * iz );
 
-		visit( ix + vx * ( iy + vy * iz ) );
+		starts.push( idx );
+		if ( voxels[ idx * 4 + 3 ] === 0 ) open = true;
 
 	}
 
-	if ( tail === 0 ) {
+	if ( open === false ) {
 
 		console.warn( 'THREE.LightProbeGridVoxelBaker: No seed is in open air, so no probe will be lit.' );
 
 	}
 
-	while ( head < tail ) {
+	const reached = wasmFloodFillAir( voxels, vx, vy, vz, starts );
+	if ( reached !== null ) return reached;
 
-		const idx = queue[ head ++ ];
-		const ix = idx % vx;
-		const iy = Math.floor( idx / vx ) % vy;
+	const mask = new Uint8Array( total );
+
+	// Queues the first voxel of each run of air that is not reached yet
+	const queueRuns = ( from, to ) => {
+
+		let inRun = false;
+
+		for ( let i = from; i < to; i ++ ) {
+
+			const air = mask[ i ] === 0 && voxels[ i * 4 + 3 ] === 0;
+			if ( air && ! inRun ) starts.push( i );
+			inRun = air;
+
+		}
+
+	};
+
+	// Fills whole runs along x
+	while ( starts.length > 0 ) {
+
+		const idx = starts.pop();
+		if ( mask[ idx ] !== 0 || voxels[ idx * 4 + 3 ] !== 0 ) continue;
+
+		const row = idx - idx % vx;
+		let from = idx;
+		let to = idx + 1;
+
+		while ( from > row && voxels[ ( from - 1 ) * 4 + 3 ] === 0 ) from --;
+		while ( to < row + vx && voxels[ to * 4 + 3 ] === 0 ) to ++;
+		for ( let i = from; i < to; i ++ ) mask[ i ] = 1;
+
+		const iy = ( row / vx ) % vy;
 		const iz = Math.floor( idx / strideZ );
 
-		if ( ix > 0 ) visit( idx - 1 );
-		if ( ix < vx - 1 ) visit( idx + 1 );
-		if ( iy > 0 ) visit( idx - vx );
-		if ( iy < vy - 1 ) visit( idx + vx );
-		if ( iz > 0 ) visit( idx - strideZ );
-		if ( iz < vz - 1 ) visit( idx + strideZ );
+		if ( iy > 0 ) queueRuns( from - vx, to - vx );
+		if ( iy < vy - 1 ) queueRuns( from + vx, to + vx );
+		if ( iz > 0 ) queueRuns( from - strideZ, to - strideZ );
+		if ( iz < vz - 1 ) queueRuns( from + strideZ, to + strideZ );
 
 	}
 
@@ -1027,105 +1343,13 @@ class LightProbeGridVoxelBaker {
 		const minOpacity = options.minOpacity !== undefined ? options.minOpacity : 0.2;
 		const exclude = options.exclude || null;
 
-		const { x: vx, y: vy, z: vz } = this._uniforms.vDims.value;
-		const { x: loX, y: loY, z: loZ } = this._uniforms.vMin.value;
-		const voxelSize = this.voxelSize;
-		const invVoxel = 1 / voxelSize;
-		const stepSize = voxelSize / 3;
-		const voxelCount = vx * vy * vz;
-
-		const sumR = new Uint32Array( voxelCount );
-		const sumG = new Uint32Array( voxelCount );
-		const sumB = new Uint32Array( voxelCount );
-		const counts = new Uint32Array( voxelCount );
-		let sumER = null;
-		let sumEG = null;
-		let sumEB = null;
-
+		const geometries = [];
+		const draws = [];
+		const geometryCache = new Map();
 		const materialCache = new Map();
 		const imageCache = new Map();
-		let triangleCount = 0;
 
-		const rasterizeTriangle = ( ax, ay, az, bx, by, bz, cx, cy, cz, r8, g8, b8, er, eg, eb ) => {
-
-			const hasTriEmissive = er > 0 || eg > 0 || eb > 0;
-
-			let dAB = ( bx - ax ) * ( bx - ax ) + ( by - ay ) * ( by - ay ) + ( bz - az ) * ( bz - az );
-			const dBC = ( cx - bx ) * ( cx - bx ) + ( cy - by ) * ( cy - by ) + ( cz - bz ) * ( cz - bz );
-			const dCA = ( ax - cx ) * ( ax - cx ) + ( ay - cy ) * ( ay - cy ) + ( az - cz ) * ( az - cz );
-
-			if ( dBC >= dAB && dBC >= dCA ) {
-
-				const tx = ax, ty = ay, tz = az;
-				ax = bx; ay = by; az = bz;
-				bx = cx; by = cy; bz = cz;
-				cx = tx; cy = ty; cz = tz;
-				dAB = dBC;
-
-			} else if ( dCA >= dAB && dCA >= dBC ) {
-
-				const tx = ax, ty = ay, tz = az;
-				ax = cx; ay = cy; az = cz;
-				cx = bx; cy = by; cz = bz;
-				bx = tx; by = ty; bz = tz;
-				dAB = dCA;
-
-			}
-
-			const abX = bx - ax, abY = by - ay, abZ = bz - az;
-			const acX = cx - ax, acY = cy - ay, acZ = cz - az;
-			const baseLen = Math.sqrt( dAB ) || 1e-9;
-
-			const crX = abY * acZ - abZ * acY;
-			const crY = abZ * acX - abX * acZ;
-			const crZ = abX * acY - abY * acX;
-			const altitude = Math.sqrt( crX * crX + crY * crY + crZ * crZ ) / baseLen;
-
-			const nRows = Math.max( 1, Math.ceil( altitude / stepSize ) );
-
-			for ( let row = 0; row <= nRows; row ++ ) {
-
-				const v = row / nRows;
-				const oneMinusV = 1 - v;
-				const nCols = Math.max( 1, Math.ceil( baseLen * oneMinusV / stepSize ) );
-
-				const px0 = ax + acX * v;
-				const py0 = ay + acY * v;
-				const pz0 = az + acZ * v;
-				const sx = abX * oneMinusV;
-				const sy = abY * oneMinusV;
-				const sz = abZ * oneMinusV;
-
-				for ( let col = 0; col <= nCols; col ++ ) {
-
-					const u = col / nCols;
-					const ix = Math.floor( ( px0 + sx * u - loX ) * invVoxel );
-					const iy = Math.floor( ( py0 + sy * u - loY ) * invVoxel );
-					const iz = Math.floor( ( pz0 + sz * u - loZ ) * invVoxel );
-
-					if ( ix < 0 || iy < 0 || iz < 0 || ix >= vx || iy >= vy || iz >= vz ) continue;
-
-					const idx = ix + vx * ( iy + vy * iz );
-					sumR[ idx ] += r8;
-					sumG[ idx ] += g8;
-					sumB[ idx ] += b8;
-					counts[ idx ] ++;
-
-					if ( hasTriEmissive ) {
-
-						sumER[ idx ] += er;
-						sumEG[ idx ] += eg;
-						sumEB[ idx ] += eb;
-
-					}
-
-				}
-
-			}
-
-		};
-
-		const processMesh = ( mesh, matrixWorld ) => {
+		const collectMesh = ( mesh ) => {
 
 			const geometry = mesh.geometry;
 			const posAttr = geometry.getAttribute( 'position' );
@@ -1138,10 +1362,6 @@ class LightProbeGridVoxelBaker {
 				? geometry.groups
 				: [ { start: 0, count: vertexCount, materialIndex: 0 } ];
 
-			const hiX = loX + vx * voxelSize;
-			const hiY = loY + vy * voxelSize;
-			const hiZ = loZ + vz * voxelSize;
-
 			for ( let g = 0; g < groups.length; g ++ ) {
 
 				const group = groups[ g ];
@@ -1151,92 +1371,60 @@ class LightProbeGridVoxelBaker {
 				const info = getMaterialInfo( material, materialCache, imageCache );
 				if ( info.opacity < minOpacity ) continue;
 
-				const uvAttr = info.map !== null ? geometry.getAttribute( info.map.channel > 0 ? 'uv' + info.map.channel : 'uv' ) : null;
-				const emissiveUVAttr = info.emissiveMap !== null ? geometry.getAttribute( info.emissiveMap.channel > 0 ? 'uv' + info.emissiveMap.channel : 'uv' ) : null;
-				// Metals have no diffuse albedo, but only diffuse bounces are traced:
-				// keep part of it to stand in for the light they reflect specularly
-				const diffuseScale = 1 - info.metalness * 0.7;
+				const uvAttr = ( info.map !== null && geometry.getAttribute( info.map.channel > 0 ? 'uv' + info.map.channel : 'uv' ) ) || null;
+				const emissiveUVAttr = ( info.emissiveMap !== null && geometry.getAttribute( info.emissiveMap.channel > 0 ? 'uv' + info.emissiveMap.channel : 'uv' ) ) || null;
 				const start = group.start;
-				const end = Math.min( vertexCount, group.start + group.count );
+				const triangleCount = Math.floor( ( Math.min( vertexCount, group.start + group.count ) - start ) / 3 );
+				if ( triangleCount <= 0 ) continue;
 
-				for ( let i = start; i + 2 < end; i += 3 ) {
+				const colors = new Uint32Array( triangleCount );
+				const emissive = ( info.unlit || info.emissive !== null ) ? new Float64Array( triangleCount * 3 ) : null;
+				const textured = uvAttr !== null || emissiveUVAttr !== null;
 
-					const ia = index !== null ? index.getX( i ) : i;
-					const ib = index !== null ? index.getX( i + 1 ) : i + 1;
-					const ic = index !== null ? index.getX( i + 2 ) : i + 2;
+				for ( let t = 0; t < triangleCount; t ++ ) {
 
-					_va.fromBufferAttribute( posAttr, ia ).applyMatrix4( matrixWorld );
-					_vb.fromBufferAttribute( posAttr, ib ).applyMatrix4( matrixWorld );
-					_vc.fromBufferAttribute( posAttr, ic ).applyMatrix4( matrixWorld );
+					const i = start + t * 3;
 
-					if ( Math.max( _va.x, _vb.x, _vc.x ) < loX || Math.min( _va.x, _vb.x, _vc.x ) > hiX ) continue;
-					if ( Math.max( _va.y, _vb.y, _vc.y ) < loY || Math.min( _va.y, _vb.y, _vc.y ) > hiY ) continue;
-					if ( Math.max( _va.z, _vb.z, _vc.z ) < loZ || Math.min( _va.z, _vb.z, _vc.z ) > hiZ ) continue;
+					// Without textures, all triangles look the same
+					if ( textured ) {
 
-					let alpha = info.opacity;
-					if ( info.color !== null ) _albedo.copy( info.color ); else _albedo.setRGB( 1, 1, 1 );
-
-					if ( uvAttr !== null && uvAttr !== undefined ) {
-
-						_uva.fromBufferAttribute( uvAttr, ia );
-						_uvb.fromBufferAttribute( uvAttr, ib );
-						_uvc.fromBufferAttribute( uvAttr, ic );
-						_uva.add( _uvb ).add( _uvc ).multiplyScalar( 1 / 3 );
-
-						const texAlpha = sampleTexture( info.map, info.mapSampler, _uva, _texColor );
-						if ( info.mapAlpha === true ) alpha *= texAlpha;
-						_albedo.multiply( _texColor );
-
-					}
-
-					if ( info.alphaTest > 0 && alpha < info.alphaTest ) continue;
-					if ( alpha < minOpacity ) continue;
-
-					if ( info.unlit ) {
-
-						_emissive.copy( _albedo );
-						_albedo.setRGB( 0, 0, 0 );
-
-					} else if ( info.emissive !== null ) {
-
-						_emissive.copy( info.emissive ).multiplyScalar( info.emissiveIntensity );
-
-						if ( emissiveUVAttr !== null && emissiveUVAttr !== undefined ) {
-
-							_uva.fromBufferAttribute( emissiveUVAttr, ia );
-							_uvb.fromBufferAttribute( emissiveUVAttr, ib );
-							_uvc.fromBufferAttribute( emissiveUVAttr, ic );
-							_uva.add( _uvb ).add( _uvc ).multiplyScalar( 1 / 3 );
-
-							sampleTexture( info.emissiveMap, info.emissiveMapSampler, _uva, _texColor );
-							_emissive.multiply( _texColor );
-
-						}
+						const ia = index !== null ? index.getX( i ) : i;
+						const ib = index !== null ? index.getX( i + 1 ) : i + 1;
+						const ic = index !== null ? index.getX( i + 2 ) : i + 2;
+						colors[ t ] = shadeTriangle( info, minOpacity, uvAttr, emissiveUVAttr, ia, ib, ic );
 
 					} else {
 
-						_emissive.setRGB( 0, 0, 0 );
+						colors[ t ] = t === 0 ? shadeTriangle( info, minOpacity, null, null, 0, 0, 0 ) : colors[ 0 ];
 
 					}
 
-					const er = Math.max( 0, _emissive.r );
-					const eg = Math.max( 0, _emissive.g );
-					const eb = Math.max( 0, _emissive.b );
+					if ( emissive !== null ) _emissive.toArray( emissive, t * 3 );
 
-					if ( ( er > 0 || eg > 0 || eb > 0 ) && sumER === null ) {
+				}
 
-						sumER = new Float32Array( voxelCount );
-						sumEG = new Float32Array( voxelCount );
-						sumEB = new Float32Array( voxelCount );
+				if ( geometryCache.has( geometry ) === false ) {
+
+					geometryCache.set( geometry, geometries.length );
+					geometries.push( { positions: getPositions( posAttr ), index: index !== null ? index.array : null } );
+
+				}
+
+				const draw = { geometry: geometryCache.get( geometry ), start, matrix: mesh.matrixWorld.elements, colors, emissive };
+
+				if ( mesh.isInstancedMesh === true ) {
+
+					for ( let i = 0; i < mesh.count; i ++ ) {
+
+						mesh.getMatrixAt( i, _matrix );
+						_matrix.premultiply( mesh.matrixWorld );
+						draws.push( { ...draw, matrix: _matrix.toArray() } );
 
 					}
 
-					const r8 = Math.min( 255, Math.max( 0, Math.round( _albedo.r * diffuseScale * 255 ) ) );
-					const g8 = Math.min( 255, Math.max( 0, Math.round( _albedo.g * diffuseScale * 255 ) ) );
-					const b8 = Math.min( 255, Math.max( 0, Math.round( _albedo.b * diffuseScale * 255 ) ) );
+				} else {
 
-					rasterizeTriangle( _va.x, _va.y, _va.z, _vb.x, _vb.y, _vb.z, _vc.x, _vc.y, _vc.z, r8, g8, b8, er, eg, eb );
-					triangleCount ++;
+					draws.push( draw );
 
 				}
 
@@ -1249,83 +1437,28 @@ class LightProbeGridVoxelBaker {
 			if ( object.isMesh !== true || object.isSkyMesh === true || object.geometry === undefined ) return;
 			if ( exclude !== null && exclude.has( object ) ) return;
 
-			if ( object.isInstancedMesh === true ) {
-
-				for ( let i = 0; i < object.count; i ++ ) {
-
-					object.getMatrixAt( i, _matrix );
-					_matrix.premultiply( object.matrixWorld );
-					processMesh( object, _matrix );
-
-				}
-
-			} else {
-
-				processMesh( object, object.matrixWorld );
-
-			}
+			collectMesh( object );
 
 		} );
 
-		const voxels = this.voxels;
+		const lo = this._uniforms.vMin.value;
+		const dims = this._uniforms.vDims.value;
+		const result = wasmVoxelizeTriangles( geometries, draws, lo, this.voxelSize, dims, this.voxels ) ||
+			voxelizeTriangles( geometries, draws, lo, this.voxelSize, dims, this.voxels );
 
-		for ( let i = 0; i < voxelCount; i ++ ) {
-
-			const c = counts[ i ];
-			const off = i * 4;
-
-			if ( c > 0 ) {
-
-				voxels[ off ] = Math.min( 255, Math.round( Math.sqrt( sumR[ i ] / ( c * 255 ) ) * 255 ) );
-				voxels[ off + 1 ] = Math.min( 255, Math.round( Math.sqrt( sumG[ i ] / ( c * 255 ) ) * 255 ) );
-				voxels[ off + 2 ] = Math.min( 255, Math.round( Math.sqrt( sumB[ i ] / ( c * 255 ) ) * 255 ) );
-				voxels[ off + 3 ] = 255;
-
-			} else {
-
-				voxels[ off ] = 0;
-				voxels[ off + 1 ] = 0;
-				voxels[ off + 2 ] = 0;
-				voxels[ off + 3 ] = 0;
-
-			}
-
-		}
-
-		let hasEmissive = false;
-
-		if ( sumER !== null ) {
+		if ( result.emissive !== null ) {
 
 			this._ensureEmissiveTexture();
-			const emissive = this._emissive;
-			emissive.fill( 0 );
-
-			for ( let i = 0; i < voxelCount; i ++ ) {
-
-				const c = counts[ i ];
-
-				if ( c > 0 && ( sumER[ i ] > 0 || sumEG[ i ] > 0 || sumEB[ i ] > 0 ) ) {
-
-					const off = i * 4;
-					const invC = 1 / c;
-					emissive[ off ] = toHalfFloat( sumER[ i ] * invC );
-					emissive[ off + 1 ] = toHalfFloat( sumEG[ i ] * invC );
-					emissive[ off + 2 ] = toHalfFloat( sumEB[ i ] * invC );
-					hasEmissive = true;
-
-				}
-
-			}
-
-			if ( hasEmissive ) this._emissiveTexture.needsUpdate = true;
+			this._emissive.set( result.emissive );
+			this._emissiveTexture.needsUpdate = true;
 
 		}
 
-		this._uniforms.hasEmissive.value = hasEmissive ? 1 : 0;
+		this._uniforms.hasEmissive.value = result.emissive !== null ? 1 : 0;
 
 		this.updateProbeValidity();
 		this.voxelTexture.needsUpdate = true;
-		this.stats.triangles = triangleCount;
+		this.stats.triangles = result.triangles;
 
 	}
 

@@ -15,6 +15,7 @@ import {
 } from 'three';
 
 const _color = new Color();
+const _rgb = [ 0, 0, 0 ];
 
 /**
  * A loader for PLY the PLY format (known as the Polygon
@@ -378,6 +379,24 @@ class PLYLoader extends Loader {
 
 		}
 
+		// Converts a color of the file to the working color space and back to its type.
+		function convertColor( type, r, g, b ) {
+
+			const scale = getColorScale( type );
+			_color.setRGB( r * scale, g * scale, b * scale, SRGBColorSpace );
+			_color.toArray( _rgb );
+
+			if ( ! isFloatType( type ) ) {
+
+				const invScale = 1 / scale;
+				for ( let i = 0; i < 3; i ++ ) _rgb[ i ] = Math.round( _rgb[ i ] * invScale );
+
+			}
+
+			return _rgb;
+
+		}
+
 		function getAttributeDescriptor( properties ) {
 
 			function findProperty( names ) {
@@ -623,27 +642,7 @@ class PLYLoader extends Loader {
 
 				if ( color.usage ) {
 
-					const scale = getColorScale( color.type );
-					const isFloat = isFloatType( color.type );
-
-					// convert to float for color space conversion
-
-					_color.setRGB(
-						element[ color.names[ 0 ] ] * scale,
-						element[ color.names[ 1 ] ] * scale,
-						element[ color.names[ 2 ] ] * scale,
-						SRGBColorSpace
-					);
-
-					// convert back to original type
-
-					const invScale = 1 / scale;
-
-					buffer.colors.push(
-						isFloat ? _color.r : Math.round( _color.r * invScale ),
-						isFloat ? _color.g : Math.round( _color.g * invScale ),
-						isFloat ? _color.b : Math.round( _color.b * invScale )
-					);
+					buffer.colors.push( ...convertColor( color.type, element[ color.names[ 0 ] ], element[ color.names[ 1 ] ], element[ color.names[ 2 ] ] ) );
 
 				}
 
@@ -701,25 +700,7 @@ class PLYLoader extends Loader {
 
 				if ( color.usage ) {
 
-					// convert to float for color space conversion
-
-					const scale = getColorScale( color.type );
-					const isFloat = isFloatType( color.type );
-
-					_color.setRGB(
-						element[ color.names[ 0 ] ] * scale,
-						element[ color.names[ 1 ] ] * scale,
-						element[ color.names[ 2 ] ] * scale,
-						SRGBColorSpace
-					);
-
-					// convert back to original type
-
-					const invScale = 1 / scale;
-
-					const r = isFloat ? _color.r : Math.round( _color.r * invScale );
-					const g = isFloat ? _color.g : Math.round( _color.g * invScale );
-					const b = isFloat ? _color.b : Math.round( _color.b * invScale );
+					const [ r, g, b ] = convertColor( color.type, element[ color.names[ 0 ] ], element[ color.names[ 1 ] ], element[ color.names[ 2 ] ] );
 
 					buffer.faceVertexColors.push( r, g, b );
 					buffer.faceVertexColors.push( r, g, b );
@@ -849,6 +830,121 @@ class PLYLoader extends Loader {
 
 		}
 
+		// Reads all vertices, one property after the other. Same result as handleElement() for each vertex.
+		// Returns the size of the vertices, or -1 when they must be read one by one.
+		function readBinaryVertices( buffer, { properties, count }, attributeDescriptor, body, start ) {
+
+			const { position, normal, uv, color, custom } = attributeDescriptor;
+			const customNames = Object.keys( custom );
+			const offsets = {};
+			let stride = 0;
+
+			for ( const property of properties ) {
+
+				if ( property.type === 'list' ) return - 1;
+				offsets[ property.name ] = { offset: stride, reader: property.valueReader };
+				stride += property.valueReader.size;
+
+			}
+
+			const isShared = customNames.some( ( name ) => [ 'indices', 'vertices', 'normals', 'uvs', 'faceVertexUvs', 'colors', 'faceVertexColors', 'descriptors' ].includes( name ) );
+			if ( isShared || buffer.vertices.length > 0 || ! ( count > 0 && start + count * stride <= body.byteLength ) ) return - 1;
+
+			const read = ( names, type ) => {
+
+				const itemSize = names.length;
+				const { array } = new ( getBufferAttributeClass( type ) )( count * itemSize, itemSize );
+
+				// blocks of rows keep the bytes in the cache while all columns read them
+				for ( let from = 0; from < count; from += 1024 ) {
+
+					const to = Math.min( from + 1024, count );
+
+					for ( let k = 0; k < itemSize; k ++ ) {
+
+						const column = offsets[ names[ k ] ];
+
+						for ( let i = from, at = start + from * stride + ( column ? column.offset : 0 ), o = from * itemSize + k; i < to; i ++, at += stride, o += itemSize ) {
+
+							array[ o ] = column ? column.reader.read( at ) : undefined;
+
+						}
+
+					}
+
+				}
+
+				return array;
+
+			};
+
+			if ( position.usage ) buffer.vertices = read( position.names, position.type );
+			if ( normal.usage ) buffer.normals = read( normal.names, normal.type );
+			if ( uv.usage ) buffer.uvs = read( uv.names, uv.type );
+
+			if ( color.usage ) {
+
+				buffer.colors = read( color.names, 'double' );
+				for ( let i = 0; i < buffer.colors.length; i += 3 ) buffer.colors.set( convertColor( color.type, buffer.colors[ i ], buffer.colors[ i + 1 ], buffer.colors[ i + 2 ] ), i );
+
+			}
+
+			for ( const name of customNames ) buffer[ name ] = read( scope.customPropertyMapping[ name ], custom[ name ].type );
+
+			return count * stride;
+
+		}
+
+		// Reads all faces that have indices only. Same result as handleElement() for each face.
+		// Returns the size of the faces, or -1 when they must be read one by one.
+		function readBinaryFaces( buffer, { properties, count }, attributeDescriptor, body, start ) {
+
+			const lists = properties.filter( ( property ) => property.type === 'list' );
+			const [ list ] = lists;
+
+			if ( lists.length !== 1 || ( list.name !== 'vertex_indices' && list.name !== 'vertex_index' ) || isFloatType( list.countType ) || attributeDescriptor.color.usage ) return - 1;
+
+			const { countReader, valueReader } = list;
+			const { indices } = buffer;
+			const size = valueReader.size;
+			let before = 0, after = 0;
+
+			for ( const property of properties ) {
+
+				if ( property === list ) before = after;
+				else after += property.valueReader.size;
+
+			}
+
+			after -= before;
+			let at = start;
+
+			for ( let i = 0; i < count; i ++ ) {
+
+				at += before;
+				const n = Math.max( 0, countReader.read( at ) );
+				at += countReader.size;
+
+				if ( n === 3 || n === 4 ) {
+
+					const a = valueReader.read( at );
+					const c = valueReader.read( at + 2 * size );
+					indices.push( a, valueReader.read( at + size ), c );
+					if ( n === 4 ) indices.push( a, c, valueReader.read( at + 3 * size ) );
+
+				}
+
+				at += n * size + after;
+
+			}
+
+			// Throws when the last face is cut off
+			if ( at > start ) body.getUint8( at - 1 );
+
+			return at - start;
+
+		}
+
 		function parseBinary( data, header ) {
 
 			const buffer = createBuffer();
@@ -865,6 +961,17 @@ class PLYLoader extends Loader {
 				buffer.descriptors[ elementDesc.name ] = attributeDescriptor;
 
 				setPropertyBinaryReaders( properties, body, little_endian );
+
+				let size = - 1;
+				if ( elementDesc.name === 'vertex' ) size = readBinaryVertices( buffer, elementDesc, attributeDescriptor, body, loc );
+				else if ( elementDesc.name === 'face' ) size = readBinaryFaces( buffer, elementDesc, attributeDescriptor, body, loc );
+
+				if ( size !== - 1 ) {
+
+					loc += size;
+					continue;
+
+				}
 
 				for ( let currentElementCount = 0; currentElementCount < elementDesc.count; currentElementCount ++ ) {
 

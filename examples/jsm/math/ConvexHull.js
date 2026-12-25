@@ -5,6 +5,8 @@ import {
 	Vector3
 } from 'three';
 
+import { wasmConvexHull } from '../wasm/RustyWasmCore.js';
+
 const Visible = 0;
 const Deleted = 1;
 
@@ -1024,12 +1026,66 @@ class ConvexHull {
 	}
 
 	/**
+	 * Computes the same faces with the WebAssembly kernel, for larger inputs.
+	 *
+	 * @private
+	 * @return {boolean} Whether the kernel has computed the hull.
+	 */
+	_computeWithKernel() {
+
+		const vertices = this.vertices;
+
+		if ( vertices.length < 500 ) return false; // the copy costs more than it saves
+
+		const coordinates = new Float64Array( vertices.length * 3 );
+
+		for ( let i = 0, l = vertices.length; i < l; i ++ ) {
+
+			const point = vertices[ i ].point;
+
+			coordinates[ 3 * i ] = point.x;
+			coordinates[ 3 * i + 1 ] = point.y;
+			coordinates[ 3 * i + 2 ] = point.z;
+
+		}
+
+		const hull = wasmConvexHull( coordinates );
+
+		if ( hull === null ) return false;
+
+		const indices = hull.faces;
+		const edges = [];
+
+		this.tolerance = hull.tolerance;
+
+		for ( let i = 0; i < indices.length; i += 6 ) {
+
+			const face = Face.create( vertices[ indices[ i ] ], vertices[ indices[ i + 1 ] ], vertices[ indices[ i + 2 ] ] );
+
+			this.faces.push( face );
+			edges.push( face.edge, face.edge.next, face.edge.prev );
+
+		}
+
+		for ( let i = 0; i < edges.length; i ++ ) {
+
+			edges[ i ].twin = edges[ indices[ 6 * Math.floor( i / 3 ) + 3 + i % 3 ] ];
+
+		}
+
+		return true;
+
+	}
+
+	/**
 	 * Starts the execution of the quick hull algorithm.
 	 *
 	 * @private
 	 * @return {ConvexHull} A reference to this convex hull.
 	 */
 	_compute() {
+
+		if ( this._computeWithKernel() ) return this;
 
 		let vertex;
 

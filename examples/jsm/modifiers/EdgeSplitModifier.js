@@ -4,6 +4,7 @@ import {
 	Vector3
 } from 'three';
 import * as BufferGeometryUtils from '../utils/BufferGeometryUtils.js';
+import { wasmEdgeSplit } from '../wasm/RustyWasmCore.js';
 
 const _A = new Vector3();
 const _B = new Vector3();
@@ -198,14 +199,31 @@ class EdgeSplitModifier {
 		let normals;
 		let pointToIndexMap;
 
-		computeNormals();
-		mapPositionsToIndexes();
-
+		const cutOff = Math.cos( cutOffAngle ) - 0.001;
 		const splitIndexes = [];
 
-		for ( const vertexIndexes of pointToIndexMap ) {
+		// The new index, and the vertex behind each new vertex.
+		let { index: newIndexes, sources } = wasmEdgeSplit( positions, indexes, cutOff ) || {};
 
-			edgeSplit( vertexIndexes, Math.cos( cutOffAngle ) - 0.001 );
+		if ( newIndexes === undefined ) {
+
+			computeNormals();
+			mapPositionsToIndexes();
+
+			for ( const vertexIndexes of pointToIndexMap ) {
+
+				edgeSplit( vertexIndexes, cutOff );
+
+			}
+
+			newIndexes = new Uint32Array( indexes );
+			sources = splitIndexes.map( ( split ) => indexes[ split.original ] );
+
+			splitIndexes.forEach( ( split, i ) => {
+
+				for ( const j of split.indexes ) newIndexes[ j ] = indexes.length + i;
+
+			} );
 
 		}
 
@@ -213,34 +231,13 @@ class EdgeSplitModifier {
 		for ( const name of Object.keys( geometry.attributes ) ) {
 
 			const oldAttribute = geometry.attributes[ name ];
-			const newArray = new oldAttribute.array.constructor( ( indexes.length + splitIndexes.length ) * oldAttribute.itemSize );
+			const newArray = new oldAttribute.array.constructor( ( indexes.length + sources.length ) * oldAttribute.itemSize );
 			newArray.set( oldAttribute.array );
 			newAttributes[ name ] = new BufferAttribute( newArray, oldAttribute.itemSize, oldAttribute.normalized );
 
-		}
+			for ( let i = 0, write = indexes.length * oldAttribute.itemSize; i < sources.length; i ++ ) {
 
-		const newIndexes = new Uint32Array( indexes.length );
-		newIndexes.set( indexes );
-
-		for ( let i = 0; i < splitIndexes.length; i ++ ) {
-
-			const split = splitIndexes[ i ];
-			const index = indexes[ split.original ];
-
-			for ( const attribute of Object.values( newAttributes ) ) {
-
-				for ( let j = 0; j < attribute.itemSize; j ++ ) {
-
-					attribute.array[ ( indexes.length + i ) * attribute.itemSize + j ] =
-						attribute.array[ index * attribute.itemSize + j ];
-
-				}
-
-			}
-
-			for ( const j of split.indexes ) {
-
-				newIndexes[ j ] = indexes.length + i;
+				for ( let j = 0; j < oldAttribute.itemSize; j ++ ) newArray[ write ++ ] = newArray[ sources[ i ] * oldAttribute.itemSize + j ];
 
 			}
 
@@ -263,8 +260,8 @@ class EdgeSplitModifier {
 
 				const changedNormals = new Array( oldNormals.length / 3 ).fill( false );
 
-				for ( const splitData of splitIndexes )
-					changedNormals[ indexes[ splitData.original ] ] = true;
+				for ( const vertex of sources )
+					changedNormals[ vertex ] = true;
 
 				for ( let i = 0; i < changedNormals.length; i ++ ) {
 

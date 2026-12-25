@@ -1,0 +1,151 @@
+mod deform;
+
+// The two slow steps of a deformed mesh: a lattice that pulls points along, and normals that turn with the surface.
+
+fn f4(x: f32) F32x4 { ret F32x4::splat(x); }
+
+struct Points { x: F32x4, y: F32x4, z: F32x4 }
+
+// Four points from twelve numbers, and back.
+fn load_points(xs: []f32, at: usize) Points {
+  let a = F32x4::load(xs, at); let b = F32x4::load(xs, at + 4); let c = F32x4::load(xs, at + 8);
+  let ab = a.shuffle(b, 1, 2, 4, 5); let bc = b.shuffle(c, 2, 3, 5, 6);
+  ret Points { x: a.shuffle(bc, 0, 3, 4, 6), y: ab.shuffle(bc, 0, 2, 5, 7), z: ab.shuffle(c, 1, 3, 4, 7) };
+}
+
+fn store_points(p: Points, mut xs: []f32, at: usize) {
+  let xy = p.x.shuffle(p.y, 0, 4, 1, 5); let yz = p.y.shuffle(p.z, 1, 5, 2, 6); let last = p.x.shuffle(p.y, 2, 6, 3, 7);
+  xy.shuffle(p.z, 0, 1, 4, 2).store(mut xs, at);
+  yz.shuffle(last, 0, 1, 4, 5).store(mut xs, at + 4);
+  p.z.shuffle(last, 2, 3, 6, 7).swizzle(0, 2, 3, 1).store(mut xs, at + 8);
+}
+
+fn binomials(n: usize) Vec[f32] {
+  let mut row: Vec[f32] = vec_new();
+  let mut c: f64 = 1.0;
+  for i in 0..n {
+    row.push(c as f32);
+    c = c * ((n - 1 - i) as f64) / ((i + 1) as f64);
+  }
+  ret row;
+}
+
+// Bernstein weights of all control points along one axis.
+fn weights(t: F32x4, row: []f32, mut out: Vec[F32x4]) {
+  let mut power = f4(1.0);
+  for i in 0..row.len { out[i] = power.mul(f4(row[i])); power = power.mul(t); }
+  power = f4(1.0);
+  for k in 0..row.len {
+    let i: usize = row.len - 1 - k;
+    out[i] = out[i].mul(power);
+    power = power.mul(f4(1.0).sub(t));
+  }
+}
+
+// Moves each point by the offsets of the control points of an `nx` by `ny` by `nz` lattice. `low` is its lowest
+// corner, `scale` is one divided by its size.
+pub fn lattice_deform(mut points: []f32, offsets: []f32, nx: u32, ny: u32, nz: u32, low_x: f32, low_y: f32, low_z: f32, scale_x: f32, scale_y: f32, scale_z: f32, amount: f32) i32 {
+  let wide: usize = nx as usize; let high: usize = ny as usize; let deep: usize = nz as usize;
+  if wide == 0 || high == 0 || deep == 0 || wide > 4096 || high > 4096 || deep > 4096 { ret 0; }
+  if offsets.len / 3 / wide / high < deep || points.len % 3 != 0 { ret 0; }
+  let row_x = binomials(wide); let row_y = binomials(high); let row_z = binomials(deep);
+  let zero = f4(0.0); let one = f4(1.0);
+  let mut wx: Vec[F32x4] = vec_filled(zero, wide); let mut wy: Vec[F32x4] = vec_filled(zero, high); let mut wz: Vec[F32x4] = vec_filled(zero, deep);
+  let mut pulls: Vec[F32x4] = vec_new();
+  for i in 0..(3 * wide * high * deep) { pulls.push(f4(offsets[i] * amount)); }
+  let mut moved: Vec[bool] = vec_new(); // rows along z with a control point that moved
+  for r in 0..(wide * high) {
+    let mut any: bool = false;
+    for k in 0..(3 * deep) { if offsets[3 * deep * r + k] != 0.0 { any = true; } }
+    moved.push(any);
+  }
+  let mut rest: Vec[f32] = vec_filled(0.0, 12);
+  let count: usize = points.len / 12 * 12;
+  let mut at: usize = 0;
+  while at < points.len {
+    let whole: bool = at < count;
+    if !whole { for k in 0..(points.len - at) { rest[k] = points[at + k]; } }
+    let mut p: Points = if whole { load_points(points, at) } else { load_points(rest, 0) };
+    weights(p.x.sub(f4(low_x)).mul(f4(scale_x)).max(zero).min(one), row_x, mut wx);
+    weights(p.y.sub(f4(low_y)).mul(f4(scale_y)).max(zero).min(one), row_y, mut wy);
+    weights(p.z.sub(f4(low_z)).mul(f4(scale_z)).max(zero).min(one), row_z, mut wz);
+    for i in 0..wide {
+      for j in 0..high {
+        if moved[i * high + j] {
+          let first: usize = 3 * deep * (i * high + j);
+          let mut x = zero; let mut y = zero; let mut z = zero;
+          for k in 0..deep {
+            let w = wz[k];
+            x = x.add(w.mul(pulls[first + 3 * k])); y = y.add(w.mul(pulls[first + 3 * k + 1])); z = z.add(w.mul(pulls[first + 3 * k + 2]));
+          }
+          let w = wx[i].mul(wy[j]);
+          p = Points { x: p.x.add(x.mul(w)), y: p.y.add(y.mul(w)), z: p.z.add(z.mul(w)) };
+        }
+      }
+    }
+    if whole { store_points(p, mut points, at); } else {
+      store_points(p, mut rest, 0);
+      for k in 0..(points.len - at) { points[at + k] = rest[k]; }
+    }
+    at = at + 12;
+  }
+  ret 1;
+}
+
+fn three(xs: []f32, i: usize) F32x4 { ret F32x4::new(xs[3 * i], xs[3 * i + 1], xs[3 * i + 2], 0.0); }
+
+fn dot(a: F32x4, b: F32x4) f32 { ret a.mul(b).hsum(); }
+
+fn set_three(mut xs: []f32, i: usize, v: F32x4) { xs[3 * i] = v.lane(0); xs[3 * i + 1] = v.lane(1); xs[3 * i + 2] = v.lane(2); }
+
+// The unit normal of the surface at each point, or zeros where there is none. A point stands for all vertices at one
+// place of a smooth surface: `firsts` has a vertex of each point, `triangles` the points of each triangle.
+fn surface_normals(positions: []f32, firsts: []u32, triangles: []u32) Vec[F32x4] {
+  let mut places: Vec[F32x4] = vec_new();
+  for p in 0..firsts.len { places.push(three(positions, firsts[p] as usize)); }
+  let mut sums: Vec[F32x4] = vec_filled(f4(0.0), firsts.len);
+  for t in 0..(triangles.len / 3) {
+    let a: usize = triangles[3 * t] as usize; let b: usize = triangles[3 * t + 1] as usize; let c: usize = triangles[3 * t + 2] as usize;
+    let cb = places[c].sub(places[b]); let ab = places[a].sub(places[b]);
+    let normal = cb.mul(ab.swizzle(1, 2, 0, 3)).sub(cb.swizzle(1, 2, 0, 3).mul(ab)).swizzle(1, 2, 0, 3);
+    sums[a] = sums[a].add(normal); sums[b] = sums[b].add(normal); sums[c] = sums[c].add(normal);
+  }
+  for p in 0..sums.len {
+    let length: f32 = sqrt_f32(dot(sums[p], sums[p]));
+    sums[p] = sums[p].mul(f4(if length > 0.000000000001 { 1.0 / length } else { 0.0 }));
+  }
+  ret sums;
+}
+
+fn all_below(xs: []u32, limit: usize) bool {
+  for i in 0..xs.len { if xs[i] as usize >= limit { ret false; } }
+  ret true;
+}
+
+pub fn point_normals(positions: []f32, firsts: []u32, triangles: []u32, mut out: []f32) i32 {
+  if out.len != 3 * firsts.len || !all_below(firsts, positions.len / 3) || !all_below(triangles, firsts.len) { ret 0; }
+  let normals = surface_normals(positions, firsts, triangles);
+  for p in 0..firsts.len { set_three(mut out, p, normals[p]); }
+  ret 1;
+}
+
+// Turns the rest normal of each vertex like the surface has turned since `before`, the normals of the points at rest.
+pub fn turn_normals(positions: []f32, firsts: []u32, triangles: []u32, points: []u32, before: []f32, rest: []f32, mut out: []f32) i32 {
+  if before.len != 3 * firsts.len || rest.len != 3 * points.len || out.len != rest.len { ret 0; }
+  if !all_below(firsts, positions.len / 3) || !all_below(triangles, firsts.len) || !all_below(points, firsts.len) { ret 0; }
+  let after = surface_normals(positions, firsts, triangles);
+  for v in 0..points.len {
+    let p: usize = points[v] as usize;
+    let n = three(rest, v); let a = three(before, p); let b = after[p];
+    let cos: f32 = dot(a, b);
+    let mut turned = n;
+    if cos > -0.999 && cos != 0.0 {
+      let along: f32 = dot(n, a);
+      let scale: f32 = (along + dot(n, b)) / (1.0 + cos);
+      turned = n.sub(a.add(b).mul(f4(scale))).add(b.mul(f4(2.0 * along)));
+    }
+    if cos <= -0.999 { turned = b; }
+    set_three(mut out, v, turned);
+  }
+  ret 1;
+}
