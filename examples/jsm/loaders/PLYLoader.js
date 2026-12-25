@@ -13,6 +13,7 @@ import {
 	Color,
 	SRGBColorSpace
 } from 'three';
+import { wasmParseNumbers } from '../wasm/RustyWasmCore.js';
 
 const _color = new Color();
 const _rgb = [ 0, 0, 0 ];
@@ -479,6 +480,23 @@ class PLYLoader extends Loader {
 
 		function parseASCII( data, header ) {
 
+			const values = wasmParseNumbers( data.slice( data.search( /end_header\s/ ) + 10 ) );
+
+			if ( values !== null ) {
+
+				try {
+
+					return parseElements( header, new DataView( values.buffer ), true );
+
+				} catch ( error ) {
+
+					// The code below reads a file that is cut off
+					if ( ! ( error instanceof RangeError ) ) throw error;
+
+				}
+
+			}
+
 			// PLY ascii format specification, as per http://en.wikipedia.org/wiki/PLY_(file_format)
 
 			const buffer = createBuffer();
@@ -759,9 +777,17 @@ class PLYLoader extends Loader {
 
 		}
 
-		function setPropertyBinaryReaders( properties, body, little_endian ) {
+		function setPropertyBinaryReaders( properties, body, little_endian, ascii ) {
 
 			function getBinaryReader( dataview, type, little_endian ) {
+
+				if ( ascii ) {
+
+					// The numbers of the text, stored as doubles
+					if ( isFloatType( type ) ) return { read: ( at ) => dataview.getFloat64( at, true ), size: 8 };
+					return { read: ( at ) => Math.trunc( dataview.getFloat64( at, true ) ), size: 8 };
+
+				}
 
 				switch ( type ) {
 
@@ -922,7 +948,7 @@ class PLYLoader extends Loader {
 			for ( let i = 0; i < count; i ++ ) {
 
 				at += before;
-				const n = Math.max( 0, countReader.read( at ) );
+				const n = Math.max( 0, countReader.read( at ) || 0 );
 				at += countReader.size;
 
 				if ( n === 3 || n === 4 ) {
@@ -945,12 +971,11 @@ class PLYLoader extends Loader {
 
 		}
 
-		function parseBinary( data, header ) {
+		function parseElements( header, body, ascii = false ) {
 
 			const buffer = createBuffer();
 
 			const little_endian = ( header.format === 'binary_little_endian' );
-			const body = new DataView( data, header.headerLength );
 			let result, loc = 0;
 
 			for ( let currentElement = 0; currentElement < header.elements.length; currentElement ++ ) {
@@ -960,7 +985,7 @@ class PLYLoader extends Loader {
 				const attributeDescriptor = getAttributeDescriptor( properties );
 				buffer.descriptors[ elementDesc.name ] = attributeDescriptor;
 
-				setPropertyBinaryReaders( properties, body, little_endian );
+				setPropertyBinaryReaders( properties, body, little_endian, ascii );
 
 				let size = - 1;
 				if ( elementDesc.name === 'vertex' ) size = readBinaryVertices( buffer, elementDesc, attributeDescriptor, body, loc );
@@ -1048,7 +1073,7 @@ class PLYLoader extends Loader {
 
 			} else {
 
-				geometry = parseBinary( data, header );
+				geometry = parseElements( header, new DataView( data, header.headerLength ) );
 
 			}
 
