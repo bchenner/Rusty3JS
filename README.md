@@ -1,4 +1,4 @@
-# Rusty3JS (`v0.11.0`)
+# Rusty3JS (`v0.12.0`)
 
 **Offline cinematic 3D & 2D video-creation engine built on Three.js (WebGPU / WebGL) + Rust/WebAssembly SIMD128.**
 
