@@ -2948,7 +2948,9 @@ fn traceShadowTransmittance( orig: vec3<f32>, dir: vec3<f32>, tMin: f32, tMax: f
 	}
 
 	var transmittance = vec3<f32>( 1.0 );
-	var glassHits: u32 = 0u;
+	var absorption = vec3<f32>( 0.0 );
+	var bend = 0.0; // a bent path through glass is shorter than the straight line: sum of the ratios
+	var crossings = 0.0;
 	var stack: array<u32, 64>;
 	var sp: u32 = 0u;
 	var nodeIdx: u32 = 0u;
@@ -3001,14 +3003,21 @@ fn traceShadowTransmittance( orig: vec3<f32>, dir: vec3<f32>, tMin: f32, tMax: f
 					if ( trans < 0.05 ) {
 						return vec3<f32>( 0.0 );
 					}
-					glassHits = glassHits + 1u;
-					if ( glassHits > 4u ) {
-						return vec3<f32>( 0.0 );
-					}
+					// The same losses as a path through the glass, on a straight line
 					let gn = safeNormalize( cross( e1, e2 ) );
-					let grazing = 0.42 + 0.58 * abs( dot( gn, dir ) );
-					let tint = mix( vec3<f32>( 1.0 ), mat.attenuationTrans.xyz * mat.albedoRoughness.xyz, 0.55 );
-					transmittance = transmittance * ( tint * trans * grazing );
+					let cosI = abs( dot( gn, dir ) );
+					let eta = 1.0 / max( mat.opticalParams.x, 1.001 );
+					let F = fresnelDielectric( cosI, eta );
+					let sigmaA = - log( clamp( mat.attenuationTrans.xyz, vec3<f32>( 1e-4 ), vec3<f32>( 1.0 ) ) ) / max( mat.extraParams.x, 1e-3 );
+					transmittance = transmittance * trans * ( 1.0 - F );
+					bend = bend + cosI / sqrt( max( 1.0 - eta * eta * ( 1.0 - cosI * cosI ), 1e-6 ) );
+					crossings = crossings + 1.0;
+					if ( det > 0.0 ) {
+						transmittance = transmittance * mix( vec3<f32>( 1.0 ), mat.albedoRoughness.xyz, 0.35 );
+						absorption = absorption - sigmaA * t;
+					} else {
+						absorption = absorption + sigmaA * t;
+					}
 				}
 			}
 
@@ -3042,7 +3051,7 @@ fn traceShadowTransmittance( orig: vec3<f32>, dir: vec3<f32>, tMin: f32, tMax: f
 		}
 	}
 
-	return transmittance;
+	return transmittance * exp( - max( absorption, vec3<f32>( 0.0 ) ) * bend / max( crossings, 1.0 ) );
 }
 
 // Implicit ray intersection with analytic RectAreaLight softboxes for reflections & MIS
@@ -3122,7 +3131,7 @@ fn fresnelDielectric( cosThetaI: f32, eta: f32 ) -> f32 {
 fn dGGX( NoH: f32, alpha: f32 ) -> f32 {
 	let a2 = alpha * alpha;
 	let d = NoH * NoH * ( a2 - 1.0 ) + 1.0;
-	return a2 / max( PI * d * d, 1e-7 );
+	return a2 / max( PI * d * d, 1e-12 );
 }
 
 fn lambdaGGX( cosTheta: f32, alpha: f32 ) -> f32 {
