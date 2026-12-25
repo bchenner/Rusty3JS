@@ -7,12 +7,10 @@ import {
 	dot,
 	float,
 	int,
-	interleavedGradientNoise,
 	length,
 	max,
 	min,
 	nodeObject,
-	screenCoordinate,
 	screenUV,
 	smoothstep,
 	uniform,
@@ -20,8 +18,8 @@ import {
 	vec3,
 	vec4
 } from 'three/tsl';
+import { sampleNoise } from '../utils/SampleNoise.js';
 
-const _GOLDEN_RATIO_CONJUGATE = 0.6180339887498949;
 const _LUMA_WEIGHTS = /*@__PURE__*/ vec3( 0.2126, 0.7152, 0.0722 );
 
 // Module-scoped scratch vectors for zero-GC per-frame sun projection
@@ -450,8 +448,7 @@ class ScreenSpaceSunShaftsNode extends Node {
 	applySubSampleSeed( sampleIndex, frameIndex = 0 ) {
 
 		const combined = ( ( sampleIndex | 0 ) + Math.imul( frameIndex | 0, 2654435761 ) ) >>> 0;
-		const frac = ( combined * _GOLDEN_RATIO_CONJUGATE ) % 1;
-		const value = ( combined % 4096 ) + frac;
+		const value = combined % 4096;
 
 		if ( this.jitterSeed && this.jitterSeed.isUniformNode ) {
 
@@ -503,11 +500,7 @@ class ScreenSpaceSunShaftsNode extends Node {
 			const stepVec = marchDir.mul( clampedSpan ).mul( max( this.density, float( 0.0 ) ) ).div( float( sampleCount ) ).toConst();
 
 			// Per-pixel Interleaved Gradient Noise (IGN) with temporal sub-sample seed offset
-			const seedOffset = vec2(
-				this.jitterSeed.mul( 5.588238 ),
-				this.jitterSeed.mul( 7.318941 )
-			);
-			const jitter = interleavedGradientNoise( screenCoordinate.xy.add( seedOffset ) ).toConst();
+			const jitter = sampleNoise( this.jitterSeed ).toConst();
 
 			const marchUV = uvNode.add( stepVec.mul( jitter ) ).toVar();
 			const safeDecay = clamp( this.decay, float( 0.0 ), float( 1.0 ) ).toConst();

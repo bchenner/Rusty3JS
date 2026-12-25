@@ -26,6 +26,8 @@ export * from './Cine.js';
 export { CinematicGI, GI_PRESETS } from '../lighting/CinematicGI.js';
 export { PCSSShadowNode, PCSSShadowFilter, createPCSSFilter } from '../tsl/shadows/PCSSShadowNode.js';
 export { AreaShadowFilter } from '../tsl/shadows/AreaShadowFilter.js';
+export { SampledShadowFilter, SampledPointShadowFilter, useSampledShadows } from '../tsl/shadows/SampledShadowFilter.js';
+export { noiseCoordinate, sampleIndex, sampleNoise } from '../tsl/utils/SampleNoise.js';
 export {
 	AOVPipeline,
 	AOV_CHANNELS,

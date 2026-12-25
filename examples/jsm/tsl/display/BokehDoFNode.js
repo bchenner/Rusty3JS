@@ -13,7 +13,6 @@ import {
 	max,
 	mix,
 	nodeObject,
-	screenCoordinate,
 	screenUV,
 	sin,
 	smoothstep,
@@ -23,6 +22,7 @@ import {
 	vec3,
 	vec4
 } from 'three/tsl';
+import { noiseCoordinate } from '../utils/SampleNoise.js';
 
 const _GOLDEN_ANGLE = 2.399963229728653;
 const _TAU = 6.283185307179586;
@@ -398,7 +398,7 @@ class BokehDoFNode extends Node {
 			const highlightBoost = max( this.bokehGain.sub( 1.0 ), float( 0.0 ) ).mul( blurStrength ).toConst();
 
 			// Per-pixel deterministic golden-spiral phase jitter breaks concentric ring banding
-			const phaseJitter = interleavedGradientNoise( screenCoordinate.xy ).mul( _TAU ).toConst();
+			const phaseJitter = interleavedGradientNoise( noiseCoordinate ).mul( _TAU ).toConst();
 
 			// Seed accumulator with center sample so weightSum is strictly positive and sharp pixels stay crisp
 			const centerWeight = float( 0.25 );

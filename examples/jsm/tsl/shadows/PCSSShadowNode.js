@@ -10,13 +10,13 @@ import {
 	max,
 	reference,
 	renderGroup,
-	screenCoordinate,
 	texture,
 	textureLoad,
 	uniform,
 	vec2,
 	vogelDiskSample
 } from 'three/tsl';
+import { noiseCoordinate } from '../utils/SampleNoise.js';
 
 const TWO_PI = 6.283185307179586;
 const GOLDEN_RATIO_CONJUGATE = 0.6180339887498949;
@@ -99,10 +99,10 @@ export function createPCSSFilter( options = {} ) {
 		const effectiveLightSize = max( lightSizeNode.mul( radius ), float( 1e-4 ) ).toConst();
 		const searchRadius = clamp( effectiveLightSize.mul( 0.5 ), float( minFilterRadius ), float( maxFilterRadius ) ).toConst();
 
-		// Per-pixel IGN angle rotated by optional offline sub-sample seed
+		// Per-pixel IGN angle, another one in each accumulated sample, rotated by an optional seed
 		const noiseCoord = seedNode !== null
-			? screenCoordinate.xy.add( vec2( seedNode.mul( 5.588238 ), seedNode.mul( 3.14159265 ) ) )
-			: screenCoordinate.xy;
+			? noiseCoordinate.add( vec2( seedNode.mul( 5.588238 ), seedNode.mul( 3.14159265 ) ) )
+			: noiseCoordinate;
 
 		const phi = interleavedGradientNoise( noiseCoord ).mul( TWO_PI ).toConst();
 

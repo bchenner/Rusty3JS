@@ -12,7 +12,6 @@ import {
 	float,
 	floor,
 	fract,
-	interleavedGradientNoise,
 	length,
 	max,
 	mix,
@@ -21,7 +20,6 @@ import {
 	positionWorld,
 	positionWorldDirection,
 	pow,
-	screenCoordinate,
 	select,
 	smoothstep,
 	sqrt,
@@ -29,6 +27,7 @@ import {
 	vec3,
 	vec4
 } from 'three/tsl';
+import { sampleNoise } from '../utils/SampleNoise.js';
 
 const RAD2DEG = 180 / Math.PI;
 const EARTH_RADIUS_KM = 6371.0;
@@ -1103,7 +1102,7 @@ class VolumetricCloudsNode extends Node {
 				tStartVar.assign( tStart );
 
 				// Deterministic screen-space IGN jitter eliminates step slicing at low step counts
-				const jitter = interleavedGradientNoise( screenCoordinate.xy ).toConst();
+				const jitter = sampleNoise().toConst();
 
 				Loop( primarySteps, ( { i } ) => {
 

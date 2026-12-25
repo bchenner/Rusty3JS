@@ -27,6 +27,8 @@ import {
 } from 'three/webgpu';
 import { texture, uniform, renderOutput } from 'three/tsl';
 import { FrameClock } from './FrameClock.js';
+import { sampleIndex } from '../tsl/utils/SampleNoise.js';
+import { useSampledShadows } from '../tsl/shadows/SampledShadowFilter.js';
 import {
 	OfflineAccumulatorBase,
 	applyCameraJitter,
@@ -260,6 +262,9 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 
 			}
 
+			if ( i === 0 && scene ) useSampledShadows( scene, renderer );
+			sampleIndex.value = i;
+
 			const camState = applyCameraJitter(
 				camera, width, height,
 				sample.jitterX, sample.jitterY,
@@ -290,6 +295,8 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 			this._accumQuad.render( renderer );
 
 		}
+
+		sampleIndex.value = 0;
 
 		// Restore tone mapping & perform single final resolve (with optional postNode) to canvas/output
 		renderer.toneMapping = prevToneMapping;
@@ -371,6 +378,9 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 
 			if ( this.onSubSample ) this.onSubSample( sample );
 
+			if ( i === 0 && scene ) useSampledShadows( scene, renderer );
+			sampleIndex.value = i;
+
 			const camState = applyCameraJitter(
 				camera, width, height,
 				sample.jitterX, sample.jitterY,
@@ -393,6 +403,8 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 			this._accumQuad.render( renderer );
 
 		}
+
+		sampleIndex.value = 0;
 
 		renderer.toneMapping = prevToneMapping;
 		renderer.autoClear = true;

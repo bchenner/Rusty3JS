@@ -25,6 +25,7 @@ function createRenderer() {
 		toneMapping: NoToneMapping,
 		outputColorSpace: SRGBColorSpace,
 		xr: { enabled: false },
+		shadowMap: { enabled: false },
 		getDrawingBufferSize: ( size ) => size.set( 8, 8 ),
 		getRenderTarget: () => target,
 		setRenderTarget: ( value ) => target = value,

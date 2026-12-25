@@ -339,6 +339,18 @@ export declare class AreaShadowFilter {
 }
 
 // ---------------------------------------------------------------------------
+// SampledShadowFilter, SampleNoise (`examples/jsm/tsl/shadows/SampledShadowFilter.js`, `examples/jsm/tsl/utils/SampleNoise.js`)
+// ---------------------------------------------------------------------------
+
+export declare const SampledShadowFilter: PCSSShadowFilterFn;
+export declare const SampledPointShadowFilter: ( inputs: Record<string, unknown> ) => TSLNodeLike;
+export declare function useSampledShadows( scene: Object3DLike, renderer: unknown ): void;
+
+export declare const sampleIndex: TSLUniformNode<number>;
+export declare const noiseCoordinate: TSLNodeLike;
+export declare function sampleNoise( index?: TSLNodeLike, noise?: TSLNodeLike ): TSLNodeLike;
+
+// ---------------------------------------------------------------------------
 // AOVPipeline (`examples/jsm/cine/AOVPipeline.js`)
 // ---------------------------------------------------------------------------
 

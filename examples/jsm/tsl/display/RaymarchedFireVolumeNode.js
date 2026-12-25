@@ -41,7 +41,6 @@ import {
 	float,
 	floor,
 	fract,
-	interleavedGradientNoise,
 	length,
 	max,
 	min,
@@ -49,7 +48,6 @@ import {
 	modelWorldMatrixInverse,
 	mrt,
 	positionLocal,
-	screenCoordinate,
 	select,
 	sin,
 	smoothstep,
@@ -57,6 +55,7 @@ import {
 	vec3,
 	vec4
 } from 'three/tsl';
+import { sampleNoise } from '../utils/SampleNoise.js';
 
 // Module-scoped scratch objects for zero per-frame allocations
 const _v1 = /*@__PURE__*/ new Vector3();
@@ -622,7 +621,7 @@ function _resolvePresetKey( presetName = 'REALISTIC_FORGE_FIRE' ) {
  *
  * Evaluates an exact object-space ray-box slab intersection against `[-0.5, 0.5]^3`
  * (rendered on a `BackSide` unit cube so cameras can enter the volume freely), jitters
- * the ray start via `interleavedGradientNoise( screenCoordinate.xy )`, and marches
+ * the ray start via `sampleNoise()`, and marches
  * through a 3D curl-warped buoyant fBm field separating a physical blackbody fire fuel
  * core from a self-shadowed Beer-Powder smoke plume illuminated both by a directional key
  * light and an internal core firelight anchor at `( 0, -0.25, 0 )`.
@@ -847,7 +846,7 @@ export class RaymarchedFireVolumeNode extends Node {
 				const lightStepSize = float( 0.56 ).div( float( shadowSteps ) ).toConst();
 
 				// Screen-space interleaved gradient noise eliminates slicing bands
-				const jitter = interleavedGradientNoise( screenCoordinate.xy ).toConst();
+				const jitter = sampleNoise().toConst();
 
 				Loop( primarySteps, ( { i } ) => {
 

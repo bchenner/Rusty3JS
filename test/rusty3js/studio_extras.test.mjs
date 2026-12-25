@@ -324,7 +324,7 @@ describe( 'VolumetricFogNode (WebGPU TSL)', () => {
 		assert.ok( wgslStandard.includes( 'exp(' ), 'WGSL includes exponential height falloff / Beer-Lambert exp()' );
 		assert.ok( wgslStandard.includes( 'pow(' ), 'WGSL includes Henyey-Greenstein pow(..., 1.5)' );
 		assert.ok( wgslStandard.includes( '52.9829189' ), 'WGSL includes interleavedGradientNoise constant' );
-		assert.ok( wgslStandard.includes( '5.588238' ), 'WGSL includes temporal IGN subSampleSeed offset' );
+		assert.ok( wgslStandard.includes( '0.6180339' ), 'WGSL moves the noise on for each sub-sample' );
 		assert.ok( wgslStandard.includes( 'for (' ), 'WGSL includes deterministic raymarch loop' );
 		assert.ok( wgslStandard.includes( '0.1031' ), 'WGSL includes 3D FBM noise hash when enableNoise=true' );
 
