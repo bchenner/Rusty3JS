@@ -225,6 +225,18 @@ async function launchHeadlessChrome( options = {} ) {
 	let idCounter = 0;
 	const pending = new Map();
 	const errors = [];
+	let lost = null;
+
+	// without this a caller waits forever when Chrome or its page dies
+	const fail = ( reason ) => {
+
+		lost ??= new Error( `Rusty3JS.HeadlessRunner: ${ reason }` );
+		for ( const { reject } of pending.values() ) reject( lost );
+		pending.clear();
+
+	};
+
+	ws.onclose = () => fail( 'Chrome closed the connection.' );
 
 	ws.onmessage = ( ev ) => {
 
@@ -237,6 +249,10 @@ async function launchHeadlessChrome( options = {} ) {
 
 			if ( msg.error ) reject( new Error( msg.error.message ) );
 			else resolve( msg.result );
+
+		} else if ( msg.method === 'Inspector.targetCrashed' ) {
+
+			fail( 'the page crashed.' );
 
 		} else if ( msg.method === 'Runtime.exceptionThrown' ) {
 
@@ -258,6 +274,13 @@ async function launchHeadlessChrome( options = {} ) {
 	};
 
 	const send = ( method, params = {} ) => new Promise( ( resolve, reject ) => {
+
+		if ( lost ) {
+
+			reject( lost );
+			return;
+
+		}
 
 		const id = ++ idCounter;
 		pending.set( id, { resolve, reject } );
@@ -291,6 +314,8 @@ async function launchHeadlessChrome( options = {} ) {
 		evaluate,
 		errors,
 		close: () => {
+
+			ws.onclose = null; // closing on purpose is not a failure
 
 			try {
 
