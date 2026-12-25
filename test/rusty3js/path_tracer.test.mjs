@@ -898,10 +898,15 @@ describe( 'WebGPUPathTracer — Pure-JS CPU Reference Path Tracer & Lifecycle', 
 			assert.equal( res.samples, 8 );
 			assert.equal( res.denoised, true );
 			assert.equal( progressEvents.length, 4 );
-			// 4 path-tracing dispatches + 4 denoiser passes = 8 compute dispatches
-			assert.equal( stats.computeDispatches, 8 );
-			// 1 AgX display blit
-			assert.equal( stats.renderDraws, 1 );
+			// 4 path-tracing dispatches + 4 denoiser passes with one before and one after them = 10 compute dispatches
+			assert.equal( stats.computeDispatches, 10 );
+			assert.equal( pt._halfCount, 4, 'half of the samples are summed on their own' );
+			await pt.renderSamples( 1, { reset: false } );
+			await pt.renderSamples( 1, { reset: false } );
+			pt.dispatchBatch( 3 );
+			assert.deepEqual( [ pt.sampleCount, pt._halfCount ], [ 13, 7 ], 'also of samples that follow' );
+			// AgX display blits
+			assert.equal( stats.renderDraws, 3 );
 
 			const pixels = await pt.renderToRGBA();
 			assert.equal( pixels.length, 64 * 36 * 4 );

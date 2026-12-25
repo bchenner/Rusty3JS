@@ -2146,8 +2146,8 @@ struct PathTracerUniforms {
 
 	envTotalWeight: f32,
 	envBgIntensity: f32,
+	halfEnd: u32,
 	_pad0: f32,
-	_pad1: f32,
 };
 
 struct BVHNode {
@@ -3290,6 +3290,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 	let pixIdx = gid.y * u.width + gid.x;
 	var totalRad = vec3<f32>( 0.0 );
+	var firstHalf: f32 = 0.0; // luminance of the samples below u.halfEnd, see generateDenoiserWGSL()
 	var primaryAlbedo = vec3<f32>( 0.0 );
 	var primaryNormal = vec3<f32>( 0.0 );
 	var primaryDepth: f32 = 0.0;
@@ -3847,12 +3848,16 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 			}
 		}
 
-		totalRad = totalRad + sanitizeVec3( radiance, 1e5 );
+		let sampleRad = sanitizeVec3( radiance, 1e5 );
+		totalRad = totalRad + sampleRad;
+		if ( sampIdx < u.halfEnd ) {
+			firstHalf = firstHalf + luminance( sampleRad );
+		}
 	}
 
 	// Accumulate linear HDR radiance
 	if ( u.sampleIndex == 0u ) {
-		accumBuffer[ pixIdx ] = vec4<f32>( totalRad, f32( u.samplesPerDispatch ) );
+		accumBuffer[ pixIdx ] = vec4<f32>( totalRad, firstHalf );
 		if ( primaryHits > 0.0 ) {
 			let invH = 1.0 / primaryHits;
 			gbufAlbedo[ pixIdx ] = vec4<f32>( primaryAlbedo * invH, primaryRough * invH );
@@ -3863,13 +3868,13 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 		}
 	} else {
 		let prev = accumBuffer[ pixIdx ];
-		accumBuffer[ pixIdx ] = vec4<f32>( prev.xyz + totalRad, prev.w + f32( u.samplesPerDispatch ) );
-		// Blend primary G-buffer softly across first 8 samples for anti-aliased edge guides
-		if ( u.sampleIndex < 8u && primaryHits > 0.0 ) {
+		accumBuffer[ pixIdx ] = vec4<f32>( prev.xyz + totalRad, prev.w + firstHalf );
+		// The guides are averages over all samples, as the light is: the denoiser divides the light by the albedo
+		if ( primaryHits > 0.0 ) {
 			let prevND = gbufNormalDepth[ pixIdx ];
 			let prevAlb = gbufAlbedo[ pixIdx ];
 			let invH = 1.0 / primaryHits;
-			let w = 1.0 / f32( u.sampleIndex + u.samplesPerDispatch );
+			let w = f32( u.samplesPerDispatch ) / f32( u.sampleIndex + u.samplesPerDispatch );
 			if ( prevND.w > 0.0 ) {
 				gbufAlbedo[ pixIdx ] = mix( prevAlb, vec4<f32>( primaryAlbedo * invH, primaryRough * invH ), w );
 				gbufNormalDepth[ pixIdx ] = vec4<f32>(
@@ -3890,30 +3895,35 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 /**
  * Generates the edge-preserving À-Trous Wavelet Denoiser WGSL compute shader (`@workgroup_size(8, 8)`).
  *
- * Uses a 5×5 B3-spline wavelet kernel across dilated step sizes (`1, 2, 4, 8, ...`) guided by
- * primary hit world normals, linear depth, surface albedo, and luminance variance. Background sky
- * pixels (`depth <= 0.0`) bypass denoising untouched and never bleed across foreground silhouettes.
+ * How much it smooths depends on how far apart the two halves of the samples still are, so a picture with many
+ * samples stays as it is. The number of samples and their spread would not do: the sampler is several times better
+ * than random numbers, and how much depends on the scene.
+ *
+ * Stage 0 divides the light by the albedo and estimates its noise. Stage 1 is one pass of the filter, a 5×5
+ * B3-spline kernel with growing steps (`1, 2, 4, 8, ...`), guided by the normals, depth, albedo and light of the
+ * primary hits. Stage 2 puts the albedo back, and goes back towards the picture before the filter where the filter
+ * changed it by more than its noise.
  *
  * @return {string} Complete valid WGSL compute shader source.
  */
 function generateDenoiserWGSL() {
 
 	return /* wgsl */ `
-// Rusty3JS v0.11.0 Albedo-Demodulated Edge-Preserving À-Trous Wavelet Denoiser (Cycles / SVGF style)
+// Albedo-Demodulated Edge-Preserving À-Trous Wavelet Denoiser (Cycles / SVGF style)
 
 struct DenoiseUniforms {
 	width: u32,
 	height: u32,
 	stepSize: u32,
-	passIndex: u32,
-	totalPasses: u32,
+	stage: u32,
 	demodulateAlbedo: u32,
 	sigmaDepth: f32,
 	sigmaAlbedo: f32,
-	sigmaLuma: f32,
+	invSamples: f32,
+	invFirstHalf: f32,
+	invSecondHalf: f32,
+	noiseScale: f32,
 	_pad0: f32,
-	_pad1: f32,
-	_pad2: f32,
 };
 
 @group(0) @binding(0) var<uniform> du: DenoiseUniforms;
@@ -3921,6 +3931,7 @@ struct DenoiseUniforms {
 @group(0) @binding(2) var<storage, read_write> dstRadiance: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read> gbufAlbedo: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read> gbufNormalDepth: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> accumBuffer: array<vec4<f32>>;
 
 fn sanitizeHDR( c: vec3<f32> ) -> vec3<f32> {
 	let rx = select( 0.0, c.x, ( c.x >= 0.0 ) && ( c.x <= 1e6 ) );
@@ -3940,15 +3951,47 @@ fn demodFactor( albRough: vec4<f32> ) -> vec3<f32> {
 	return vec3<f32>( 1.0 );
 }
 
-fn readSignal( idx: u32 ) -> vec3<f32> {
-	let raw = srcRadiance[ idx ];
-	if ( du.passIndex == 0u ) {
-		let denom = max( raw.w, 1.0 );
-		let hdr = sanitizeHDR( raw.xyz / denom );
-		let df = demodFactor( gbufAlbedo[ idx ] );
-		return sanitizeHDR( hdr / df );
+fn accumulated( idx: u32 ) -> vec3<f32> {
+	return sanitizeHDR( accumBuffer[ idx ].xyz * du.invSamples );
+}
+
+// Expected squared error of the luminance
+fn sampleNoise( idx: u32 ) -> f32 {
+	let sum = accumBuffer[ idx ];
+	let d = sum.w * du.invFirstHalf - ( luma( sum.xyz ) - sum.w ) * du.invSecondHalf;
+	return min( d * d * du.noiseScale, 1e12 );
+}
+
+fn prepare( p: vec2<i32>, pixIdx: u32, size: vec2<i32> ) {
+	var noise = 0.0;
+	var sumW = 0.0;
+	for ( var y: i32 = max( p.y - 2i, 0i ); y <= min( p.y + 2i, size.y - 1i ); y = y + 1i ) {
+		for ( var x: i32 = max( p.x - 2i, 0i ); x <= min( p.x + 2i, size.x - 1i ); x = x + 1i ) {
+			let w = f32( ( 3i - abs( x - p.x ) ) * ( 3i - abs( y - p.y ) ) );
+			noise = noise + sampleNoise( u32( y * size.x + x ) ) * w;
+			sumW = sumW + w;
+		}
 	}
-	return sanitizeHDR( raw.xyz );
+	let df = demodFactor( gbufAlbedo[ pixIdx ] );
+	let scale = luma( df );
+	dstRadiance[ pixIdx ] = vec4<f32>( accumulated( pixIdx ) / df, noise / ( sumW * scale * scale ) );
+}
+
+fn finish( p: vec2<i32>, pixIdx: u32, size: vec2<i32> ) {
+	var noise = 0.0;
+	var change = 0.0;
+	for ( var y: i32 = max( p.y - 2i, 0i ); y <= min( p.y + 2i, size.y - 1i ); y = y + 1i ) {
+		for ( var x: i32 = max( p.x - 2i, 0i ); x <= min( p.x + 2i, size.x - 1i ); x = x + 1i ) {
+			let idx = u32( y * size.x + x );
+			let w = f32( ( 3i - abs( x - p.x ) ) * ( 3i - abs( y - p.y ) ) );
+			let d = luma( accumulated( idx ) ) - luma( srcRadiance[ idx ].xyz * demodFactor( gbufAlbedo[ idx ] ) );
+			noise = noise + sampleNoise( idx ) * w;
+			change = change + min( d * d, 1e12 ) * w;
+		}
+	}
+	let filtered = srcRadiance[ pixIdx ].xyz * demodFactor( gbufAlbedo[ pixIdx ] );
+	let keep = min( 1.0, 4.0 * noise / max( change, 1e-12 ) );
+	dstRadiance[ pixIdx ] = vec4<f32>( sanitizeHDR( mix( accumulated( pixIdx ), filtered, keep ) ), 1.0 );
 }
 
 @compute @workgroup_size( 8, 8, 1 )
@@ -3957,15 +4000,26 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 		return;
 	}
 
+	let p = vec2<i32>( gid.xy );
+	let size = vec2<i32>( i32( du.width ), i32( du.height ) );
 	let pixIdx = gid.y * du.width + gid.x;
-	let c0 = readSignal( pixIdx );
+	if ( du.stage == 0u ) {
+		prepare( p, pixIdx, size );
+		return;
+	}
+	if ( du.stage == 2u ) {
+		finish( p, pixIdx, size );
+		return;
+	}
+
+	let s0 = srcRadiance[ pixIdx ];
+	let c0 = s0.xyz;
 	let nd0 = gbufNormalDepth[ pixIdx ];
 	let d0 = nd0.w;
-	let isFinal = ( du.passIndex + 1u ) >= max( du.totalPasses, 1u );
 
 	// Preserve crisp background sky / non-geometry pixels untouched
 	if ( d0 <= 0.0 ) {
-		dstRadiance[ pixIdx ] = vec4<f32>( c0, 1.0 );
+		dstRadiance[ pixIdx ] = s0;
 		return;
 	}
 
@@ -3973,41 +4027,46 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 	let albRough0 = gbufAlbedo[ pixIdx ];
 	let a0 = albRough0.xyz;
 	let rough0 = albRough0.w;
-	let df0 = demodFactor( albRough0 );
 	let l0 = luma( c0 );
 
 	// Keep razor-sharp optical crystal glass, emissives, & mirror surfaces crisp across wide À-Trous passes
 	if ( rough0 < 0.055 && du.stepSize > 1u ) {
-		let passthrough = select( c0, c0 * df0, isFinal );
-		dstRadiance[ pixIdx ] = vec4<f32>( sanitizeHDR( passthrough ), 1.0 );
+		dstRadiance[ pixIdx ] = s0;
 		return;
 	}
 
 	let isDemod0 = ( du.demodulateAlbedo != 0u && rough0 >= 0.055 );
-	let roughScale = mix( 0.14, 1.0, smoothstep( 0.04, 0.24, rough0 ) );
-	let passScale = 1.0 / ( 1.0 + f32( du.passIndex ) * 0.42 );
-	let sigmaL = max( du.sigmaLuma * passScale * roughScale * ( 0.40 + l0 * 0.65 ), 0.025 );
 	let sigmaD = max( du.sigmaDepth * max( d0, 0.1 ) * f32( du.stepSize ), 1e-4 );
 	// When demodulating albedo, fine texture grain is already separated — allow smooth lighting filter across micro-grain!
 	let sigmaA = select( max( du.sigmaAlbedo, 0.02 ), max( du.sigmaAlbedo * 3.5, 0.35 ), isDemod0 );
 
 	var kernel = array<f32, 3>( 0.375, 0.25, 0.0625 );
 	let stepI = i32( du.stepSize );
-	let wMax = i32( du.width ) - 1;
-	let hMax = i32( du.height ) - 1;
+	let wMax = size.x - 1i;
+	let hMax = size.y - 1i;
 
-	var sumCol = c0 * ( kernel[ 0 ] * kernel[ 0 ] );
+	var noise = 0.0;
+	for ( var dy: i32 = - 1i; dy <= 1i; dy = dy + 1i ) {
+		for ( var dx: i32 = - 1i; dx <= 1i; dx = dx + 1i ) {
+			let nIdx = u32( clamp( p.y + dy, 0i, hMax ) * size.x + clamp( p.x + dx, 0i, wMax ) );
+			noise = noise + srcRadiance[ nIdx ].w * f32( ( 2i - abs( dx ) ) * ( 2i - abs( dy ) ) );
+		}
+	}
+	let sigmaL = 5.0 * sqrt( noise / 16.0 ) + 1e-4;
+
 	var sumW = kernel[ 0 ] * kernel[ 0 ];
+	var sumCol = c0 * sumW;
+	var sumNoise = s0.w * sumW * sumW;
 
 	for ( var dy: i32 = - 2i; dy <= 2i; dy = dy + 1i ) {
 		let ky = kernel[ abs( dy ) ];
-		let sy = clamp( i32( gid.y ) + dy * stepI, 0i, hMax );
+		let sy = clamp( p.y + dy * stepI, 0i, hMax );
 
 		for ( var dx: i32 = - 2i; dx <= 2i; dx = dx + 1i ) {
 			if ( dx == 0i && dy == 0i ) {
 				continue;
 			}
-			let sx = clamp( i32( gid.x ) + dx * stepI, 0i, wMax );
+			let sx = clamp( p.x + dx * stepI, 0i, wMax );
 			let nIdx = u32( sy ) * du.width + u32( sx );
 			let nd1 = gbufNormalDepth[ nIdx ];
 			let d1 = nd1.w;
@@ -4035,22 +4094,18 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 			let a1 = albRough1.xyz;
 			let wA = exp( - length( a0 - a1 ) / sigmaA );
 
-			let c1 = readSignal( nIdx );
-			let l1 = luma( c1 );
+			let s1 = srcRadiance[ nIdx ];
+			let l1 = luma( s1.xyz );
 			let wL = exp( - abs( l0 - l1 ) / sigmaL );
 
 			let w = kernel[ abs( dx ) ] * ky * wN * wD * wA * wL;
-			sumCol = sumCol + c1 * w;
+			sumCol = sumCol + s1.xyz * w;
+			sumNoise = sumNoise + s1.w * w * w;
 			sumW = sumW + w;
 		}
 	}
 
-	var outCol = sumCol / max( sumW, 1e-6 );
-	if ( isFinal ) {
-		// Re-modulate denoised illumination by the crisp unblurred primary albedo!
-		outCol = outCol * df0;
-	}
-	dstRadiance[ pixIdx ] = vec4<f32>( sanitizeHDR( outCol ), 1.0 );
+	dstRadiance[ pixIdx ] = vec4<f32>( sanitizeHDR( sumCol / sumW ), sumNoise / ( sumW * sumW ) );
 }
 `;
 
@@ -4190,7 +4245,7 @@ fn fsMain( input: VSOut ) -> @location( 0 ) vec4<f32> {
 	let raw = hdrBuffer[ idx ];
 	var hdr = raw.xyz;
 	if ( disp.isAlreadyNormalized == 0u ) {
-		hdr = hdr / max( raw.w, 1.0 );
+		hdr = hdr * disp.invSampleCount;
 	}
 
 	var displayCol = evaluateBlenderAgX(
@@ -4253,7 +4308,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 	let raw = hdrBuffer[ idx ];
 	var hdr = raw.xyz;
 	if ( disp.isAlreadyNormalized == 0u ) {
-		hdr = hdr / max( raw.w, 1.0 );
+		hdr = hdr * disp.invSampleCount;
 	}
 	var col = evaluateBlenderAgX(
 		hdr,
@@ -4717,7 +4772,7 @@ class WebGPUPathTracer {
 	 * @param {number} [options.samplesPerDispatch=2] - Monte Carlo samples accumulated per compute dispatch.
 	 * @param {number} [options.indirectClamp=10.0] - Indirect bounce radiance clamp for firefly suppression.
 	 * @param {boolean} [options.denoise=true] - Enable multi-pass Albedo/Normal À-Trous denoiser.
-	 * @param {number} [options.denoisePasses=4] - Number of À-Trous wavelet passes (`0..6`).
+	 * @param {number} [options.denoisePasses=3] - Number of À-Trous wavelet passes (`0..6`).
 	 * @param {string} [options.agxLook='MEDIUM_HIGH_CONTRAST'] - Blender 4.x AgX look preset.
 	 * @param {number} [options.exposure=1.0] - Linear pre-AgX exposure multiplier.
 	 * @param {number} [options.vignette=0.0] - Subtle optical vignette strength (`0..1`).
@@ -4745,7 +4800,7 @@ class WebGPUPathTracer {
 		this.samplesPerDispatch = _clamp( Math.floor( options.samplesPerDispatch ?? 2 ), 1, 16 );
 		this.indirectClamp = Math.max( 0.5, _finiteOr( options.indirectClamp, 10.0 ) );
 		this.denoise = options.denoise !== false;
-		this.denoisePasses = _clamp( Math.floor( options.denoisePasses ?? 4 ), 0, 6 );
+		this.denoisePasses = _clamp( Math.floor( options.denoisePasses ?? 3 ), 0, 6 );
 		this.demodulateAlbedo = options.demodulateAlbedo !== false;
 		this.textureSize = _clamp( Math.floor( options.textureSize || DEFAULT_PT_TEXTURE_SIZE ), 64, 1024 );
 		this.useSceneEnvironment = options.useSceneEnvironment !== false;
@@ -4778,6 +4833,12 @@ class WebGPUPathTracer {
 
 		this.sampleCount = 0;
 		this.frameSeed = 1;
+
+		// The denoiser compares two halves of the samples
+		this._halfEnd = 0;
+		this._halfCount = 0;
+		this._plannedCount = 0;
+
 		this.sceneData = null;
 
 		// GPU handles (lazily initialized on first WebGPU sync/render)
@@ -4999,7 +5060,7 @@ class WebGPUPathTracer {
 		} );
 
 		this._denoiseUniformBufs = [];
-		for ( let i = 0; i < 6; i ++ ) {
+		for ( let i = 0; i < 8; i ++ ) {
 
 			this._denoiseUniformBufs.push( device.createBuffer( {
 				label: `Rusty3JS.PT.DenoiseUniforms.${ i }`,
@@ -5437,6 +5498,8 @@ class WebGPUPathTracer {
 	resetAccumulation() {
 
 		this.sampleCount = 0;
+		this._halfCount = 0;
+		this._plannedCount = 0;
 		this.frameSeed = ( this.frameSeed + 1 ) >>> 0;
 		if ( this.frameSeed === 0 ) this.frameSeed = 1;
 
@@ -5552,7 +5615,7 @@ class WebGPUPathTracer {
 
 		f32[ 40 ] = hasEnv ? this.envMapData.totalWeight : 1.0;
 		f32[ 41 ] = this.envBgIntensity;
-		f32[ 42 ] = 0.0;
+		u32[ 42 ] = this._halfEnd;
 		f32[ 43 ] = 0.0;
 
 		this.device.queue.writeBuffer( this._ptUniformBuf, 0, this._ptUniformData );
@@ -5615,6 +5678,8 @@ class WebGPUPathTracer {
 		this._ensureEnvResources();
 
 		const count = Math.max( 1, Math.floor( batchSamples ) );
+		if ( this.sampleCount >= this._plannedCount ) this._planHalves( count );
+		this._halfCount += _clamp( this._halfEnd - this.sampleCount, 0, count );
 		this._writePathTracerUniforms( this.sampleCount, count );
 
 		const device = this.device;
@@ -5661,6 +5726,20 @@ class WebGPUPathTracer {
 	}
 
 	/**
+	 * Decides which of the next samples belong to the first of the two halves that the denoiser compares.
+	 *
+	 * @private
+	 * @param {number} count - Number of samples that follow.
+	 */
+	_planHalves( count ) {
+
+		const half = this._halfCount * 2 <= this.sampleCount ? Math.ceil( count / 2 ) : Math.floor( count / 2 );
+		this._halfEnd = this.sampleCount + half;
+		this._plannedCount = this.sampleCount + count;
+
+	}
+
+	/**
 	 * Runs the multi-pass edge-preserving Albedo/Normal/Depth À-Trous Wavelet Denoiser
 	 * over the accumulated linear HDR buffer.
 	 *
@@ -5688,24 +5767,27 @@ class WebGPUPathTracer {
 		let srcBuf = this._accumBuf;
 		let dstBuf = this._denoisePingBuf;
 
-		for ( let p = 0; p < numPasses; p ++ ) {
+		const total = Math.max( this.sampleCount, 1 );
+		const first = this._halfCount;
+		const second = this.sampleCount - first;
 
-			const stepSize = 1 << p;
+		for ( let p = 0; p < numPasses + 2; p ++ ) {
+
 			const u32 = this._denoiseUniformU32;
 			const f32 = this._denoiseUniformF32;
 
 			u32[ 0 ] = this.width;
 			u32[ 1 ] = this.height;
-			u32[ 2 ] = stepSize;
-			u32[ 3 ] = p;
-			u32[ 4 ] = numPasses;
-			u32[ 5 ] = this.demodulateAlbedo ? 1 : 0;
-			f32[ 6 ] = 0.12;
-			f32[ 7 ] = 0.16;
-			f32[ 8 ] = 0.72;
-			f32[ 9 ] = 0.0;
-			f32[ 10 ] = 0.0;
-			f32[ 11 ] = 0.0;
+			u32[ 2 ] = 1 << Math.max( p - 1, 0 );
+			u32[ 3 ] = p === 0 ? 0 : ( p <= numPasses ? 1 : 2 );
+			u32[ 4 ] = this.demodulateAlbedo ? 1 : 0;
+			f32[ 5 ] = 0.12;
+			f32[ 6 ] = 0.16;
+			f32[ 7 ] = 1 / total;
+			f32[ 8 ] = 1 / Math.max( first, 1 );
+			f32[ 9 ] = 1 / Math.max( second, 1 );
+			f32[ 10 ] = second > 0 ? first * second / ( total * total ) : 1;
+			f32[ 11 ] = 0;
 
 			const uniBuf = this._denoiseUniformBufs[ p ];
 			device.queue.writeBuffer( uniBuf, 0, this._denoiseUniformData );
@@ -5717,7 +5799,8 @@ class WebGPUPathTracer {
 					{ binding: 1, resource: { buffer: srcBuf } },
 					{ binding: 2, resource: { buffer: dstBuf } },
 					{ binding: 3, resource: { buffer: this._gbufAlbedoBuf } },
-					{ binding: 4, resource: { buffer: this._gbufNormalDepthBuf } }
+					{ binding: 4, resource: { buffer: this._gbufNormalDepthBuf } },
+					{ binding: 5, resource: { buffer: this._accumBuf } }
 				]
 			} );
 
@@ -5829,6 +5912,7 @@ class WebGPUPathTracer {
 		const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
 
 		if ( shouldReset ) this.resetAccumulation();
+		this._planHalves( targetSamples );
 
 		let remaining = targetSamples;
 		let dispatchesSinceFlush = 0;
