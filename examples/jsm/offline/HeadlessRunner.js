@@ -139,7 +139,13 @@ async function launchHeadlessChrome( options = {} ) {
 		'--disable-backgrounding-occluded-windows',
 		'--no-first-run',
 		'--mute-audio',
-		'--no-sandbox'
+		'--no-sandbox',
+		// a new profile otherwise downloads its extensions and components during the render
+		'--disable-extensions',
+		'--disable-default-apps',
+		'--disable-component-update',
+		'--disable-background-networking',
+		'--disable-sync'
 	];
 
 	if ( webgpu ) {
