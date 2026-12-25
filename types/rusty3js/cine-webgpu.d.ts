@@ -3,6 +3,7 @@
  */
 
 import type {
+	AreaLightShadowRig,
 	CameraLike,
 	ColorLike,
 	ColorRepresentation,
@@ -319,6 +320,22 @@ export declare class PCSSShadowNode {
 	applyToLight( light: LightLike & { shadow?: { filterNode?: unknown } } ): this;
 	detachFromLight( light: ( LightLike & { shadow?: { filterNode?: unknown } } ) | null | undefined ): this;
 	applySubSampleSeed( sampleIndex: number, seed?: number ): this;
+}
+
+// ---------------------------------------------------------------------------
+// AreaShadowFilter (`examples/jsm/tsl/shadows/AreaShadowFilter.js`)
+// ---------------------------------------------------------------------------
+
+export declare class AreaShadowFilter {
+	readonly rig: AreaLightShadowRig;
+	readonly blockerSamples: number;
+	readonly shadowSamples: number;
+	filterNode: PCSSShadowFilterFn;
+
+	constructor( rig: AreaLightShadowRig, options?: { blockerSamples?: number; shadowSamples?: number } );
+
+	setSample( index: number, count: number ): void;
+	dispose(): void;
 }
 
 // ---------------------------------------------------------------------------

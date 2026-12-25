@@ -17,6 +17,8 @@ import {
 	PointLight,
 	RGBAFormat,
 	Scene,
+	Vector3,
+	Vector4,
 	WebGPUCoordinateSystem
 } from 'three/webgpu';
 import { uniform, vec3 } from 'three/tsl';
@@ -29,6 +31,8 @@ import {
 	PCSSShadowNode,
 	createPCSSFilter
 } from '../../examples/jsm/tsl/shadows/PCSSShadowNode.js';
+import { AreaShadowFilter } from '../../examples/jsm/tsl/shadows/AreaShadowFilter.js';
+import { AreaLightShadowRig } from '../../examples/jsm/lights/AreaLightShadowRig.js';
 import {
 	ALL_CHANNELS,
 	LightLinkingManager,
@@ -321,6 +325,83 @@ describe( 'PCSSShadowNode & createPCSSFilter', () => {
 
 		assert.ok( wgslReversed.includes( 'textureLoad(' ) );
 		assert.ok( wgslReversed.includes( 'textureSampleCompare(' ) );
+
+	} );
+
+} );
+
+describe( 'AreaShadowFilter', () => {
+
+	it( 'knows how far a point of the lamp moves the shadow in the map, and takes the share of the sample', () => {
+
+		const rig = new AreaLightShadowRig( { width: 1.2, height: 0.5 } );
+		rig.position.set( 1, 3, 2 );
+		rig.lookAt( 0.2, 0, - 0.3 );
+		rig.updateMatrixWorld( true );
+
+		const { areaLight, shadowLight } = rig;
+		const { shadow } = shadowLight;
+		const camera = shadow.camera;
+		const filter = new AreaShadowFilter( rig );
+		shadow.updateMatrices( shadowLight );
+
+		assert.strictEqual( shadow.filterNode, filter.filterNode );
+
+		// A line from the receiver to a point of the lamp, seen by the shadow camera where it is 2.5 m away
+
+		const receiver = new Vector3( 0.4, 0, 0.1 );
+		const lamp = areaLight.localToWorld( new Vector3( 0.3 * rig.width, - 0.4 * rig.height, 0 ) );
+		const center = areaLight.getWorldPosition( new Vector3() );
+		const distance = ( point ) => - point.clone().applyMatrix4( camera.matrixWorldInverse ).z;
+		const toMap = ( point ) => {
+
+			const p = point.clone().project( camera );
+			return [ p.x * 0.5 + 0.5, 0.5 - p.y * 0.5 ];
+
+		};
+
+		const blocker = receiver.clone().lerp( lamp, ( distance( receiver ) - 2.5 ) / ( distance( receiver ) - distance( lamp ) ) );
+		assert.ok( Math.abs( distance( blocker ) - 2.5 ) < 1e-6 && Math.abs( distance( center ) ) < 1e-6 );
+
+		const gap = 1 / 2.5 - 1 / distance( receiver );
+		const extent = filter._updateExtent( new Vector4() );
+		const from = toMap( receiver ), to = toMap( blocker );
+
+		assert.ok( Math.abs( to[ 0 ] - from[ 0 ] - ( extent.x * 0.3 - extent.z * 0.4 ) * gap ) < 1e-6 );
+		assert.ok( Math.abs( to[ 1 ] - from[ 1 ] - ( extent.y * 0.3 - extent.w * 0.4 ) * gap ) < 1e-6 );
+
+		// One of 16 samples has a quarter of the width and of the height
+
+		filter.setSample( 3, 16 );
+		const share = filter._updateExtent( new Vector4() );
+		assert.ok( share.sub( extent.multiplyScalar( 0.25 ) ).length() < 1e-12 );
+
+		filter.dispose();
+		assert.strictEqual( shadow.filterNode, null );
+
+	} );
+
+	it( 'compiles for standard and reversed depth', () => {
+
+		const rig = new AreaLightShadowRig();
+		const filter = new AreaShadowFilter( rig, { blockerSamples: 6, shadowSamples: 8 } );
+
+		const depthTexture = new DepthTexture( 1024, 1024 );
+		depthTexture.compareFunction = LessEqualCompare;
+
+		for ( const reversed of [ false, true ] ) {
+
+			const wgsl = generateCode( () => filter.filterNode( {
+				depthTexture,
+				shadowCoord: vec3( 0.5, 0.5, 0.4 ),
+				shadow: rig.shadowLight.shadow,
+				depthLayer: 0
+			} ), 'wgsl', createWGSLRenderer( reversed ) );
+
+			assert.ok( wgsl.includes( 'textureLoad(' ) );
+			assert.ok( wgsl.includes( 'textureSampleCompare(' ) );
+
+		}
 
 	} );
 
