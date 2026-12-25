@@ -1,10 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { BasicShadowMap, DepthTexture, DirectionalLight, LessEqualCompare, PCFShadowMap, PerspectiveCamera, PointLight, Scene, SpotLight, VSMShadowMap, WebGPUCoordinateSystem } from 'three/webgpu';
+import { BasicShadowMap, DepthTexture, DirectionalLight, FloatType, HalfFloatType, LessEqualCompare, PCFShadowMap, PerspectiveCamera, PointLight, Scene, SpotLight, VSMShadowMap, WebGPUCoordinateSystem } from 'three/webgpu';
 import { vec3 } from 'three/tsl';
 
 import { generateCode } from '../unit/tsl/code.js';
+import { OfflineAccumulator } from '../../examples/jsm/offline/OfflineAccumulator.js';
 import { OfflineAccumulatorWebGPU } from '../../examples/jsm/offline/OfflineAccumulatorWebGPU.js';
 import { createPCSSFilter } from '../../examples/jsm/tsl/shadows/PCSSShadowNode.js';
 import { SampledPointShadowFilter, SampledShadowFilter, useSampledShadows } from '../../examples/jsm/tsl/shadows/SampledShadowFilter.js';
@@ -37,7 +38,7 @@ describe( 'Noise of accumulated samples', () => {
 		const own = lights[ 3 ].shadow.filterNode;
 		const renderer = {
 			shadowMap: { enabled: true, type: PCFShadowMap }, autoClear: true, toneMapping: 0, _nodes: { nodeFrame: { update() {} } },
-			getDrawingBufferSize: ( size ) => size.set( 8, 8 ), getRenderTarget: () => null, setRenderTarget() {}, getClearColor() {}, getClearAlpha: () => 1, setClearColor() {}, clear() {}, render() {}
+			getDrawingBufferSize: ( size ) => size.set( 8, 8 ), getRenderTarget: () => null, setRenderTarget() {}, getClearColor() {}, getClearAlpha: () => 1, setClearColor() {}, clear() {}, render() {}, hasFeature: () => false
 		};
 
 		const seen = [];
@@ -47,6 +48,28 @@ describe( 'Noise of accumulated samples', () => {
 		assert.deepStrictEqual( seen, [ 0, 1, 2, 3, 4, 5 ] );
 		assert.strictEqual( sampleIndex.value, 0, 'a picture with one sample does not change' );
 		assert.deepStrictEqual( filters(), [ SampledShadowFilter, SampledShadowFilter, SampledPointShadowFilter, own, null ] );
+
+	} );
+
+	it( 'sums the samples in 32-bit floats if the GPU can blend and filter them', () => {
+
+		const types = ( Accumulator, names, options ) => {
+
+			const renderer = { hasFeature: ( name ) => names.includes( name ), extensions: { has: ( name ) => names.includes( name ) } };
+			const accumulator = new Accumulator( renderer, options );
+			accumulator._ensureTargets( 8, 8 );
+			return [ accumulator._sampleTarget.texture.type, accumulator.accumulationTarget.texture.type ];
+
+		};
+
+		for ( const [ Accumulator, blend, filter ] of [[ OfflineAccumulatorWebGPU, 'float32-blendable', 'float32-filterable' ], [ OfflineAccumulator, 'EXT_float_blend', 'OES_texture_float_linear' ]] ) {
+
+			assert.deepStrictEqual( types( Accumulator, [ blend, filter ] ), [ HalfFloatType, FloatType ] );
+			assert.deepStrictEqual( types( Accumulator, [ blend ] ), [ HalfFloatType, HalfFloatType ] );
+			assert.deepStrictEqual( types( Accumulator, [ filter ] ), [ HalfFloatType, HalfFloatType ] );
+			assert.deepStrictEqual( types( Accumulator, [ blend, filter ], { type: HalfFloatType } ), [ HalfFloatType, HalfFloatType ] );
+
+		}
 
 	} );
 

@@ -19,6 +19,7 @@ import {
 	AddEquation,
 	Color,
 	CustomBlending,
+	FloatType,
 	HalfFloatType,
 	LinearFilter,
 	Matrix4,
@@ -376,6 +377,7 @@ class OfflineAccumulator extends OfflineAccumulatorBase {
 
 		this.renderer = renderer;
 		this.targetType = options.type ?? HalfFloatType;
+		this.sumType = options.type ?? null;
 		this.msaaSamples = options.samples ?? 0;
 
 		this._sampleTarget = null;
@@ -424,6 +426,23 @@ class OfflineAccumulator extends OfflineAccumulatorBase {
 	}
 
 	/**
+	 * The type of the target that sums the samples. A half float is too coarse for it: a GPU that
+	 * rounds down loses a part of a step with every sample, so a frame of 256 samples is up to 9 of
+	 * 255 levels too dark.
+	 *
+	 * @private
+	 * @return {number} `FloatType` if the GPU can blend and filter it, else `HalfFloatType`, unless the options name a type.
+	 */
+	_getSumType() {
+
+		if ( this.sumType !== null ) return this.sumType;
+
+		const { extensions } = this.renderer;
+		return extensions.has( 'EXT_float_blend' ) && extensions.has( 'OES_texture_float_linear' ) ? FloatType : HalfFloatType;
+
+	}
+
+	/**
 	 * Ensures internal HDR render targets match the renderer's drawing buffer size.
 	 *
 	 * @private
@@ -450,7 +469,7 @@ class OfflineAccumulator extends OfflineAccumulatorBase {
 		} );
 
 		this._accumTarget = new WebGLRenderTarget( width, height, {
-			type: this.targetType,
+			type: this._getSumType(),
 			format: RGBAFormat,
 			minFilter: LinearFilter,
 			magFilter: LinearFilter,

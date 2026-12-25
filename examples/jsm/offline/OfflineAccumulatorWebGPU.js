@@ -2,7 +2,7 @@
  * WebGPU TSL linear-HDR offline multi-sample frame accumulator (`WebGPURenderer`).
  *
  * Uses Three.js r188 `QuadMesh`, `NodeMaterial`, `AdditiveBlending`, and `renderOutput`
- * so `N_temporal x N_spatial` sub-frames accumulate cleanly in linear HalfFloat HDR before
+ * so `N_temporal x N_spatial` sub-frames accumulate cleanly in linear HDR before
  * a single final tone-mapping + output color-space resolve straight to the WebGPU canvas
  * (compatible with synchronous `WebCodecsRecorder.captureFrameSync()`).
  *
@@ -14,6 +14,7 @@ import {
 	Color,
 	ColorManagement,
 	CustomBlending,
+	FloatType,
 	HalfFloatType,
 	LinearFilter,
 	NoBlending,
@@ -58,6 +59,7 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 
 		this.renderer = renderer;
 		this.targetType = options.type ?? HalfFloatType;
+		this.sumType = options.type ?? null;
 		this.msaaSamples = options.samples ?? 0;
 		this.postNode = options.postNode ?? null;
 
@@ -72,6 +74,23 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 		this._resolveToneMapping = null;
 		this._resolveColorSpace = null;
 		this._materialsBuilt = false;
+
+	}
+
+	/**
+	 * The type of the target that sums the samples. A half float is too coarse for it: a GPU that
+	 * rounds down loses a part of a step with every sample, so a frame of 256 samples is up to 9 of
+	 * 255 levels too dark.
+	 *
+	 * @private
+	 * @return {number} `FloatType` if the GPU can blend and filter it, else `HalfFloatType`, unless the options name a type.
+	 */
+	_getSumType() {
+
+		if ( this.sumType !== null ) return this.sumType;
+
+		const { renderer } = this;
+		return renderer.hasFeature( 'float32-blendable' ) && renderer.hasFeature( 'float32-filterable' ) ? FloatType : HalfFloatType;
 
 	}
 
@@ -102,7 +121,7 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 		} );
 
 		this._accumTarget = new RenderTarget( width, height, {
-			type: this.targetType,
+			type: this._getSumType(),
 			format: RGBAFormat,
 			minFilter: LinearFilter,
 			magFilter: LinearFilter,
