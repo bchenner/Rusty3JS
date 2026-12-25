@@ -29,6 +29,7 @@ import {
 } from 'three';
 import { SceneTriangles, forEachInstance } from './SceneTriangles.js';
 import { float16ToFloat32, readTexturePixels } from './TexturePixels.js';
+import { halton } from '../offline/Sampling.js';
 import * as RustyWasm from '../wasm/RustyWasmCore.js';
 
 const SAH_BINS = 32;
@@ -345,6 +346,30 @@ function _writeGGXEnergy( target, offset ) {
 		target[ offset + i ] = sum / ( steps * steps );
 
 	}
+
+}
+
+/**
+ * The times of a frame with motion blur, from 0 (the shutter opens) to 1 (it closes). They lie at equal distances. Early
+ * and late times take turns, so that each half of the samples covers the whole exposure.
+ *
+ * @private
+ * @param {number} count - Number of times.
+ * @return {Array<number>} The times.
+ */
+function _shutterTimes( count ) {
+
+	const order = Array.from( { length: count }, ( _, i ) => ( { index: i, place: halton( i, 2 ) } ) );
+	order.sort( ( a, b ) => a.place - b.place );
+
+	const times = new Array( count );
+	order.forEach( ( { index }, rank ) => {
+
+		times[ index ] = ( rank + 0.5 ) / count;
+
+	} );
+
+	return times;
 
 }
 
@@ -5479,10 +5504,7 @@ class WebGPUPathTracer {
 
 		}
 
-		this.sceneData = extractSceneForPathTracing( this.scene, {
-			maxLeafTris: this.maxLeafTris,
-			textureSize: this.textureSize
-		} );
+		this._updateScene();
 
 		// Auto-bind scene.environment equirectangular HDRI when user didn't pass an explicit envMap
 		if ( this.useSceneEnvironment && ! this.envMapData && this.scene.environment && this.scene.environment.image && this.scene.environment.image.data ) {
@@ -5503,14 +5525,25 @@ class WebGPUPathTracer {
 
 		this.resetAccumulation();
 
-		if ( this._resolveGPU() ) {
-
-			this._uploadSceneBuffers();
-			this._ensureEnvResources();
-
-		}
+		if ( this._resolveGPU() ) this._ensureEnvResources();
 
 		return this.sceneData;
+
+	}
+
+	/**
+	 * Reads the triangles, materials and lights of the scene and uploads them. The samples stay.
+	 *
+	 * @private
+	 */
+	_updateScene() {
+
+		this.sceneData = extractSceneForPathTracing( this.scene, {
+			maxLeafTris: this.maxLeafTris,
+			textureSize: this.textureSize
+		} );
+
+		this._uploadSceneBuffers();
 
 	}
 
@@ -5960,6 +5993,11 @@ class WebGPUPathTracer {
 	 * @param {Object} [options={}] - Dispatch control options.
 	 * @param {boolean} [options.reset=true] - Reset sample accumulation before tracing.
 	 * @param {boolean} [options.present=true] - Blit final AgX frame to the canvas swapchain.
+	 * @param {Function} [options.shutter] - Motion blur: `( t ) => void` puts the scene and the camera where they are at the
+	 * time `t` of the exposure, from 0 (the shutter opens) to 1 (it closes). It returns `false` when only the camera has
+	 * moved, which saves the time for the triangles.
+	 * @param {number} [options.shutterSteps=32] - How often `shutter` is called, at most once per sample. Few steps show as
+	 * separate copies of fast objects.
 	 * @param {Function} [options.onProgress] - Optional progress callback `( { completed, total } ) => void`.
 	 * @return {Promise<{ samples: number, width: number, height: number, denoised: boolean }>} Render completion telemetry.
 	 */
@@ -5979,6 +6017,8 @@ class WebGPUPathTracer {
 		const shouldReset = options.reset !== false;
 		const shouldPresent = options.present !== false;
 		const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
+		const perStep = options.shutter ? Math.ceil( targetSamples / Math.max( 1, options.shutterSteps ?? 32 ) ) : targetSamples;
+		const times = options.shutter ? _shutterTimes( Math.ceil( targetSamples / perStep ) ) : null;
 
 		if ( shouldReset ) this.resetAccumulation();
 		this._planHalves( targetSamples );
@@ -5988,7 +6028,10 @@ class WebGPUPathTracer {
 
 		while ( remaining > 0 ) {
 
-			const batch = Math.min( remaining, this.samplesPerDispatch );
+			const step = ( targetSamples - remaining ) % perStep;
+			if ( times !== null && step === 0 && options.shutter( times.shift() ) !== false ) this._updateScene();
+
+			const batch = Math.min( remaining, this.samplesPerDispatch, perStep - step );
 			this.dispatchBatch( batch );
 			remaining -= batch;
 			dispatchesSinceFlush ++;
