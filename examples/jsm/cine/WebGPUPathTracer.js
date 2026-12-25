@@ -2203,7 +2203,7 @@ struct LightData {
 @group(1) @binding(6) var envCdfTex: texture_2d<f32>;
 
 // ============================================================================
-// PCG32 RNG & Stratified R2 Quasirandom Utilities
+// PCG Hash, Owen-Scrambled Sobol Points & R2 Quasirandom Utilities
 // ============================================================================
 
 fn pcgHash( v: u32 ) -> u32 {
@@ -2212,9 +2212,30 @@ fn pcgHash( v: u32 ) -> u32 {
 	return ( word >> 22u ) ^ word;
 }
 
-fn randFloat( rng: ptr<function, u32> ) -> f32 {
-	*rng = pcgHash( *rng );
-	return f32( *rng & 0x00ffffffu ) * ( 1.0 / 16777216.0 );
+// Owen scrambling of the reversed bits of v (Laine & Karras 2011, constants by Vegdahl)
+fn owenHash( v: u32, seed: u32 ) -> u32 {
+	var x = v ^ ( v * 0x3d20adeau );
+	x = ( x + seed ) * ( ( seed >> 16u ) | 1u );
+	x = x ^ ( x * 0x05526c56u );
+	return x ^ ( x * 0x53a22864u );
+}
+
+var<private> pathSeed: u32;
+var<private> pathIndex: u32;
+
+// Two random numbers for decision "dim" of the path. Over the samples of a pixel they are the first two dimensions of
+// Sobol, shuffled and Owen-scrambled for each pixel and decision (Burley 2020, "Practical Hash-based Owen Scrambling").
+fn sample2D( dim: u32 ) -> vec2<f32> {
+	let seed = pcgHash( pathSeed + dim * 0x9e3779b9u );
+	let i = reverseBits( owenHash( reverseBits( pathIndex ), seed ) );
+	var j = i ^ ( i >> 16u );
+	j = j ^ ( ( j & 0xff00ff00u ) >> 8u );
+	j = j ^ ( ( j & 0xf0f0f0f0u ) >> 4u );
+	j = j ^ ( ( j & 0xccccccccu ) >> 2u );
+	j = j ^ ( ( j & 0xaaaaaaaau ) >> 1u );
+	let x = reverseBits( owenHash( i, pcgHash( seed ^ 0x55555555u ) ) );
+	let y = reverseBits( owenHash( j, pcgHash( seed ^ 0xaaaaaaaau ) ) );
+	return vec2<f32>( f32( x >> 8u ), f32( y >> 8u ) ) * ( 1.0 / 16777216.0 );
 }
 
 fn r2Sequence( idx: u32 ) -> vec2<f32> {
@@ -3223,7 +3244,8 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 	for ( var s: u32 = 0u; s < u.samplesPerDispatch; s = s + 1u ) {
 		let sampIdx = u.sampleIndex + s;
-		var rng = pcgHash( pixIdx * 1973u + sampIdx * 9277u + u.frameSeed * 26699u + 911u );
+		pathSeed = pcgHash( pixIdx * 1973u + u.frameSeed * 26699u + 911u );
+		pathIndex = sampIdx;
 
 		// Stratified R2 + Cranley-Patterson sub-pixel anti-aliasing jitter
 		let jitter = fract( r2Sequence( sampIdx ) + baseShift );
@@ -3242,7 +3264,8 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 			if ( u.aperture > 1e-5 ) {
 				let tFocus = u.focusDistance / max( dot( rayDir, u.camForward ), 1e-4 );
 				let focusPoint = rayOrig + rayDir * tFocus;
-				let disk = sampleConcentricDisk( randFloat( &rng ), randFloat( &rng ) ) * u.aperture;
+				let lens = sample2D( 0u );
+				let disk = sampleConcentricDisk( lens.x, lens.y ) * u.aperture;
 				rayOrig = rayOrig + u.camRight * disk.x + u.camUp * disk.y;
 				rayDir = safeNormalize( focusPoint - rayOrig );
 			}
@@ -3255,6 +3278,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 		var heroChannel: i32 = - 1;
 
 		for ( var bounce: u32 = 0u; bounce <= u.maxBounces; bounce = bounce + 1u ) {
+			let dim = 1u + bounce * 7u;
 			let hit = traceBVHClosest( rayOrig, rayDir, 1e-4, 1e30, bounce == 0u );
 			let lightHit = intersectAreaLights( rayOrig, rayDir, select( 1e30, hit.t, hit.hit ) );
 
@@ -3420,7 +3444,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 			// ----------------------------------------------------------------
 			// Dielectric Glass & Crystal Transmission (Beer-Lambert + Dispersion)
 			// ----------------------------------------------------------------
-			if ( transmission > 0.01 && randFloat( &rng ) < transmission * ( 1.0 - metalness ) ) {
+			if ( transmission > 0.01 && sample2D( dim ).x < transmission * ( 1.0 - metalness ) ) {
 				// Volume Beer-Lambert absorption when exiting glass interior
 				if ( ! frontFace ) {
 					let safeAtten = clamp( attenColor, vec3<f32>( 1e-4 ), vec3<f32>( 1.0 ) );
@@ -3431,7 +3455,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 				// Hero-wavelength chromatic dispersion on crystal prisms
 				if ( dispersion > 0.001 ) {
 					if ( heroChannel < 0 ) {
-						let pick = randFloat( &rng );
+						let pick = sample2D( dim ).y;
 						if ( pick < 0.3333333 ) {
 							heroChannel = 0;
 							throughput = throughput * vec3<f32>( 3.0, 0.0, 0.0 );
@@ -3456,7 +3480,8 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 					let basis = buildONB( ns );
 					let ve = toLocal( basis, V );
 					let alphaG = max( roughness * roughness, 0.002 );
-					let hLoc = sampleGGX_VNDF( ve, alphaG, randFloat( &rng ), randFloat( &rng ) );
+					let xi = sample2D( dim + 1u );
+					let hLoc = sampleGGX_VNDF( ve, alphaG, xi.x, xi.y );
 					microN = safeNormalize( toWorld( basis, hLoc ) );
 				}
 
@@ -3464,7 +3489,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 				let cosI = clamp( dot( V, microN ), 0.0, 1.0 );
 				let F = fresnelDielectric( cosI, eta );
 
-				if ( randFloat( &rng ) < F ) {
+				if ( sample2D( dim + 2u ).x < F ) {
 					// Fresnel reflection
 					let reflDir = safeNormalize( reflect( rayDir, microN ) );
 					if ( dot( reflDir, ng ) <= 0.0 ) {
@@ -3500,15 +3525,16 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 			// 1. Sample 1 scene light (RectAreaLight / DirectionalLight / PointLight / EmissiveTri)
 			if ( u.lightCount > 0u ) {
-				let pickIdx = min( u32( randFloat( &rng ) * f32( u.lightCount ) ), u.lightCount - 1u );
+				let pickIdx = min( u32( sample2D( dim + 2u ).x * f32( u.lightCount ) ), u.lightCount - 1u );
+				let xi = sample2D( dim + 3u );
 				let l = lights[ pickIdx ];
 				let kind = u32( l.posKind.w + 0.5 );
 				let lightScale = f32( u.lightCount );
 
 				if ( kind == 0u ) {
 					// RectAreaLight softbox
-					let su = randFloat( &rng ) * 2.0 - 1.0;
-					let sv = randFloat( &rng ) * 2.0 - 1.0;
+					let su = xi.x * 2.0 - 1.0;
+					let sv = xi.y * 2.0 - 1.0;
 					let lp = l.posKind.xyz + l.uAxisRadius.xyz * su + l.vAxisArea.xyz * sv;
 					let ln = safeNormalize( cross( l.uAxisRadius.xyz, l.vAxisArea.xyz ) );
 					let toL = lp - hitPos;
@@ -3535,7 +3561,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 					// DirectionalLight with physical angular sun disk radius
 					let lightDir = safeNormalize( l.uAxisRadius.xyz );
 					let cosMax = cos( max( l.uAxisRadius.w, 0.002 ) );
-					let L = sampleConeUniform( lightDir, cosMax, randFloat( &rng ), randFloat( &rng ) );
+					let L = sampleConeUniform( lightDir, cosMax, xi.x, xi.y );
 					let NoL = dot( ns, L );
 					if ( NoL > 1e-4 && dot( ng, L ) > 0.0 ) {
 						let bsdf = evalOpaqueBSDF( ns, V, L, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity );
@@ -3551,7 +3577,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 					let toCenter = l.posKind.xyz - hitPos;
 					let distC = length( toCenter );
 					let dirC = toCenter / max( distC, 1e-5 );
-					let disk = sampleConcentricDisk( randFloat( &rng ), randFloat( &rng ) ) * radius;
+					let disk = sampleConcentricDisk( xi.x, xi.y ) * radius;
 					let basisL = buildONB( dirC );
 					let lp = l.posKind.xyz + basisL.t * disk.x + basisL.b * disk.y;
 					let toL = lp - hitPos;
@@ -3577,7 +3603,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 					let toCenter = l.posKind.xyz - hitPos;
 					let distC = length( toCenter );
 					let dirC = toCenter / max( distC, 1e-5 );
-					let disk = sampleConcentricDisk( randFloat( &rng ), randFloat( &rng ) ) * radius;
+					let disk = sampleConcentricDisk( xi.x, xi.y ) * radius;
 					let basisL = buildONB( dirC );
 					let lp = l.posKind.xyz + basisL.t * disk.x + basisL.b * disk.y;
 					let toL = lp - hitPos;
@@ -3598,8 +3624,8 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 					}
 				} else {
 					// Emissive triangle mesh light
-					let r1 = sqrt( max( randFloat( &rng ), 0.0 ) );
-					let r2 = randFloat( &rng );
+					let r1 = sqrt( xi.x );
+					let r2 = xi.y;
 					let lp = l.posKind.xyz + l.uAxisRadius.xyz * ( 1.0 - r1 ) + l.vAxisArea.xyz * ( r2 * r1 );
 					let ln = safeNormalize( cross( l.uAxisRadius.xyz, l.vAxisArea.xyz ) );
 					let toL = lp - hitPos;
@@ -3626,7 +3652,8 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 			// 2. Real 360° HDRI 2D-CDF Importance-Sampled NEE (exact Cycles MIS!) OR procedural physical sun disk NEE
 			if ( u.hasEnvMap != 0u ) {
-				let envS = sampleEnvMapMIS( randFloat( &rng ), randFloat( &rng ) );
+				let xi = sample2D( dim + 4u );
+				let envS = sampleEnvMapMIS( xi.x, xi.y );
 				let NoL = dot( ns, envS.dir );
 				if ( NoL > 1e-4 && dot( ng, envS.dir ) > 0.0 && envS.pdf > 1e-6 ) {
 					let bsdf = evalOpaqueBSDF( ns, V, envS.dir, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity );
@@ -3642,7 +3669,8 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 			} else if ( u.hasSceneSun == 0u && dot( u.sunRadiance, u.sunRadiance ) > 1e-6 ) {
 				let sunD = safeNormalize( u.sunDir );
 				let cosMax = cos( max( u.sunAngularRadius, 0.002 ) );
-				let L = sampleConeUniform( sunD, cosMax, randFloat( &rng ), randFloat( &rng ) );
+				let xi = sample2D( dim + 4u );
+				let L = sampleConeUniform( sunD, cosMax, xi.x, xi.y );
 				let NoL = dot( ns, L );
 				if ( NoL > 1e-4 && dot( ng, L ) > 0.0 ) {
 					let bsdf = evalOpaqueBSDF( ns, V, L, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity );
@@ -3670,13 +3698,14 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 			let fView = fresnelSchlick( NoV, f0 );
 
 			let pCoat = select( 0.0, clamp( clearcoat * fresnelSchlick( NoV, vec3<f32>( 0.04 ) ).x, 0.0, 0.8 ), clearcoat > 0.01 );
-			let lobeRoll = randFloat( &rng );
+			let lobeRoll = sample2D( dim + 5u );
+			let xi = sample2D( dim + 6u );
 			var nextDir: vec3<f32>;
 
-			if ( pCoat > 0.0 && lobeRoll < pCoat ) {
+			if ( pCoat > 0.0 && lobeRoll.x < pCoat ) {
 				// Clearcoat GGX VNDF lobe
 				let alphaC = max( clearcoatRoughness * clearcoatRoughness, 0.002 );
-				let hLoc = sampleGGX_VNDF( ve, alphaC, randFloat( &rng ), randFloat( &rng ) );
+				let hLoc = sampleGGX_VNDF( ve, alphaC, xi.x, xi.y );
 				let lLoc = reflect( - ve, hLoc );
 				if ( lLoc.z <= 1e-4 ) {
 					break;
@@ -3695,12 +3724,11 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 				}
 
 				let pSpec = clamp( mix( luminance( fView ), 1.0, metalness ), 0.05, 0.95 );
-				let subRoll = randFloat( &rng );
 
-				if ( subRoll < pSpec ) {
+				if ( lobeRoll.y < pSpec ) {
 					// Metallic / Dielectric Specular GGX VNDF lobe
 					let alpha = max( roughness * roughness, 0.002 );
-					let hLoc = sampleGGX_VNDF( ve, alpha, randFloat( &rng ), randFloat( &rng ) );
+					let hLoc = sampleGGX_VNDF( ve, alpha, xi.x, xi.y );
 					let lLoc = reflect( - ve, hLoc );
 					if ( lLoc.z <= 1e-4 ) {
 						break;
@@ -3714,7 +3742,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 					prevPdfBSDF = ( dGGX( max( hLoc.z, 1e-4 ), alpha ) * g1GGX( NoV, alpha ) / max( 4.0 * NoV, 1e-5 ) ) * pSpec * ( 1.0 - pCoat );
 				} else {
 					// Diffuse Lambertian cosine-weighted hemisphere lobe
-					let lLoc = sampleCosineHemisphere( randFloat( &rng ), randFloat( &rng ) );
+					let lLoc = sampleCosineHemisphere( xi.x, xi.y );
 					nextDir = safeNormalize( toWorld( basis, lLoc ) );
 					let diffWeight = albedo * ( 1.0 - metalness ) * ( vec3<f32>( 1.0 ) - fView ) / max( 1.0 - pSpec, 1e-4 );
 					throughput = throughput * diffWeight;
@@ -3733,7 +3761,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 			// Russian Roulette path termination after bounce 3
 			if ( bounce >= 3u ) {
 				let pSurvive = clamp( max( throughput.x, max( throughput.y, throughput.z ) ), 0.05, 0.95 );
-				if ( randFloat( &rng ) > pSurvive ) {
+				if ( sample2D( dim + 2u ).y > pSurvive ) {
 					break;
 				}
 				throughput = throughput / pSurvive;
