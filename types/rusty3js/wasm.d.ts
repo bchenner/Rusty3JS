@@ -600,6 +600,13 @@ export declare function wasmBuildBVHSah(
 	maxLeafTris?: number
 ): WasmBVHSahResult | null;
 
+export declare function wasmLeafTriangles(
+	shapes: Array<Float32Array>,
+	triOrder: Uint32Array,
+	nodesU32: Uint32Array | null,
+	packed: Array<Float32Array>
+): number | null;
+
 export interface WasmMicroPBRResult {
 	albedoRGBA: Uint8Array;
 	normalRGBA: Uint8Array;

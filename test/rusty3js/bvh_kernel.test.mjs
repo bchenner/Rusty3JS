@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 
-import { buildBVH_SAH, intersectBVHRay } from '../../examples/jsm/cine/WebGPUPathTracer.js';
-import { setRustyWasmEnabled, wasmBuildBVHSah } from '../../examples/jsm/wasm/RustyWasmCore.js';
+import { Mesh, MeshStandardMaterial, PlaneGeometry, Scene, SphereGeometry } from 'three';
+
+import { buildBVH_SAH, extractSceneForPathTracing, intersectBVHRay } from '../../examples/jsm/cine/WebGPUPathTracer.js';
+import { setRustyWasmEnabled, wasmBuildBVHSah, wasmLeafTriangles } from '../../examples/jsm/wasm/RustyWasmCore.js';
 
 const INNER = 0x80000000;
 
@@ -136,6 +138,61 @@ describe( 'Path tracer tree kernel', () => {
 		}
 
 		assert.ok( hits > 30, `${ hits } hits` );
+
+	} );
+
+	it( 'fits the tree to things that have moved, and builds a new one when they are far apart', () => {
+
+		const scene = new Scene(), glow = new MeshStandardMaterial( { emissive: 0xffffff, emissiveIntensity: 3 } );
+		const balls = Array.from( { length: 40 }, ( _, i ) => new Mesh( new SphereGeometry( 0.1, 8, 6 ), i % 2 ? glow : new MeshStandardMaterial() ) );
+		scene.add( new Mesh( new PlaneGeometry( 20, 20, 9, 9 ) ), ...balls );
+		const place = ( spread ) => balls.forEach( ( ball, i ) => ball.position.set( Math.sin( i * 7 ), Math.sin( i * 5 ), Math.sin( i * 3 ) ).multiplyScalar( spread ) );
+
+		const move = () => {
+
+			place( 1 );
+			const first = extractSceneForPathTracing( scene ), nodes = first.bvh.nodesU32.slice();
+			const still = extractSceneForPathTracing( scene, { previous: first } );
+			assert.equal( still.bvh, first.bvh );
+			assert.deepEqual( still.bvh.nodesU32, nodes );
+
+			place( 1.02 );
+			const near = extractSceneForPathTracing( scene, { previous: still } ), fresh = extractSceneForPathTracing( scene );
+			assert.equal( near.bvh, first.bvh );
+			check( near.bvh, near.rawTriVerts, 4 );
+
+			// The same triangles as in a new tree
+			const list = ( { bvh, reorderedVerts, triPos, triShade } ) => Array.from( bvh.triOrder, ( triangle, k ) => [ triangle, ...reorderedVerts.subarray( k * 9, k * 9 + 9 ), ...triPos.subarray( k * 12, k * 12 + 12 ), ...triShade.subarray( k * 16, k * 16 + 16 ) ] ).sort( ( a, b ) => a[ 0 ] - b[ 0 ] );
+			assert.deepEqual( list( near ), list( fresh ) );
+
+			const result = { nodes: near.bvh.nodesU32.slice(), work: near.bvh.work, triPos: near.triPos.slice(), triShade: near.triShade.slice() };
+
+			place( 8 );
+			const far = extractSceneForPathTracing( scene, { previous: near } );
+			assert.notEqual( far.bvh, first.bvh );
+			assert.deepEqual( far.bvh.nodesU32, extractSceneForPathTracing( scene ).bvh.nodesU32 );
+
+			balls[ 0 ].visible = false;
+			assert.equal( extractSceneForPathTracing( scene, { previous: far } ).triCount, extractSceneForPathTracing( scene ).triCount );
+			balls[ 0 ].visible = true;
+
+			return result;
+
+		};
+
+		const [ kernel, js ] = both( move );
+		assert.ok( Math.abs( kernel.work - js.work ) < 1e-5 && kernel.work !== 1, `${ kernel.work } and ${ js.work }` );
+		assert.deepEqual( { ...kernel, work: 0 }, { ...js, work: 0 } );
+
+	} );
+
+	it( 'does not fit a tree whose children come first', () => {
+
+		const place = [ 0, 0, 0, 0, 1, 1, 1, 1 ], nodesU32 = new Uint32Array( [ ...place, ...place, ...place ] );
+		[ nodesU32[ 11 ], nodesU32[ 15 ], nodesU32[ 19 ], nodesU32[ 23 ] ] = [ 0, INNER, 0, 1 ];
+		const shapes = [ 9, 9, 6, 1, 2 ].map( ( size ) => new Float32Array( size ) ), packed = [ 9, 12, 16 ].map( ( size ) => new Float32Array( size ) );
+		assert.equal( wasmLeafTriangles( shapes, new Uint32Array( 1 ), nodesU32, packed ), null );
+		assert.equal( wasmLeafTriangles( shapes, new Uint32Array( 1 ), null, packed ), 1 );
 
 	} );
 
