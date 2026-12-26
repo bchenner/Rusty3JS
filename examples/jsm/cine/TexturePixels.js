@@ -9,9 +9,11 @@ import { wasmSquarePicture } from '../wasm/RustyWasmCore.js';
 
 const COLORS_SIZE = 64; // so many pixels along a side are enough for the colours of triangles
 const SAMPLES = 16; // points of a triangle that triangleTextureColor() looks at
+const MOST_SHRINK = 8; // larger pictures are shrunk by the canvas first
 
 const _texturePixels = new WeakMap(); // see readTexturePixels()
 const _textureColors = new WeakMap(); // see readTextureColors()
+let _curve = null; // see _sRGBCurve()
 
 /**
  * Keeps a number between two others.
@@ -52,6 +54,164 @@ function float16ToFloat32( h ) {
 }
 
 /**
+ * The light of each of the 256 values of an sRGB colour, and the light where the next value begins.
+ *
+ * @private
+ * @return {Float32Array} 512 numbers.
+ */
+function _sRGBCurve() {
+
+	if ( _curve === null ) {
+
+		_curve = new Float32Array( 512 );
+		const light = ( value ) => value <= 0.04045 ? value / 12.92 : Math.pow( ( value + 0.055 ) / 1.055, 2.4 );
+
+		for ( let i = 0; i < 256; i ++ ) {
+
+			_curve[ i ] = light( i / 255 );
+			_curve[ 256 + i ] = light( ( i + 0.5 ) / 255 );
+
+		}
+
+	}
+
+	return _curve;
+
+}
+
+/**
+ * The pixels of a row or column of a picture that make up each pixel of the result. A result with fewer pixels gets the
+ * average of all below it, a larger one mixes the nearest two.
+ *
+ * @private
+ * @param {number} size - The number of pixels of the result.
+ * @param {number} source - The number of pixels of the picture.
+ * @return {Array<{ first: number, last: number, low: number, high: number, scale: number }>} The first and last pixel, the
+ * share of both, and the share of each pixel between them.
+ */
+function _spans( size, source ) {
+
+	const step = source / size;
+
+	return Array.from( { length: size }, ( _, i ) => {
+
+		if ( source > size ) {
+
+			const from = i * step, to = ( i + 1 ) * step;
+			const first = Math.floor( from ), last = Math.min( Math.ceil( to ), source ) - 1;
+			return { first, last, low: ( first + 1 - from ) / step, high: ( to - last ) / step, scale: 1 / step };
+
+		}
+
+		const at = Math.max( ( i + 0.5 ) * step - 0.5, 0 );
+		const first = Math.floor( at ), share = at - first;
+		if ( share === 0 || first + 1 >= source ) return { first, last: first, low: 1, high: 0, scale: 1 };
+		return { first, last: first + 1, low: 1 - share, high: share, scale: 1 };
+
+	} );
+
+}
+
+/**
+ * Scales a picture to a square of `size` by `size` pixels.
+ *
+ * @private
+ * @param {TypedArray} src - The pixels.
+ * @param {number} width - The width of the picture.
+ * @param {number} height - The height of the picture.
+ * @param {number} size - The width and height of the result.
+ * @param {boolean} flipY - Whether the first row of the picture is the last one of the result.
+ * @param {boolean} curved - Whether the colours are sRGB. They are mixed as light then.
+ * @return {Uint8Array} RGBA8 pixels.
+ */
+function _squarePicture( src, width, height, size, flipY, curved ) {
+
+	const stride = Math.max( 1, Math.round( src.length / ( width * height ) ) );
+	const isBytes = src instanceof Uint8Array || src instanceof Uint8ClampedArray;
+	const curve = curved && isBytes ? _sRGBCurve() : null;
+
+	if ( stride === 4 && isBytes ) {
+
+		const square = wasmSquarePicture( src, width, height, size, flipY, curve );
+		if ( square !== null ) return square;
+
+	}
+
+	const columns = _spans( size, width );
+	const rows = _spans( size, height );
+	const sums = new Float64Array( width * 4 );
+	const out = new Uint8Array( size * size * 4 );
+
+	for ( let y = 0; y < size; y ++ ) {
+
+		const row = rows[ y ];
+		sums.fill( 0 );
+
+		for ( let at = row.first; at <= row.last; at ++ ) {
+
+			const weight = at === row.first ? row.low : ( at === row.last ? row.high : row.scale );
+
+			for ( let x = 0; x < width; x ++ ) {
+
+				const i = ( at * width + x ) * stride;
+
+				for ( let c = 0; c < 4; c ++ ) {
+
+					let value = 255;
+
+					if ( c < stride || c < 3 ) {
+
+						value = src[ i + ( c < stride ? c : 0 ) ];
+						if ( src instanceof Float32Array ) value = _clamp( value, 0, 1 ) * 255;
+						else if ( src instanceof Uint16Array ) value = _clamp( float16ToFloat32( value ), 0, 1 ) * 255;
+						else if ( curve !== null && c < 3 ) value = curve[ value ];
+
+					}
+
+					sums[ x * 4 + c ] += value * weight;
+
+				}
+
+			}
+
+		}
+
+		const to = ( flipY ? size - 1 - y : y ) * size;
+
+		for ( let x = 0; x < size; x ++ ) {
+
+			const { first, last, low, high, scale } = columns[ x ];
+
+			for ( let c = 0; c < 4; c ++ ) {
+
+				let value = 0;
+				for ( let i = first + 1; i < last; i ++ ) value += sums[ i * 4 + c ];
+				value = value * scale + sums[ first * 4 + c ] * low;
+				if ( last > first ) value += sums[ last * 4 + c ] * high;
+
+				if ( curve !== null && c < 3 ) {
+
+					// The value is about 255 times the square root of the light
+					const light = value;
+					value = Math.min( Math.floor( Math.sqrt( light ) * 255 ), 255 );
+					while ( value > 0 && curve[ 255 + value ] > light ) value --;
+					while ( value < 255 && curve[ 256 + value ] <= light ) value ++;
+
+				}
+
+				out[ ( to + x ) * 4 + c ] = _clamp( Math.round( value ), 0, 255 );
+
+			}
+
+		}
+
+	}
+
+	return out;
+
+}
+
+/**
  * Extracts and resamples a Three.js `Texture` (browser `HTMLImageElement`/`Canvas`/`ImageBitmap`
  * or headless `DataTexture`) into a tightly packed `size x size` RGBA8 `Uint8Array` aligned to
  * standard bottom-up Three.js UV space (so WebGPU `textureSampleLevel` matches `MeshPhysicalMaterial`).
@@ -66,98 +226,12 @@ function _readPixels( tex, size ) {
 	if ( ! tex || ! tex.image ) return null;
 	const img = tex.image;
 	const sz = Math.max( 2, Math.floor( size ) );
+	const curved = tex.colorSpace === SRGBColorSpace;
 
 	// 1. Typed-array backed DataTexture / ImageData (works identically in Node.js and Browser!)
 	if ( img.data && typeof img.width === 'number' && typeof img.height === 'number' && img.width > 0 && img.height > 0 ) {
 
-		const srcW = Math.floor( img.width );
-		const srcH = Math.floor( img.height );
-		const src = img.data;
-		const isFloat = src instanceof Float32Array;
-		const isU16 = src instanceof Uint16Array;
-		const stride = Math.max( 1, Math.round( src.length / ( srcW * srcH ) ) );
-		const flipY = tex.flipY === true;
-
-		// The copy of a big picture costs more than the few pixels of a small result
-		if ( stride === 4 && ( src instanceof Uint8Array || src instanceof Uint8ClampedArray ) && sz * sz * 24 > srcW * srcH ) {
-
-			const square = wasmSquarePicture( src, srcW, srcH, sz, flipY );
-			if ( square !== null ) return square;
-
-		}
-
-		const out = new Uint8Array( sz * sz * 4 );
-
-		for ( let y = 0; y < sz; y ++ ) {
-
-			const v = ( y + 0.5 ) / sz;
-			const srcYf = ( flipY ? ( 1.0 - v ) : v ) * srcH - 0.5;
-			const y0 = _clamp( Math.floor( srcYf ), 0, srcH - 1 );
-			const y1 = _clamp( y0 + 1, 0, srcH - 1 );
-			const ty = _clamp( srcYf - y0, 0.0, 1.0 );
-
-			for ( let x = 0; x < sz; x ++ ) {
-
-				const u = ( x + 0.5 ) / sz;
-				const srcXf = u * srcW - 0.5;
-				const x0 = _clamp( Math.floor( srcXf ), 0, srcW - 1 );
-				const x1 = _clamp( x0 + 1, 0, srcW - 1 );
-				const tx = _clamp( srcXf - x0, 0.0, 1.0 );
-
-				const i00 = ( y0 * srcW + x0 ) * stride;
-				const i10 = ( y0 * srcW + x1 ) * stride;
-				const i01 = ( y1 * srcW + x0 ) * stride;
-				const i11 = ( y1 * srcW + x1 ) * stride;
-
-				const o = ( y * sz + x ) * 4;
-
-				for ( let c = 0; c < 4; c ++ ) {
-
-					const ci = c < stride ? c : ( c === 3 ? - 1 : 0 );
-					let val;
-
-					if ( ci < 0 ) {
-
-						val = 255;
-
-					} else {
-
-						let s00 = src[ i00 + ci ];
-						let s10 = src[ i10 + ci ];
-						let s01 = src[ i01 + ci ];
-						let s11 = src[ i11 + ci ];
-
-						if ( isFloat ) {
-
-							s00 = _clamp( s00, 0.0, 1.0 ) * 255.0;
-							s10 = _clamp( s10, 0.0, 1.0 ) * 255.0;
-							s01 = _clamp( s01, 0.0, 1.0 ) * 255.0;
-							s11 = _clamp( s11, 0.0, 1.0 ) * 255.0;
-
-						} else if ( isU16 ) {
-
-							s00 = _clamp( float16ToFloat32( s00 ), 0.0, 1.0 ) * 255.0;
-							s10 = _clamp( float16ToFloat32( s10 ), 0.0, 1.0 ) * 255.0;
-							s01 = _clamp( float16ToFloat32( s01 ), 0.0, 1.0 ) * 255.0;
-							s11 = _clamp( float16ToFloat32( s11 ), 0.0, 1.0 ) * 255.0;
-
-						}
-
-						const top = s00 + ( s10 - s00 ) * tx;
-						const bot = s01 + ( s11 - s01 ) * tx;
-						val = Math.round( top + ( bot - top ) * ty );
-
-					}
-
-					out[ o + c ] = _clamp( val, 0, 255 );
-
-				}
-
-			}
-
-		}
-
-		return out;
+		return _squarePicture( img.data, Math.floor( img.width ), Math.floor( img.height ), sz, tex.flipY === true, curved );
 
 	}
 
@@ -166,28 +240,24 @@ function _readPixels( tex, size ) {
 
 		try {
 
+			// The canvas mixes sRGB values as they are, and skips pixels, so it only shrinks very large pictures
+			const most = sz * MOST_SHRINK;
+			const width = Math.max( 1, Math.min( most, img.naturalWidth || img.videoWidth || img.width || sz ) );
+			const height = Math.max( 1, Math.min( most, img.naturalHeight || img.videoHeight || img.height || sz ) );
 			const canvas = typeof OffscreenCanvas !== 'undefined'
-				? new OffscreenCanvas( sz, sz )
+				? new OffscreenCanvas( width, height )
 				: document.createElement( 'canvas' );
-			canvas.width = sz;
-			canvas.height = sz;
+			canvas.width = width;
+			canvas.height = height;
 			const ctx = canvas.getContext( '2d', { willReadFrequently: true } );
 			if ( ! ctx ) return null;
 
-			ctx.save();
+			ctx.imageSmoothingQuality = 'high';
+			ctx.drawImage( img, 0, 0, width, height );
+
 			// Three.js UV origin is bottom-left; standard TextureLoader sets flipY=true.
-			// Flip vertically on draw so texel y=0 corresponds to UV v=0 in WebGPU!
-			if ( tex.flipY !== false ) {
-
-				ctx.translate( 0, sz );
-				ctx.scale( 1, - 1 );
-
-			}
-
-			ctx.drawImage( img, 0, 0, sz, sz );
-			ctx.restore();
-			const id = ctx.getImageData( 0, 0, sz, sz );
-			return new Uint8Array( id.data.buffer, id.data.byteOffset, id.data.byteLength ).slice();
+			// Flip vertically so texel y=0 corresponds to UV v=0 in WebGPU!
+			return _squarePicture( ctx.getImageData( 0, 0, width, height ).data, width, height, sz, tex.flipY !== false, curved );
 
 		} catch {
 
@@ -213,12 +283,12 @@ function readTexturePixels( tex, size ) {
 
 	if ( ! tex || ! ( tex.version > 0 ) ) return _readPixels( tex, size );
 
-	const { image, version, flipY } = tex, sourceVersion = tex.source ? tex.source.version : 0;
+	const { image, version, flipY, colorSpace } = tex, sourceVersion = tex.source ? tex.source.version : 0;
 	const known = _texturePixels.get( tex );
-	if ( known && known.image === image && known.version === version && known.sourceVersion === sourceVersion && known.flipY === flipY && known.size === size ) return known.pixels;
+	if ( known && known.image === image && known.version === version && known.sourceVersion === sourceVersion && known.flipY === flipY && known.colorSpace === colorSpace && known.size === size ) return known.pixels;
 
 	const pixels = _readPixels( tex, size );
-	_texturePixels.set( tex, { image, version, sourceVersion, flipY, size, pixels } );
+	_texturePixels.set( tex, { image, version, sourceVersion, flipY, colorSpace, size, pixels } );
 	return pixels;
 
 }
@@ -240,12 +310,12 @@ function readTextureColors( tex ) {
 
 	const pixels = new Float32Array( COLORS_SIZE * COLORS_SIZE * 3 );
 	const average = [ 0, 0, 0 ];
-	const curved = tex.colorSpace === SRGBColorSpace;
+	const curve = tex.colorSpace === SRGBColorSpace ? _sRGBCurve() : null;
 
 	for ( let i = 0; i < pixels.length; i ++ ) {
 
-		const value = bytes[ Math.floor( i / 3 ) * 4 + i % 3 ] / 255;
-		pixels[ i ] = curved ? ( value <= 0.04045 ? value / 12.92 : Math.pow( ( value + 0.055 ) / 1.055, 2.4 ) ) : value;
+		const value = bytes[ Math.floor( i / 3 ) * 4 + i % 3 ];
+		pixels[ i ] = curve !== null ? curve[ value ] : value / 255;
 		average[ i % 3 ] += pixels[ i ] / ( COLORS_SIZE * COLORS_SIZE );
 
 	}

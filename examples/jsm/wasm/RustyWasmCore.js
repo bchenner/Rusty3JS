@@ -1627,21 +1627,24 @@ function wasmPlaceTriangles( inputs, outputs ) {
 }
 
 /**
- * Scales an RGBA picture to a square with the four nearest pixels (Schrimp, `smp/scene.smp`), for `WebGPUPathTracer.js`.
+ * Scales an RGBA picture to a square (Schrimp, `smp/scene.smp`), for `TexturePixels.js`. A smaller one gets the average of
+ * the pixels below each of its own, a larger one mixes the four nearest.
  *
  * @param {Uint8Array|Uint8ClampedArray} rgba - The picture.
  * @param {number} width - Its width.
  * @param {number} height - Its height.
  * @param {number} size - The width and height of the result.
  * @param {boolean} [flipY=false] - Whether to turn it upside down.
+ * @param {?Float32Array} [curve=null] - The light of each of the 256 values of a colour, then the light where the next
+ * value begins. Without it, the values are mixed as they are.
  * @return {?Uint8Array} The square picture, or `null` when JavaScript must scale it.
  */
-function wasmSquarePicture( rgba, width, height, size, flipY = false ) {
+function wasmSquarePicture( rgba, width, height, size, flipY = false, curve = null ) {
 
 	if ( ! rgba || rgba.length !== width * height * 4 ) return null;
 
 	const square = new Uint32Array( size * size );
-	const answer = _runInto( _getExports(), 'square_picture', [ _asPixels( rgba, width * height ) ], [ square ], width, height, flipY ? 1 : 0 );
+	const answer = _runInto( _getExports(), 'square_picture', [ _asPixels( rgba, width * height ), curve || new Float32Array( 0 ) ], [ square ], width, height, flipY ? 1 : 0 );
 	return answer === 1 ? new Uint8Array( square.buffer ) : null;
 
 }

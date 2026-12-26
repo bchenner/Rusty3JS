@@ -561,7 +561,8 @@ export declare function wasmSquarePicture(
 	width: number,
 	height: number,
 	size: number,
-	flipY?: boolean
+	flipY?: boolean,
+	curve?: Float32Array | null
 ): Uint8Array | null;
 
 export interface WasmBVHSahResult {
