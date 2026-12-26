@@ -3761,13 +3761,9 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 			// Record primary G-Buffer for albedo-demodulated edge-preserving À-Trous denoiser
 			if ( bounce == 0u ) {
-				let isEmissiveSurf = dot( emissive, emissive ) > 0.05;
-				let gAlbedo = select(
-					select( albedo, mix( albedo, attenColor, 0.5 ), transmission > 0.05 ),
-					vec3<f32>( 1.0 ),
-					isEmissiveSurf
-				);
-				let gRough = select( roughness, 0.01, isEmissiveSurf || transmission > 0.05 );
+				// A picture that glows is a part of the colour, or the denoiser takes it for noise of the light
+				let gAlbedo = select( albedo, mix( albedo, attenColor, 0.5 ), transmission > 0.05 ) + emissive;
+				let gRough = select( roughness, 0.01, transmission > 0.05 );
 				primaryAlbedo = primaryAlbedo + gAlbedo;
 				primaryNormal = primaryNormal + ns;
 				primaryDepth = primaryDepth + hit.t;
@@ -4308,7 +4304,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 	let rough0 = albRough0.w;
 	let l0 = luma( c0 );
 
-	// Keep razor-sharp optical crystal glass, emissives, & mirror surfaces crisp across wide À-Trous passes
+	// Keep razor-sharp optical crystal glass & mirror surfaces crisp across wide À-Trous passes
 	if ( rough0 < 0.055 && du.stepSize > 1u ) {
 		dstRadiance[ pixIdx ] = s0;
 		return;
