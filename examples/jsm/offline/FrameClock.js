@@ -107,6 +107,10 @@ class FrameClock {
 
 	_enter() {
 
+		// The first render starts the animation loop, which counts a frame at once. In the middle of our first frame that
+		// would make the second one look like a part of it.
+		if ( this.renderer._animation ) this.renderer._animation.start();
+
 		const nodeFrame = this._getNodeFrame();
 
 		if ( this._depth ++ === 0 && nodeFrame !== null ) {
