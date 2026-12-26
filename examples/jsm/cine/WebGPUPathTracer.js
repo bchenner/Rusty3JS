@@ -27,7 +27,7 @@ import {
 	Color,
 	Vector3
 } from 'three';
-import { SceneTriangles, forEachInstance } from './SceneTriangles.js';
+import { SceneTriangles, forEachInstance, numbersOf } from './SceneTriangles.js';
 import { float16ToFloat32, readTexturePixels } from './TexturePixels.js';
 import { halton } from '../offline/Sampling.js';
 import * as RustyWasm from '../wasm/RustyWasmCore.js';
@@ -1519,6 +1519,55 @@ function buildEnvMapImportanceData( envTexture, options = {} ) {
 }
 
 /**
+ * Puts the vertex colours of the triangles that have them behind the shading of all triangles, and tells each of these
+ * triangles where they are.
+ *
+ * @private
+ * @param {Array<?Object>} parts - The geometry and the winding of each part of the scene that has vertex colours.
+ * @param {Uint32Array} ends - The number of triangles up to and with each part.
+ * @param {Uint32Array} corners - The first corner of each triangle in its geometry.
+ * @param {Uint32Array} triOrder - The triangles in the order of the leaves.
+ * @param {Float32Array} triPos - Receives the places.
+ * @param {Float32Array} triShade - Receives the colours.
+ */
+function _packVertexColors( parts, ends, corners, triOrder, triPos, triShade ) {
+
+	const places = new Float32Array( triOrder.length );
+	const colorsOf = new Map();
+	let place = triOrder.length;
+
+	for ( let d = 0, t = 0; d < parts.length; t = ends[ d ++ ] ) {
+
+		if ( parts[ d ] === null ) continue;
+
+		const { geometry, flippedWinding } = parts[ d ];
+		const { color } = geometry.attributes;
+		const index = geometry.index ? geometry.index.array : null;
+		if ( ! colorsOf.has( color ) ) colorsOf.set( color, numbersOf( color, 3 ) );
+		const colors = colorsOf.get( color );
+
+		for ( ; t < ends[ d ]; t ++, place ++ ) {
+
+			for ( let i = 0; i < 3; i ++ ) {
+
+				const corner = corners[ t ] + ( flippedWinding ? ( 3 - i ) % 3 : i );
+				const from = ( index ? index[ corner ] : corner ) * 3, to = place * TRI_SHADE_STRIDE_FLOATS + i * 4;
+
+				for ( let c = 0; c < 3; c ++ ) triShade[ to + c ] = colors[ from + c ] > 0 ? colors[ from + c ] : 0;
+
+			}
+
+			places[ t ] = place;
+
+		}
+
+	}
+
+	for ( let k = 0; k < triOrder.length; k ++ ) triPos[ k * TRI_POS_STRIDE_FLOATS + 11 ] = places[ triOrder[ k ] ];
+
+}
+
+/**
  * Extracts world-space triangle geometry, smooth vertex normals, UVs, PBR materials + real 2D
  * image texture arrays (`map`, `normalMap`, `roughnessMap`, `aoMap`, `metalnessMap`), negative-fill
  * `LightBlocker` flags, physical lights (`RectAreaLight`, `DirectionalLight`, `PointLight`, bright
@@ -1820,6 +1869,7 @@ function extractSceneForPathTracing( scene, options = {} ) {
 
 	const triangles = new SceneTriangles( { shading: true } );
 	const drawMaterials = []; // the material of each part that `triangles` has
+	const drawColors = []; // its geometry, when it has vertex colours
 	const lightList = [];
 
 	function addMesh( mesh, worldMatrix, instanceTint, isCameraInvisibleFlag = false ) {
@@ -1841,6 +1891,9 @@ function extractSceneForPathTracing( scene, options = {} ) {
 			const start = Math.max( 0, grp.start || 0 );
 			triangles.add( mesh, worldMatrix, start, start + ( grp.count ?? Infinity ), flippedWinding );
 			drawMaterials.push( registerMaterial( mat, instanceTint, isCameraInvisibleFlag ) );
+
+			const { color } = geometry.attributes;
+			drawColors.push( mat && mat.vertexColors === true && color && color.count >= posAttr.count ? { geometry, flippedWinding } : null );
 
 		}
 
@@ -2057,7 +2110,7 @@ function extractSceneForPathTracing( scene, options = {} ) {
 
 	if ( scene ) visit( scene );
 
-	const { count: triCount, points, normals, uvs, areas, ends } = triangles.build();
+	const { count: triCount, points, normals, uvs, areas, corners, ends } = triangles.build();
 
 	// Add strongest emissive triangles into remaining light slots for direct NEE sampling
 	const strongest = [];
@@ -2113,8 +2166,15 @@ function extractSceneForPathTracing( scene, options = {} ) {
 
 	// Pack triangles in cache-contiguous BVH leaf order, in the tree of the last moment as long as it is good
 	const shapes = [ points, normals, uvs, areas, marks ];
-	const last = options.previous && triCount > 0 && options.previous.triCount === triCount ? options.previous : null;
-	let packed = last !== null ? [ last.reorderedVerts, last.triPos, last.triShade ] : null;
+	const coloredCount = drawColors.reduce( ( sum, colors, d ) => sum + ( colors ? ends[ d ] - ( d > 0 ? ends[ d - 1 ] : 0 ) : 0 ), 0 );
+	const shadeLength = Math.max( 1, triCount + coloredCount ) * TRI_SHADE_STRIDE_FLOATS;
+	const last = options.previous && triCount > 0 && options.previous.triCount === triCount && options.previous.triShade.length === shadeLength ? options.previous : null;
+	const { reorderedVerts, triPos, triShade } = last ?? {
+		reorderedVerts: new Float32Array( Math.max( 1, triCount ) * 9 ),
+		triPos: new Float32Array( Math.max( 1, triCount ) * TRI_POS_STRIDE_FLOATS ),
+		triShade: new Float32Array( shadeLength )
+	};
+	const packed = [ reorderedVerts, triPos, triShade.subarray( 0, triCount * TRI_SHADE_STRIDE_FLOATS ) ];
 	let bvh = null;
 
 	if ( last !== null ) {
@@ -2127,12 +2187,11 @@ function extractSceneForPathTracing( scene, options = {} ) {
 	if ( bvh === null ) {
 
 		bvh = buildBVH_SAH( points, triCount, maxLeafTris );
-		packed = packed ?? [ 9, TRI_POS_STRIDE_FLOATS, TRI_SHADE_STRIDE_FLOATS ].map( ( size ) => new Float32Array( Math.max( 1, triCount ) * size ) );
 		if ( triCount > 0 ) _packTriangles( bvh, shapes, packed, false );
 
 	}
 
-	const [ reorderedVerts, triPos, triShade ] = packed;
+	if ( coloredCount > 0 ) _packVertexColors( drawColors, ends, corners, bvh.triOrder, triPos, triShade );
 
 	// Pack MaterialData buffer (7 * vec4<f32> = 28 floats / 112 bytes per material)
 	const materialBuffer = new Float32Array( materialList.length * MATERIAL_STRIDE_FLOATS );
@@ -2327,7 +2386,7 @@ struct BVHNode {
 struct TriPos {
 	v0Mat: vec4<f32>,
 	e1Pad: vec4<f32>,
-	e2Pad: vec4<f32>,
+	e2Colors: vec4<f32>, // w: where the vertex colours are in triShade, or 0
 };
 
 struct TriShade {
@@ -3011,7 +3070,7 @@ fn traceBVHClosest( orig: vec3<f32>, dir: vec3<f32>, tMin: f32, tMax: f32, isPri
 				let tp = triPos[ k ];
 				let v0 = tp.v0Mat.xyz;
 				let e1 = tp.e1Pad.xyz;
-				let e2 = tp.e2Pad.xyz;
+				let e2 = tp.e2Colors.xyz;
 				let h = cross( dir, e2 );
 				let det = dot( e1, h );
 				if ( abs( det ) < 1e-9 ) {
@@ -3131,7 +3190,7 @@ fn traceShadowTransmittance( orig: vec3<f32>, dir: vec3<f32>, tMin: f32, tMax: f
 				let tp = triPos[ k ];
 				let v0 = tp.v0Mat.xyz;
 				let e1 = tp.e1Pad.xyz;
-				let e2 = tp.e2Pad.xyz;
+				let e2 = tp.e2Colors.xyz;
 				let h = cross( dir, e2 );
 				let det = dot( e1, h );
 				if ( abs( det ) < 1e-9 ) {
@@ -3571,7 +3630,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 			let hitPos = rayOrig + rayDir * hit.t;
 			let bw = 1.0 - hit.u - hit.v;
-			let ngRaw = safeNormalize( cross( tp.e1Pad.xyz, tp.e2Pad.xyz ) );
+			let ngRaw = safeNormalize( cross( tp.e1Pad.xyz, tp.e2Colors.xyz ) );
 			var nsRaw = safeNormalize( ts.n0U0.xyz * bw + ts.n1V0.xyz * hit.u + ts.n2U1.xyz * hit.v );
 			if ( dot( nsRaw, ngRaw ) < 0.0 ) {
 				nsRaw = - nsRaw;
@@ -3614,6 +3673,12 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 				}
 			}
 
+			let colorIdx = u32( tp.e2Colors.w );
+			if ( colorIdx > 0u ) {
+				let tc = triShade[ colorIdx ];
+				baseAlbedo = min( baseAlbedo * ( tc.n0U0.xyz * bw + tc.n1V0.xyz * hit.u + tc.n2U1.xyz * hit.v ), vec3<f32>( 1.0 ) );
+			}
+
 			if ( armLayer >= 0 ) {
 				let arm = textureSampleLevel( armArray, texSampler, texUV, armLayer, 0.0 );
 				if ( ( matFlags & 1u ) != 0u ) {
@@ -3632,7 +3697,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 				let sampledN = textureSampleLevel( normalArray, texSampler, texUV, normLayer, 0.0 ).rgb;
 				let duv1 = ( uv1 - uv0 ) * mat.texTransform.xy;
 				let duv2 = ( uv2 - uv0 ) * mat.texTransform.xy;
-				ns = applyTangentNormalMap( ns, tp.e1Pad.xyz, tp.e2Pad.xyz, duv1, duv2, sampledN, mat.texTransform.z );
+				ns = applyTangentNormalMap( ns, tp.e1Pad.xyz, tp.e2Colors.xyz, duv1, duv2, sampledN, mat.texTransform.z );
 			}
 
 			let procKind = u32( mat.opticalParams.w + 0.5 );
@@ -4713,12 +4778,21 @@ function traceReferenceCPU( extracted, camera, options = {} ) {
 					const sBase = ti * TRI_SHADE_STRIDE_FLOATS;
 					const matIdx = Math.max( 0, Math.round( extracted.triPos[ pBase + 3 ] ) );
 					const mat = extracted.materialList[ matIdx ] || extracted.materialList[ 0 ];
+					const colorsAt = extracted.triPos[ pBase + 11 ] * TRI_SHADE_STRIDE_FLOATS;
 
 					const hx = rox + rdx * hit.t;
 					const hy = roy + rdy * hit.t;
 					const hz = roz + rdz * hit.t;
 
 					const bw = 1.0 - hit.u - hit.v;
+					const albedo = mat.albedo.map( ( value, c ) => {
+
+						if ( colorsAt === 0 ) return value;
+						const color = extracted.triShade[ colorsAt + c ] * bw + extracted.triShade[ colorsAt + 4 + c ] * hit.u + extracted.triShade[ colorsAt + 8 + c ] * hit.v;
+						return Math.min( value * color, 1.0 );
+
+					} );
+
 					let nx = extracted.triShade[ sBase ] * bw + extracted.triShade[ sBase + 4 ] * hit.u + extracted.triShade[ sBase + 8 ] * hit.v;
 					let ny = extracted.triShade[ sBase + 1 ] * bw + extracted.triShade[ sBase + 5 ] * hit.u + extracted.triShade[ sBase + 9 ] * hit.v;
 					let nz = extracted.triShade[ sBase + 2 ] * bw + extracted.triShade[ sBase + 6 ] * hit.u + extracted.triShade[ sBase + 10 ] * hit.v;
@@ -4827,9 +4901,9 @@ function traceReferenceCPU( extracted, camera, options = {} ) {
 							if ( ! shadowHit ) {
 
 								const fac = ( ndl / Math.PI ) * weight;
-								radR += tpR * mat.albedo[ 0 ] * l.emission[ 0 ] * fac;
-								radG += tpG * mat.albedo[ 1 ] * l.emission[ 1 ] * fac;
-								radB += tpB * mat.albedo[ 2 ] * l.emission[ 2 ] * fac;
+								radR += tpR * albedo[ 0 ] * l.emission[ 0 ] * fac;
+								radG += tpG * albedo[ 1 ] * l.emission[ 1 ] * fac;
+								radB += tpB * albedo[ 2 ] * l.emission[ 2 ] * fac;
 
 							}
 
@@ -4844,9 +4918,9 @@ function traceReferenceCPU( extracted, camera, options = {} ) {
 							if ( ! shadowHit ) {
 
 								const fac = ( ndl / Math.PI ) * sunIntensity;
-								radR += tpR * mat.albedo[ 0 ] * sunColor[ 0 ] * fac;
-								radG += tpG * mat.albedo[ 1 ] * sunColor[ 1 ] * fac;
-								radB += tpB * mat.albedo[ 2 ] * sunColor[ 2 ] * fac;
+								radR += tpR * albedo[ 0 ] * sunColor[ 0 ] * fac;
+								radG += tpG * albedo[ 1 ] * sunColor[ 1 ] * fac;
+								radB += tpB * albedo[ 2 ] * sunColor[ 2 ] * fac;
 
 							}
 
@@ -4884,9 +4958,9 @@ function traceReferenceCPU( extracted, camera, options = {} ) {
 					rox = sox;
 					roy = soy;
 					roz = soz;
-					tpR *= mat.albedo[ 0 ];
-					tpG *= mat.albedo[ 1 ];
-					tpB *= mat.albedo[ 2 ];
+					tpR *= albedo[ 0 ];
+					tpG *= albedo[ 1 ];
+					tpB *= albedo[ 2 ];
 
 				}
 

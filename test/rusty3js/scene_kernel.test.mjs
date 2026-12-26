@@ -190,6 +190,82 @@ test( 'path tracer: parts of a mesh, hidden materials and the strongest emissive
 
 } );
 
+test( 'path tracer: every corner of a triangle has its vertex colour', () => {
+
+	// The colour of each vertex is where it is in the geometry
+	const paint = ( geometry, attribute ) => {
+
+		geometry.computeBoundingBox();
+		const { min, max } = geometry.boundingBox;
+		const { position } = geometry.attributes;
+		for ( let i = 0; i < position.count; i ++ ) attribute.setXYZ( i, ...[ 'x', 'y', 'z' ].map( ( axis, c ) => ( position.getComponent( i, c ) - min[ axis ] ) / ( max[ axis ] - min[ axis ] ) ) );
+		return geometry.setAttribute( 'color', attribute );
+
+	};
+
+	const painted = new MeshStandardMaterial( { vertexColors: true } ), plain = new MeshStandardMaterial();
+	const knot = new TorusKnotGeometry( 1, 0.3, 40, 8 ), ball = new IcosahedronGeometry( 1, 2 ), box = new BoxGeometry( 2, 2, 2 );
+	paint( knot, new BufferAttribute( new Float32Array( knot.attributes.position.count * 3 ), 3 ) );
+	paint( ball, new BufferAttribute( new Uint8Array( ball.attributes.position.count * 4 ), 4, true ) );
+	paint( box, new BufferAttribute( new Float32Array( box.attributes.position.count * 3 ), 3 ) );
+
+	const meshes = [ new Mesh( knot, painted ), new Mesh( ball, painted ), new Mesh( ball, plain ), new Mesh( box, [ painted, plain, plain, painted, plain, plain ] ) ];
+	meshes.forEach( ( mesh, i ) => mesh.position.set( i * 10, 0, 0 ) );
+	meshes[ 0 ].scale.x = - 1; // turns the triangles over
+	const scene = sceneOf( ...meshes );
+
+	const check = ( data ) => {
+
+		let colored = 0;
+
+		for ( let k = 0; k < data.triCount; k ++ ) {
+
+			const place = data.triPos[ k * 12 + 11 ] * 16;
+			const corners = [ 0, 3, 6 ].map( ( i ) => data.reorderedVerts.subarray( k * 9 + i, k * 9 + i + 3 ) );
+			const mesh = meshes[ Math.round( ( corners[ 0 ][ 0 ] + corners[ 1 ][ 0 ] + corners[ 2 ][ 0 ] ) / 30 ) ];
+			const material = data.materialList[ data.triPos[ k * 12 + 3 ] ];
+
+			assert.equal( place > 0, mesh.geometry !== ball ? material === data.materialList[ 0 ] : mesh === meshes[ 1 ] );
+			if ( place === 0 ) continue;
+
+			assert.ok( place >= data.triCount * 16 && place < data.triShade.length );
+			colored ++;
+
+			corners.forEach( ( corner, i ) => {
+
+				const { min, max } = mesh.geometry.boundingBox;
+
+				for ( let c = 0; c < 3; c ++ ) {
+
+					const axis = 'xyz'[ c ], at = ( corner[ c ] - mesh.position[ axis ] ) * mesh.scale[ axis ];
+					assert.ok( Math.abs( data.triShade[ place + i * 4 + c ] - ( at - min[ axis ] ) / ( max[ axis ] - min[ axis ] ) ) < 0.003 );
+
+				}
+
+			} );
+
+		}
+
+		assert.equal( colored, 640 + 180 + 4 );
+		return data;
+
+	};
+
+	const first = check( extractSceneForPathTracing( scene ) );
+	assert.deepEqual( first.triShade, withoutWasm( () => extractSceneForPathTracing( scene ) ).triShade );
+
+	meshes[ 1 ].position.y = 0.01;
+	const { bvh } = first, second = check( extractSceneForPathTracing( scene, { previous: first } ) );
+	assert.equal( second.bvh, bvh, 'the tree is fitted' );
+	assert.equal( second.triShade, first.triShade );
+
+	// Fewer vertex colours need other arrays
+	meshes[ 0 ].material = plain;
+	const third = extractSceneForPathTracing( scene, { previous: second } );
+	assert.equal( third.triShade.length, ( third.triCount + 184 ) * 16 );
+
+} );
+
 test( 'light probes: surfaces have the colour of their texture', () => {
 
 	const map = checker( [[ 255, 0, 0 ], [ 0, 0, 188 ]] );

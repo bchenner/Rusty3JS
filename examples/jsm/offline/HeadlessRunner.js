@@ -9,10 +9,11 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { concatMp4Chunks, createFileIngest, remuxAnnexBToMp4 } from './CaptureServer.js';
 import { mulberry32 } from './Sampling.js';
@@ -335,6 +336,53 @@ async function launchHeadlessChrome( options = {} ) {
 }
 
 /**
+ * Answers a request with a file, or with the part of it that a `Range` header asks for. The file is read
+ * from the disk while it is sent, so its size does not matter.
+ *
+ * @private
+ * @param {http.IncomingMessage} req - The request.
+ * @param {http.ServerResponse} res - The answer.
+ * @param {string} file - Path of the file.
+ */
+function sendFile( req, res, file ) {
+
+	const { size } = statSync( file );
+	const type = MIME_TYPES[ path.extname( file ).toLowerCase() ] || 'application/octet-stream';
+	const range = /^bytes=(?=.*\d)(\d*)-(\d*)$/.exec( req.headers.range || '' );
+
+	let start = 0;
+	let end = size - 1;
+
+	if ( range !== null ) {
+
+		if ( range[ 1 ] === '' ) start = Math.max( 0, size - Number( range[ 2 ] ) );
+		else {
+
+			start = Number( range[ 1 ] );
+			if ( range[ 2 ] !== '' ) end = Math.min( end, Number( range[ 2 ] ) );
+
+		}
+
+		if ( start > end ) {
+
+			res.writeHead( 416, { 'content-range': `bytes */${ size }` } ).end();
+			return;
+
+		}
+
+	}
+
+	const headers = { 'content-type': type, 'accept-ranges': 'bytes', 'content-length': end - start + 1 };
+	if ( range !== null ) headers[ 'content-range' ] = `bytes ${ start }-${ end }/${ size }`;
+
+	res.writeHead( range !== null ? 206 : 200, headers );
+
+	if ( req.method === 'HEAD' || size === 0 ) res.end();
+	else pipeline( createReadStream( file, { start, end, highWaterMark: 1 << 20 } ), res, () => {} );
+
+}
+
+/**
  * Starts a combined static file + ordered binary ingest HTTP server (`TCP_NODELAY`) serving `rootDir`.
  *
  * @param {Object} options - Server options.
@@ -383,9 +431,7 @@ async function startRenderServer( { rootDir, h264Path } ) {
 
 		if ( existsSync( targetFile ) && statSync( targetFile ).isFile() ) {
 
-			const ext = path.extname( targetFile ).toLowerCase();
-			res.writeHead( 200, { 'content-type': MIME_TYPES[ ext ] || 'application/octet-stream' } );
-			res.end( readFileSync( targetFile ) );
+			sendFile( req, res, targetFile );
 			return;
 
 		}
