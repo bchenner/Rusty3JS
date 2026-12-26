@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
 	BoxGeometry,
+	BufferAttribute,
 	Color,
 	DirectionalLight,
 	Group,
@@ -762,6 +763,29 @@ describe( 'WebGPUPathTracer — Pure-JS CPU Reference Path Tracer & Lifecycle', 
 
 	} );
 
+	it( 'traces vertex colours like the same colour of the material', () => {
+
+		const camera = new PerspectiveCamera( 45, 1, 0.1, 100 );
+		camera.position.set( 0, 2, 5 );
+		camera.lookAt( 0, 0, 0 );
+
+		const trace = ( material, r, g, b ) => {
+
+			const geometry = new BoxGeometry( 2, 2, 2 );
+			geometry.setAttribute( 'color', new BufferAttribute( Float32Array.from( { length: 72 }, ( _, i ) => [ r, g, b ][ i % 3 ] ), 3 ) );
+
+			const scene = new Scene();
+			scene.add( new Mesh( geometry, material ) );
+			return traceReferenceCPU( extractSceneForPathTracing( scene ), camera, { width: 16, height: 16, samples: 4, maxBounces: 3 } ).hdr;
+
+		};
+
+		const same = trace( new MeshStandardMaterial( { color: new Color( 0.2, 0.25, 0.8 ) } ), 1, 0.5, 0.25 );
+		const painted = trace( new MeshStandardMaterial( { color: new Color( 0.2, 0.5, 1 ), vertexColors: true } ), 1, 0.5, 0.8 );
+		assert.ok( painted.every( ( value, i ) => Math.abs( value - same[ i ] ) < 1e-5 ) );
+
+	} );
+
 	it( 'executes full WebGPUPathTracer pipeline lifecycle cleanly against a mock GPUDevice', async () => {
 
 		const scene = new Scene();
@@ -886,6 +910,17 @@ describe( 'WebGPUPathTracer — Pure-JS CPU Reference Path Tracer & Lifecycle', 
 				environment: 'GALLERY_STUDIO'
 			} );
 
+			// Light that rough metals return in one bounce: roughness by row, view angle by column
+			const energy = pt._ptUniformF32.subarray( 44, 300 );
+			assert.equal( pt._ptUniformF32.length, 556 );
+			assert.ok( Math.abs( energy[ 255 ] - ( 1 - Math.log( 2 ) ) ) < 1e-3, 'roughness 1, straight view' );
+			assert.ok( energy[ 15 ] > 0.999 && energy.every( ( e ) => e > 0.3 && e <= 1 ) );
+
+			// The part of it from flat angles: nearly all for a mirror, little for a rough surface, whose facets are not seen flat
+			const flat = pt._ptUniformF32.subarray( 300 );
+			assert.ok( flat[ 0 ] > 0.8 && flat[ 240 ] < 0.1 && flat[ 15 ] < 1e-6 );
+			assert.ok( flat.every( ( e, i ) => e >= 0 && e <= energy[ i ] ) );
+
 			const synced = pt.syncScene( scene );
 			assert.equal( synced.triCount, 12 );
 			assert.equal( synced.lightCount, 1 );
@@ -898,13 +933,48 @@ describe( 'WebGPUPathTracer — Pure-JS CPU Reference Path Tracer & Lifecycle', 
 			assert.equal( res.samples, 8 );
 			assert.equal( res.denoised, true );
 			assert.equal( progressEvents.length, 4 );
-			// 4 path-tracing dispatches + 4 denoiser passes = 8 compute dispatches
-			assert.equal( stats.computeDispatches, 8 );
-			// 1 AgX display blit
-			assert.equal( stats.renderDraws, 1 );
+			// 4 path-tracing dispatches + 4 denoiser passes with one before and one after them = 10 compute dispatches
+			assert.equal( stats.computeDispatches, 10 );
+			assert.equal( pt._halfCount, 4, 'half of the samples are summed on their own' );
+			await pt.renderSamples( 1, { reset: false } );
+			await pt.renderSamples( 1, { reset: false } );
+			pt.dispatchBatch( 3 );
+			assert.deepEqual( [ pt.sampleCount, pt._halfCount ], [ 13, 7 ], 'also of samples that follow' );
+			// AgX display blits
+			assert.equal( stats.renderDraws, 3 );
 
 			const pixels = await pt.renderToRGBA();
 			assert.equal( pixels.length, 64 * 36 * 4 );
+
+			// Motion blur: each half of the samples covers the exposure
+			const times = [], box = scene.children[ 0 ], places = [];
+			const upload = pt._uploadSceneBuffers;
+			pt._uploadSceneBuffers = function () {
+
+				places.push( this.sceneData.triPos[ 0 ] );
+				upload.call( this );
+
+			};
+
+			const shutter = ( t ) => {
+
+				times.push( t );
+				box.position.x = 100 * t;
+
+			};
+
+			await pt.renderSamples( 24, { shutter, shutterSteps: 8 } );
+			assert.deepEqual( times, [ 0, 4, 2, 6, 1, 5, 3, 7 ].map( ( i ) => ( i + 0.5 ) / 8 ) );
+			assert.deepEqual( places.map( Math.round ), times.map( ( t ) => Math.round( 100 * t + places[ 0 ] - 100 * times[ 0 ] ) ) );
+			assert.equal( pt.sampleCount, 24 );
+
+			await pt.renderSamples( 4, { shutter: () => false } );
+			assert.equal( places.length, 8, 'only the camera moved' );
+
+			times.length = 0;
+			await pt.renderSamples( 16, { shutter } );
+			assert.equal( times.length, 16, 'at most one step per sample' );
+			pt._uploadSceneBuffers = upload;
 
 			pt.setEnvironment( 'GOLDEN_DAYLIGHT', true );
 			assert.equal( pt.environment, 'GOLDEN_DAYLIGHT' );

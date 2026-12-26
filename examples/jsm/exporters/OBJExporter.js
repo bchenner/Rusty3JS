@@ -6,6 +6,7 @@ import {
 	Vector2,
 	Vector3
 } from 'three';
+import { printRows } from '../wasm/RustyNumbers.js';
 
 /**
  * An exporter for OBJ.
@@ -42,8 +43,6 @@ class OBJExporter {
 		const normal = new Vector3();
 		const uv = new Vector2();
 
-		const face = [];
-
 		function parseMesh( mesh ) {
 
 			let nbVertex = 0;
@@ -75,29 +74,30 @@ class OBJExporter {
 
 			if ( vertices !== undefined ) {
 
+				const columns = colors !== undefined ? 6 : 3;
+				const values = new Float64Array( vertices.count * columns );
+
 				for ( let i = 0, l = vertices.count; i < l; i ++, nbVertex ++ ) {
 
 					vertex.fromBufferAttribute( vertices, i );
 
 					// transform the vertex to world space
 					vertex.applyMatrix4( mesh.matrixWorld );
-
-					// transform the vertex to export format
-					output += 'v ' + vertex.x + ' ' + vertex.y + ' ' + vertex.z;
+					vertex.toArray( values, i * columns );
 
 					if ( colors !== undefined ) {
 
 						color.fromBufferAttribute( colors, i );
 
 						ColorManagement.workingToColorSpace( color, SRGBColorSpace );
-
-						output += ' ' + color.r + ' ' + color.g + ' ' + color.b;
+						color.toArray( values, i * columns + 3 );
 
 					}
 
-					output += '\n';
-
 				}
+
+				// transform the vertices to export format
+				output += printRows( colors !== undefined ? 'v # # # # # #\n' : 'v # # #\n', values );
 
 			}
 
@@ -105,14 +105,16 @@ class OBJExporter {
 
 			if ( uvs !== undefined ) {
 
+				const values = new Float64Array( uvs.count * 2 );
+
 				for ( let i = 0, l = uvs.count; i < l; i ++, nbVertexUvs ++ ) {
 
-					uv.fromBufferAttribute( uvs, i );
-
-					// transform the uv to export format
-					output += 'vt ' + uv.x + ' ' + uv.y + '\n';
+					uv.fromBufferAttribute( uvs, i ).toArray( values, i * 2 );
 
 				}
+
+				// transform the uvs to export format
+				output += printRows( 'vt # #\n', values );
 
 			}
 
@@ -122,57 +124,49 @@ class OBJExporter {
 
 				normalMatrixWorld.getNormalMatrix( mesh.matrixWorld );
 
+				const values = new Float64Array( normals.count * 3 );
+
 				for ( let i = 0, l = normals.count; i < l; i ++, nbNormals ++ ) {
 
 					normal.fromBufferAttribute( normals, i );
 
 					// transform the normal to world space
-					normal.applyMatrix3( normalMatrixWorld ).normalize();
-
-					// transform the normal to export format
-					output += 'vn ' + normal.x + ' ' + normal.y + ' ' + normal.z + '\n';
+					normal.applyMatrix3( normalMatrixWorld ).normalize().toArray( values, i * 3 );
 
 				}
+
+				// transform the normals to export format
+				output += printRows( 'vn # # #\n', values );
 
 			}
 
 			// faces
 
-			if ( indices !== null ) {
+			let starts = [ indexVertex ], number = '#';
+			if ( uvs ) starts.push( indexVertexUvs );
+			if ( normals ) starts.push( indexNormals );
 
-				for ( let i = 0, l = indices.count; i < l; i += 3 ) {
+			if ( starts.every( ( start ) => start === indexVertex ) ) {
 
-					for ( let m = 0; m < 3; m ++ ) {
-
-						const j = indices.getX( i + m ) + 1;
-
-						face[ m ] = ( indexVertex + j ) + ( normals || uvs ? '/' + ( uvs ? ( indexVertexUvs + j ) : '' ) + ( normals ? '/' + ( indexNormals + j ) : '' ) : '' );
-
-					}
-
-					// transform the face to export format
-					output += 'f ' + face.join( ' ' ) + '\n';
-
-				}
-
-			} else {
-
-				for ( let i = 0, l = vertices.count; i < l; i += 3 ) {
-
-					for ( let m = 0; m < 3; m ++ ) {
-
-						const j = i + m + 1;
-
-						face[ m ] = ( indexVertex + j ) + ( normals || uvs ? '/' + ( uvs ? ( indexVertexUvs + j ) : '' ) + ( normals ? '/' + ( indexNormals + j ) : '' ) : '' );
-
-					}
-
-					// transform the face to export format
-					output += 'f ' + face.join( ' ' ) + '\n';
-
-				}
+				starts = [ indexVertex ];
+				number = '=';
 
 			}
+
+			const corners = Math.ceil( ( indices !== null ? indices.count : vertices.count ) / 3 ) * 3;
+			const values = new Float64Array( corners * starts.length );
+
+			for ( let i = 0, n = 0; i < corners; i ++ ) {
+
+				const j = ( indices !== null ? indices.getX( i ) : i ) + 1;
+
+				for ( let k = 0; k < starts.length; k ++ ) values[ n ++ ] = starts[ k ] + j;
+
+			}
+
+			// transform the faces to export format
+			const corner = '#' + ( normals || uvs ? '/' + ( uvs ? number : '' ) + ( normals ? '/' + number : '' ) : '' );
+			output += printRows( `f ${ corner } ${ corner } ${ corner }\n`, values );
 
 			// update index
 			indexVertex += nbVertex;

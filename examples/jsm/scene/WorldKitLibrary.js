@@ -1072,6 +1072,7 @@ export function buildFantasyProp( type, options = {} ) {
 				0
 			);
 			stone.rotation.z = angle - Math.PI * 0.5;
+			if ( i % 2 === 1 ) stone.scale.z = 0.97; // neighbours overlap, and would flicker in the same plane
 			if ( isKeystone ) stone.scale.set( 1.18, 1.32, 1.12 );
 			group.add( stone );
 

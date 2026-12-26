@@ -135,3 +135,43 @@ test( 'bevelMesh rounds the corners of a room like those of a box', () => {
 	}
 
 } );
+
+test( 'bevelMesh gives a cylinder the asked width, however many sides it has', () => {
+
+	// Width of the rounded rim on the cap and on the wall of a cylinder with a radius and a height of 1
+	function widthsOf( sides, width ) {
+
+		const { position } = bevelMesh( new CylinderGeometry( 1, 1, 1, sides ), { width, segments: 3 } ).attributes;
+		let cap = 0;
+		let wall = 0;
+
+		for ( let i = 0; i < position.count; i ++ ) {
+
+			const radius = Math.hypot( position.getX( i ), position.getZ( i ) );
+			if ( position.getY( i ) > 0.5 - 1e-6 ) cap = Math.max( cap, radius );
+			if ( radius > 1 - 1e-6 ) wall = Math.max( wall, position.getY( i ) );
+
+		}
+
+		return [ 1 - cap, 0.5 - wall ];
+
+	}
+
+	for ( const width of [ 0.02, 0.1, 0.3 ] ) {
+
+		for ( const sides of [ 20, 24, 48, 200 ] ) {
+
+			// The cap moves by the width from the sides of the polygon, which is up to 1.3 % more at its corners
+			const [ cap, wall ] = widthsOf( sides, width );
+			assert.ok( cap > width - 1e-5 && cap < width / Math.cos( Math.PI / sides ) + 1e-5, `cap ${ cap } for ${ width } and ${ sides } sides` );
+			assert.ok( Math.abs( wall - width ) < 1e-5, `wall ${ wall } for ${ width } and ${ sides } sides` );
+
+		}
+
+	}
+
+	// No room: the rims at both ends leave a tenth of the wall
+	const { max } = bevelMesh( new CylinderGeometry( 1, 1, 0.1, 48 ), { width: 0.3, segments: 3 } ).boundingBox;
+	assert.ok( Math.abs( max.y - 0.05 ) < 1e-6 );
+
+} );

@@ -951,7 +951,7 @@ function _emitRectTierFacade( {
 						buildingsGroup,
 						bx,
 						winY + 0.02,
-						cz + sideSign * ( halfD + 0.022 ),
+						cz + sideSign * ( halfD + 0.05 ), // so far before the glass that it does not flicker in wide shots
 						bayW * 0.72,
 						winH * 0.88,
 						0.025,

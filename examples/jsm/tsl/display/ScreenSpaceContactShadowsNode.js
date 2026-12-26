@@ -39,6 +39,7 @@ import {
 	interleavedGradientNoise,
 	sampleSTBN
 } from './BlueNoiseSTBN.js';
+import { sampleNoise } from '../utils/SampleNoise.js';
 
 // Module-scoped scratch vectors for zero-GC per-frame light synchronization
 const _v1 = /*@__PURE__*/ new Vector3();
@@ -760,13 +761,15 @@ class ScreenSpaceContactShadowsNode extends Node {
 
 				If( distFade.greaterThan( float( 0.001 ) ), () => {
 
-					// Spatiotemporal jitter: 3D STBN or analytical IGN fallback
-					const jitter = useSTBN
-						? sampleSTBN( uvNode, this.frameIndex, {
+					// Blue noise or analytical IGN fallback for each pixel, moved on by the golden ratio for each sample
+					const pixelNoise = useSTBN
+						? sampleSTBN( uvNode, 0, {
 							resolution: this.resolution,
 							texture: this.stbnTexture
-						} ).r.toConst()
-						: interleavedGradientNoise( floor( uvNode.mul( this.resolution ) ), this.frameIndex ).toConst();
+						} ).r
+						: interleavedGradientNoise( floor( uvNode.mul( this.resolution ) ) );
+
+					const jitter = sampleNoise( this.frameIndex, pixelNoise ).toConst();
 
 					const invSteps = float( 1.0 / stepCount );
 					const stepLen = max( this.maxDistance, float( 1e-4 ) ).mul( invSteps ).toConst();

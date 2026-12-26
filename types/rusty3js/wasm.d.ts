@@ -205,6 +205,27 @@ export declare function wasmGenerateTerrainHeightfield(
 	params: WasmTerrainParams
 ): WasmTerrainResult | null;
 
+export declare function wasmMountainField(
+	places: Float64Array,
+	octaves: number,
+	settings: number[]
+): Float64Array | null;
+
+export declare function wasmSlideDown(
+	heights: Float32Array,
+	width: number,
+	passes: number,
+	drop: number
+): boolean;
+
+export declare function wasmPlantTrees(
+	heights: Float32Array,
+	segments: number,
+	count: number,
+	seed: number,
+	settings: number[]
+): { count: number; places: Float64Array; drifts: Float32Array; states: Uint32Array } | null;
+
 export declare function wasmSubdivideMesh(
 	positions: Float32Array,
 	indices: Uint32Array,
@@ -361,6 +382,7 @@ export declare function wasmWeldPoints(
 export declare function wasmParseNumbers( text: string, commas?: boolean, integers?: boolean, columns?: number ): Float64Array | null;
 
 export declare function wasmParseTriples( text: string ): Float64Array | null;
+export declare function wasmPrintRows( row: string, values: Float64Array ): string | null;
 export declare function wasmParseFacets(
 	data: string | ArrayBuffer
 ): { position: Float32Array; normal: Float32Array; solids: Array<{ text: string; start: number; count: number }> } | null;
@@ -561,7 +583,8 @@ export declare function wasmSquarePicture(
 	width: number,
 	height: number,
 	size: number,
-	flipY?: boolean
+	flipY?: boolean,
+	curve?: Float32Array | null
 ): Uint8Array | null;
 
 export interface WasmBVHSahResult {
@@ -576,6 +599,13 @@ export declare function wasmBuildBVHSah(
 	triCount?: number,
 	maxLeafTris?: number
 ): WasmBVHSahResult | null;
+
+export declare function wasmLeafTriangles(
+	shapes: Array<Float32Array>,
+	triOrder: Uint32Array,
+	nodesU32: Uint32Array | null,
+	packed: Array<Float32Array>
+): number | null;
 
 export interface WasmMicroPBRResult {
 	albedoRGBA: Uint8Array;
@@ -645,19 +675,9 @@ export declare function wasmTurnNormals(
 	normals: Float32Array
 ): boolean;
 
-export declare function wasmBlurField( field: Float32Array, size: number, intensity: number ): boolean;
-
 export declare function wasmHdrRows(
 	data: Uint8Array,
 	table: Uint16Array | Float32Array,
 	out: Uint16Array | Float32Array,
 	width: number
 ): boolean;
-
-export declare function wasmMarchCubes(
-	inputs: [ field: Float32Array, palette: Float32Array, edges: Int32Array, corners: Int32Array ],
-	outputs: [ positions: Float32Array, normals: Float32Array, colors: Float32Array, uvs: Float32Array ],
-	size: number,
-	isolation: number,
-	flat: boolean
-): number;

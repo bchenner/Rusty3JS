@@ -10,6 +10,7 @@ import {
 	strToU8,
 	zipSync,
 } from '../libs/fflate.module.js';
+import { printRows } from '../wasm/RustyNumbers.js';
 
 class USDNode {
 
@@ -893,29 +894,11 @@ function buildMeshVertexCount( geometry ) {
 function buildMeshVertexIndices( geometry ) {
 
 	const index = geometry.index;
-	const array = [];
+	const values = new Float64Array( index !== null ? index.count : geometry.attributes.position.count );
 
-	if ( index !== null ) {
+	for ( let i = 0; i < values.length; i ++ ) values[ i ] = index !== null ? index.getX( i ) : i;
 
-		for ( let i = 0; i < index.count; i ++ ) {
-
-			array.push( index.getX( i ) );
-
-		}
-
-	} else {
-
-		const length = geometry.attributes.position.count;
-
-		for ( let i = 0; i < length; i ++ ) {
-
-			array.push( i );
-
-		}
-
-	}
-
-	return array.join( ', ' );
+	return printRows( '#, ', values ).slice( 0, - 2 );
 
 }
 
@@ -928,42 +911,32 @@ function buildVector3Array( attribute, count ) {
 
 	}
 
-	const array = [];
+	const values = new Float64Array( attribute.count * 3 );
 
 	for ( let i = 0; i < attribute.count; i ++ ) {
 
-		const x = attribute.getX( i );
-		const y = attribute.getY( i );
-		const z = attribute.getZ( i );
-
-		array.push(
-			`(${x.toPrecision( PRECISION )}, ${y.toPrecision(
-				PRECISION
-			)}, ${z.toPrecision( PRECISION )})`
-		);
+		values[ i * 3 ] = attribute.getX( i );
+		values[ i * 3 + 1 ] = attribute.getY( i );
+		values[ i * 3 + 2 ] = attribute.getZ( i );
 
 	}
 
-	return array.join( ', ' );
+	return printRows( '(~, ~, ~), ', values ).slice( 0, - 2 );
 
 }
 
 function buildVector2Array( attribute ) {
 
-	const array = [];
+	const values = new Float64Array( attribute.count * 2 );
 
 	for ( let i = 0; i < attribute.count; i ++ ) {
 
-		const x = attribute.getX( i );
-		const y = attribute.getY( i );
-
-		array.push(
-			`(${x.toPrecision( PRECISION )}, ${1 - y.toPrecision( PRECISION )})`
-		);
+		values[ i * 2 ] = attribute.getX( i );
+		values[ i * 2 + 1 ] = 1 - attribute.getY( i ).toPrecision( PRECISION );
 
 	}
 
-	return array.join( ', ' );
+	return printRows( '(~, #), ', values ).slice( 0, - 2 );
 
 }
 

@@ -18,7 +18,6 @@ import {
 	BufferGeometry,
 	Color,
 	DataTexture,
-	DoubleSide,
 	Float32BufferAttribute,
 	Group,
 	InstancedMesh,
@@ -738,9 +737,11 @@ function _createLeafTexture( leafType, seed ) {
  *
  * @private
  * @param {string} leafType - Botanical foliage cluster type.
+ * @param {boolean} bothSides - Whether each card has a front on both sides, for a material that shows front sides only. A
+ * material that shows both sides turns the normals around on the back, which lights the leaf from inside the crown.
  * @return {BufferGeometry} Indexed 3D leaf cluster geometry.
  */
-function _createLeafClusterGeometry( leafType ) {
+function _createLeafClusterGeometry( leafType, bothSides ) {
 
 	const positions = [];
 	const normals = [];
@@ -824,6 +825,7 @@ function _createLeafClusterGeometry( leafType ) {
 				const c = a + 3;
 				const d = c + 1;
 				indices.push( a, b, d, a, d, c );
+				if ( bothSides ) indices.push( a, d, b, a, c, d );
 
 			}
 
@@ -1868,7 +1870,7 @@ export function buildBotanicalTree( presetOrOptions = 'OAK_HERO', overrides = {}
 	trunkMesh.receiveShadow = cfg.receiveShadow;
 
 	// Build single-draw-call InstancedMesh foliage canopy
-	const leafClusterGeo = _createLeafClusterGeometry( cfg.leafType );
+	const leafClusterGeo = _createLeafClusterGeometry( cfg.leafType, ! cfg.foliageMaterial );
 	ownedGeometries.push( leafClusterGeo );
 
 	let foliageMaterial = cfg.foliageMaterial || null;
@@ -1882,7 +1884,6 @@ export function buildBotanicalTree( presetOrOptions = 'OAK_HERO', overrides = {}
 			color: 0xffffff,
 			map: leafTex,
 			alphaTest: 0.42,
-			side: DoubleSide,
 			roughness: cfg.leafRoughness !== undefined ? cfg.leafRoughness : 0.72,
 			metalness: 0.0
 		} );

@@ -35,6 +35,9 @@ const KERNEL_NAMES = Object.freeze( [
 	'add_room',
 	'spread_points',
 	'terrain',
+	'mountains',
+	'slide_down',
+	'plant_trees',
 	'subdivide',
 	'smooth_taubin',
 	'displace_fbm',
@@ -59,6 +62,7 @@ const KERNEL_NAMES = Object.freeze( [
 	'place_triangles',
 	'square_picture',
 	'sah_tree',
+	'leaf_triangles',
 	'synthesize_micro_pbr',
 	'decompose_image_to_pbr',
 	'weld_vertices_f32',
@@ -81,6 +85,7 @@ const KERNEL_NAMES = Object.freeze( [
 	'parse_numbers',
 	'parse_triples',
 	'parse_facets',
+	'print_rows',
 	'convex_hull',
 	'is_solid',
 	'fill_solid',
@@ -91,8 +96,6 @@ const KERNEL_NAMES = Object.freeze( [
 	'group_links',
 	'group_points',
 	'weld_points',
-	'blur_field',
-	'march_cubes',
 	'hdr_rows'
 ] );
 
@@ -714,6 +717,65 @@ function wasmGenerateTerrainHeightfield( params ) {
 	);
 
 	return ran === 1 ? { heights, positions, normals, uvs, altitudes, slopes, colors, minHeight: range[ 0 ], maxHeight: range[ 1 ], radius: range[ 2 ] } : null;
+
+}
+
+/**
+ * The noise of a mountain range at every point of a square grid (Schrimp, `smp/mountains.smp`), for
+ * `generators/TerrainGenerator.js`.
+ *
+ * @param {Float64Array} places - The coordinates of the grid lines, the same in x and z.
+ * @param {number} octaves - How many layers of noise.
+ * @param {Array<number>} settings - Offset in x and in z, plane, frequency, lacunarity, gain, erosion and warp.
+ * @return {?Float64Array} The noise before its power curve, row by row, or `null`.
+ */
+function wasmMountainField( places, octaves, settings ) {
+
+	const count = Math.ceil( octaves );
+
+	// The kernel has 32 bits for the cells of the noise
+	const farthest = Math.max( Math.abs( places[ 0 ] ), Math.abs( places[ places.length - 1 ] ) ) * Math.abs( settings[ 3 ] ) * Math.max( 1, settings[ 4 ] ) ** count;
+	if ( ! ( count > 0 && farthest < 1e8 ) ) return null;
+
+	const field = new Float64Array( places.length ** 2 );
+	return _runInto( _getExports(), 'mountains', [ Float64Array.from( settings ), places ], [ field ], count ) === 1 ? field : null;
+
+}
+
+/**
+ * Lets material slide down steep slopes (Schrimp, `smp/mountains.smp`), for `generators/TerrainGenerator.js`.
+ *
+ * @param {Float32Array} heights - The heights of a square grid. They change.
+ * @param {number} width - Points per side.
+ * @param {number} passes - How often to go over the grid.
+ * @param {number} drop - How much higher than its neighbor a point can be.
+ * @return {boolean} Whether the kernel ran.
+ */
+function wasmSlideDown( heights, width, passes, drop ) {
+
+	return _runOnArrays( _getExports(), 'slide_down', [ heights ], [ heights ], width, Math.ceil( passes ), drop ) === 1;
+
+}
+
+/**
+ * Finds places for trees on a terrain (Schrimp, `smp/mountains.smp`), for `generators/ForestGenerator.js`.
+ *
+ * @param {Float32Array} heights - The heights of the square grid.
+ * @param {number} segments - Cells per side.
+ * @param {number} count - How many trees.
+ * @param {number} seed - Unsigned 32-bit seed.
+ * @param {Array<number>} settings - Size of the ground, its lowest point and its span; lowest altitude, highest altitude
+ * and lowest flatness of a tree; the frequency of the clearings; and the three offsets of the color drift.
+ * @return {?{ count: number, places: Float64Array, drifts: Float32Array, states: Uint32Array }} x, y and z of each tree,
+ * its color drift and the state of the random numbers after it, or `null`.
+ */
+function wasmPlantTrees( heights, segments, count, seed, settings ) {
+
+	if ( ! ( count > 0 && count <= 8000000 ) ) return null;
+
+	const places = new Float64Array( count * 3 ), drifts = new Float32Array( count ), states = new Uint32Array( count );
+	const planted = _runInto( _getExports(), 'plant_trees', [ heights, Float64Array.from( settings ) ], [ places, drifts, states ], segments, seed );
+	return planted > 0 ? { count: planted - 1, places, drifts, states } : null;
 
 }
 
@@ -1629,21 +1691,24 @@ function wasmPlaceTriangles( inputs, outputs ) {
 }
 
 /**
- * Scales an RGBA picture to a square with the four nearest pixels (Schrimp, `smp/scene.smp`), for `WebGPUPathTracer.js`.
+ * Scales an RGBA picture to a square (Schrimp, `smp/scene.smp`), for `TexturePixels.js`. A smaller one gets the average of
+ * the pixels below each of its own, a larger one mixes the four nearest.
  *
  * @param {Uint8Array|Uint8ClampedArray} rgba - The picture.
  * @param {number} width - Its width.
  * @param {number} height - Its height.
  * @param {number} size - The width and height of the result.
  * @param {boolean} [flipY=false] - Whether to turn it upside down.
+ * @param {?Float32Array} [curve=null] - The light of each of the 256 values of a colour, then the light where the next
+ * value begins. Without it, the values are mixed as they are.
  * @return {?Uint8Array} The square picture, or `null` when JavaScript must scale it.
  */
-function wasmSquarePicture( rgba, width, height, size, flipY = false ) {
+function wasmSquarePicture( rgba, width, height, size, flipY = false, curve = null ) {
 
 	if ( ! rgba || rgba.length !== width * height * 4 ) return null;
 
 	const square = new Uint32Array( size * size );
-	const answer = _runInto( _getExports(), 'square_picture', [ _asPixels( rgba, width * height ) ], [ square ], width, height, flipY ? 1 : 0 );
+	const answer = _runInto( _getExports(), 'square_picture', [ _asPixels( rgba, width * height ), curve || new Float32Array( 0 ) ], [ square ], width, height, flipY ? 1 : 0 );
 	return answer === 1 ? new Uint8Array( square.buffer ) : null;
 
 }
@@ -1694,6 +1759,24 @@ function wasmBuildBVHSah( triVerts, triCount, maxLeafTris = 4 ) {
 
 	const nodesU32 = nodes.slice( 0, nodeCount * 8 );
 	return { nodes: new Float32Array( nodesU32.buffer ), nodesU32, triOrder, nodeCount };
+
+}
+
+/**
+ * Writes the triangles of a scene in the order of the leaves of a tree, and fits the tree to triangles that have moved
+ * (Schrimp, `smp/bvh.smp`), for `WebGPUPathTracer.js`.
+ *
+ * @param {Array<Float32Array>} shapes - Their points, normals, texture coordinates and areas, and two numbers for each.
+ * @param {Uint32Array} triOrder - The order of the triangles in the tree.
+ * @param {?Uint32Array} nodesU32 - The nodes of the tree to fit, or `null`.
+ * @param {Array<Float32Array>} packed - Receives the points, the points with edges and the shading.
+ * @return {?number} How much more a ray has to do in the fitted tree, or `null` when the kernel did not run.
+ */
+function wasmLeafTriangles( shapes, triOrder, nodesU32, packed ) {
+
+	const nodes = nodesU32 ?? new Uint32Array( 0 );
+	const results = [ nodes, ...packed ];
+	return _runKernel( _getExports(), 'leaf_triangles', [ ...shapes, triOrder, ...results ], [ ...shapes, triOrder, nodes ], results, [] ) || null;
 
 }
 
@@ -2511,6 +2594,86 @@ function _writeText( exp, text ) {
 
 }
 
+const _latin = /*@__PURE__*/ new TextEncoder();
+let _tens = null;
+
+/**
+ * The powers 10^-292 to 10^324 for `print_rows`: the upper 128 bits of each, rounded up, as two numbers.
+ *
+ * @private
+ * @return {BigUint64Array} The powers.
+ */
+function _getTens() {
+
+	if ( _tens !== null ) return _tens;
+
+	_tens = new BigUint64Array( 1234 );
+
+	for ( let i = 0; i < 617; i ++ ) {
+
+		const e = i - 292, power = 10n ** BigInt( Math.abs( e ) ), bits = power.toString( 2 ).length;
+		let g;
+
+		if ( e >= 0 ) g = bits > 128 ? ( power >> BigInt( bits - 128 ) ) + 1n : power << BigInt( 128 - bits );
+		else g = ( 1n << BigInt( 127 + bits ) ) / power + 1n;
+
+		_tens[ i * 2 ] = g >> 64n;
+		_tens[ i * 2 + 1 ] = g & 0xffffffffffffffffn;
+
+	}
+
+	return _tens;
+
+}
+
+/**
+ * Writes rows of numbers as text (Schrimp, `smp/text.smp`), for `printRows()` of `RustyNumbers.js`.
+ *
+ * @param {string} row - The text of a row, with `#` for the next number, `~` for the next number with 7 digits, and
+ * `=` for the same number again.
+ * @param {Float64Array} values - The numbers of all rows.
+ * @return {?string} The text, or `null` when JavaScript must write it.
+ */
+function wasmPrintRows( row, values ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.print_rows !== 'function' ) return null;
+
+	const bytes = _latin.encode( row ), each = row.split( /[#~]/ ).length - 1, places = each + row.split( '=' ).length - 1;
+	if ( each === 0 || values.length % each !== 0 ) return null;
+
+	const tens = _getTens(), rows = Math.max( 1, Math.floor( 65536 / each ) ), space = rows * ( bytes.length + places * 25 );
+	const ptrTens = _alloc( exp, tens.byteLength + rows * each * 8 + space + bytes.length ), ptrValues = ptrTens + tens.byteLength, ptrText = ptrValues + rows * each * 8, ptrRow = ptrText + space;
+	const decoder = new TextDecoder();
+	let text = '';
+
+	try {
+
+		new BigUint64Array( exp.memory.buffer, ptrTens, tens.length ).set( tens );
+		new Uint8Array( exp.memory.buffer, ptrRow, bytes.length ).set( bytes );
+
+		for ( let i = 0; i < values.length; i += rows * each ) {
+
+			const part = values.subarray( i, i + rows * each );
+			new Float64Array( exp.memory.buffer, ptrValues, part.length ).set( part );
+
+			const length = exp.print_rows( ptrRow, bytes.length, ptrValues, part.length, ptrTens, tens.length, ptrText, space );
+			if ( length === 0 ) return null;
+
+			text += decoder.decode( new Uint8Array( exp.memory.buffer, ptrText, length ) );
+
+		}
+
+	} finally {
+
+		_dealloc( exp, ptrTens, tens.byteLength + rows * each * 8 + space + bytes.length );
+
+	}
+
+	return text;
+
+}
+
 /**
  * Parses a list of numbers (Schrimp, `smp/obj.smp`). Same result as splitting the text and calling `parseFloat()` or
  * `parseInt()` for each item.
@@ -3132,71 +3295,6 @@ function wasmTangents( position, normal, uv ) {
 }
 
 /**
- * Blurs the field of a `MarchingCubes` (Schrimp, `smp/metaballs.smp`).
- *
- * @param {Float32Array} field - The value of each cell, changed in place.
- * @param {number} size - Cells along x, y and z.
- * @param {number} intensity - The intensity of the blur.
- * @return {boolean} Whether the kernel ran.
- */
-function wasmBlurField( field, size, intensity ) {
-
-	return _runOnArrays( _getExports(), 'blur_field', [ field ], [ field ], size, intensity ) === 1;
-
-}
-
-/**
- * Makes the triangles of a `MarchingCubes` (Schrimp, `smp/metaballs.smp`).
- *
- * @param {Array<TypedArray>} inputs - The value of each cell, their colors or an empty array, and the two tables.
- * @param {Array<Float32Array>} outputs - Receive positions, normals, colors and texture coordinates. The last two can be
- * empty.
- * @param {number} size - Cells along x, y and z.
- * @param {number} isolation - The value at the surface.
- * @param {boolean} flat - Whether the corners of a triangle share one normal.
- * @return {number} The number of vertices, also of those that did not fit, or - 1 when the kernel did not run.
- */
-function wasmMarchCubes( inputs, outputs, size, isolation, flat ) {
-
-	const exp = _getExports();
-	const arrays = [ ...inputs, ...outputs ];
-	const bytes = arrays.reduce( ( sum, array ) => sum + array.byteLength, 0 );
-	if ( ! exp || typeof exp.march_cubes !== 'function' || bytes > MAX_KERNEL_FLOATS * 8 ) return - 1;
-
-	const ptr = _alloc( exp, bytes );
-	const starts = [];
-	let next = ptr;
-
-	try {
-
-		for ( const array of arrays ) {
-
-			if ( inputs.includes( array ) ) new array.constructor( exp.memory.buffer, next, array.length ).set( array );
-			starts.push( next );
-			next += array.byteLength;
-
-		}
-
-		const count = exp.march_cubes( ...arrays.flatMap( ( array, i ) => [ starts[ i ], array.length ] ), size, isolation, flat ? 1 : 0 ) - 1;
-
-		outputs.forEach( ( array, i ) => {
-
-			const length = Math.min( array.length, Math.max( count, 0 ) * ( i < 3 ? 3 : 2 ) );
-			array.set( new Float32Array( exp.memory.buffer, starts[ inputs.length + i ], length ) );
-
-		} );
-
-		return count;
-
-	} finally {
-
-		_dealloc( exp, ptr, bytes );
-
-	}
-
-}
-
-/**
  * Opens the rows of a Radiance `.hdr` picture (Schrimp, `smp/hdr.smp`), for `HDRLoader.js`.
  *
  * @param {Uint8Array} data - The picture without its header, run length encoded.
@@ -3230,6 +3328,9 @@ export {
 	wasmMixSources,
 	wasmPoissonDiskSample2D,
 	wasmGenerateTerrainHeightfield,
+	wasmMountainField,
+	wasmSlideDown,
+	wasmPlantTrees,
 	wasmSubdivideMesh,
 	wasmSmoothTaubinMesh,
 	wasmDisplaceMeshFbm,
@@ -3254,6 +3355,7 @@ export {
 	wasmPlaceTriangles,
 	wasmSquarePicture,
 	wasmBuildBVHSah,
+	wasmLeafTriangles,
 	wasmSynthesizeMicroPBR,
 	wasmDecomposeImageToPBR,
 	wasmWeldVertices,
@@ -3269,6 +3371,7 @@ export {
 	wasmFloodFillAir,
 	wasmParseOBJ,
 	wasmParseNumbers,
+	wasmPrintRows,
 	wasmParseTriples,
 	wasmParseFacets,
 	wasmBuildVoxelMesh,
@@ -3281,7 +3384,5 @@ export {
 	wasmTangents,
 	wasmPointNormals,
 	wasmTurnNormals,
-	wasmBlurField,
-	wasmMarchCubes,
 	wasmHdrRows
 };

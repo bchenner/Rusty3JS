@@ -106,6 +106,18 @@ const knot = lazy( () => new TorusKnotGeometry( 1, 0.3, 500, 50 ) );
 const looseKnot = lazy( () => knot().toNonIndexed() );
 const ball = lazy( () => new IcosahedronGeometry( 1, 31 ) );
 
+const knotMesh = lazy( () => new Mesh( knot(), new MeshStandardMaterial() ) );
+const movingScene = lazy( () => new Scene().add( knotMesh().clone() ) );
+
+const mountains = lazy( async () => {
+
+	const { TerrainGenerator } = await load( 'generators/TerrainGenerator' );
+	const terrain = new TerrainGenerator( { segments: 256 } );
+	terrain.build();
+	return terrain;
+
+} );
+
 const objText = lazy( () => {
 
 	const { position, normal, uv } = knot().attributes, index = knot().index.array, lines = [];
@@ -130,6 +142,16 @@ const stlText = lazy( () => {
 	}
 
 	return lines.concat( 'endsolid knot' ).join( '\n' );
+
+} );
+
+const plyText = lazy( () => {
+
+	const { position, normal } = knot().attributes, index = knot().index.array;
+	const lines = [ 'ply', 'format ascii 1.0', `element vertex ${ position.count }`, ...[ 'x', 'y', 'z', 'nx', 'ny', 'nz' ].map( ( name ) => `property float ${ name }` ), `element face ${ index.length / 3 }`, 'property list uchar int vertex_indices', 'end_header' ];
+	for ( let i = 0; i < position.count; i ++ ) lines.push( [ position.getX( i ), position.getY( i ), position.getZ( i ), normal.getX( i ), normal.getY( i ), normal.getZ( i ) ].map( ( v ) => v.toFixed( 6 ) ).join( ' ' ) );
+	for ( let i = 0; i < index.length; i += 3 ) lines.push( `3 ${ index[ i ] } ${ index[ i + 1 ] } ${ index[ i + 2 ] }` );
+	return lines.join( '\n' ) + '\n';
 
 } );
 
@@ -240,6 +262,12 @@ const TASKS = [
 	[ 'Materials and light', '256² `bakeMeshMaps`', 'scene/MeshTextureBaker', ( m ) => m.bakeMeshMaps( knotSmall(), { size: 256 } ), 2 ],
 	[ 'Materials and light', '8³ light probes, 64 rays, 2 bounces', 'cine/IrradianceProbeVolume', ( m ) => new m.IrradianceProbeVolume( { bounds: new Box3( new Vector3( - 3, 0, - 3 ), new Vector3( 3, 3, 3 ) ), resolution: [ 8, 8, 8 ] } ).bakeFromScene( room(), { raysPerProbe: 64, bounces: 2 } ), 4 ],
 	[ 'Materials and light', '50k triangles, tree of the path tracer', 'cine/WebGPUPathTracer', ( m ) => m.buildBVH_SAH( looseKnot().attributes.position.array, looseKnot().attributes.position.count / 3 ) ],
+	[ 'Materials and light', '50k triangles, the next moment of motion blur', 'cine/WebGPUPathTracer', ( m ) => {
+
+		movingScene().children[ 0 ].position.x += 0.01;
+		moment = m.extractSceneForPathTracing( movingScene(), { previous: moment } );
+
+	} ],
 
 	[ 'Worlds and physics', '256² `buildTerrain`', 'scene/TerrainGenerator', ( m ) => m.buildTerrain( { preset: 'ALPINE_RIDGE', segmentsX: 256, segmentsZ: 256, seed: 123 } ) ],
 	[ 'Worlds and physics', '`poissonDiskSample`, 10k points', 'scene/ProceduralScatter', ( m ) => m.poissonDiskSample( { bounds: { minX: 0, maxX: 40, minZ: 0, maxZ: 40 }, minDistance: 0.33, seed: 5 } ) ],
@@ -294,27 +322,24 @@ const TASKS = [
 	[ 'three.js addons', '50k triangles, `generateTangents` of MikkTSpace', 'libs/mikktspace.module', ( m ) => m.generateTangents( looseKnot().attributes.position.array, looseKnot().attributes.normal.array, looseKnot().attributes.uv.array ) ],
 	[ 'three.js addons', '50k triangles, `EdgeSplitModifier`', 'modifiers/EdgeSplitModifier', ( m ) => new m.EdgeSplitModifier().modify( knot(), 0.3 ) ],
 	[ 'three.js addons', '25k points, `ConvexHull`', 'math/ConvexHull', ( m ) => new m.ConvexHull().setFromPoints( hullPoints() ) ],
-	[ 'three.js addons', '100³ `MarchingCubes`, 10 balls', 'objects/MarchingCubes', ( m ) => {
-
-		cubes ??= new m.MarchingCubes( 100, new MeshStandardMaterial(), false, false, 100000 );
-		cubes.reset();
-		for ( let i = 0; i < 10; i ++ ) cubes.addBall( 0.5 + 0.27 * Math.sin( i * 2 ), 0.15 + 0.07 * i, 0.5 + 0.27 * Math.cos( i * 3 ), 0.8, 12 );
-		cubes.update();
-
-	} ],
+	[ 'three.js addons', '256² `TerrainGenerator`, mountains', 'generators/TerrainGenerator', ( m ) => new m.TerrainGenerator( { segments: 256 } ).build() ],
+	[ 'three.js addons', '100k trees, `ForestGenerator`', 'generators/ForestGenerator', async ( m ) => new m.ForestGenerator( { count: 100000 } ).build( await mountains() ) ],
 	[ 'three.js addons', '50k faces, `OBJLoader`', 'loaders/OBJLoader', ( m ) => new m.OBJLoader().parse( objText() ) ],
 	[ 'three.js addons', '50k faces, `STLLoader`, ASCII', 'loaders/STLLoader', ( m ) => new m.STLLoader().parse( stlText() ) ],
+	[ 'three.js addons', '50k faces, `PLYLoader`, ASCII', 'loaders/PLYLoader', ( m ) => new m.PLYLoader().parse( plyText() ) ],
 	[ 'three.js addons', '200k points, `PCDLoader`, ASCII', 'loaders/PCDLoader', ( m ) => new m.PCDLoader().parse( pcdText() ) ],
 	[ 'three.js addons', '128³ `NRRDLoader`, gzip', 'loaders/NRRDLoader', ( m ) => new m.NRRDLoader().parse( nrrdFile() ) ],
 	[ 'three.js addons', '2k `HDRLoader`', 'loaders/HDRLoader', ( m ) => new m.HDRLoader().parse( hdrFile() ) ],
 	[ 'three.js addons', '1024² `EXRLoader`, ZIP', 'loaders/EXRLoader', async ( m ) => new m.EXRLoader().parse( await exrFile() ) ],
-	[ 'three.js addons', '1024² `EXRExporter`, ZIP', 'exporters/EXRExporter', ( m ) => new m.EXRExporter().parse( depthTexture() ), 6 ]
+	[ 'three.js addons', '1024² `EXRExporter`, ZIP', 'exporters/EXRExporter', ( m ) => new m.EXRExporter().parse( depthTexture() ), 6 ],
+	[ 'three.js addons', '50k faces, `OBJExporter`', 'exporters/OBJExporter', ( m ) => new m.OBJExporter().parse( knotMesh() ) ],
+	[ 'three.js addons', '50k faces, `STLExporter`, ASCII', 'exporters/STLExporter', ( m ) => new m.STLExporter().parse( knotMesh() ) ]
 
 ];
 
 const bodyGeometry = new SphereGeometry( 0.5, 12, 8 ), camera = new PerspectiveCamera( 40, 16 / 9 );
 const lazyFrame512 = lazy( () => createFrame( 512, 512 ) ), knotSmall = lazy( () => new TorusKnotGeometry( 1, 0.3, 100, 16 ) );
-let cloud = null, cubes = null, turn = 0;
+let cloud = null, turn = 0, moment = null;
 
 const hullPoints = lazy( () => {
 

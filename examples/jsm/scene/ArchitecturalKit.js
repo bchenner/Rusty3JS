@@ -161,7 +161,8 @@ function _buildWallWithOpenings( {
 		const segW = x1 - x0;
 		if ( ! addBaseboard || segW <= 0.05 ) return;
 
-		const bb = new Mesh( new BoxGeometry( segW, 0.11, thickness + 0.03 ), trimMat );
+		// The ends stand out a bit, or they flicker in the plane of the end of the wall
+		const bb = new Mesh( new BoxGeometry( segW + 0.004, 0.11, thickness + 0.03 ), trimMat );
 		bb.position.set( ( x0 + x1 ) * 0.5, 0.055, 0 );
 		_tagMesh( bb, stripName, 'trim', castShadow, receiveShadow );
 		group.add( bb );
@@ -263,8 +264,8 @@ function _buildWallWithOpenings( {
 	// Full-span crown molding at ceiling line
 	if ( addCrown ) {
 
-		const crown = new Mesh( new BoxGeometry( length, 0.08, thickness + 0.04 ), trimMat );
-		crown.position.set( 0, height - 0.04, 0 );
+		const crown = new Mesh( new BoxGeometry( length + 0.004, 0.08, thickness + 0.04 ), trimMat );
+		crown.position.set( 0, height - 0.038, 0 );
 		_tagMesh( crown, `${ name }_Crown`, 'trim', castShadow, receiveShadow );
 		group.add( crown );
 

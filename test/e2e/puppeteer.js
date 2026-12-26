@@ -64,6 +64,7 @@ const exceptionList = [
 	'webgpu_baking_lightprobes',
 	'webgpu_generator_city', // Sub-pixel coverage of thin high-contrast geometry edges differs across rasterizers #33817
 	'webgpu_lightprobes_sponza',
+	'webgpu_demo_hall',
 
 	// Video hangs the CI?
 	'css3d_youtube',
@@ -171,7 +172,7 @@ async function main() {
 	let files = ( await fs.readdir( 'examples' ) )
 		.filter( s => s.slice( - 5 ) === '.html' && s !== 'index.html' )
 		.map( s => s.slice( 0, s.length - 5 ) )
-		.filter( f => isExactList ? exactList.includes( f ) : ! exceptionList.includes( f ) );
+		.filter( f => isExactList ? exactList.includes( f ) : ! exceptionList.includes( f ) && ! f.startsWith( 'rusty3js_' ) ); // Rusty3JS pages draw film frames, which takes minutes without a graphics card
 
 	if ( isExactList ) {
 

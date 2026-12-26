@@ -89,6 +89,7 @@ const width = Math.max( 160, Math.floor( Number( params.get( 'w' ) || 1280 ) ) )
 const height = Math.max( 90, Math.floor( Number( params.get( 'h' ) || 720 ) ) );
 const fps = Math.max( 12, Math.floor( Number( params.get( 'fps' ) || 30 ) ) );
 const totalFrames = Math.max( 2, Math.floor( Number( params.get( 'frames' ) || 120 ) ) );
+const samples = Math.max( 1, Math.floor( Number( params.get( 'samples' ) || 8 ) ) ); // sub-frames per video frame
 
 if ( hideHud ) document.getElementById( 'hud' ).style.display = 'none';
 
@@ -405,12 +406,13 @@ async function boot() {
 		agx: {
 			look: 'PUNCHY',
 			exposure: 1.04
-		}
+		},
+		accumulator: samples > 1 ? { fps, temporalSamples: samples, spatialSamples: 1 } : false
 	} );
 
 	evaluateShotRig( 0 );
 
-	for ( let w = 0; w < 8; w ++ ) {
+	for ( let w = 0; w < 8; w += samples ) {
 
 		pipeline.renderFrame( w );
 		await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
@@ -447,7 +449,7 @@ async function boot() {
 
 		document.getElementById( 'meta' ).textContent =
 			`Frame ${ frameIndex + 1 }/${ totalFrames } | Pre-Flight QA: blocked=${ cameraAudit.blockedFrameCount } phasing=${ phasingReport.pairCount } sinks=${ phasingReport.floorSinkCount } | WASM v${ wasmInfo.version }`;
-		pipeline.renderFrame( 8 + frameIndex );
+		pipeline.renderFrame( 8 + frameIndex, ( time ) => evaluateShotRig( time - 8 / fps ) );
 
 	}
 

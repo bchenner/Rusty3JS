@@ -2,7 +2,7 @@
  * WebGPU TSL linear-HDR offline multi-sample frame accumulator (`WebGPURenderer`).
  *
  * Uses Three.js r188 `QuadMesh`, `NodeMaterial`, `AdditiveBlending`, and `renderOutput`
- * so `N_temporal x N_spatial` sub-frames accumulate cleanly in linear HalfFloat HDR before
+ * so `N_temporal x N_spatial` sub-frames accumulate cleanly in linear HDR before
  * a single final tone-mapping + output color-space resolve straight to the WebGPU canvas
  * (compatible with synchronous `WebCodecsRecorder.captureFrameSync()`).
  *
@@ -14,6 +14,7 @@ import {
 	Color,
 	ColorManagement,
 	CustomBlending,
+	FloatType,
 	HalfFloatType,
 	LinearFilter,
 	NoBlending,
@@ -27,6 +28,8 @@ import {
 } from 'three/webgpu';
 import { texture, uniform, renderOutput } from 'three/tsl';
 import { FrameClock } from './FrameClock.js';
+import { sampleIndex } from '../tsl/utils/SampleNoise.js';
+import { useSampledShadows } from '../tsl/shadows/SampledShadowFilter.js';
 import {
 	OfflineAccumulatorBase,
 	applyCameraJitter,
@@ -56,6 +59,7 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 
 		this.renderer = renderer;
 		this.targetType = options.type ?? HalfFloatType;
+		this.sumType = options.type ?? null;
 		this.msaaSamples = options.samples ?? 0;
 		this.postNode = options.postNode ?? null;
 
@@ -70,6 +74,23 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 		this._resolveToneMapping = null;
 		this._resolveColorSpace = null;
 		this._materialsBuilt = false;
+
+	}
+
+	/**
+	 * The type of the target that sums the samples. A half float is too coarse for it: a GPU that
+	 * rounds down loses a part of a step with every sample, so a frame of 256 samples is up to 9 of
+	 * 255 levels too dark.
+	 *
+	 * @private
+	 * @return {number} `FloatType` if the GPU can blend and filter it, else `HalfFloatType`, unless the options name a type.
+	 */
+	_getSumType() {
+
+		if ( this.sumType !== null ) return this.sumType;
+
+		const { renderer } = this;
+		return renderer.hasFeature( 'float32-blendable' ) && renderer.hasFeature( 'float32-filterable' ) ? FloatType : HalfFloatType;
 
 	}
 
@@ -100,7 +121,7 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 		} );
 
 		this._accumTarget = new RenderTarget( width, height, {
-			type: this.targetType,
+			type: this._getSumType(),
 			format: RGBAFormat,
 			minFilter: LinearFilter,
 			magFilter: LinearFilter,
@@ -212,8 +233,7 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 		const height = Math.max( 1, Math.round( _size.height ) );
 		this._ensureTargets( width, height );
 
-		const plan = this.getFramePlan( frameIndex, camera );
-		const { samples, apertureRadius, focusDistance } = plan;
+		const { samples } = this.getFramePlan( frameIndex, camera );
 		const deltaTime = 1 / ( this.fps * samples.length );
 
 		const prevTarget = renderer.getRenderTarget();
@@ -260,11 +280,15 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 
 			}
 
+			if ( i === 0 && scene ) useSampledShadows( scene, renderer );
+			sampleIndex.value = i;
+
+			const lens = this._readLens( camera );
 			const camState = applyCameraJitter(
 				camera, width, height,
 				sample.jitterX, sample.jitterY,
 				sample.apertureX, sample.apertureY,
-				apertureRadius, focusDistance
+				lens.apertureRadius, lens.focusDistance
 			);
 
 			renderer.autoClear = true;
@@ -291,6 +315,8 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 
 		}
 
+		sampleIndex.value = 0;
+
 		// Restore tone mapping & perform single final resolve (with optional postNode) to canvas/output
 		renderer.toneMapping = prevToneMapping;
 		renderer.autoClear = true;
@@ -307,8 +333,7 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 		return {
 			samples: samples.length,
 			renderMs: performance.now() - t0,
-			apertureRadius,
-			focusDistance
+			...this._readLens( camera )
 		};
 
 	}
@@ -336,8 +361,7 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 		const height = Math.max( 1, Math.round( _size.height ) );
 		this._ensureTargets( width, height );
 
-		const plan = this.getFramePlan( frameIndex, camera );
-		const { samples, apertureRadius, focusDistance } = plan;
+		const { samples } = this.getFramePlan( frameIndex, camera );
 		const deltaTime = 1 / ( this.fps * samples.length );
 
 		const prevTarget = renderer.getRenderTarget();
@@ -371,11 +395,15 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 
 			if ( this.onSubSample ) this.onSubSample( sample );
 
+			if ( i === 0 && scene ) useSampledShadows( scene, renderer );
+			sampleIndex.value = i;
+
+			const lens = this._readLens( camera );
 			const camState = applyCameraJitter(
 				camera, width, height,
 				sample.jitterX, sample.jitterY,
 				sample.apertureX, sample.apertureY,
-				apertureRadius, focusDistance
+				lens.apertureRadius, lens.focusDistance
 			);
 
 			renderer.autoClear = true;
@@ -394,6 +422,8 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 
 		}
 
+		sampleIndex.value = 0;
+
 		renderer.toneMapping = prevToneMapping;
 		renderer.autoClear = true;
 
@@ -409,8 +439,7 @@ class OfflineAccumulatorWebGPU extends OfflineAccumulatorBase {
 		return {
 			samples: samples.length,
 			renderMs: performance.now() - t0,
-			apertureRadius,
-			focusDistance
+			...this._readLens( camera )
 		};
 
 	}

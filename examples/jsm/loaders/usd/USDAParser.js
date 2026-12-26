@@ -1,9 +1,22 @@
+import { parseNumbers } from '../../wasm/RustyNumbers.js';
+
 // Pre-compiled regex patterns for performance
 const DEF_MATCH_REGEX = /^def\s+(?:(\w+)\s+)?"?([^"]+)"?$/;
 const VARIANT_STRING_REGEX = /^string\s+(\w+)$/;
 const ATTR_MATCH_REGEX = /^(?:uniform\s+)?(\w+(?:\[\])?)\s+(.+)$/;
+const NUMBER_LIST_REGEX = /^\[[^[\]a-df-zA-DF-Z"'@<]*[\d.][\s),]*\],?$/;
+const NESTED_REGEX = /\(\s*\(/;
 // Preserve metadata blocks without changing the legacy parseText value shape.
 const VALUE_METADATA = Symbol( 'valueMetadata' );
+
+// How often a character is in a text
+function _count( text, character ) {
+
+	let count = 0;
+	for ( let i = text.indexOf( character ); i !== - 1; i = text.indexOf( character, i + 1 ) ) count ++;
+	return count;
+
+}
 
 // Spec types (must match USDCParser/USDComposer)
 const SpecType = {
@@ -167,7 +180,13 @@ class USDAParser {
 				accumulated += ' ' + trimmed;
 
 				// Update depths
-				for ( const ch of trimmed ) {
+				if ( bracketDepth > 0 && ! trimmed.includes( ']' ) ) {
+
+					// The brackets stay open, so all parentheses count
+					bracketDepth += _count( trimmed, '[' );
+					parenDepth += _count( trimmed, '(' ) - _count( trimmed, ')' );
+
+				} else for ( const ch of trimmed ) {
 
 					if ( ch === '[' ) bracketDepth ++;
 					else if ( ch === ']' ) bracketDepth --;
@@ -198,15 +217,8 @@ class USDAParser {
 						const rhs = trimmed.slice( eqIdx + 1 ).trim();
 
 						// Count brackets in the value part
-						let openBrackets = 0;
-						let closeBrackets = 0;
-
-						for ( const ch of rhs ) {
-
-							if ( ch === '[' ) openBrackets ++;
-							else if ( ch === ']' ) closeBrackets ++;
-
-						}
+						const openBrackets = _count( rhs, '[' );
+						const closeBrackets = _count( rhs, ']' );
 
 						if ( openBrackets > closeBrackets ) {
 
@@ -345,6 +357,8 @@ class USDAParser {
 	}
 
 	_stripInlineComment( line ) {
+
+		if ( ! line.includes( '#' ) ) return line;
 
 		// Don't strip if line starts with #usda
 		if ( line.trim().startsWith( '#usda' ) ) return line;
@@ -773,8 +787,17 @@ class USDAParser {
 
 			let result;
 
-			// Parse JSON-like arrays
-			try {
+			if ( NUMBER_LIST_REGEX.test( str ) && ! NESTED_REGEX.test( str ) ) {
+
+				// Lists of numbers or vectors, which may end with a comma
+				let end = str.lastIndexOf( ']' );
+				while ( /[\s,]/.test( str[ end - 1 ] ) ) end --;
+
+				result = parseNumbers( str.slice( 1, end ).replace( /[()]/g, ' ' ), { commas: true } );
+
+			} else try {
+
+				// Parse JSON-like arrays
 
 				// Handle arrays with parentheses like [(1,2,3), (4,5,6)]
 				// Remove trailing comma (valid in USDA but not JSON)

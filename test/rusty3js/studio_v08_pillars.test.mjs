@@ -9,7 +9,10 @@ import zlib from 'node:zlib';
 import {
 	BoxGeometry,
 	DataTexture,
+	DoubleSide,
+	FrontSide,
 	Mesh,
+	MeshBasicMaterial,
 	MeshBasicNodeMaterial,
 	MeshStandardMaterial,
 	PerspectiveCamera,
@@ -538,6 +541,17 @@ describe( 'Rusty3JS v0.8.0 Complete Studio Pipeline Pillars', () => {
 			assert.ok( tree.trunkMesh && tree.foliageMesh );
 			assert.ok( tree.stats.leafInstanceCount > 10 );
 			assert.equal( tree.evaluate( 1.2 ), tree );
+
+			// Leaves have a front on both sides, because a back would turn their normals around
+			const { geometry, material } = tree.foliageMesh;
+			assert.equal( material.side, FrontSide );
+			const fronts = Array.from( { length: geometry.index.count / 3 }, ( _, i ) => [ ...geometry.index.array.subarray( i * 3, i * 3 + 3 ) ].sort( ( a, b ) => a - b ).join() );
+			const cards = new Set( fronts );
+			assert.equal( fronts.length, 2 * cards.size );
+
+			const own = buildBotanicalTree( preset, { seed: 9, scale: 1.0, foliageMaterial: new MeshBasicMaterial( { side: DoubleSide } ) } );
+			assert.equal( own.foliageMesh.geometry.index.count, 3 * cards.size );
+			own.dispose();
 			tree.dispose();
 
 		}

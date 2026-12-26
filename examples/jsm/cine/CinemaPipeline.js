@@ -5,7 +5,8 @@ import {
 	NodeMaterial,
 	QuadMesh,
 	RectAreaLightNode,
-	RenderPipeline
+	RenderPipeline,
+	VSMShadowMap
 } from 'three/webgpu';
 import { pass, renderOutput, texture } from 'three/tsl';
 
@@ -25,7 +26,10 @@ import { applyLookPreset } from './LookPresets.js';
 import { applyCinemaLens } from './LensPresetLibrary.js';
 import { FrameClock } from '../offline/FrameClock.js';
 import { OfflineAccumulatorWebGPU } from '../offline/OfflineAccumulatorWebGPU.js';
+import { latticeSample } from '../offline/Sampling.js';
+import { AreaShadowFilter } from '../tsl/shadows/AreaShadowFilter.js';
 
+const _lightSample = [ 0, 0 ];
 let _ltcInitialized = false;
 
 /**
@@ -643,6 +647,7 @@ class CinemaPipeline {
 		this._lutResolveColorSpace = null;
 		this._lutResolveDithering = null;
 		this._lutResolveAccumTex = null;
+		this._shadowFilters = new Map();
 
 		if ( accumOpts !== null ) {
 
@@ -695,6 +700,8 @@ class CinemaPipeline {
 
 					// Auto-jitter physical AreaLightShadowRig / ModernLightingRig softboxes per sub-sample for butter-soft area penumbras
 					const totalSamples = Math.max( 1, ( sample && sample.totalSamples ) || ( this.accumulator ? this.accumulator.totalSamples : 1 ) );
+					// In this order every part of the shutter time sees the whole emitter
+					const lightIdx = sample && sample.latticeIndex !== undefined ? sample.latticeIndex : sampleIdx % totalSamples;
 
 					if ( this.scene && typeof this.scene.traverse === 'function' ) {
 
@@ -704,14 +711,13 @@ class CinemaPipeline {
 
 							if ( obj.isModernLightingRig === true && typeof obj.applySubSampleJitter === 'function' ) {
 
-								obj.applySubSampleJitter( sampleIdx, totalSamples );
+								obj.applySubSampleJitter( lightIdx, totalSamples );
 
 							} else if ( obj.isAreaLightShadowRig === true && typeof obj.applySubSample === 'function' ) {
 
-								// Low-discrepancy R2 jitter across emitter rectangle [0, 1]^2
-								const uJ = ( ( sampleIdx + 1 ) * 0.7548776662 ) % 1;
-								const vJ = ( ( sampleIdx + 1 ) * 0.5698402910 ) % 1;
-								obj.applySubSample( uJ, vJ );
+								latticeSample( lightIdx, totalSamples, 7, _lightSample );
+								obj.applySubSample( _lightSample[ 0 ], _lightSample[ 1 ] );
+								this._setShadowSample( obj, lightIdx, totalSamples );
 
 							}
 
@@ -1253,6 +1259,31 @@ class CinemaPipeline {
 	}
 
 	/**
+	 * Lets each sample draw the soft shadow of its share of a lamp. A filter of the scene's own stays in use.
+	 *
+	 * @private
+	 * @param {AreaLightShadowRig} rig - The lamp.
+	 * @param {number} index - Number of the sample.
+	 * @param {number} count - Number of samples of the frame.
+	 */
+	_setShadowSample( rig, index, count ) {
+
+		let filter = this._shadowFilters.get( rig );
+
+		if ( filter === undefined ) {
+
+			if ( rig.shadowLight.shadow.filterNode || this.renderer.shadowMap.type === VSMShadowMap ) return;
+
+			filter = new AreaShadowFilter( rig );
+			this._shadowFilters.set( rig, filter );
+
+		}
+
+		filter.setSample( index, count );
+
+	}
+
+	/**
 	 * Resolves `accumulator.accumulationTarget` through shared `CinePostNode` -> `renderOutput`
 	 * -> shared `LUTPostNode` when both `OfflineAccumulatorWebGPU` and a display-referred 3D LUT
 	 * are enabled, ensuring zero double tone-mapping or double sRGB encoding.
@@ -1508,6 +1539,9 @@ class CinemaPipeline {
 			this.accumulator = null;
 
 		}
+
+		for ( const filter of this._shadowFilters.values() ) filter.dispose();
+		this._shadowFilters.clear();
 
 		if ( this._samplePipeline !== null ) {
 

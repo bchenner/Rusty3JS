@@ -27,6 +27,7 @@ import {
 	Vector3
 } from 'three';
 
+import { latticeSample } from '../offline/Sampling.js';
 import { AreaLightShadowRig } from './AreaLightShadowRig.js';
 import { LightBlocker } from './LightBlocker.js';
 import { GoboLightProjector } from './GoboLightProjector.js';
@@ -678,11 +679,11 @@ class ModernLightingRig extends Group {
 
 	/**
 	 * Jitters the key softbox's shadow-casting spotlight across its physical emitting rectangle
-	 * using deterministic low-discrepancy R2 sampling so `OfflineAccumulatorWebGPU` renders true
+	 * using evenly spread points so `OfflineAccumulatorWebGPU` renders true
 	 * distance-softening area-light penumbra shadows.
 	 *
 	 * @param {number} sampleIndex - Zero-based sub-sample index.
-	 * @param {number} [totalSamples=16] - Total offline sub-samples (informational).
+	 * @param {number} [totalSamples=16] - Total offline sub-samples.
 	 * @return {Vector3} Local offset applied to the shadow spotlight.
 	 */
 	applySubSampleJitter( sampleIndex, totalSamples = 16 ) {
@@ -694,10 +695,9 @@ class ModernLightingRig extends Group {
 
 		}
 
-		// Golden-ratio R2 low-discrepancy sequence across [0.06, 0.94]^2 emitter surface
-		const u = 0.06 + 0.88 * ( ( ( s + 1 ) * 0.7548776662 ) % 1 );
-		const v = 0.06 + 0.88 * ( ( ( s + 1 ) * 0.5698402910 ) % 1 );
-		return this.keyRig.applySubSample( u, v );
+		// Points across the [0.06, 0.94]^2 emitter surface
+		const [ u, v ] = latticeSample( s % totalSamples, totalSamples, 7 );
+		return this.keyRig.applySubSample( 0.06 + 0.88 * u, 0.06 + 0.88 * v );
 
 	}
 

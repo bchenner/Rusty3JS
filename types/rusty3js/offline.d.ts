@@ -139,6 +139,8 @@ export interface SampleDescriptor {
 	sampleIndex: number;
 	temporalIndex: number;
 	spatialIndex: number;
+	/** Number of the point in `latticeSample()`, for lamps of your own. */
+	latticeIndex: number;
 	frameOffset: number;
 	shutterWeight: number;
 	filterWeight: number;
@@ -155,6 +157,7 @@ export interface SampleDescriptor {
 export declare function mulberry32( seed: number ): () => number;
 export declare function halton( index: number, base: number ): number;
 export declare function r2Sequence( index: number, target?: [ number, number ] ): [ number, number ];
+export declare function latticeSample( index: number, count: number, step?: number, target?: [ number, number ] ): [ number, number ];
 export declare function blackmanHarris1D( r: number ): number;
 export declare function reconstructionWeight(
 	dx: number,
@@ -162,6 +165,14 @@ export declare function reconstructionWeight(
 	filter?: ReconstructionFilter,
 	radius?: number
 ): number;
+export declare function sampleReconstructionFilter(
+	u: number,
+	v: number,
+	filter?: ReconstructionFilter,
+	radius?: number,
+	scale?: number,
+	target?: [ number, number ]
+): [ number, number ];
 export declare function sampleDiskConcentric(
 	u: number,
 	v: number,

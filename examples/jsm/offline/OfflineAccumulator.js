@@ -19,6 +19,7 @@ import {
 	AddEquation,
 	Color,
 	CustomBlending,
+	FloatType,
 	HalfFloatType,
 	LinearFilter,
 	Matrix4,
@@ -45,6 +46,7 @@ const _origPos = /*@__PURE__*/ new Vector3();
 const _worldOffset = /*@__PURE__*/ new Vector3();
 const _localOffset = /*@__PURE__*/ new Vector3();
 const _invParent = /*@__PURE__*/ new Matrix4();
+const _lens = { apertureRadius: 0, focusDistance: 5 };
 
 const _ACCUM_VERT = /* glsl */`
 varying vec2 vUv;
@@ -286,12 +288,7 @@ class OfflineAccumulatorBase {
 	getFramePlan( frameIndex, camera ) {
 
 		const isCine = Boolean( camera && camera.isCineCamera && this.useCameraAperture );
-		const rawApertureRadius = this.apertureRadius > 0
-			? this.apertureRadius
-			: ( isCine && typeof camera.getApertureRadius === 'function' ? camera.getApertureRadius() : 0 );
-		// Single-sample frames cannot integrate a lens aperture disk — force pinhole (0) to eliminate per-frame shake
-		const apertureRadius = this.totalSamples > 1 ? rawApertureRadius : 0;
-		const focusDistance = isCine ? ( camera.focusDistance ?? camera.focus ?? 5 ) : ( camera.focus ?? 5 );
+		const { apertureRadius, focusDistance } = this._readLens( camera );
 		const shutterAngle = isCine && this.shutterAngle === undefined ? camera.shutterAngle : this.shutterAngle;
 
 		const samples = buildSampleSchedule( {
@@ -313,6 +310,29 @@ class OfflineAccumulatorBase {
 		} );
 
 		return { samples, apertureRadius, focusDistance };
+
+	}
+
+	/**
+	 * Reads aperture and focus of the camera. `renderFrame()` does this after the scene update of
+	 * every sub-sample, so a focus pull or a cut to another shot acts on the frame it belongs to.
+	 *
+	 * @private
+	 * @param {Camera} camera - Active camera.
+	 * @return {{ apertureRadius: number, focusDistance: number }} The lens, in meters.
+	 */
+	_readLens( camera ) {
+
+		const isCine = Boolean( camera && camera.isCineCamera && this.useCameraAperture );
+		const apertureRadius = this.apertureRadius > 0
+			? this.apertureRadius
+			: ( isCine && typeof camera.getApertureRadius === 'function' ? camera.getApertureRadius() : 0 );
+
+		// Single-sample frames cannot integrate a lens aperture disk — force pinhole (0) to eliminate per-frame shake
+		_lens.apertureRadius = this.totalSamples > 1 ? apertureRadius : 0;
+		_lens.focusDistance = isCine ? ( camera.focusDistance ?? camera.focus ?? 5 ) : ( camera.focus ?? 5 );
+
+		return _lens;
 
 	}
 
@@ -357,6 +377,7 @@ class OfflineAccumulator extends OfflineAccumulatorBase {
 
 		this.renderer = renderer;
 		this.targetType = options.type ?? HalfFloatType;
+		this.sumType = options.type ?? null;
 		this.msaaSamples = options.samples ?? 0;
 
 		this._sampleTarget = null;
@@ -405,6 +426,23 @@ class OfflineAccumulator extends OfflineAccumulatorBase {
 	}
 
 	/**
+	 * The type of the target that sums the samples. A half float is too coarse for it: a GPU that
+	 * rounds down loses a part of a step with every sample, so a frame of 256 samples is up to 9 of
+	 * 255 levels too dark.
+	 *
+	 * @private
+	 * @return {number} `FloatType` if the GPU can blend and filter it, else `HalfFloatType`, unless the options name a type.
+	 */
+	_getSumType() {
+
+		if ( this.sumType !== null ) return this.sumType;
+
+		const { extensions } = this.renderer;
+		return extensions.has( 'EXT_float_blend' ) && extensions.has( 'OES_texture_float_linear' ) ? FloatType : HalfFloatType;
+
+	}
+
+	/**
 	 * Ensures internal HDR render targets match the renderer's drawing buffer size.
 	 *
 	 * @private
@@ -431,7 +469,7 @@ class OfflineAccumulator extends OfflineAccumulatorBase {
 		} );
 
 		this._accumTarget = new WebGLRenderTarget( width, height, {
-			type: this.targetType,
+			type: this._getSumType(),
 			format: RGBAFormat,
 			minFilter: LinearFilter,
 			magFilter: LinearFilter,
@@ -465,8 +503,7 @@ class OfflineAccumulator extends OfflineAccumulatorBase {
 		const height = Math.max( 1, Math.round( _size.height ) );
 		this._ensureTargets( width, height );
 
-		const plan = this.getFramePlan( frameIndex, camera );
-		const { samples, apertureRadius, focusDistance } = plan;
+		const { samples } = this.getFramePlan( frameIndex, camera );
 
 		const prevTarget = renderer.getRenderTarget();
 		const prevAutoClear = renderer.autoClear;
@@ -507,11 +544,12 @@ class OfflineAccumulator extends OfflineAccumulatorBase {
 
 			}
 
+			const lens = this._readLens( camera );
 			const camState = applyCameraJitter(
 				camera, width, height,
 				sample.jitterX, sample.jitterY,
 				sample.apertureX, sample.apertureY,
-				apertureRadius, focusDistance
+				lens.apertureRadius, lens.focusDistance
 			);
 
 			renderer.autoClear = true;
@@ -555,8 +593,7 @@ class OfflineAccumulator extends OfflineAccumulatorBase {
 		return {
 			samples: samples.length,
 			renderMs: performance.now() - t0,
-			apertureRadius,
-			focusDistance
+			...this._readLens( camera )
 		};
 
 	}
@@ -578,8 +615,7 @@ class OfflineAccumulator extends OfflineAccumulatorBase {
 		const height = Math.max( 1, Math.round( _size.height ) );
 		this._ensureTargets( width, height );
 
-		const plan = this.getFramePlan( frameIndex, camera );
-		const { samples, apertureRadius, focusDistance } = plan;
+		const { samples } = this.getFramePlan( frameIndex, camera );
 
 		const prevTarget = renderer.getRenderTarget();
 		const prevAutoClear = renderer.autoClear;
@@ -610,11 +646,12 @@ class OfflineAccumulator extends OfflineAccumulatorBase {
 
 			if ( this.onSubSample ) this.onSubSample( sample );
 
+			const lens = this._readLens( camera );
 			const camState = applyCameraJitter(
 				camera, width, height,
 				sample.jitterX, sample.jitterY,
 				sample.apertureX, sample.apertureY,
-				apertureRadius, focusDistance
+				lens.apertureRadius, lens.focusDistance
 			);
 
 			renderer.autoClear = true;
@@ -649,8 +686,7 @@ class OfflineAccumulator extends OfflineAccumulatorBase {
 		return {
 			samples: samples.length,
 			renderMs: performance.now() - t0,
-			apertureRadius,
-			focusDistance
+			...this._readLens( camera )
 		};
 
 	}

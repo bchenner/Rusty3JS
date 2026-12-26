@@ -13,18 +13,27 @@ function createRenderer() {
 	const nodeFrame = new NodeFrame();
 	const pass = { getUpdateBeforeType: () => 'frame', updateReference: () => pass, updateBefore: ( frame ) => updates.push( { id: frame.frameId, time: frame.time, deltaTime: frame.deltaTime } ) };
 	const updates = [];
-	let target = null;
+	let target = null, running = false;
 
-	nodeFrame.update();
+	// The first render starts it, and it counts a frame at once
+	const start = () => {
+
+		if ( running === false ) nodeFrame.update();
+		running = true;
+
+	};
 
 	return {
 		_nodes: { nodeFrame },
+		_animation: { start },
 		updates,
 		autoClear: true,
 		dithering: false,
 		toneMapping: NoToneMapping,
 		outputColorSpace: SRGBColorSpace,
 		xr: { enabled: false },
+		shadowMap: { enabled: false },
+		hasFeature: () => false,
 		getDrawingBufferSize: ( size ) => size.set( 8, 8 ),
 		getRenderTarget: () => target,
 		setRenderTarget: ( value ) => target = value,
@@ -32,7 +41,12 @@ function createRenderer() {
 		getClearAlpha: () => 1,
 		setClearColor: () => {},
 		clear: () => {},
-		render: () => nodeFrame.updateBeforeNode( pass )
+		render: () => {
+
+			start();
+			nodeFrame.updateBeforeNode( pass );
+
+		}
 	};
 
 }
@@ -40,6 +54,25 @@ function createRenderer() {
 const round = ( values ) => values.map( ( value ) => Number( value.toFixed( 6 ) ) );
 
 describe( 'FrameClock', () => {
+
+	it( 'updates the passes of the second frame when the first one starts the animation loop', () => {
+
+		const renderer = createRenderer();
+
+		FrameClock.of( renderer ).run( ( clock ) => {
+
+			for ( const index of [ 0, 1, 2 ] ) {
+
+				clock.set( index / 30, 1 / 30, index );
+				renderer.render();
+
+			}
+
+		} );
+
+		assert.deepStrictEqual( round( renderer.updates.map( ( u ) => u.time * 30 ) ), [ 0, 1, 2 ] );
+
+	} );
 
 	it( 'updates passes in every set(), also without a tick of the display in between', () => {
 
@@ -122,6 +155,7 @@ describe( 'FrameClock', () => {
 		const clock = FrameClock.of( renderer );
 		const { nodeFrame } = renderer._nodes;
 
+		renderer.render();
 		Object.assign( nodeFrame, { frameId: 12, time: 3, deltaTime: 0.5 } );
 
 		const check = () => assert.deepStrictEqual( [ nodeFrame.frameId, nodeFrame.time, nodeFrame.deltaTime ], [ 12, 3, 0.5 ] );

@@ -16,7 +16,7 @@ npm run build-wasm                                   # only needs cargo and the 
 node rust/rusty3js-wasm/smp/embed.mjs path/to/smp    # after editing a .smp file, before build-wasm
 ```
 
-`embed.mjs` needs a Schrimp compiler with vectors and `--target=rust-module` ([schrimp#2](https://github.com/bchenner/schrimp/pull/2) or later).
+`embed.mjs` needs a Schrimp compiler with vectors and `--target=rust-module` ([schrimp#21](https://github.com/bchenner/schrimp/pull/21) or later).
 
 ## Add a kernel
 

@@ -704,4 +704,37 @@ describe( 'CinemaPipeline & createCinemaPipeline (Unified One-Call WebGPU Compos
 
 	} );
 
+	it( 'focuses the first frame after a cut with the lens of the new shot', () => {
+
+		const camera = new CineCamera( { focalLength: 85, fStop: 8, focusDistance: 40, aspect: 16 / 9 } );
+		const cinema = createCinemaPipeline( createMockWebGPURenderer(), new Scene(), camera, {
+			accumulator: { temporalSamples: 4, spatialSamples: 2, fps: 24, jitterScale: 0 }
+		} );
+
+		// The new shot is wide open and its subject stands 3 m in front of the camera
+		const subject = new Vector3( 0, 0, - 3 );
+		const seen = [];
+		let lensOffset = 0;
+		cinema._samplePipeline.render = () => {
+
+			lensOffset = Math.max( lensOffset, camera.position.length() );
+			seen.push( subject.clone().project( camera ) );
+
+		};
+
+		const stats = cinema.renderFrame( 5, () => {
+
+			camera.fStop = 1.4;
+			camera.focusDistance = 3;
+
+		} );
+
+		assert.strictEqual( seen.length, 8 );
+		assert.ok( lensOffset > 0.02 && lensOffset <= 0.085 / 1.4 / 2, `the samples use the open aperture, ${ lensOffset }` );
+		for ( const p of seen ) assert.ok( Math.hypot( p.x, p.y ) < 1e-6, `the subject stays in place, ${ p.x }, ${ p.y }` );
+		assert.strictEqual( stats.focusDistance, 3 );
+		cinema.dispose();
+
+	} );
+
 } );

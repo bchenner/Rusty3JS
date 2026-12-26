@@ -12,7 +12,6 @@ import {
 	floor,
 	fract,
 	getViewPosition,
-	interleavedGradientNoise,
 	isBackgroundDepth,
 	length,
 	max,
@@ -20,17 +19,15 @@ import {
 	nodeObject,
 	normalize,
 	pow,
-	screenCoordinate,
 	screenUV,
 	select,
 	uint,
 	uniform,
-	vec2,
 	vec3,
 	vec4
 } from 'three/tsl';
+import { sampleNoise } from '../utils/SampleNoise.js';
 
-const GOLDEN_RATIO_CONJUGATE = 0.6180339887498949;
 
 /**
  * Normalizes a vector, color, array, or scalar into a fresh `Vector3`.
@@ -449,8 +446,7 @@ class VolumetricFogNode extends Node {
 	applySubSampleSeed( sampleIndex, frameSeed = 0 ) {
 
 		const combined = ( ( sampleIndex | 0 ) + Math.imul( frameSeed | 0, 2654435761 ) ) >>> 0;
-		const frac = ( combined * GOLDEN_RATIO_CONJUGATE ) % 1;
-		const value = ( combined % 4096 ) + frac;
+		const value = combined % 4096;
 
 		if ( this.subSampleSeed.isUniformNode ) {
 
@@ -553,11 +549,7 @@ class VolumetricFogNode extends Node {
 				.add( this.ambientColor.mul( this.ambientIntensity ) ).toConst();
 
 			// Per-pixel interleaved gradient noise + temporal subSampleSeed jitter on ray start offset
-			const seedOffset = vec2(
-				this.subSampleSeed.mul( 5.588238 ),
-				this.subSampleSeed.mul( 5.588238 )
-			);
-			const jitter = interleavedGradientNoise( screenCoordinate.xy.add( seedOffset ) ).toConst();
+			const jitter = sampleNoise( this.subSampleSeed ).toConst();
 
 			const stepCountFloat = max( float( this.steps ), float( 1.0 ) ).toConst();
 			const stepSize = marchDistance.div( stepCountFloat ).toConst();

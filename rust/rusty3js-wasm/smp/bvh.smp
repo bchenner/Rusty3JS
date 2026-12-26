@@ -172,3 +172,56 @@ pub fn sah_tree(verts: []f32, mut nodes: []u32, mut order: []u32, leaf: u32) u32
   }
   ret used as u32;
 }
+
+// What the shader reads for each triangle, in the order of the leaves: a corner and two edges with the material and the
+// light in `marks`, and the normals with the texture coordinates and the area. `verts` gets the corners alone. When there
+// are `nodes`, their boxes are fitted to the triangles, which have moved. Returns how much more a ray has to do then, from
+// the surfaces of the boxes, times the triangles in a leaf, or 0 when it cannot be done.
+pub fn leaf_triangles(
+  points: []f32, normals: []f32, uvs: []f32, areas: []f32, marks: []f32, order: []u32,
+  mut nodes: []u32, mut verts: []f32, mut places: []f32, mut shades: []f32
+) f32 {
+  let n: usize = order.len;
+  if points.len != 9 * n || normals.len != 9 * n || uvs.len != 6 * n || areas.len != n || marks.len != 2 * n { ret 0.0; }
+  if verts.len != 9 * n || places.len != 12 * n || shades.len != 16 * n || n == 0 { ret 0.0; }
+  for k in 0..n {
+    let t: usize = order[k] as usize; let u: usize = 6 * t;
+    let a = F32x4::load(points, 9 * t); let b = F32x4::load(points, 9 * t + 4); let c: f32 = points[9 * t + 8]; // x y z x, y z x y and z
+    a.store(mut verts, 9 * k); b.store(mut verts, 9 * k + 4); verts[9 * k + 8] = c;
+    a.with_lane(3, marks[2 * t]).store(mut places, 12 * k);
+    a.shuffle(b, 3, 4, 5, 0).sub(a).with_lane(3, marks[2 * t + 1]).store(mut places, 12 * k + 4);
+    b.swizzle(2, 3, 0, 0).with_lane(2, c).sub(a).with_lane(3, 0.0).store(mut places, 12 * k + 8);
+    let p = F32x4::load(normals, 9 * t); let q = F32x4::load(normals, 9 * t + 4);
+    p.with_lane(3, uvs[u]).store(mut shades, 16 * k);
+    p.shuffle(q, 3, 4, 5, 0).with_lane(3, uvs[u + 1]).store(mut shades, 16 * k + 4);
+    q.swizzle(2, 3, 0, 0).with_lane(2, normals[9 * t + 8]).with_lane(3, uvs[u + 2]).store(mut shades, 16 * k + 8);
+    F32x4::new(uvs[u + 3], uvs[u + 4], uvs[u + 5], areas[t]).store(mut shades, 16 * k + 12);
+  }
+  if nodes.len == 0 { ret 1.0; }
+  let none = F32x4::splat(INFINITE); let pad = F32x4::new(PAD, PAD, PAD, 0.0);
+  let mut before: f64 = 0.0; let mut after: f64 = 0.0;
+  let mut node: usize = nodes.len / 8;
+  while node > 0 { // children have higher numbers
+    node -= 1;
+    let at: usize = 8 * node; let first: usize = nodes[at + 3] as usize; let count: u32 = nodes[at + 7];
+    let old: f32 = surface(F32x4::from_bits(U32x4::load(nodes, at)), F32x4::from_bits(U32x4::load(nodes, at + 4)));
+    let mut low = none; let mut high = none.neg(); let mut times: f32 = 1.0;
+    if count >= INNER {
+      let second: usize = (count - INNER) as usize;
+      if first <= node || second <= node { ret 0.0; }
+      low = F32x4::from_bits(U32x4::load(nodes, 8 * first)).min(F32x4::from_bits(U32x4::load(nodes, 8 * second)));
+      high = F32x4::from_bits(U32x4::load(nodes, 8 * first + 4)).max(F32x4::from_bits(U32x4::load(nodes, 8 * second + 4)));
+    } else {
+      for k in first..(first + count as usize) {
+        let a = F32x4::load(verts, 9 * k); let b = F32x4::load(verts, 9 * k + 4); let c = F32x4::load(verts, 9 * k + 5).swizzle(1, 2, 3, 0);
+        let q = a.shuffle(b, 3, 4, 5, 0);
+        low = low.min(a).min(q).min(c); high = high.max(a).max(q).max(c);
+      }
+      low = low.sub(pad); high = high.add(pad); times = count as f32;
+    }
+    low.to_bits().with_lane(3, first as u32).store(mut nodes, at);
+    high.to_bits().with_lane(3, count).store(mut nodes, at + 4);
+    before += (old * times) as f64; after += (surface(low, high) * times) as f64;
+  }
+  ret (after / before) as f32;
+}

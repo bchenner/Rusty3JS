@@ -10,13 +10,13 @@ import {
 	max,
 	reference,
 	renderGroup,
-	screenCoordinate,
 	texture,
 	textureLoad,
 	uniform,
 	vec2,
 	vogelDiskSample
 } from 'three/tsl';
+import { noiseCoordinate } from '../utils/SampleNoise.js';
 
 const TWO_PI = 6.283185307179586;
 const GOLDEN_RATIO_CONJUGATE = 0.6180339887498949;
@@ -29,7 +29,7 @@ const _pcssShadowUniforms = /*@__PURE__*/ new WeakMap();
  *
  * @private
  * @param {LightShadow} shadow - Target light shadow.
- * @return {{ mapSize: ReferenceNode<vec2>, radius: ReferenceNode<float> }} Shared shadow uniforms.
+ * @return {{ mapSize: ReferenceNode<vec2>, radius: ReferenceNode<float>, near: ReferenceNode<float>, far: ReferenceNode<float> }} Shared shadow uniforms.
  */
 function _getShadowUniforms( shadow ) {
 
@@ -39,7 +39,9 @@ function _getShadowUniforms( shadow ) {
 
 		uniforms = {
 			mapSize: reference( 'mapSize', 'vec2', shadow ).setGroup( renderGroup ),
-			radius: reference( 'radius', 'float', shadow ).setGroup( renderGroup )
+			radius: reference( 'radius', 'float', shadow ).setGroup( renderGroup ),
+			near: reference( 'near', 'float', shadow.camera ).setGroup( renderGroup ),
+			far: reference( 'far', 'float', shadow.camera ).setGroup( renderGroup )
 		};
 
 		_pcssShadowUniforms.set( shadow, uniforms );
@@ -57,9 +59,9 @@ function _getShadowUniforms( shadow ) {
  * Algorithm:
  * 1. **Blocker search** — Traces `blockerSamples` Vogel-disk taps using `textureLoad` on the
  *    shadow depth texture (avoiding WGSL comparison-sampler conflicts) to estimate the average
- *    occluder depth `avgBlockerDepth`.
+ *    distance of the occluders from the light, `avgBlockerDistance`.
  * 2. **Physical penumbra estimation** — Computes contact-hardening filter width via
- *    `penumbra = lightSize * ( receiverDepth - avgBlockerDepth ) / avgBlockerDepth`
+ *    `penumbra = lightSize * ( receiverDistance - avgBlockerDistance ) / avgBlockerDistance`
  *    (with reversed-depth buffer support).
  * 3. **Contact-hardening PCF filter** — Evaluates `pcfSamples` hardware-filtered Vogel-disk
  *    comparison taps in uniform control flow, rotated per-pixel with Interleaved Gradient Noise
@@ -75,7 +77,7 @@ function _getShadowUniforms( shadow ) {
  * @param {?Node<float>} [options.seedNode=null] - Optional TSL float node/uniform rotating IGN per offline sub-sample.
  * @param {number} [options.minFilterRadius=0.0005] - Minimum UV filter radius for crisp contact hardening.
  * @param {number} [options.maxFilterRadius=0.08] - Maximum UV filter radius cap to prevent undersampling.
- * @param {number} [options.blockerBias=0.0015] - Minimum depth separation required for a blocker sample so sloped receivers do not self-block and collapse penumbra.
+ * @param {number} [options.blockerBias=0.0015] - Minimum separation required for a blocker sample so sloped receivers do not self-block and collapse penumbra, as a share of the depth range of the shadow camera, or of the distance for spot lights.
  * @return {Function} Drop-in TSL shadow filter `Fn`.
  */
 export function createPCSSFilter( options = {} ) {
@@ -93,16 +95,28 @@ export function createPCSSFilter( options = {} ) {
 	return Fn( ( { depthTexture, shadowCoord, shadow, depthLayer }, builder ) => {
 
 		const reversedDepth = builder && builder.renderer && builder.renderer.reversedDepthBuffer === true;
-		const { mapSize, radius } = _getShadowUniforms( shadow );
+		const { mapSize, radius, near, far } = _getShadowUniforms( shadow );
 
-		const receiverDepth = shadowCoord.z;
+		// The depth of a spot light grows with the inverse of the distance, so it says little about how far apart things are
+		const isPerspective = shadow.camera.isPerspectiveCamera === true;
+
+		const toDistance = ( depth ) => {
+
+			const z = reversedDepth ? depth.oneMinus() : depth;
+
+			return isPerspective ? near.mul( far ).div( far.sub( z.mul( far.sub( near ) ) ) ) : z;
+
+		};
+
+		const receiverDistance = toDistance( shadowCoord.z ).toConst();
+		const blockerLimit = isPerspective ? receiverDistance.mul( 1 - blockerBias ) : receiverDistance.sub( blockerBias );
 		const effectiveLightSize = max( lightSizeNode.mul( radius ), float( 1e-4 ) ).toConst();
 		const searchRadius = clamp( effectiveLightSize.mul( 0.5 ), float( minFilterRadius ), float( maxFilterRadius ) ).toConst();
 
-		// Per-pixel IGN angle rotated by optional offline sub-sample seed
+		// Per-pixel IGN angle, another one in each accumulated sample, rotated by an optional seed
 		const noiseCoord = seedNode !== null
-			? screenCoordinate.xy.add( vec2( seedNode.mul( 5.588238 ), seedNode.mul( 3.14159265 ) ) )
-			: screenCoordinate.xy;
+			? noiseCoordinate.add( vec2( seedNode.mul( 5.588238 ), seedNode.mul( 3.14159265 ) ) )
+			: noiseCoordinate;
 
 		const phi = interleavedGradientNoise( noiseCoord ).mul( TWO_PI ).toConst();
 
@@ -147,15 +161,11 @@ export function createPCSSFilter( options = {} ) {
 		Loop( { start: int( 0 ), end: int( blockerSamples ), type: 'int', condition: '<' }, ( { i } ) => {
 
 			const diskOffset = vogelDiskSample( i, int( blockerSamples ), phi ).mul( searchRadius );
-			const sampleDepth = loadShadowDepth( shadowCoord.xy.add( diskOffset ) ).toConst();
+			const sampleDistance = toDistance( loadShadowDepth( shadowCoord.xy.add( diskOffset ) ) ).toConst();
 
-			const isBlocker = reversedDepth
-				? sampleDepth.greaterThan( receiverDepth.add( blockerBias ) )
-				: sampleDepth.lessThan( receiverDepth.sub( blockerBias ) );
+			If( sampleDistance.lessThan( blockerLimit ), () => {
 
-			If( isBlocker, () => {
-
-				blockerSum.addAssign( sampleDepth );
+				blockerSum.addAssign( sampleDistance );
 				blockerCount.addAssign( 1.0 );
 
 			} );
@@ -163,26 +173,16 @@ export function createPCSSFilter( options = {} ) {
 		} );
 
 		// Stage 2: Physical penumbra estimation
-		// penumbra = lightSize * ( receiverDepth - avgBlockerDepth ) / avgBlockerDepth
+		// penumbra = lightSize * ( receiverDistance - avgBlockerDistance ) / avgBlockerDistance
 		const hasBlocker = blockerCount.greaterThan( 0.0 ).toConst();
-		const avgBlockerDepth = hasBlocker.select(
+		const avgBlockerDistance = hasBlocker.select(
 			blockerSum.div( max( blockerCount, float( 1.0 ) ) ),
-			receiverDepth
+			receiverDistance
 		).toConst();
 
-		let penumbra;
-
-		if ( reversedDepth ) {
-
-			const blockerDist = max( float( 1.0 ).sub( avgBlockerDepth ), float( 0.05 ) );
-			penumbra = effectiveLightSize.mul( max( avgBlockerDepth.sub( receiverDepth ), float( 0.0 ) ) ).div( blockerDist );
-
-		} else {
-
-			const blockerDist = max( avgBlockerDepth, float( 0.05 ) );
-			penumbra = effectiveLightSize.mul( max( receiverDepth.sub( avgBlockerDepth ), float( 0.0 ) ) ).div( blockerDist );
-
-		}
+		const penumbra = effectiveLightSize
+			.mul( max( receiverDistance.sub( avgBlockerDistance ), float( 0.0 ) ) )
+			.div( isPerspective ? avgBlockerDistance : max( avgBlockerDistance, float( 0.05 ) ) );
 
 		const filterRadius = hasBlocker.select(
 			clamp( penumbra, float( minFilterRadius ), float( maxFilterRadius ) ),
@@ -196,7 +196,7 @@ export function createPCSSFilter( options = {} ) {
 		Loop( { start: int( 0 ), end: int( pcfSamples ), type: 'int', condition: '<' }, ( { i } ) => {
 
 			const diskOffset = vogelDiskSample( i, int( pcfSamples ), pcfPhi ).mul( filterRadius );
-			shadowSum.addAssign( compareShadowDepth( shadowCoord.xy.add( diskOffset ), receiverDepth ) );
+			shadowSum.addAssign( compareShadowDepth( shadowCoord.xy.add( diskOffset ), shadowCoord.z ) );
 
 		} );
 

@@ -1,0 +1,261 @@
+mod mountains;
+
+// Mountains and the trees on them, for examples/jsm/generators/TerrainGenerator.js and ForestGenerator.js. The formulas
+// are those of the JavaScript, in the same order, so the results have the same bits.
+
+// The gradients of Perlin's "improved noise" (2002): for each place i of his table six numbers, x, y and z of the
+// gradients i and i + 1. Those belong to two corners of a cell, one above the other in the third direction.
+struct Noise { table: Vec[u32], slopes: Vec[f64] }
+
+fn new_noise() Noise {
+  let table: Vec[u32] = [
+    151, 160, 137, 91, 90, 15, 131, 13, 201, 95, 96, 53, 194, 233, 7, 225, 140, 36, 103, 30, 69, 142, 8, 99, 37, 240, 21, 10, 23, 190, 6, 148,
+    247, 120, 234, 75, 0, 26, 197, 62, 94, 252, 219, 203, 117, 35, 11, 32, 57, 177, 33, 88, 237, 149, 56, 87, 174, 20, 125, 136, 171, 168, 68, 175,
+    74, 165, 71, 134, 139, 48, 27, 166, 77, 146, 158, 231, 83, 111, 229, 122, 60, 211, 133, 230, 220, 105, 92, 41, 55, 46, 245, 40, 244, 102, 143, 54,
+    65, 25, 63, 161, 1, 216, 80, 73, 209, 76, 132, 187, 208, 89, 18, 169, 200, 196, 135, 130, 116, 188, 159, 86, 164, 100, 109, 198, 173, 186, 3, 64,
+    52, 217, 226, 250, 124, 123, 5, 202, 38, 147, 118, 126, 255, 82, 85, 212, 207, 206, 59, 227, 47, 16, 58, 17, 182, 189, 28, 42, 223, 183, 170, 213,
+    119, 248, 152, 2, 44, 154, 163, 70, 221, 153, 101, 155, 167, 43, 172, 9, 129, 22, 39, 253, 19, 98, 108, 110, 79, 113, 224, 232, 178, 185, 112, 104,
+    218, 246, 97, 228, 251, 34, 242, 193, 238, 210, 144, 12, 191, 179, 162, 241, 81, 51, 145, 235, 249, 14, 239, 107, 49, 192, 214, 31, 181, 199, 106, 157,
+    184, 84, 204, 176, 115, 121, 50, 45, 127, 4, 150, 254, 138, 236, 205, 93, 222, 114, 67, 29, 24, 72, 243, 141, 128, 195, 78, 66, 215, 61, 156, 180
+  ];
+  let mut n = Noise { table: vec_filled(0, 512), slopes: vec_filled(0.0, 6 * 512) };
+  for i in 0..512 { n.table[i] = table[i & 255]; }
+  for i in 0..512 {
+    for up in 0..2 {
+      let h: u32 = table[(i + up) & 255] & 15;
+      let u: usize = if h < 8 { 0 } else { 1 };
+      let v: usize = if h < 4 { 1 } else { if h == 12 || h == 14 { 0 } else { 2 } };
+      n.slopes[6 * i + 2 * u + up] = if (h & 1) == 0 { 1.0 } else { -1.0 };
+      n.slopes[6 * i + 2 * v + up] = n.slopes[6 * i + 2 * v + up] + if (h & 2) == 0 { 1.0 } else { -1.0 };
+    }
+  }
+  ret n;
+}
+
+fn all(v: f64) F64x2 { ret F64x2::splat(v); }
+fn fade(t: f64) f64 { ret t * t * t * (t * (t * 6.0 - 15.0) + 10.0); }
+fn mix(a: F64x2, b: F64x2, t: f64) F64x2 { ret all(1.0 - t).mul(a).add(all(t).mul(b)); }
+
+// The third coordinate of a plane through the noise: its cell, the distances to both sides, and how far to go.
+struct Plane { cell: u32, sides: F64x2, share: f64 }
+
+fn new_plane(z: f64) Plane {
+  let low: f64 = floor_f64(z); let part: f64 = z - low;
+  ret Plane { cell: (low as i32 as u32) & 255, sides: F64x2::new(part, part - 1.0), share: fade(part) };
+}
+
+fn between(v: F64x2, share: f64) f64 { ret (1.0 - share) * v.lane(0) + share * v.lane(1); }
+
+// The gradients at the four corners of a cell that meet at a point, each with those of the two planes: how much the noise
+// rises with x and with y, and what the third direction adds.
+struct Cell { xa: F64x2, xb: F64x2, xc: F64x2, xd: F64x2, ya: F64x2, yb: F64x2, yc: F64x2, yd: F64x2, za: F64x2, zb: F64x2, zc: F64x2, zd: F64x2 }
+
+fn new_cell(n: Noise, p: Plane, left: f64, top: f64) Cell {
+  let x: usize = ((left as i32 as u32) & 255) as usize; let y: u32 = (top as i32 as u32) & 255;
+  let l: usize = (n.table[x] + y) as usize; let r: usize = (n.table[x + 1] + y) as usize;
+  let a: usize = 6 * (n.table[l] + p.cell) as usize; let b: usize = 6 * (n.table[r] + p.cell) as usize;
+  let c: usize = 6 * (n.table[l + 1] + p.cell) as usize; let d: usize = 6 * (n.table[r + 1] + p.cell) as usize;
+  ret Cell {
+    xa: F64x2::load(n.slopes, a), ya: F64x2::load(n.slopes, a + 2), za: F64x2::load(n.slopes, a + 4).mul(p.sides),
+    xb: F64x2::load(n.slopes, b), yb: F64x2::load(n.slopes, b + 2), zb: F64x2::load(n.slopes, b + 4).mul(p.sides),
+    xc: F64x2::load(n.slopes, c), yc: F64x2::load(n.slopes, c + 2), zc: F64x2::load(n.slopes, c + 4).mul(p.sides),
+    xd: F64x2::load(n.slopes, d), yd: F64x2::load(n.slopes, d + 2), zd: F64x2::load(n.slopes, d + 4).mul(p.sides)
+  };
+}
+
+// The noise of a cell at a point, from 0 to 1 in both directions
+fn inside(c: Cell, p: Plane, x: f64, y: f64) f64 {
+  let u: f64 = fade(x); let fx = all(x); let gx = all(x - 1.0); let fy = all(y); let gy = all(y - 1.0);
+  let top = mix(c.xa.mul(fx).add(c.ya.mul(fy).add(c.za)), c.xb.mul(gx).add(c.yb.mul(fy).add(c.zb)), u);
+  let low = mix(c.xc.mul(fx).add(c.yc.mul(gy).add(c.zc)), c.xd.mul(gx).add(c.yd.mul(gy).add(c.zd)), u);
+  ret between(mix(top, low, fade(y)), p.share);
+}
+
+fn noise(n: Noise, p: Plane, x: f64, y: f64) f64 {
+  let left: f64 = floor_f64(x); let top: f64 = floor_f64(y);
+  ret inside(new_cell(n, p, left, top), p, x - left, y - top);
+}
+
+struct Spot { value: f64, right: f64, down: f64 }
+
+// The noise at a point, a small step to the right of it, and a small step down
+fn around(n: Noise, p: Plane, x: f64, y: f64, step: f64) Spot {
+  let left: f64 = floor_f64(x); let top: f64 = floor_f64(y);
+  let c = new_cell(n, p, left, top);
+  let r: f64 = x + step - left; let d: f64 = y + step - top;
+  ret Spot {
+    value: inside(c, p, x - left, y - top),
+    right: if r < 1.0 { inside(c, p, r, y - top) } else { noise(n, p, x + step, y) },
+    down: if d < 1.0 { inside(c, p, x - left, d) } else { noise(n, p, x, y + step) }
+  };
+}
+
+fn bend(n: Noise, planes: Vec[Plane], first: usize, x: f64, z: f64, dx: f64, dz: f64, more: f64, less: f64) f64 {
+  let a: f64 = noise(n, planes[first], x + dx, z + dz);
+  let b: f64 = noise(n, planes[first + 1], x * more + dx, z * more + dz);
+  ret (a + less * b) / (1.0 + less);
+}
+
+// The noise of a mountain range, before its power curve, at every point of a grid. `params`: the offsets in x and z, the
+// plane, frequency, lacunarity, gain, erosion and warp.
+pub fn mountains(params: []f64, places: []f64, mut field: []f64, octaves: u32) u32 {
+  let wide: usize = places.len;
+  if params.len != 8 || wide == 0 || field.len != wide * wide || octaves == 0 { ret 0; }
+  let dx: f64 = params[0]; let dz: f64 = params[1]; let plane: f64 = params[2]; let often: f64 = params[3];
+  let more: f64 = params[4]; let less: f64 = params[5]; let worn: f64 = params[6]; let warp: f64 = params[7];
+  let n = new_noise();
+  let mut planes: Vec[Plane] = vec_new();
+  for start in 0..2 { for i in 0..2 { planes.push(new_plane(plane + (if start == 0 { 40.0 } else { 70.0 }) + i as f64 * 1.7)); } }
+  for o in 0..octaves { planes.push(new_plane(plane + o as f64 * 1.7)); }
+
+  for row in 0..wide {
+    let z: f64 = places[row] * often;
+    for column in 0..wide {
+      let x: f64 = places[column] * often;
+      let mut px: f64 = x + warp * bend(n, planes, 0, x + 1.3, z + 7.2, dx, dz, more, less);
+      let mut pz: f64 = z + warp * bend(n, planes, 2, x + 5.2, z + 1.3, dx, dz, more, less);
+      let mut sum: f64 = 0.0; let mut part: f64 = 1.0; let mut sx: f64 = 0.0; let mut sz: f64 = 0.0; let mut wave: f64 = 1.0;
+      for o in 0..octaves as usize {
+        let s = around(n, planes[4 + o], px * wave + dx, pz * wave + dz, 0.004);
+        sx = sx + (s.right - s.value) / 0.004 * wave;
+        sz = sz + (s.down - s.value) / 0.004 * wave;
+        sum = sum + part * s.value / (1.0 + worn * (sx * sx + sz * sz));
+        let turned: f64 = 0.8 * px - 0.6 * pz;
+        pz = 0.6 * px + 0.8 * pz;
+        px = turned;
+        wave = wave * more; part = part * less;
+      }
+      field[row * wide + column] = sum * 0.5 + 0.5;
+    }
+  }
+  ret 1;
+}
+
+// Material slides down where a point is more than `drop` higher than its neighbour, `passes` times.
+pub fn slide_down(mut heights: []f32, wide: u32, passes: u32, drop: f64) u32 {
+  let n: usize = wide as usize; let count: usize = n * n;
+  if n < 2 || heights.len != count { ret 0; }
+  let mut moved: Vec[f32] = vec_filled(0.0, count);
+  for pass in 0..passes {
+    for i in 0..count { moved[i] = 0.0; }
+    for z in 0..n {
+      for x in 0..n {
+        let i: usize = z * n + x;
+        let h: f64 = heights[i] as f64;
+        let mut a: f64 = 0.0; let mut b: f64 = 0.0; let mut c: f64 = 0.0; let mut d: f64 = 0.0;
+        if x > 0 { a = h - heights[i - 1] as f64 - drop; }
+        if x + 1 < n { b = h - heights[i + 1] as f64 - drop; }
+        if z > 0 { c = h - heights[i - n] as f64 - drop; }
+        if z + 1 < n { d = h - heights[i + n] as f64 - drop; }
+        if a <= 0.0 && b <= 0.0 && c <= 0.0 && d <= 0.0 { cont; }
+        let mut sum: f64 = 0.0; let mut peak: f64 = 0.0;
+        if a > 0.0 { sum = sum + a; if a > peak { peak = a; } }
+        if b > 0.0 { sum = sum + b; if b > peak { peak = b; } }
+        if c > 0.0 { sum = sum + c; if c > peak { peak = c; } }
+        if d > 0.0 { sum = sum + d; if d > peak { peak = d; } }
+        let part: f64 = 0.5 * peak;
+        moved[i] = (moved[i] as f64 - part) as f32;
+        if a > 0.0 { moved[i - 1] = (moved[i - 1] as f64 + part * a / sum) as f32; }
+        if b > 0.0 { moved[i + 1] = (moved[i + 1] as f64 + part * b / sum) as f32; }
+        if c > 0.0 { moved[i - n] = (moved[i - n] as f64 + part * c / sum) as f32; }
+        if d > 0.0 { moved[i + n] = (moved[i + n] as f64 + part * d / sum) as f32; }
+      }
+    }
+    for i in 0..count { heights[i] = heights[i] + moved[i]; }
+  }
+  ret 1;
+}
+
+// "mulberry32", the random numbers of the generators
+fn next(s: u32) u32 { ret s.wrapping_add(1831565813); }
+fn random(s: u32) f64 {
+  let a: u32 = (s ^ shr_u32(s, 15)).wrapping_mul(s | 1);
+  let b: u32 = a.wrapping_add((a ^ shr_u32(a, 7)).wrapping_mul(a | 61)) ^ a;
+  ret (b ^ shr_u32(b, 14)) as f64 / 4294967296.0;
+}
+
+fn rise(low: f64, high: f64, x: f64) f64 {
+  let t: f64 = max_f64(0.0, min_f64(1.0, (x - low) / (high - low)));
+  ret t * t * (3.0 - 2.0 * t);
+}
+
+struct Ground { size: f64, half: f64, cells: f64, last: f64, wide: usize }
+
+// The height of the grid between its points
+fn height(heights: []f32, g: Ground, x: f64, z: f64) f64 {
+  let fx: f64 = max_f64(0.0, min_f64(g.cells, (x + g.half) / g.size * g.cells));
+  let fz: f64 = max_f64(0.0, min_f64(g.cells, (z + g.half) / g.size * g.cells));
+  let ix: f64 = min_f64(g.last, floor_f64(fx)); let iz: f64 = min_f64(g.last, floor_f64(fz));
+  let tx: f64 = fx - ix; let tz: f64 = fz - iz;
+  let at: usize = iz as u32 as usize * g.wide + ix as u32 as usize;
+  ret (heights[at] as f64 * (1.0 - tx) + heights[at + 1] as f64 * tx) * (1.0 - tz) + (heights[at + g.wide] as f64 * (1.0 - tx) + heights[at + g.wide + 1] as f64 * tx) * tz;
+}
+
+fn sloping(heights: []f32, g: Ground, x: f64, z: f64, e: f64) f64 {
+  let hx: f64 = height(heights, g, x + e, z) - height(heights, g, x - e, z);
+  let hz: f64 = height(heights, g, x, z + e) - height(heights, g, x, z - e);
+  ret 2.0 * e / sqrt_f64(hx * hx + 4.0 * e * e + hz * hz);
+}
+
+// Finds places for trees: x, y and z of each, a colour drift, and the state of the random numbers after it. `params`: size
+// of the ground, its lowest point, its span, lowest and highest altitude and slope of a tree, how often the forest has
+// clearings, and three offsets of the drift. Returns the number of trees and one more.
+pub fn plant_trees(heights: []f32, params: []f64, mut places: []f64, mut drifts: []f32, mut states: []u32, segments: u32, seed: u32) u32 {
+  let wide: usize = segments as usize + 1; let most: usize = states.len;
+  if segments == 0 || heights.len != wide * wide || params.len != 10 || places.len != 3 * most || drifts.len != most { ret 0; }
+  let size: f64 = params[0]; let low: f64 = params[1]; let span: f64 = params[2]; let from: f64 = params[3]; let to: f64 = params[4];
+  let flat: f64 = params[5]; let often: f64 = params[6];
+  let ground = Ground { size: size, half: size / 2.0, cells: segments as f64, last: segments as f64 - 1.0, wide: wide };
+  let n = new_noise();
+  let mut s: u32 = next(seed); let dx: f64 = random(s) * 256.0;
+  s = next(s); let dz: f64 = random(s) * 256.0;
+  s = next(s); let plane = new_plane(random(s) * 256.0); let other = new_plane(params[9]);
+  let e: f64 = size / segments as f64;
+  // The squares of the height differences over two cells, plus `level`, are larger than this on ground that is too steep
+  let level: f64 = 4.0 * e * e; let most_steep: f64 = if flat > 0.0 { level / (flat * flat) } else { 1.0e300 };
+  let inner: f64 = ground.cells - 2.0;
+  let mut placed: usize = 0; let mut tries: usize = 0;
+
+  while placed < most && tries < 14 * most {
+    tries += 1;
+    s = next(s); let x: f64 = (random(s) - 0.5) * size;
+    s = next(s); let z: f64 = (random(s) - 0.5) * size;
+    let fx: f64 = (x + ground.half) / size * ground.cells; let fz: f64 = (z + ground.half) / size * ground.cells;
+    let mut y: f64 = 0.0; let mut altitude: f64 = 0.0;
+    if fx >= 1.0 && fx < inner && fz >= 1.0 && fz < inner {
+      let ix: usize = fx as u32 as usize; let iz: usize = fz as u32 as usize;
+      let tx: f64 = fx - ix as f64; let tz: f64 = fz - iz as f64;
+      let at: usize = iz * wide + ix - 1;
+      let b = F32x4::load(heights, at); let c = F32x4::load(heights, at + wide);
+      y = (b.lane(1) as f64 * (1.0 - tx) + b.lane(2) as f64 * tx) * (1.0 - tz) + (c.lane(1) as f64 * (1.0 - tx) + c.lane(2) as f64 * tx) * tz;
+      altitude = (y - low) / span;
+      // A step of one cell stays at the same place in its cell. Only where this quick sum is close to the limit, the slow
+      // one decides, so the choice is always that of the JavaScript.
+      let a = F32x4::load(heights, at - wide); let d = F32x4::load(heights, at + 2 * wide);
+      let first = b.shuffle(c, 2, 3, 5, 6).sub(b.shuffle(a, 0, 1, 5, 6)); let second = c.shuffle(d, 2, 3, 5, 6).sub(c.shuffle(b, 0, 1, 5, 6));
+      let sx: f32 = tx as f32; let sz: f32 = tz as f32;
+      let parts = first.mul(F32x4::splat(1.0 - sz)).add(second.mul(F32x4::splat(sz))).mul(F32x4::new(1.0 - sx, sx, 1.0 - sx, sx));
+      let hx: f64 = (parts.lane(0) + parts.lane(1)) as f64; let hz: f64 = (parts.lane(2) + parts.lane(3)) as f64;
+      let steep: f64 = hx * hx + hz * hz + level;
+      if ((altitude < from) as u32 | (altitude > to) as u32 | (steep > most_steep * 1.00001) as u32) != 0 { cont; } // one jump that is hard to foresee, not three
+      if steep >= most_steep * 0.99999 { if sloping(heights, ground, x, z, e) < flat { cont; } }
+    } else {
+      y = height(heights, ground, x, z);
+      altitude = (y - low) / span;
+      if altitude < from || altitude > to { cont; }
+      if sloping(heights, ground, x, z, e) < flat { cont; }
+    }
+    let mut dense: f64 = rise(-0.12, 0.22, noise(n, plane, x * often + dx, z * often + dz));
+    dense = dense * rise(to, to - 0.14, altitude);
+    s = next(s);
+    if random(s) >= dense { cont; }
+    places[3 * placed] = x; places[3 * placed + 1] = y; places[3 * placed + 2] = z;
+    drifts[placed] = min_f64(1.0, max_f64(0.0, noise(n, other, x * 0.02 + params[7], z * 0.02 + params[8]) * 0.6 + 0.5)) as f32;
+    states[placed] = s;
+    // Seven more random numbers turn and scale the tree
+    s = s.wrapping_add(4231026099); // 7 * 1831565813
+    placed += 1;
+  }
+  for i in placed..most { places[3 * i] = 0.0; places[3 * i + 1] = 0.0; places[3 * i + 2] = 0.0; drifts[i] = 0.0; states[i] = 0; }
+  ret placed as u32 + 1;
+}

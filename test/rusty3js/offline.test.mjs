@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { closeSync, existsSync, ftruncateSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -15,7 +15,9 @@ import {
 	sampleDiskConcentric,
 	sampleAperture,
 	shutterWeight,
-	buildSampleSchedule
+	buildSampleSchedule,
+	latticeSample,
+	sampleReconstructionFilter
 } from '../../examples/jsm/offline/Sampling.js';
 import {
 	OfflineAccumulatorBase,
@@ -23,7 +25,7 @@ import {
 	restoreCameraJitter
 } from '../../examples/jsm/offline/OfflineAccumulator.js';
 import { CaptureServer } from '../../examples/jsm/offline/CaptureServer.js';
-import { removeFolder } from '../../examples/jsm/offline/HeadlessRunner.js';
+import { removeFolder, startRenderServer } from '../../examples/jsm/offline/HeadlessRunner.js';
 
 describe( 'Rusty3JS Offline Sampling', () => {
 
@@ -133,6 +135,134 @@ describe( 'Rusty3JS Offline Sampling', () => {
 		for ( const s of s1 ) {
 
 			assert.ok( s.frameOffset >= - 0.25 && s.frameOffset <= 0.25 );
+
+		}
+
+	} );
+
+	it( 'gives every sample a time of its own, dense where the shutter is open', () => {
+
+		for ( const shutterCurve of [ 'uniform', 'triangle', 'trapezoid', 'gaussian' ] ) for ( const [ temporalSamples, spatialSamples ] of [[ 2, 8 ], [ 4, 4 ], [ 16, 1 ], [ 3, 4 ]] ) {
+
+			const samples = buildSampleSchedule( { temporalSamples, spatialSamples, shutterAngle: 360, shutterTiming: 'start', shutterCurve } );
+			const n = samples.length;
+
+			assert.equal( new Set( samples.map( ( s ) => s.latticeIndex ) ).size, n );
+			assert.ok( samples.every( ( s, i ) => i === 0 || s.frameOffset > samples[ i - 1 ].frameOffset ) );
+
+			// The share of the light before each sample
+			let before = 0;
+			let sum = 0;
+			for ( let k = 0; k < 10000; k ++ ) sum += shutterWeight( ( k + 0.5 ) / 10000, shutterCurve );
+
+			samples.forEach( ( s, i ) => {
+
+				const from = i === 0 ? 0 : samples[ i - 1 ].frameOffset;
+				for ( let k = Math.round( from * 10000 ); k < Math.round( s.frameOffset * 10000 ); k ++ ) before += shutterWeight( ( k + 0.5 ) / 10000, shutterCurve ) / sum;
+				assert.ok( Math.abs( before - ( i + 0.5 ) / n ) < 0.002, `${ shutterCurve } ${ i }: ${ before }` );
+
+			} );
+
+		}
+
+		assert.ok( buildSampleSchedule( { temporalSamples: 1, spatialSamples: 8 } ).every( ( s ) => s.frameOffset === 0 ) );
+
+	} );
+
+	// The largest step of a soft edge: how far the share of the samples on one side of a line is from the area on that side
+	function edgeError( points, weights ) {
+
+		const side = 40;
+		let worst = 0;
+
+		for ( let d = 0; d < 24; d ++ ) {
+
+			const c = Math.cos( d / 24 * Math.PI );
+			const s = Math.sin( d / 24 * Math.PI );
+			const area = [];
+
+			for ( let i = 0; i < side * side; i ++ ) area.push( ( ( i % side + 0.5 ) / side - 0.5 ) * c + ( ( Math.floor( i / side ) + 0.5 ) / side - 0.5 ) * s );
+
+			for ( let o = - 0.6; o <= 0.6; o += 0.05 ) {
+
+				const drawn = points.reduce( ( sum, p, i ) => sum + ( ( p[ 0 ] - 0.5 ) * c + ( p[ 1 ] - 0.5 ) * s < o ? weights[ i ] : 0 ), 0 );
+				worst = Math.max( worst, Math.abs( drawn - area.filter( ( a ) => a < o ).length / area.length ) );
+
+			}
+
+		}
+
+		return worst;
+
+	}
+
+	it( 'spreads lamp points over the whole lamp and gives every sample the same share', () => {
+
+		for ( const [ temporalSamples, spatialSamples, limit ] of [[ 1, 4, 0.45 ], [ 2, 2, 0.45 ], [ 1, 8, 0.3 ], [ 2, 4, 0.3 ], [ 4, 4, 0.2 ], [ 1, 16, 0.2 ]] ) {
+
+			for ( let frameIndex = 0; frameIndex < 4; frameIndex ++ ) {
+
+				const samples = buildSampleSchedule( { temporalSamples, spatialSamples, frameIndex, shutterCurve: 'uniform' } );
+				const error = edgeError( samples.map( ( s ) => [ s.lightU, s.lightV ] ), samples.map( ( s ) => s.weight ) );
+
+				assert.ok( samples.every( ( s ) => Math.abs( s.weight - 1 / samples.length ) < 1e-12 ) );
+				assert.ok( error < limit, `${ temporalSamples } x ${ spatialSamples }, frame ${ frameIndex }: ${ error }` );
+
+			}
+
+		}
+
+	} );
+
+	it( 'latticeSample gives different points in every step order', () => {
+
+		for ( const count of [ 1, 2, 5, 7, 12, 35 ] ) for ( const step of [ 1, 5, 7 ] ) {
+
+			const points = Array.from( { length: count }, ( _, i ) => latticeSample( i, count, step ) );
+
+			assert.equal( new Set( points.map( ( p ) => p[ 0 ].toFixed( 9 ) ) ).size, count );
+			assert.ok( points.flat().every( ( v ) => v >= 0 && v < 1 ) );
+
+			for ( const axis of [ 0, 1 ] ) assert.ok( Math.abs( points.reduce( ( sum, p ) => sum + p[ axis ], 0 ) / count - 0.5 ) < 1e-9 );
+
+		}
+
+		// Would never end without whole numbers
+		assert.deepEqual( latticeSample( 1, 2.5, 7 ), latticeSample( 1, 3, 7 ) );
+		assert.deepEqual( latticeSample( 0, 0 ), [ 0.5, 0.5 ] );
+
+	} );
+
+	it( 'sampleReconstructionFilter puts the offsets where the filter is high', () => {
+
+		for ( const [ filter, radius, scale ] of [[ 'blackman-harris', 0.75, 1 ], [ 'gaussian', 0.75, 1 ], [ 'box', 0.75, 1 ], [ 'blackman-harris', 1.5, 2 ]] ) {
+
+			const count = 4096;
+			let weights = 0;
+			let weighted = 0;
+			let placed = 0;
+
+			for ( let i = 0; i < count; i ++ ) {
+
+				const [ u, v ] = latticeSample( i, count );
+				const x = ( u - 0.5 ) * scale;
+				const y = ( v - 0.5 ) * scale;
+				const w = reconstructionWeight( x, y, filter, radius );
+				const offset = sampleReconstructionFilter( u, v, filter, radius, scale );
+
+				weights += w;
+				weighted += w * ( x * x + 2 * y * y );
+				placed += offset[ 0 ] ** 2 + 2 * offset[ 1 ] ** 2;
+
+			}
+
+			assert.ok( Math.abs( placed / count / ( weighted / weights ) - 1 ) < 0.005, `${ filter }: ${ placed / count } instead of ${ weighted / weights }` );
+
+		}
+
+		for ( const filter of [ 'blackman-harris', 'gaussian' ] ) {
+
+			assert.ok( sampleReconstructionFilter( 0.3, 0.8, filter, 0 ).every( ( v ) => Math.abs( v ) <= 0.5 ), `${ filter } without width` );
 
 		}
 
@@ -268,6 +398,92 @@ describe( 'Rusty3JS HeadlessRunner', () => {
 		assert.equal( existsSync( folder ), false );
 		assert.equal( removeFolder( folder ), true, 'a missing folder is fine' );
 		await exited;
+
+	} );
+
+	it( 'sends parts of a file, also of one that does not fit in a buffer', async () => {
+
+		const folder = mkdtempSync( path.join( os.tmpdir(), 'rusty3js-range-' ) );
+		const bytes = Uint8Array.from( { length: 3000 }, ( _, i ) => i * 7 );
+		const size = 5 * 2 ** 30;
+
+		writeFileSync( path.join( folder, 'small.bin' ), bytes );
+		writeFileSync( path.join( folder, 'empty.bin' ), '' );
+
+		// Five gigabytes, but only the last bytes are written: the rest takes no room on most disks.
+		const big = openSync( path.join( folder, 'big.bin' ), 'w' );
+		let sparse = true;
+
+		if ( process.platform === 'win32' ) sparse = spawnSync( 'fsutil', [ 'sparse', 'setflag', path.join( folder, 'big.bin' ) ] ).status === 0;
+
+		if ( sparse ) {
+
+			ftruncateSync( big, size );
+			writeSync( big, bytes, 0, 10, size - 10 );
+
+		}
+
+		closeSync( big );
+
+		const server = await startRenderServer( { rootDir: folder } );
+
+		const get = async ( file, range, method = 'GET' ) => {
+
+			const answer = await fetch( `${ server.baseUrl }/${ file }`, { method, headers: range ? { range } : {} } );
+			const { status, headers } = answer;
+
+			return { status, range: headers.get( 'content-range' ), length: Number( headers.get( 'content-length' ) ), body: new Uint8Array( await answer.arrayBuffer() ) };
+
+		};
+
+		try {
+
+			const whole = await get( 'small.bin' );
+			assert.equal( whole.status, 200 );
+			assert.equal( whole.range, null );
+			assert.deepEqual( whole.body, bytes );
+
+			for ( const [ range, from, to ] of [[ 'bytes=0-0', 0, 0 ], [ 'bytes=100-1999', 100, 1999 ], [ 'bytes=2900-', 2900, 2999 ], [ 'bytes=2900-9999', 2900, 2999 ], [ 'bytes=-12', 2988, 2999 ], [ 'bytes=-9999', 0, 2999 ]] ) {
+
+				const part = await get( 'small.bin', range );
+				assert.equal( part.status, 206, range );
+				assert.equal( part.range, `bytes ${ from }-${ to }/3000`, range );
+				assert.deepEqual( part.body, bytes.slice( from, to + 1 ), range );
+
+			}
+
+			for ( const range of [ 'bytes=3000-', 'bytes=-0' ] ) {
+
+				const none = await get( 'small.bin', range );
+				assert.equal( none.status, 416, range );
+				assert.equal( none.range, 'bytes */3000', range );
+
+			}
+
+			// Anything else is allowed to be answered with the whole file.
+			for ( const range of [ 'bytes=-', 'bytes=0-1,5-6', 'lines=1-2' ] ) assert.equal( ( await get( 'small.bin', range ) ).status, 200, range );
+
+			const head = await get( 'small.bin', undefined, 'HEAD' );
+			assert.equal( head.length, 3000 );
+			assert.equal( head.body.length, 0 );
+
+			assert.equal( ( await get( 'empty.bin' ) ).status, 200 );
+			assert.equal( ( await get( 'nothing.bin' ) ).status, 404 );
+
+			if ( sparse ) {
+
+				const end = await get( 'big.bin', 'bytes=-10' );
+				assert.equal( end.range, `bytes ${ size - 10 }-${ size - 1 }/${ size }` );
+				assert.deepEqual( end.body, bytes.slice( 0, 10 ) );
+
+			}
+
+		} finally {
+
+			await server.close();
+			rmSync( folder, { recursive: true, force: true } );
+
+		}
 
 	} );
 
