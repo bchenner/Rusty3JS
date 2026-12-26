@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
 	BoxGeometry,
+	BufferAttribute,
 	Color,
 	DirectionalLight,
 	Group,
@@ -759,6 +760,29 @@ describe( 'WebGPUPathTracer — Pure-JS CPU Reference Path Tracer & Lifecycle', 
 			maxBounces: 2
 		} );
 		assert.ok( brighter.meanLuminance > res.meanLuminance, 'Higher light intensity must increase scene luminance' );
+
+	} );
+
+	it( 'traces vertex colours like the same colour of the material', () => {
+
+		const camera = new PerspectiveCamera( 45, 1, 0.1, 100 );
+		camera.position.set( 0, 2, 5 );
+		camera.lookAt( 0, 0, 0 );
+
+		const trace = ( material, r, g, b ) => {
+
+			const geometry = new BoxGeometry( 2, 2, 2 );
+			geometry.setAttribute( 'color', new BufferAttribute( Float32Array.from( { length: 72 }, ( _, i ) => [ r, g, b ][ i % 3 ] ), 3 ) );
+
+			const scene = new Scene();
+			scene.add( new Mesh( geometry, material ) );
+			return traceReferenceCPU( extractSceneForPathTracing( scene ), camera, { width: 16, height: 16, samples: 4, maxBounces: 3 } ).hdr;
+
+		};
+
+		const same = trace( new MeshStandardMaterial( { color: new Color( 0.2, 0.25, 0.8 ) } ), 1, 0.5, 0.25 );
+		const painted = trace( new MeshStandardMaterial( { color: new Color( 0.2, 0.5, 1 ), vertexColors: true } ), 1, 0.5, 0.8 );
+		assert.ok( painted.every( ( value, i ) => Math.abs( value - same[ i ] ) < 1e-5 ) );
 
 	} );
 

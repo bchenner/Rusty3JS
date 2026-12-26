@@ -35,12 +35,11 @@ function _isDeformed( mesh ) {
 /**
  * The numbers of an attribute as a plain array.
  *
- * @private
  * @param {BufferAttribute|InterleavedBufferAttribute} attribute - The attribute.
  * @param {number} size - How many numbers of each vertex are needed: 2 or 3.
  * @return {Float32Array} The numbers, `size` per vertex.
  */
-function _numbersOf( attribute, size ) {
+function numbersOf( attribute, size ) {
 
 	const { array, count } = attribute;
 	if ( array instanceof Float32Array && attribute.itemSize === size && ! attribute.isInterleavedBufferAttribute ) return array.subarray( 0, count * size );
@@ -185,9 +184,9 @@ class SceneTriangles {
 		const shape = {
 			vertices: position.count,
 			corners: geometry.index ? geometry.index.count : position.count,
-			points: put( deformed ? _posed( mesh, 'position' ) : _numbersOf( position, 3 ) ),
-			normals: this.shading && normal && normal.count >= position.count ? put( deformed ? _posed( mesh, 'normal' ) : _numbersOf( normal, 3 ) ) : - 1,
-			uvs: this.shading && uv && uv.count >= position.count ? put( _numbersOf( uv, 2 ) ) : - 1,
+			points: put( deformed ? _posed( mesh, 'position' ) : numbersOf( position, 3 ) ),
+			normals: this.shading && normal && normal.count >= position.count ? put( deformed ? _posed( mesh, 'normal' ) : numbersOf( normal, 3 ) ) : - 1,
+			uvs: this.shading && uv && uv.count >= position.count ? put( numbersOf( uv, 2 ) ) : - 1,
 			index: - 1
 		};
 
@@ -401,4 +400,4 @@ function forEachInstance( mesh, visit ) {
 
 }
 
-export { SceneTriangles, forEachInstance };
+export { SceneTriangles, forEachInstance, numbersOf };
