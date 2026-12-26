@@ -3545,6 +3545,45 @@ fn lightPower( i: u32, pos: vec3<f32>, n: vec3<f32> ) -> f32 {
 	return strength * min( facing + spread + 0.02, 1.0 ) * min( max( dot( n, dir ), 0.0 ) + spread + 0.05, 1.0 ) / max( dist2, size );
 }
 
+// Point and spot lights that a reflected ray comes from. The samples of the light find them too, and share the light with
+// it: alone they find the highlight of a smooth surface nearly never, and then it is far too bright. The path goes on.
+fn lampsAlong( orig: vec3<f32>, dir: vec3<f32>, normal: vec3<f32>, through: vec3<f32>, pdfBSDF: f32, allPower: f32, most: f32 ) -> vec3<f32> {
+	var light = vec3<f32>( 0.0 );
+	let rayEps = max( 1e-4, 1.5e-4 * length( orig ) );
+	for ( var i = 0u; i < u.lightCount; i = i + 1u ) {
+		let l = lights[ i ];
+		let kind = u32( l.posKind.w + 0.5 );
+		if ( kind != 2u && kind != 4u ) {
+			continue;
+		}
+		// Where the ray meets the disk that the samples are on
+		let radius = max( l.uAxisRadius.w, 0.01 );
+		let toCenter = l.posKind.xyz - orig;
+		let dist2C = dot( toCenter, toCenter );
+		let along = dot( toCenter, dir );
+		if ( along <= 0.0 || along * along < dist2C * 1e-4 ) {
+			continue;
+		}
+		let t = dist2C / along;
+		let aside = dir * t - toCenter;
+		if ( dot( aside, aside ) > radius * radius ) {
+			continue;
+		}
+		let dist2 = max( t * t, radius * radius );
+		var falloff = 1.0 / dist2;
+		if ( kind == 4u ) {
+			falloff = falloff * smoothstep( l.vAxisArea.x, max( l.vAxisArea.y, l.vAxisArea.x + 1e-4 ), - dot( dir, safeNormalize( l.uAxisRadius.xyz ) ) );
+		}
+		let pdfDisk = dist2 * sqrt( dist2C ) / ( PI * radius * radius * along );
+		let weight = hitWeight( pdfBSDF, pdfDisk * lightPower( i, orig, normal ) / allPower );
+		if ( falloff * weight > 0.0 ) {
+			let vis = traceShadowTransmittance( orig, dir, rayEps, max( sqrt( dist2 ) - radius - rayEps, rayEps ) );
+			light = light + sanitizeVec3( through * l.colorAux.xyz * vis * ( falloff * pdfDisk * weight ), most );
+		}
+	}
+	return light;
+}
+
 fn sunSolidAngle( cosDisk: f32 ) -> f32 {
 	return TWO_PI * max( 1.0 - cosDisk, 1e-6 );
 }
@@ -3565,7 +3604,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 	var primaryAlbedo = vec3<f32>( 0.0 );
 	var primaryNormal = vec3<f32>( 0.0 );
 	var primaryDepth: f32 = 0.0;
-	var primaryRough: f32 = 1.0;
+	var primaryRough: f32 = 0.0;
 	var primaryHits: f32 = 0.0;
 
 	let baseShift = vec2<f32>(
@@ -3841,6 +3880,9 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 					}
 					rayOrig = hitPos + ng * rayEps;
 					prevPdfBSDF = - 1.0;
+					if ( frontFace ) {
+						radiance = radiance + lampsAlong( rayOrig, rayDir, ns, throughput, prevPdfBSDF, prevLightPower, lightClamp );
+					}
 				} else {
 					// Snell refraction across glass boundary
 					let refrDir = refract( rayDir, microN, eta );
@@ -3949,7 +3991,8 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 						let vis = traceShadowTransmittance( shadowOrigin, L, rayEps, max( dist - radius - rayEps, rayEps ) );
 						if ( dot( vis, vis ) > 1e-6 ) {
 							let atten = 1.0 / dist2;
-							let direct = throughput * l.colorAux.xyz * bsdf.f * NoL * atten * vis * lightScale;
+							let wMIS = misPowerHeuristic( dist2 / ( PI * radius * radius * max( dot( dirC, L ), 1e-4 ) * lightScale ), bsdf.pdf );
+							let direct = throughput * l.colorAux.xyz * bsdf.f * NoL * atten * vis * ( lightScale * wMIS );
 							radiance = radiance + select( sanitizeVec3( direct, u.indirectClamp ), sanitizeVec3( direct, 1e5 ), bounce == 0u );
 						}
 					}
@@ -3977,7 +4020,8 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 						let vis = traceShadowTransmittance( shadowOrigin, L, rayEps, max( dist - radius - rayEps, rayEps ) );
 						if ( dot( vis, vis ) > 1e-6 ) {
 							let atten = spotCone / dist2;
-							let direct = throughput * l.colorAux.xyz * bsdf.f * NoL * atten * vis * lightScale;
+							let wMIS = misPowerHeuristic( dist2 / ( PI * radius * radius * max( dot( dirC, L ), 1e-4 ) * lightScale ), bsdf.pdf );
+							let direct = throughput * l.colorAux.xyz * bsdf.f * NoL * atten * vis * ( lightScale * wMIS );
 							radiance = radiance + select( sanitizeVec3( direct, u.indirectClamp ), sanitizeVec3( direct, 1e5 ), bounce == 0u );
 						}
 					}
@@ -4112,6 +4156,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 			rayDir = nextDir;
 			prevNormal = ns;
 			prevPdfBSDF = evalOpaqueBSDF( ns, V, nextDir, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity ).pdf;
+			radiance = radiance + lampsAlong( rayOrig, rayDir, ns, throughput, prevPdfBSDF, prevLightPower, select( u.indirectClamp, 1e5, bounce == 0u ) );
 
 			// Russian Roulette path termination after bounce 3
 			if ( bounce >= 3u ) {
@@ -4237,6 +4282,28 @@ fn sampleNoise( idx: u32 ) -> f32 {
 	return min( d * d * du.noiseScale, 1e12 );
 }
 
+// How much of the light of a pixel is the highlight of a small lamp on a smooth surface. The filter would spread it over
+// the darker pixels around it, so it stays out. Light that only a few samples have found is noise instead.
+fn glint( p: vec2<i32>, idx: u32, size: vec2<i32> ) -> f32 {
+	let l = luma( accumulated( idx ) );
+	let known = ( 1.0 - smoothstep( 0.15, 0.3, gbufAlbedo[ idx ].w ) ) * ( 1.0 - smoothstep( 0.3, 0.7, sampleNoise( idx ) / max( l * l, 1e-12 ) ) );
+	if ( gbufNormalDepth[ idx ].w <= 0.0 || known <= 0.0 ) {
+		return 0.0;
+	}
+	var dark = 0.0;
+	var count = 0.0;
+	for ( var y: i32 = max( p.y - 2i, 0i ); y <= min( p.y + 2i, size.y - 1i ); y = y + 1i ) {
+		for ( var x: i32 = max( p.x - 2i, 0i ); x <= min( p.x + 2i, size.x - 1i ); x = x + 1i ) {
+			let other = luma( accumulated( u32( y * size.x + x ) ) );
+			if ( other < l * 0.125 ) {
+				dark = dark + other;
+				count = count + 1.0;
+			}
+		}
+	}
+	return select( 0.0, known * ( 1.0 - 2.0 * dark / ( count * l ) ), count > 2.0 );
+}
+
 fn prepare( p: vec2<i32>, pixIdx: u32, size: vec2<i32> ) {
 	var noise = 0.0;
 	var sumW = 0.0;
@@ -4249,7 +4316,8 @@ fn prepare( p: vec2<i32>, pixIdx: u32, size: vec2<i32> ) {
 	}
 	let df = demodFactor( gbufAlbedo[ pixIdx ] );
 	let scale = luma( df );
-	dstRadiance[ pixIdx ] = vec4<f32>( accumulated( pixIdx ) / df, noise / ( sumW * scale * scale ) );
+	let part = glint( p, pixIdx, size );
+	dstRadiance[ pixIdx ] = vec4<f32>( accumulated( pixIdx ) * ( 1.0 - part ) / df, select( 1.0, - 1.0, part > 0.0 ) * max( noise / ( sumW * scale * scale ), 1e-30 ) );
 }
 
 fn finish( p: vec2<i32>, pixIdx: u32, size: vec2<i32> ) {
@@ -4259,12 +4327,16 @@ fn finish( p: vec2<i32>, pixIdx: u32, size: vec2<i32> ) {
 		for ( var x: i32 = max( p.x - 2i, 0i ); x <= min( p.x + 2i, size.x - 1i ); x = x + 1i ) {
 			let idx = u32( y * size.x + x );
 			let w = f32( ( 3i - abs( x - p.x ) ) * ( 3i - abs( y - p.y ) ) );
+			if ( srcRadiance[ idx ].w < 0.0 ) { // has a glint
+				continue;
+			}
 			let d = luma( accumulated( idx ) ) - luma( srcRadiance[ idx ].xyz * demodFactor( gbufAlbedo[ idx ] ) );
 			noise = noise + sampleNoise( idx ) * w;
 			change = change + min( d * d, 1e12 ) * w;
 		}
 	}
-	let filtered = srcRadiance[ pixIdx ].xyz * demodFactor( gbufAlbedo[ pixIdx ] );
+	let sharp = accumulated( pixIdx ) * glint( p, pixIdx, size );
+	let filtered = srcRadiance[ pixIdx ].xyz * demodFactor( gbufAlbedo[ pixIdx ] ) + sharp;
 	let keep = min( 1.0, 4.0 * noise / max( change, 1e-12 ) );
 	dstRadiance[ pixIdx ] = vec4<f32>( sanitizeHDR( mix( accumulated( pixIdx ), filtered, keep ) ), 1.0 );
 }
@@ -4324,14 +4396,14 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 	for ( var dy: i32 = - 1i; dy <= 1i; dy = dy + 1i ) {
 		for ( var dx: i32 = - 1i; dx <= 1i; dx = dx + 1i ) {
 			let nIdx = u32( clamp( p.y + dy, 0i, hMax ) * size.x + clamp( p.x + dx, 0i, wMax ) );
-			noise = noise + srcRadiance[ nIdx ].w * f32( ( 2i - abs( dx ) ) * ( 2i - abs( dy ) ) );
+			noise = noise + abs( srcRadiance[ nIdx ].w ) * f32( ( 2i - abs( dx ) ) * ( 2i - abs( dy ) ) );
 		}
 	}
 	let sigmaL = 5.0 * sqrt( noise / 16.0 ) + 1e-4;
 
 	var sumW = kernel[ 0 ] * kernel[ 0 ];
 	var sumCol = c0 * sumW;
-	var sumNoise = s0.w * sumW * sumW;
+	var sumNoise = abs( s0.w ) * sumW * sumW;
 
 	for ( var dy: i32 = - 2i; dy <= 2i; dy = dy + 1i ) {
 		let ky = kernel[ abs( dy ) ];
@@ -4375,12 +4447,12 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 			let w = kernel[ abs( dx ) ] * ky * wN * wD * wA * wL;
 			sumCol = sumCol + s1.xyz * w;
-			sumNoise = sumNoise + s1.w * w * w;
+			sumNoise = sumNoise + abs( s1.w ) * w * w;
 			sumW = sumW + w;
 		}
 	}
 
-	dstRadiance[ pixIdx ] = vec4<f32>( sanitizeHDR( sumCol / sumW ), sumNoise / ( sumW * sumW ) );
+	dstRadiance[ pixIdx ] = vec4<f32>( sanitizeHDR( sumCol / sumW ), select( 1.0, - 1.0, s0.w < 0.0 ) * max( sumNoise / ( sumW * sumW ), 1e-30 ) );
 }
 `;
 
