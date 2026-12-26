@@ -227,6 +227,10 @@ describe( 'Rusty3JS Offline Sampling', () => {
 
 		}
 
+		// Would never end without whole numbers
+		assert.deepEqual( latticeSample( 1, 2.5, 7 ), latticeSample( 1, 3, 7 ) );
+		assert.deepEqual( latticeSample( 0, 0 ), [ 0.5, 0.5 ] );
+
 	} );
 
 	it( 'sampleReconstructionFilter puts the offsets where the filter is high', () => {
@@ -253,6 +257,12 @@ describe( 'Rusty3JS Offline Sampling', () => {
 			}
 
 			assert.ok( Math.abs( placed / count / ( weighted / weights ) - 1 ) < 0.005, `${ filter }: ${ placed / count } instead of ${ weighted / weights }` );
+
+		}
+
+		for ( const filter of [ 'blackman-harris', 'gaussian' ] ) {
+
+			assert.ok( sampleReconstructionFilter( 0.3, 0.8, filter, 0 ).every( ( v ) => Math.abs( v ) <= 0.5 ), `${ filter } without width` );
 
 		}
 

@@ -97,6 +97,8 @@ function r2Sequence( index, target = [ 0, 0 ] ) {
  */
 function latticeSample( index, count, step = 1, target = [ 0, 0 ] ) {
 
+	count = Math.max( 1, Math.round( count ) );
+
 	while ( _greatestCommonDivisor( step, count ) !== 1 ) step ++;
 
 	let shift = _latticeShifts.get( count );
@@ -162,7 +164,9 @@ function reconstructionWeight( dx, dy, filter = 'blackman-harris', radius = 0.75
 	if ( filter === 'gaussian' ) {
 
 		const sigma = Math.max( 1e-4, radius * 0.5 );
-		return Math.exp( - ( dist * dist ) / ( 2 * sigma * sigma ) );
+
+		// Never 0, or a very narrow filter has no place for the samples
+		return Math.max( 1e-300, Math.exp( - ( dist * dist ) / ( 2 * sigma * sigma ) ) );
 
 	}
 
