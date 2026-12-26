@@ -2668,7 +2668,7 @@ export declare function buildEnvMapImportanceData( envTexture: unknown, options?
 	totalWeight: number;
 };
 export declare function intersectBVHRay( bvh: PathTracerBVHResult, triVerts: Float32Array, rayOrigin: Vector3Like | readonly [ number, number, number ], rayDir: Vector3Like | readonly [ number, number, number ], tMin?: number, tMax?: number ): PathTracerRayHit | null;
-export declare function extractSceneForPathTracing( scene: Object3DLike, options?: { maxLeafTris?: number; emissiveLightThreshold?: number; textureSize?: number } ): Record<string, unknown>;
+export declare function extractSceneForPathTracing( scene: Object3DLike, options?: { maxLeafTris?: number; emissiveLightThreshold?: number; textureSize?: number; previous?: Record<string, unknown> | null } ): Record<string, unknown>;
 export declare function traceReferenceCPU( extractedScene: Record<string, unknown>, camera: CameraLike, options?: { width?: number; height?: number; samples?: number; maxBounces?: number; environment?: PathTracerEnvName | string } ): { rgba: Uint8Array; width: number; height: number; samples: number };
 export declare function generatePathTracerWGSL( options?: Record<string, unknown> ): string;
 export declare function generateDenoiserWGSL( options?: Record<string, unknown> ): string;

@@ -62,6 +62,7 @@ const KERNEL_NAMES = Object.freeze( [
 	'place_triangles',
 	'square_picture',
 	'sah_tree',
+	'leaf_triangles',
 	'synthesize_micro_pbr',
 	'decompose_image_to_pbr',
 	'weld_vertices_f32',
@@ -1762,6 +1763,24 @@ function wasmBuildBVHSah( triVerts, triCount, maxLeafTris = 4 ) {
 }
 
 /**
+ * Writes the triangles of a scene in the order of the leaves of a tree, and fits the tree to triangles that have moved
+ * (Schrimp, `smp/bvh.smp`), for `WebGPUPathTracer.js`.
+ *
+ * @param {Array<Float32Array>} shapes - Their points, normals, texture coordinates and areas, and two numbers for each.
+ * @param {Uint32Array} triOrder - The order of the triangles in the tree.
+ * @param {?Uint32Array} nodesU32 - The nodes of the tree to fit, or `null`.
+ * @param {Array<Float32Array>} packed - Receives the points, the points with edges and the shading.
+ * @return {?number} How much more a ray has to do in the fitted tree, or `null` when the kernel did not run.
+ */
+function wasmLeafTriangles( shapes, triOrder, nodesU32, packed ) {
+
+	const nodes = nodesU32 ?? new Uint32Array( 0 );
+	const results = [ nodes, ...packed ];
+	return _runKernel( _getExports(), 'leaf_triangles', [ ...shapes, triOrder, ...results ], [ ...shapes, triOrder, nodes ], results, [] ) || null;
+
+}
+
+/**
  * Seamless micro-detail 4-map PBR texture synthesizer (Schrimp, `smp/materials.smp`).
  *
  * @param {number} presetId - Preset ID (`0..5`: TRAVERTINE_ASHLAR..HAMMERED_ANTIQUE_BRONZE).
@@ -3336,6 +3355,7 @@ export {
 	wasmPlaceTriangles,
 	wasmSquarePicture,
 	wasmBuildBVHSah,
+	wasmLeafTriangles,
 	wasmSynthesizeMicroPBR,
 	wasmDecomposeImageToPBR,
 	wasmWeldVertices,

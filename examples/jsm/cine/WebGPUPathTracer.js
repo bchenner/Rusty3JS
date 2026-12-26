@@ -35,6 +35,7 @@ import * as RustyWasm from '../wasm/RustyWasmCore.js';
 const SAH_BINS = 32;
 const SAH_FEW = 8; // so few triangles that it is faster to sort them
 const INTERNAL_NODE_FLAG = 0x80000000;
+const MAX_TREE_WORK = 1.2; // when rays have this much more to do in the tree of an earlier moment, a new one is built
 const MAX_LIGHTS = 32;
 const MATERIAL_STRIDE_FLOATS = 28; // 7 * vec4<f32> = 112 bytes (includes PBR texture array layers + flags + UV transform)
 const LIGHT_STRIDE_FLOATS = 16; // 4 * vec4<f32> = 64 bytes
@@ -72,6 +73,7 @@ const _vTmp = new Vector3();
 const _dTmp = new Vector3();
 const _cTmp = new Color();
 const _bvhStack = new Int32Array( 64 );
+const _armPixels = new WeakMap(); // see _packARMTextureRGBA8()
 
 let _wasmBridge = undefined;
 
@@ -926,6 +928,112 @@ function _buildTree( verts, n, leaf ) {
 }
 
 /**
+ * Writes what the shader reads for each triangle, in the order of the leaves of a tree. `leaf_triangles()` in
+ * `rust/rusty3js-wasm/smp/bvh.smp` does the same.
+ *
+ * @private
+ * @param {Object} bvh - The tree, from {@link buildBVH_SAH}.
+ * @param {Array<Float32Array>} shapes - The points, normals, texture coordinates and areas of the triangles, and two
+ * numbers for each: its material and its light.
+ * @param {Array<Float32Array>} packed - Receives the points, the points with edges and the shading of the triangles.
+ * @param {boolean} fit - Whether to fit the boxes of the tree to the triangles, which have moved.
+ * @return {number} How much more a ray has to do in the fitted tree, from the surfaces of the boxes, times the triangles in
+ * a leaf. 0 when the tree cannot be fitted.
+ */
+function _packTriangles( bvh, shapes, packed, fit ) {
+
+	const { nodes, nodesU32, triOrder } = bvh;
+	const work = RustyWasm.wasmLeafTriangles( shapes, triOrder, fit ? nodesU32 : null, packed );
+	if ( work !== null ) return work;
+
+	const [ points, normals, uvs, areas, marks ] = shapes;
+	const [ verts, triPos, triShade ] = packed;
+
+	for ( let k = 0; k < triOrder.length; k ++ ) {
+
+		const src = triOrder[ k ], p = src * 9, uv = src * 6, v = k * 9, o = k * TRI_POS_STRIDE_FLOATS, s = k * TRI_SHADE_STRIDE_FLOATS;
+
+		for ( let i = 0; i < 9; i ++ ) verts[ v + i ] = points[ p + i ];
+
+		for ( let i = 0; i < 3; i ++ ) {
+
+			triPos[ o + i ] = points[ p + i ];
+			triPos[ o + i + 4 ] = points[ p + i + 3 ] - points[ p + i ];
+			triPos[ o + i + 8 ] = points[ p + i + 6 ] - points[ p + i ];
+
+			triShade[ s + i ] = normals[ p + i ];
+			triShade[ s + i + 4 ] = normals[ p + i + 3 ];
+			triShade[ s + i + 8 ] = normals[ p + i + 6 ];
+
+			triShade[ s + i * 4 + 3 ] = uvs[ uv + i ];
+			triShade[ s + i + 12 ] = uvs[ uv + i + 3 ];
+
+		}
+
+		triPos[ o + 3 ] = marks[ src * 2 ];
+		triPos[ o + 7 ] = marks[ src * 2 + 1 ];
+		triShade[ s + 15 ] = areas[ src ];
+
+	}
+
+	if ( ! fit ) return 1;
+
+	const pad = Math.fround( 1e-5 );
+	const surface = ( o ) => {
+
+		const x = nodes[ o + 4 ] - nodes[ o ], y = nodes[ o + 5 ] - nodes[ o + 1 ], z = nodes[ o + 6 ] - nodes[ o + 2 ];
+		return x * y + y * z + z * x;
+
+	};
+
+	let before = 0, after = 0;
+
+	for ( let o = bvh.nodeCount * 8 - 8; o >= 0; o -= 8 ) {
+
+		const first = nodesU32[ o + 3 ], count = nodesU32[ o + 7 ], times = count < INTERNAL_NODE_FLAG ? count : 1;
+		before += surface( o ) * times;
+
+		if ( count >= INTERNAL_NODE_FLAG ) {
+
+			const l = first * 8, r = ( count - INTERNAL_NODE_FLAG ) * 8;
+			if ( l <= o || r <= o ) return 0; // children must have higher numbers
+
+			for ( let k = 0; k < 3; k ++ ) {
+
+				nodes[ o + k ] = Math.min( nodes[ l + k ], nodes[ r + k ] );
+				nodes[ o + k + 4 ] = Math.max( nodes[ l + k + 4 ], nodes[ r + k + 4 ] );
+
+			}
+
+		} else {
+
+			for ( let k = 0; k < 3; k ++ ) {
+
+				let low = Infinity, high = - Infinity;
+
+				for ( let v = first * 9 + k; v < ( first + count ) * 9; v += 3 ) {
+
+					if ( verts[ v ] < low ) low = verts[ v ];
+					if ( verts[ v ] > high ) high = verts[ v ];
+
+				}
+
+				nodes[ o + k ] = low - pad;
+				nodes[ o + k + 4 ] = high + pad;
+
+			}
+
+		}
+
+		after += surface( o ) * times;
+
+	}
+
+	return after / before;
+
+}
+
+/**
  * Pure-JS AABB slab test returning entry distance `tNear` or `Infinity` on miss.
  *
  * @private
@@ -1203,6 +1311,10 @@ function _packARMTextureRGBA8( aoTex, roughTex, metalTex, size ) {
 
 	if ( ! aoPx && ! roughPx && ! metalPx ) return null;
 
+	// `readTexturePixels()` gives the same arrays until a texture changes
+	const known = _armPixels.get( aoPx ?? roughPx ?? metalPx );
+	if ( known && known.aoPx === aoPx && known.roughPx === roughPx && known.metalPx === metalPx ) return known.packed;
+
 	const count = size * size;
 	const out = new Uint8Array( count * 4 );
 
@@ -1216,12 +1328,15 @@ function _packARMTextureRGBA8( aoTex, roughTex, metalTex, size ) {
 
 	}
 
-	return {
+	const packed = {
 		pixels: out,
 		hasAO: Boolean( aoPx ),
 		hasRough: Boolean( roughPx ),
 		hasMetal: Boolean( metalPx )
 	};
+
+	_armPixels.set( aoPx ?? roughPx ?? metalPx, { aoPx, roughPx, metalPx, packed } );
+	return packed;
 
 }
 
@@ -1414,6 +1529,8 @@ function buildEnvMapImportanceData( envTexture, options = {} ) {
  * @param {number} [options.maxLeafTris=4] - Maximum triangles per SAH-BVH leaf (`1..8`).
  * @param {number} [options.emissiveLightThreshold=0.5] - Minimum `emissiveIntensity` to register an emissive mesh for direct NEE sampling.
  * @param {number} [options.textureSize=512] - Square resolution for extracted PBR texture array layers (`64..1024`).
+ * @param {Object} [options.previous] - What this function returned for a moment shortly before. Its tree and its arrays are
+ * used again when the scene still has as many triangles, which is much faster than a new tree. It cannot be used any more.
  * @return {Object} Packed GPU buffers (`bvh`, `triPos`, `triShade`, `materials`, `lights`, `textures`) and scene statistics.
  */
 function extractSceneForPathTracing( scene, options = {} ) {
@@ -1966,11 +2083,13 @@ function extractSceneForPathTracing( scene, options = {} ) {
 
 	}
 
-	const lightNumbers = new Uint8Array( triCount );
+	// The material and the light of each triangle
+	const marks = new Float32Array( triCount * 2 );
+	for ( let d = 0, t = 0; d < ends.length; d ++ ) for ( ; t < ends[ d ]; t ++ ) marks[ t * 2 ] = drawMaterials[ d ];
 
 	strongest.forEach( ( { triangle, emission }, i ) => {
 
-		lightNumbers[ triangle ] = lightList.length + 1;
+		marks[ triangle * 2 + 1 ] = lightList.length + 1;
 		const [ ax, ay, az, bx, by, bz, cx, cy, cz ] = points.subarray( triangle * 9, triangle * 9 + 9 );
 
 		lightList.push( {
@@ -1992,61 +2111,28 @@ function extractSceneForPathTracing( scene, options = {} ) {
 	// Ensure at least 1 default material exists for valid GPU buffer binding
 	if ( materialList.length === 0 ) registerMaterial( null, null );
 
-	// Build SAH-BVH
-	const bvh = buildBVH_SAH( points, triCount, maxLeafTris );
+	// Pack triangles in cache-contiguous BVH leaf order, in the tree of the last moment as long as it is good
+	const shapes = [ points, normals, uvs, areas, marks ];
+	const last = options.previous && triCount > 0 && options.previous.triCount === triCount ? options.previous : null;
+	let packed = last !== null ? [ last.reorderedVerts, last.triPos, last.triShade ] : null;
+	let bvh = null;
 
-	// Pack triangles in cache-contiguous BVH leaf order!
-	const allocTris = Math.max( 1, triCount );
-	const triPos = new Float32Array( allocTris * TRI_POS_STRIDE_FLOATS );
-	const triShade = new Float32Array( allocTris * TRI_SHADE_STRIDE_FLOATS );
-	const reorderedVerts = new Float32Array( allocTris * 9 );
-	const triMaterials = new Uint32Array( triCount );
-	for ( let d = 0, t = 0; d < ends.length; t = ends[ d ++ ] ) triMaterials.fill( drawMaterials[ d ], t, ends[ d ] );
+	if ( last !== null ) {
 
-	for ( let k = 0; k < triCount; k ++ ) {
-
-		const src = bvh.triOrder[ k ];
-		const vp = src * 9;
-		const uvP = src * 6;
-
-		for ( let i = 0; i < 9; i ++ ) reorderedVerts[ k * 9 + i ] = points[ vp + i ];
-
-		const v0x = points[ vp ];
-		const v0y = points[ vp + 1 ];
-		const v0z = points[ vp + 2 ];
-
-		const pBase = k * TRI_POS_STRIDE_FLOATS;
-		triPos[ pBase ] = v0x;
-		triPos[ pBase + 1 ] = v0y;
-		triPos[ pBase + 2 ] = v0z;
-		triPos[ pBase + 3 ] = triMaterials[ src ];
-		triPos[ pBase + 4 ] = points[ vp + 3 ] - v0x;
-		triPos[ pBase + 5 ] = points[ vp + 4 ] - v0y;
-		triPos[ pBase + 6 ] = points[ vp + 5 ] - v0z;
-		triPos[ pBase + 7 ] = lightNumbers[ src ];
-		triPos[ pBase + 8 ] = points[ vp + 6 ] - v0x;
-		triPos[ pBase + 9 ] = points[ vp + 7 ] - v0y;
-		triPos[ pBase + 10 ] = points[ vp + 8 ] - v0z;
-
-		const sBase = k * TRI_SHADE_STRIDE_FLOATS;
-		triShade[ sBase ] = normals[ vp ];
-		triShade[ sBase + 1 ] = normals[ vp + 1 ];
-		triShade[ sBase + 2 ] = normals[ vp + 2 ];
-		triShade[ sBase + 3 ] = uvs[ uvP ];
-		triShade[ sBase + 4 ] = normals[ vp + 3 ];
-		triShade[ sBase + 5 ] = normals[ vp + 4 ];
-		triShade[ sBase + 6 ] = normals[ vp + 5 ];
-		triShade[ sBase + 7 ] = uvs[ uvP + 1 ];
-		triShade[ sBase + 8 ] = normals[ vp + 6 ];
-		triShade[ sBase + 9 ] = normals[ vp + 7 ];
-		triShade[ sBase + 10 ] = normals[ vp + 8 ];
-		triShade[ sBase + 11 ] = uvs[ uvP + 2 ];
-		triShade[ sBase + 12 ] = uvs[ uvP + 3 ];
-		triShade[ sBase + 13 ] = uvs[ uvP + 4 ];
-		triShade[ sBase + 14 ] = uvs[ uvP + 5 ];
-		triShade[ sBase + 15 ] = areas[ src ];
+		const work = ( last.bvh.work ?? 1 ) * _packTriangles( last.bvh, shapes, packed, true );
+		if ( work > 0 && work < MAX_TREE_WORK ) bvh = Object.assign( last.bvh, { work } );
 
 	}
+
+	if ( bvh === null ) {
+
+		bvh = buildBVH_SAH( points, triCount, maxLeafTris );
+		packed = packed ?? [ 9, TRI_POS_STRIDE_FLOATS, TRI_SHADE_STRIDE_FLOATS ].map( ( size ) => new Float32Array( Math.max( 1, triCount ) * size ) );
+		if ( triCount > 0 ) _packTriangles( bvh, shapes, packed, false );
+
+	}
+
+	const [ reorderedVerts, triPos, triShade ] = packed;
 
 	// Pack MaterialData buffer (7 * vec4<f32> = 28 floats / 112 bytes per material)
 	const materialBuffer = new Float32Array( materialList.length * MATERIAL_STRIDE_FLOATS );
@@ -4957,6 +5043,7 @@ class WebGPUPathTracer {
 		this._albedoTex = null;
 		this._normalTex = null;
 		this._armTex = null;
+		this._textureLayers = []; // the pixels that they hold
 
 		// Real 360° HDRI environment + 2D CDF GPU textures & samplers
 		this._texSampler = null;
@@ -5289,6 +5376,16 @@ class WebGPUPathTracer {
 		this._matBuf = createUploadedStorage( 'Rusty3JS.PT.Materials', sd.materials );
 		this._lightBuf = createUploadedStorage( 'Rusty3JS.PT.Lights', sd.lights );
 
+		const texPack = sd.textures || { size: 2, albedoLayers: [], normalLayers: [], armLayers: [] };
+		const layers = [ texPack.size, ...[ texPack.albedoLayers, texPack.normalLayers, texPack.armLayers ].flatMap( ( list ) => [ list.length, ...list ] ) ];
+		this._sceneSynced = true;
+
+		// Moving things leaves the textures as they are
+		if ( this._albedoTex !== null && layers.length === this._textureLayers.length && layers.every( ( item, i ) => item === this._textureLayers[ i ] ) ) return;
+
+		this._destroySceneTextures();
+		this._textureLayers = layers;
+
 		// Upload PBR 2D texture arrays (always allocate >= 2 array layers for strict WebGPU 2d-array views!)
 		const texUsage = typeof GPUTextureUsage !== 'undefined'
 			? ( GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST )
@@ -5356,11 +5453,9 @@ class WebGPUPathTracer {
 
 		};
 
-		const texPack = sd.textures || { size: 2, albedoLayers: [], normalLayers: [], armLayers: [] };
 		this._albedoTex = uploadTexArray( 'Rusty3JS.PT.AlbedoArray', texPack.albedoLayers, texPack.size, [ 255, 255, 255, 255 ] );
 		this._normalTex = uploadTexArray( 'Rusty3JS.PT.NormalArray', texPack.normalLayers, texPack.size, [ 128, 128, 255, 255 ] );
 		this._armTex = uploadTexArray( 'Rusty3JS.PT.ARMArray', texPack.armLayers, texPack.size, [ 255, 255, 0, 255 ] );
-		this._sceneSynced = true;
 
 	}
 
@@ -5535,12 +5630,14 @@ class WebGPUPathTracer {
 	 * Reads the triangles, materials and lights of the scene and uploads them. The samples stay.
 	 *
 	 * @private
+	 * @param {?Object} [previous=null] - The `sceneData` of a moment shortly before, which is faster to change.
 	 */
-	_updateScene() {
+	_updateScene( previous = null ) {
 
 		this.sceneData = extractSceneForPathTracing( this.scene, {
 			maxLeafTris: this.maxLeafTris,
-			textureSize: this.textureSize
+			textureSize: this.textureSize,
+			previous
 		} );
 
 		this._uploadSceneBuffers();
@@ -6025,11 +6122,18 @@ class WebGPUPathTracer {
 
 		let remaining = targetSamples;
 		let dispatchesSinceFlush = 0;
+		let moment = null; // each frame begins with a new tree, so that it does not depend on the frames before
 
 		while ( remaining > 0 ) {
 
 			const step = ( targetSamples - remaining ) % perStep;
-			if ( times !== null && step === 0 && options.shutter( times.shift() ) !== false ) this._updateScene();
+
+			if ( times !== null && step === 0 && options.shutter( times.shift() ) !== false ) {
+
+				this._updateScene( moment );
+				moment = this.sceneData;
+
+			}
 
 			const batch = Math.min( remaining, this.samplesPerDispatch, perStep - step );
 			this.dispatchBatch( batch );
@@ -6162,19 +6266,31 @@ class WebGPUPathTracer {
 		if ( this._triShadeBuf ) this._triShadeBuf.destroy();
 		if ( this._matBuf ) this._matBuf.destroy();
 		if ( this._lightBuf ) this._lightBuf.destroy();
-		if ( this._albedoTex ) this._albedoTex.destroy();
-		if ( this._normalTex ) this._normalTex.destroy();
-		if ( this._armTex ) this._armTex.destroy();
 
 		this._bvhBuf = null;
 		this._triPosBuf = null;
 		this._triShadeBuf = null;
 		this._matBuf = null;
 		this._lightBuf = null;
+		this._sceneSynced = false;
+
+	}
+
+	/**
+	 * Destroys the texture arrays of the materials.
+	 *
+	 * @private
+	 */
+	_destroySceneTextures() {
+
+		if ( this._albedoTex ) this._albedoTex.destroy();
+		if ( this._normalTex ) this._normalTex.destroy();
+		if ( this._armTex ) this._armTex.destroy();
+
 		this._albedoTex = null;
 		this._normalTex = null;
 		this._armTex = null;
-		this._sceneSynced = false;
+		this._textureLayers = [];
 
 	}
 
@@ -6201,6 +6317,7 @@ class WebGPUPathTracer {
 
 		this._destroyPixelBuffers();
 		this._destroySceneBuffers();
+		this._destroySceneTextures();
 		this._destroyEnvResources();
 
 		if ( this._ptUniformBuf ) this._ptUniformBuf.destroy();
