@@ -81,6 +81,7 @@ const KERNEL_NAMES = Object.freeze( [
 	'parse_numbers',
 	'parse_triples',
 	'parse_facets',
+	'print_rows',
 	'convex_hull',
 	'is_solid',
 	'fill_solid',
@@ -2512,6 +2513,86 @@ function _writeText( exp, text ) {
 
 }
 
+const _latin = /*@__PURE__*/ new TextEncoder();
+let _tens = null;
+
+/**
+ * The powers 10^-292 to 10^324 for `print_rows`: the upper 128 bits of each, rounded up, as two numbers.
+ *
+ * @private
+ * @return {BigUint64Array} The powers.
+ */
+function _getTens() {
+
+	if ( _tens !== null ) return _tens;
+
+	_tens = new BigUint64Array( 1234 );
+
+	for ( let i = 0; i < 617; i ++ ) {
+
+		const e = i - 292, power = 10n ** BigInt( Math.abs( e ) ), bits = power.toString( 2 ).length;
+		let g;
+
+		if ( e >= 0 ) g = bits > 128 ? ( power >> BigInt( bits - 128 ) ) + 1n : power << BigInt( 128 - bits );
+		else g = ( 1n << BigInt( 127 + bits ) ) / power + 1n;
+
+		_tens[ i * 2 ] = g >> 64n;
+		_tens[ i * 2 + 1 ] = g & 0xffffffffffffffffn;
+
+	}
+
+	return _tens;
+
+}
+
+/**
+ * Writes rows of numbers as text (Schrimp, `smp/text.smp`), for `printRows()` of `RustyNumbers.js`.
+ *
+ * @param {string} row - The text of a row, with `#` for the next number, `~` for the next number with 7 digits, and
+ * `=` for the same number again.
+ * @param {Float64Array} values - The numbers of all rows.
+ * @return {?string} The text, or `null` when JavaScript must write it.
+ */
+function wasmPrintRows( row, values ) {
+
+	const exp = _getExports();
+	if ( ! exp || typeof exp.print_rows !== 'function' ) return null;
+
+	const bytes = _latin.encode( row ), each = row.split( /[#~]/ ).length - 1, places = each + row.split( '=' ).length - 1;
+	if ( each === 0 || values.length % each !== 0 ) return null;
+
+	const tens = _getTens(), rows = Math.max( 1, Math.floor( 65536 / each ) ), space = rows * ( bytes.length + places * 25 );
+	const ptrTens = _alloc( exp, tens.byteLength + rows * each * 8 + space + bytes.length ), ptrValues = ptrTens + tens.byteLength, ptrText = ptrValues + rows * each * 8, ptrRow = ptrText + space;
+	const decoder = new TextDecoder();
+	let text = '';
+
+	try {
+
+		new BigUint64Array( exp.memory.buffer, ptrTens, tens.length ).set( tens );
+		new Uint8Array( exp.memory.buffer, ptrRow, bytes.length ).set( bytes );
+
+		for ( let i = 0; i < values.length; i += rows * each ) {
+
+			const part = values.subarray( i, i + rows * each );
+			new Float64Array( exp.memory.buffer, ptrValues, part.length ).set( part );
+
+			const length = exp.print_rows( ptrRow, bytes.length, ptrValues, part.length, ptrTens, tens.length, ptrText, space );
+			if ( length === 0 ) return null;
+
+			text += decoder.decode( new Uint8Array( exp.memory.buffer, ptrText, length ) );
+
+		}
+
+	} finally {
+
+		_dealloc( exp, ptrTens, tens.byteLength + rows * each * 8 + space + bytes.length );
+
+	}
+
+	return text;
+
+}
+
 /**
  * Parses a list of numbers (Schrimp, `smp/obj.smp`). Same result as splitting the text and calling `parseFloat()` or
  * `parseInt()` for each item.
@@ -3205,6 +3286,7 @@ export {
 	wasmFloodFillAir,
 	wasmParseOBJ,
 	wasmParseNumbers,
+	wasmPrintRows,
 	wasmParseTriples,
 	wasmParseFacets,
 	wasmBuildVoxelMesh,

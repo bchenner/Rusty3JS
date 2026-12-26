@@ -1,4 +1,5 @@
 import { Vector3 } from 'three';
+import { printRows } from '../wasm/RustyNumbers.js';
 
 /**
  * An exporter for STL.
@@ -38,6 +39,7 @@ class STLExporter {
 
 		const objects = [];
 		let triangles = 0;
+		let faces = 0; // also those with less than three corners
 
 		scene.traverse( function ( object ) {
 
@@ -48,7 +50,9 @@ class STLExporter {
 				const index = geometry.index;
 				const positionAttribute = geometry.getAttribute( 'position' );
 
-				triangles += ( index !== null ) ? ( index.count / 3 ) : ( positionAttribute.count / 3 );
+				const count = ( index !== null ) ? ( index.count / 3 ) : ( positionAttribute.count / 3 );
+				triangles += count;
+				faces += Math.ceil( count );
 
 				objects.push( {
 					object3d: object,
@@ -71,10 +75,12 @@ class STLExporter {
 
 		} else {
 
-			output = '';
-			output += 'solid exported\n';
+			output = 'solid exported\n';
 
 		}
+
+		const values = binary ? null : new Float64Array( faces * 12 );
+		let next = 0;
 
 		const vA = new Vector3();
 		const vB = new Vector3();
@@ -125,6 +131,7 @@ class STLExporter {
 
 		if ( binary === false ) {
 
+			output += printRows( '\tfacet normal # # #\n\t\touter loop\n' + '\t\t\tvertex # # #\n'.repeat( 3 ) + '\t\tendloop\n\tendfacet\n', values );
 			output += 'endsolid exported\n';
 
 		}
@@ -159,11 +166,6 @@ class STLExporter {
 
 				output.setUint16( offset, 0, true ); offset += 2;
 
-			} else {
-
-				output += '\t\tendloop\n';
-				output += '\tendfacet\n';
-
 			}
 
 		}
@@ -184,8 +186,7 @@ class STLExporter {
 
 			} else {
 
-				output += '\tfacet normal ' + normal.x + ' ' + normal.y + ' ' + normal.z + '\n';
-				output += '\t\touter loop\n';
+				normal.toArray( values, next ); next += 3;
 
 			}
 
@@ -201,7 +202,7 @@ class STLExporter {
 
 			} else {
 
-				output += '\t\t\tvertex ' + vertex.x + ' ' + vertex.y + ' ' + vertex.z + '\n';
+				vertex.toArray( values, next ); next += 3;
 
 			}
 
