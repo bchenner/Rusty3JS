@@ -2724,7 +2724,8 @@ export declare class WebGPUPathTracer {
 	dispatchBatch( samples?: number ): Promise<number>;
 	runDenoiser( passes?: number ): Promise<void>;
 	present(): void;
-	renderSamples( totalSamples?: number, options?: { denoise?: boolean; present?: boolean; reset?: boolean } ): Promise<Record<string, unknown>>;
+	/** `shutter` gives motion blur: it puts the scene and the camera where they are at the time `t` (0 to 1) of the exposure, and returns `false` when only the camera has moved. It is called `shutterSteps` times (default 32), at most once per sample. */
+	renderSamples( totalSamples?: number, options?: { present?: boolean; reset?: boolean; shutter?: ( t: number ) => boolean | void; shutterSteps?: number; onProgress?: ( progress: { completed: number; total: number } ) => void } ): Promise<Record<string, unknown>>;
 	renderToCanvas( totalSamples?: number, options?: { denoise?: boolean } ): Promise<number>;
 	renderToRGBA( totalSamples?: number, options?: { denoise?: boolean } ): Promise<Uint8ClampedArray>;
 	dispose(): void;

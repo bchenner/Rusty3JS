@@ -5,6 +5,7 @@ import {
 	ColorManagement,
 	SRGBColorSpace
 } from 'three';
+import { printRows } from '../wasm/RustyNumbers.js';
 
 /**
  * An exporter for PLY.
@@ -553,7 +554,18 @@ class PLYExporter {
 
 				normalMatrixWorld.getNormalMatrix( mesh.matrixWorld );
 
-				// form each line
+				// form the lines
+
+				let row = '# # #';
+
+				if ( includeNormals === true ) row += normals != null ? ' # # #' : ' 0 0 0';
+				if ( includeUVs === true ) row += uvs != null ? ' # #' : ' 0 0';
+				if ( includeColors === true ) row += colors != null ? ' # # #' : ` ${ colorIsFloat ? 1 : colorScale }`.repeat( 3 );
+				for ( const name of customAttributeNames ) row += ' #'.repeat( customPropertyMapping[ name ].length );
+
+				const values = new Float64Array( vertices.count * ( row.split( '#' ).length - 1 ) );
+				let next = 0;
+
 				for ( let i = 0, l = vertices.count; i < l; i ++ ) {
 
 					vertex.fromBufferAttribute( vertices, i );
@@ -562,71 +574,41 @@ class PLYExporter {
 
 
 					// Position information
-					let line =
-						encode( vertex.x, positionIsFloat ) + ' ' +
-						encode( vertex.y, positionIsFloat ) + ' ' +
-						encode( vertex.z, positionIsFloat );
+					values[ next ++ ] = encode( vertex.x, positionIsFloat );
+					values[ next ++ ] = encode( vertex.y, positionIsFloat );
+					values[ next ++ ] = encode( vertex.z, positionIsFloat );
 
 					// Normal information
-					if ( includeNormals === true ) {
+					if ( includeNormals === true && normals != null ) {
 
-						if ( normals != null ) {
+						vertex.fromBufferAttribute( normals, i );
 
-							vertex.fromBufferAttribute( normals, i );
+						vertex.applyMatrix3( normalMatrixWorld ).normalize();
 
-							vertex.applyMatrix3( normalMatrixWorld ).normalize();
-
-							line += ' ' +
-								encode( vertex.x, normalIsFloat ) + ' ' +
-								encode( vertex.y, normalIsFloat ) + ' ' +
-								encode( vertex.z, normalIsFloat );
-
-						} else {
-
-							line += ' 0 0 0';
-
-						}
+						values[ next ++ ] = encode( vertex.x, normalIsFloat );
+						values[ next ++ ] = encode( vertex.y, normalIsFloat );
+						values[ next ++ ] = encode( vertex.z, normalIsFloat );
 
 					}
 
 					// UV information
-					if ( includeUVs === true ) {
+					if ( includeUVs === true && uvs != null ) {
 
-						if ( uvs != null ) {
-
-							line += ' ' +
-								encode( uvs.getX( i ), uvIsFloat ) + ' ' +
-								encode( uvs.getY( i ), uvIsFloat );
-
-						} else {
-
-							line += ' 0 0';
-
-						}
+						values[ next ++ ] = encode( uvs.getX( i ), uvIsFloat );
+						values[ next ++ ] = encode( uvs.getY( i ), uvIsFloat );
 
 					}
 
 					// Color information
-					if ( includeColors === true ) {
+					if ( includeColors === true && colors != null ) {
 
-						if ( colors != null ) {
+						tempColor.fromBufferAttribute( colors, i );
 
-							tempColor.fromBufferAttribute( colors, i );
+						ColorManagement.workingToColorSpace( tempColor, SRGBColorSpace );
 
-							ColorManagement.workingToColorSpace( tempColor, SRGBColorSpace );
-
-							const r = colorIsFloat ? tempColor.r : Math.round( tempColor.r * colorScale );
-							const g = colorIsFloat ? tempColor.g : Math.round( tempColor.g * colorScale );
-							const b = colorIsFloat ? tempColor.b : Math.round( tempColor.b * colorScale );
-
-							line += ` ${r} ${g} ${b}`;
-
-						} else {
-
-							const white = colorIsFloat ? 1 : colorScale;
-							line += ` ${white} ${white} ${white}`;
-
-						}
+						values[ next ++ ] = colorIsFloat ? tempColor.r : Math.round( tempColor.r * colorScale );
+						values[ next ++ ] = colorIsFloat ? tempColor.g : Math.round( tempColor.g * colorScale );
+						values[ next ++ ] = colorIsFloat ? tempColor.b : Math.round( tempColor.b * colorScale );
 
 					}
 
@@ -641,38 +623,25 @@ class PLYExporter {
 						for ( let c = 0; c < propCount; c ++ ) {
 
 							const raw = attr != null ? getAttributeComponent( attr, i, c ) : 0;
-							line += ' ' + encode( raw, isFloat );
+							values[ next ++ ] = encode( raw, isFloat );
 
 						}
 
 					}
 
-					vertexList += line + '\n';
-
 				}
+
+				vertexList += printRows( row + '\n', values );
 
 				// Create the face list
 				if ( includeIndices === true ) {
 
-					if ( indices !== null ) {
+					const count = indices !== null ? indices.count : vertices.count;
+					const corners = new Float64Array( Math.ceil( count / 3 ) * 3 );
 
-						for ( let i = 0, l = indices.count; i < l; i += 3 ) {
+					for ( let i = 0; i < corners.length; i ++ ) corners[ i ] = writtenVertices + ( indices !== null ? indices.getX( i ) : i );
 
-							faceList += `3 ${ indices.getX( i + 0 ) + writtenVertices }`;
-							faceList += ` ${ indices.getX( i + 1 ) + writtenVertices }`;
-							faceList += ` ${ indices.getX( i + 2 ) + writtenVertices }\n`;
-
-						}
-
-					} else {
-
-						for ( let i = 0, l = vertices.count; i < l; i += 3 ) {
-
-							faceList += `3 ${ writtenVertices + i } ${ writtenVertices + i + 1 } ${ writtenVertices + i + 2 }\n`;
-
-						}
-
-					}
+					faceList += printRows( '3 # # #\n', corners );
 
 					faceCount += indices ? indices.count / 3 : vertices.count / 3;
 

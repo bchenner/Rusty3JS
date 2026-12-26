@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { concatMp4Chunks, createFileIngest, remuxAnnexBToMp4 } from './CaptureServer.js';
+import { mulberry32 } from './Sampling.js';
 
 const MIME_TYPES = {
 	'.html': 'text/html; charset=utf-8',
@@ -139,7 +140,13 @@ async function launchHeadlessChrome( options = {} ) {
 		'--disable-backgrounding-occluded-windows',
 		'--no-first-run',
 		'--mute-audio',
-		'--no-sandbox'
+		'--no-sandbox',
+		// a new profile otherwise downloads its extensions and components during the render
+		'--disable-extensions',
+		'--disable-default-apps',
+		'--disable-component-update',
+		'--disable-background-networking',
+		'--disable-sync'
 	];
 
 	if ( webgpu ) {
@@ -219,6 +226,18 @@ async function launchHeadlessChrome( options = {} ) {
 	let idCounter = 0;
 	const pending = new Map();
 	const errors = [];
+	let lost = null;
+
+	// without this a caller waits forever when Chrome or its page dies
+	const fail = ( reason ) => {
+
+		lost ??= new Error( `Rusty3JS.HeadlessRunner: ${ reason }` );
+		for ( const { reject } of pending.values() ) reject( lost );
+		pending.clear();
+
+	};
+
+	ws.onclose = () => fail( 'Chrome closed the connection.' );
 
 	ws.onmessage = ( ev ) => {
 
@@ -231,6 +250,10 @@ async function launchHeadlessChrome( options = {} ) {
 
 			if ( msg.error ) reject( new Error( msg.error.message ) );
 			else resolve( msg.result );
+
+		} else if ( msg.method === 'Inspector.targetCrashed' ) {
+
+			fail( 'the page crashed.' );
 
 		} else if ( msg.method === 'Runtime.exceptionThrown' ) {
 
@@ -252,6 +275,13 @@ async function launchHeadlessChrome( options = {} ) {
 	};
 
 	const send = ( method, params = {} ) => new Promise( ( resolve, reject ) => {
+
+		if ( lost ) {
+
+			reject( lost );
+			return;
+
+		}
 
 		const id = ++ idCounter;
 		pending.set( id, { resolve, reject } );
@@ -280,11 +310,16 @@ async function launchHeadlessChrome( options = {} ) {
 	await send( 'Runtime.enable' );
 	await send( 'Page.enable' );
 
+	// the same random numbers in every page: a second render, or another part of the video, gets the same noise, flakes and scatter
+	await send( 'Page.addScriptToEvaluateOnNewDocument', { source: `Math.random = ( ${ mulberry32 } )( 1 );` } );
+
 	return {
 		send,
 		evaluate,
 		errors,
 		close: () => {
+
+			ws.onclose = null; // closing on purpose is not a failure
 
 			try {
 

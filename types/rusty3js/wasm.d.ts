@@ -205,6 +205,27 @@ export declare function wasmGenerateTerrainHeightfield(
 	params: WasmTerrainParams
 ): WasmTerrainResult | null;
 
+export declare function wasmMountainField(
+	places: Float64Array,
+	octaves: number,
+	settings: number[]
+): Float64Array | null;
+
+export declare function wasmSlideDown(
+	heights: Float32Array,
+	width: number,
+	passes: number,
+	drop: number
+): boolean;
+
+export declare function wasmPlantTrees(
+	heights: Float32Array,
+	segments: number,
+	count: number,
+	seed: number,
+	settings: number[]
+): { count: number; places: Float64Array; drifts: Float32Array; states: Uint32Array } | null;
+
 export declare function wasmSubdivideMesh(
 	positions: Float32Array,
 	indices: Uint32Array,
@@ -361,6 +382,7 @@ export declare function wasmWeldPoints(
 export declare function wasmParseNumbers( text: string, commas?: boolean, integers?: boolean, columns?: number ): Float64Array | null;
 
 export declare function wasmParseTriples( text: string ): Float64Array | null;
+export declare function wasmPrintRows( row: string, values: Float64Array ): string | null;
 export declare function wasmParseFacets(
 	data: string | ArrayBuffer
 ): { position: Float32Array; normal: Float32Array; solids: Array<{ text: string; start: number; count: number }> } | null;
@@ -561,7 +583,8 @@ export declare function wasmSquarePicture(
 	width: number,
 	height: number,
 	size: number,
-	flipY?: boolean
+	flipY?: boolean,
+	curve?: Float32Array | null
 ): Uint8Array | null;
 
 export interface WasmBVHSahResult {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
 	Bone, BoxGeometry, BufferAttribute, BufferGeometry, Color, DataTexture, DirectionalLight, DoubleSide, IcosahedronGeometry, InstancedMesh, InterleavedBuffer,
-	InterleavedBufferAttribute, Matrix4, Mesh, MeshStandardMaterial, PlaneGeometry, RepeatWrapping, Scene, Skeleton, SkinnedMesh, SRGBColorSpace, TorusKnotGeometry
+	InterleavedBufferAttribute, Matrix4, Mesh, MeshStandardMaterial, NoColorSpace, PlaneGeometry, RepeatWrapping, Scene, Skeleton, SkinnedMesh, SRGBColorSpace, TorusKnotGeometry
 } from 'three';
 import { SceneTriangles, forEachInstance } from '../../examples/jsm/cine/SceneTriangles.js';
 import { readTexturePixels } from '../../examples/jsm/cine/TexturePixels.js';
@@ -171,6 +171,18 @@ test( 'path tracer: parts of a mesh, hidden materials and the strongest emissive
 	assert.deepEqual( data.lightList.slice( 1, 3 ).map( ( light ) => light.area ), [ 3, 3 ], 'the side of the box is brightest' );
 	for ( let i = 2; i < 32; i ++ ) assert.ok( data.lightList[ i ].area <= data.lightList[ i - 1 ].area );
 
+	// A triangle that is a light has the number of its light, for the weight of rays that hit it
+	const numbered = [ ...Array( data.triCount ).keys() ].filter( ( k ) => data.triPos[ k * 12 + 7 ] > 0 );
+	assert.equal( numbered.length, 31 );
+
+	for ( const k of numbered ) {
+
+		const light = data.lightList[ data.triPos[ k * 12 + 7 ] - 1 ];
+		assert.deepEqual( [ ...data.triPos.subarray( k * 12, k * 12 + 3 ) ], light.position );
+		assert.equal( data.triShade[ k * 16 + 15 ], light.area );
+
+	}
+
 	const js = withoutWasm( read );
 	assert.deepEqual( data.triPos, js.triPos );
 	assert.deepEqual( data.triShade, js.triShade );
@@ -240,6 +252,7 @@ test( 'textures are read again only after a change, and WASM scales them like Ja
 
 		texture.flipY = flipY;
 		texture.needsUpdate = true;
+		texture.colorSpace = NoColorSpace;
 		const js = withoutWasm( () => readTexturePixels( texture, 100 ) );
 		const wasm = wasmSquarePicture( data, size, size, 100, flipY );
 		for ( let i = 0; i < js.length; i ++ ) assert.ok( Math.abs( js[ i ] - wasm[ i ] ) <= 1 );
@@ -248,5 +261,58 @@ test( 'textures are read again only after a change, and WASM scales them like Ja
 	}
 
 	assert.equal( wasmSquarePicture( data, 10, 10, 100 ), null );
+
+} );
+
+test( 'a shrunk texture has the average light of all its pixels', () => {
+
+	const light = ( value ) => value <= 0.04045 * 255 ? value / 255 / 12.92 : ( ( value / 255 + 0.055 ) / 1.055 ) ** 2.4;
+	const value = ( light ) => 255 * ( light <= 0.0031308 ? light * 12.92 : 1.055 * light ** ( 1 / 2.4 ) - 0.055 );
+	const width = 96, height = 60, size = 16;
+	const data = new Uint8Array( width * height * 4 );
+	for ( let i = 0; i < data.length; i ++ ) data[ i ] = Math.imul( i, 2654435761 ) >>> 24;
+
+	for ( const colorSpace of [ NoColorSpace, SRGBColorSpace ] ) {
+
+		for ( const flipY of [ false, true ] ) {
+
+			const texture = new DataTexture( data, width, height );
+			texture.colorSpace = colorSpace;
+			texture.flipY = flipY;
+			const js = withoutWasm( () => readTexturePixels( texture, size ) );
+			const curve = colorSpace === SRGBColorSpace ? Float32Array.from( { length: 512 }, ( _, i ) => light( i % 256 + ( i > 255 ? 0.5 : 0 ) ) ) : null;
+			const wasm = wasmSquarePicture( data, width, height, size, flipY, curve );
+
+			for ( let i = 0; i < js.length; i ++ ) {
+
+				const curved = colorSpace === SRGBColorSpace && i % 4 < 3;
+				const x = Math.floor( i / 4 ) % size, row = Math.floor( i / 4 / size );
+				const y = flipY ? size - 1 - row : row;
+				let sum = 0, share = 0;
+
+				for ( let py = Math.floor( y * height / size ); py < ( y + 1 ) * height / size; py ++ ) {
+
+					// 60 rows for 16: a row can belong to two pixels
+					const part = Math.min( py + 1, ( y + 1 ) * height / size ) - Math.max( py, y * height / size );
+
+					for ( let px = x * 6; px < ( x + 1 ) * 6; px ++ ) {
+
+						const pixel = data[ ( py * width + px ) * 4 + i % 4 ];
+						sum += part * ( curved ? light( pixel ) : pixel );
+						share += part;
+
+					}
+
+				}
+
+				const average = curved ? value( sum / share ) : sum / share;
+				assert.ok( Math.abs( js[ i ] - average ) <= 0.51, `JavaScript ${ js[ i ] }, average ${ average }` );
+				assert.ok( Math.abs( wasm[ i ] - average ) <= 0.51, `WASM ${ wasm[ i ] }, average ${ average }` );
+
+			}
+
+		}
+
+	}
 
 } );

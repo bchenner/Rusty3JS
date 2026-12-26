@@ -11,7 +11,7 @@
  *   procedural micro-detail materials (`TRAVERTINE_ASHLAR`, `BOARD_CONCRETE`, `BRUSHED_METAL`,
  *   `DARK_WALNUT`, `HAMMERED_BRONZE`, `CARBON_TWILL`, `CHECKER_MARBLE`, `STANDARD`).
  * - Native WebGPU WGSL Compute Path Tracer (`@workgroup_size(8, 8)`) with near-child-first BVH
- *   traversal, R2 + PCG32 stratified anti-aliasing, thin-lens optical DoF bokeh, Heitz 2018 GGX
+ *   traversal, Owen-scrambled Sobol sampling, R2 anti-aliasing, thin-lens optical DoF bokeh, Heitz 2018 GGX
  *   VNDF specular & clearcoat, dielectric glass with Beer-Lambert volume absorption and optional
  *   hero-wavelength chromatic dispersion, and Next Event Estimation (NEE) with Power-Heuristic MIS.
  * - Multi-pass edge-preserving Albedo / Normal / Depth / Luminance À-Trous Wavelet Denoiser.
@@ -29,6 +29,7 @@ import {
 } from 'three';
 import { SceneTriangles, forEachInstance } from './SceneTriangles.js';
 import { float16ToFloat32, readTexturePixels } from './TexturePixels.js';
+import { halton } from '../offline/Sampling.js';
 import * as RustyWasm from '../wasm/RustyWasmCore.js';
 
 const SAH_BINS = 32;
@@ -292,6 +293,83 @@ function _clamp( v, min, max ) {
 function _finiteOr( v, fallback = 0.0 ) {
 
 	return Number.isFinite( v ) ? v : fallback;
+
+}
+
+/**
+ * Measures how much light a GGX surface returns that reflects everything (F = 1) when light bounces
+ * off its microfacets once, as in the shader. The rest is lost between the facets of rough surfaces:
+ * 8 % at roughness 0.5, 69 % at roughness 1.
+ *
+ * 16 x 16 values, roughness 0 to 1 by the square root of the cosine of the view angle (0 to 1).
+ * Linear interpolation is within 2 % of the exact value, 0.3 % on average.
+ *
+ * @private
+ * @param {Float32Array} target - Array that receives the 256 values.
+ * @param {number} offset - Index of the first value in `target`.
+ */
+function _writeGGXEnergy( target, offset ) {
+
+	const steps = 16;
+
+	for ( let i = 0; i < 256; i ++ ) {
+
+		const cosV = Math.max( ( ( i % 16 ) / 15 ) ** 2, 0.003 );
+		const sinV = Math.sqrt( 1 - cosV * cosV );
+		const alpha = Math.max( ( Math.floor( i / 16 ) / 15 ) ** 2, 0.002 );
+		const lambda = ( c ) => 0.5 * ( Math.sqrt( 1 + alpha * alpha * ( 1 - c * c ) / ( c * c ) ) - 1 );
+
+		// Visible normals (Heitz 2018) for a view vector in the xz plane
+		const length = Math.hypot( alpha * sinV, cosV );
+		const vx = alpha * sinV / length;
+		const vz = cosV / length;
+		const s = 0.5 * ( 1 + vz );
+		const lambdaV = lambda( cosV );
+		let sum = 0;
+
+		for ( let j = 0; j < steps * steps; j ++ ) {
+
+			const r = Math.sqrt( ( j % steps + 0.5 ) / steps );
+			const phi = 2 * Math.PI * ( Math.floor( j / steps ) + 0.5 ) / steps;
+			const p1 = r * Math.cos( phi );
+			const p2 = ( 1 - s ) * Math.sqrt( 1 - p1 * p1 ) + s * r * Math.sin( phi );
+			const p3 = Math.sqrt( Math.max( 0, 1 - p1 * p1 - p2 * p2 ) );
+
+			const hx = alpha * ( p3 * vx - p2 * vz );
+			const hz = Math.max( 0, p2 * vx + p3 * vz );
+			const cosL = 2 * ( sinV * hx + cosV * hz ) * hz / ( hx * hx + alpha * alpha * p1 * p1 + hz * hz ) - cosV;
+
+			if ( cosL > 1e-4 ) sum += ( 1 + lambdaV ) / ( 1 + lambdaV + lambda( cosL ) );
+
+		}
+
+		target[ offset + i ] = sum / ( steps * steps );
+
+	}
+
+}
+
+/**
+ * The times of a frame with motion blur, from 0 (the shutter opens) to 1 (it closes). They lie at equal distances. Early
+ * and late times take turns, so that each half of the samples covers the whole exposure.
+ *
+ * @private
+ * @param {number} count - Number of times.
+ * @return {Array<number>} The times.
+ */
+function _shutterTimes( count ) {
+
+	const order = Array.from( { length: count }, ( _, i ) => ( { index: i, place: halton( i, 2 ) } ) );
+	order.sort( ( a, b ) => a.place - b.place );
+
+	const times = new Array( count );
+	order.forEach( ( { index }, rank ) => {
+
+		times[ index ] = ( rank + 0.5 ) / count;
+
+	} );
+
+	return times;
 
 }
 
@@ -1888,8 +1966,11 @@ function extractSceneForPathTracing( scene, options = {} ) {
 
 	}
 
+	const lightNumbers = new Uint8Array( triCount );
+
 	strongest.forEach( ( { triangle, emission }, i ) => {
 
+		lightNumbers[ triangle ] = lightList.length + 1;
 		const [ ax, ay, az, bx, by, bz, cx, cy, cz ] = points.subarray( triangle * 9, triangle * 9 + 9 );
 
 		lightList.push( {
@@ -1942,6 +2023,7 @@ function extractSceneForPathTracing( scene, options = {} ) {
 		triPos[ pBase + 4 ] = points[ vp + 3 ] - v0x;
 		triPos[ pBase + 5 ] = points[ vp + 4 ] - v0y;
 		triPos[ pBase + 6 ] = points[ vp + 5 ] - v0z;
+		triPos[ pBase + 7 ] = lightNumbers[ src ];
 		triPos[ pBase + 8 ] = points[ vp + 6 ] - v0x;
 		triPos[ pBase + 9 ] = points[ vp + 7 ] - v0y;
 		triPos[ pBase + 10 ] = points[ vp + 8 ] - v0z;
@@ -2076,7 +2158,7 @@ function extractSceneForPathTracing( scene, options = {} ) {
  * Generates the native WebGPU WGSL Compute Path Tracer shader source (`@workgroup_size(8, 8)`).
  *
  * Implements:
- * - PCG32 + R2 quasirandom stratified sub-pixel AA jitter & thin-lens concentric disk DoF
+ * - Owen-scrambled Sobol points for every decision of a path, R2 sub-pixel AA jitter & thin-lens concentric disk DoF
  * - Near-child-first iterative SAH-BVH traversal (`array<u32, 64>`) + Möller-Trumbore intersection
  * - Smooth barycentric normal interpolation + geometric normal offset (shadow-terminator safe)
  * - 8 world-space 3D procedural micro-detail materials (`TRAVERTINE_ASHLAR`, `BOARD_CONCRETE`,
@@ -2084,6 +2166,7 @@ function extractSceneForPathTracing( scene, options = {} ) {
  * - Physical OpenPBR / Disney BSDF: Heitz 2018 GGX VNDF specular & dual-lobe clearcoat,
  *   dielectric glass with Beer-Lambert absorption & hero-wavelength chromatic dispersion,
  *   cosine-weighted multi-bounce diffuse GI, Russian Roulette, firefly clamping
+ * - Multiple scattering compensation (Turquin 2019): rough metals keep their brightness
  * - Next Event Estimation (NEE) with Power-Heuristic MIS for `RectAreaLight`, `DirectionalLight`,
  *   `PointLight`, emissive triangles, and procedural sun disk + glass-transmissive colored shadows
  * - 5 analytic HDR studio & architectural environment domes
@@ -2142,8 +2225,10 @@ struct PathTracerUniforms {
 
 	envTotalWeight: f32,
 	envBgIntensity: f32,
+	halfEnd: u32,
 	_pad0: f32,
-	_pad1: f32,
+
+	ggxEnergy: array<vec4<f32>, 64>,
 };
 
 struct BVHNode {
@@ -2203,7 +2288,7 @@ struct LightData {
 @group(1) @binding(6) var envCdfTex: texture_2d<f32>;
 
 // ============================================================================
-// PCG32 RNG & Stratified R2 Quasirandom Utilities
+// PCG Hash, Owen-Scrambled Sobol Points & R2 Quasirandom Utilities
 // ============================================================================
 
 fn pcgHash( v: u32 ) -> u32 {
@@ -2212,9 +2297,30 @@ fn pcgHash( v: u32 ) -> u32 {
 	return ( word >> 22u ) ^ word;
 }
 
-fn randFloat( rng: ptr<function, u32> ) -> f32 {
-	*rng = pcgHash( *rng );
-	return f32( *rng & 0x00ffffffu ) * ( 1.0 / 16777216.0 );
+// Owen scrambling of the reversed bits of v (Laine & Karras 2011, constants by Vegdahl)
+fn owenHash( v: u32, seed: u32 ) -> u32 {
+	var x = v ^ ( v * 0x3d20adeau );
+	x = ( x + seed ) * ( ( seed >> 16u ) | 1u );
+	x = x ^ ( x * 0x05526c56u );
+	return x ^ ( x * 0x53a22864u );
+}
+
+var<private> pathSeed: u32;
+var<private> pathIndex: u32;
+
+// Two random numbers for decision "dim" of the path. Over the samples of a pixel they are the first two dimensions of
+// Sobol, shuffled and Owen-scrambled for each pixel and decision (Burley 2020, "Practical Hash-based Owen Scrambling").
+fn sample2D( dim: u32 ) -> vec2<f32> {
+	let seed = pcgHash( pathSeed + dim * 0x9e3779b9u );
+	let i = reverseBits( owenHash( reverseBits( pathIndex ), seed ) );
+	var j = i ^ ( i >> 16u );
+	j = j ^ ( ( j & 0xff00ff00u ) >> 8u );
+	j = j ^ ( ( j & 0xf0f0f0f0u ) >> 4u );
+	j = j ^ ( ( j & 0xccccccccu ) >> 2u );
+	j = j ^ ( ( j & 0xaaaaaaaau ) >> 1u );
+	let x = reverseBits( owenHash( i, pcgHash( seed ^ 0x55555555u ) ) );
+	let y = reverseBits( owenHash( j, pcgHash( seed ^ 0xaaaaaaaau ) ) );
+	return vec2<f32>( f32( x >> 8u ), f32( y >> 8u ) ) * ( 1.0 / 16777216.0 );
 }
 
 fn r2Sequence( idx: u32 ) -> vec2<f32> {
@@ -2923,7 +3029,9 @@ fn traceShadowTransmittance( orig: vec3<f32>, dir: vec3<f32>, tMin: f32, tMax: f
 	}
 
 	var transmittance = vec3<f32>( 1.0 );
-	var glassHits: u32 = 0u;
+	var absorption = vec3<f32>( 0.0 );
+	var bend = 0.0; // a bent path through glass is shorter than the straight line: sum of the ratios
+	var crossings = 0.0;
 	var stack: array<u32, 64>;
 	var sp: u32 = 0u;
 	var nodeIdx: u32 = 0u;
@@ -2976,14 +3084,21 @@ fn traceShadowTransmittance( orig: vec3<f32>, dir: vec3<f32>, tMin: f32, tMax: f
 					if ( trans < 0.05 ) {
 						return vec3<f32>( 0.0 );
 					}
-					glassHits = glassHits + 1u;
-					if ( glassHits > 4u ) {
-						return vec3<f32>( 0.0 );
-					}
+					// The same losses as a path through the glass, on a straight line
 					let gn = safeNormalize( cross( e1, e2 ) );
-					let grazing = 0.42 + 0.58 * abs( dot( gn, dir ) );
-					let tint = mix( vec3<f32>( 1.0 ), mat.attenuationTrans.xyz * mat.albedoRoughness.xyz, 0.55 );
-					transmittance = transmittance * ( tint * trans * grazing );
+					let cosI = abs( dot( gn, dir ) );
+					let eta = 1.0 / max( mat.opticalParams.x, 1.001 );
+					let F = fresnelDielectric( cosI, eta );
+					let sigmaA = - log( clamp( mat.attenuationTrans.xyz, vec3<f32>( 1e-4 ), vec3<f32>( 1.0 ) ) ) / max( mat.extraParams.x, 1e-3 );
+					transmittance = transmittance * trans * ( 1.0 - F );
+					bend = bend + cosI / sqrt( max( 1.0 - eta * eta * ( 1.0 - cosI * cosI ), 1e-6 ) );
+					crossings = crossings + 1.0;
+					if ( det > 0.0 ) {
+						transmittance = transmittance * mix( vec3<f32>( 1.0 ), mat.albedoRoughness.xyz, 0.35 );
+						absorption = absorption - sigmaA * t;
+					} else {
+						absorption = absorption + sigmaA * t;
+					}
 				}
 			}
 
@@ -3017,7 +3132,7 @@ fn traceShadowTransmittance( orig: vec3<f32>, dir: vec3<f32>, tMin: f32, tMax: f
 		}
 	}
 
-	return transmittance;
+	return transmittance * exp( - max( absorption, vec3<f32>( 0.0 ) ) * bend / max( crossings, 1.0 ) );
 }
 
 // Implicit ray intersection with analytic RectAreaLight softboxes for reflections & MIS
@@ -3026,10 +3141,11 @@ struct LightHit {
 	t: f32,
 	emission: vec3<f32>,
 	pdfSolidAngle: f32,
+	index: u32,
 };
 
 fn intersectAreaLights( orig: vec3<f32>, dir: vec3<f32>, maxT: f32 ) -> LightHit {
-	var res = LightHit( false, maxT, vec3<f32>( 0.0 ), 0.0 );
+	var res = LightHit( false, maxT, vec3<f32>( 0.0 ), 0.0, 0u );
 	for ( var i: u32 = 0u; i < u.lightCount; i = i + 1u ) {
 		let l = lights[ i ];
 		let kind = u32( l.posKind.w + 0.5 );
@@ -3064,6 +3180,7 @@ fn intersectAreaLights( orig: vec3<f32>, dir: vec3<f32>, maxT: f32 ) -> LightHit
 			res.t = t;
 			res.emission = l.colorAux.xyz;
 			res.pdfSolidAngle = ( t * t ) / ( area * cosL );
+			res.index = i;
 		}
 	}
 	return res;
@@ -3095,7 +3212,7 @@ fn fresnelDielectric( cosThetaI: f32, eta: f32 ) -> f32 {
 fn dGGX( NoH: f32, alpha: f32 ) -> f32 {
 	let a2 = alpha * alpha;
 	let d = NoH * NoH * ( a2 - 1.0 ) + 1.0;
-	return a2 / max( PI * d * d, 1e-7 );
+	return a2 / max( PI * d * d, 1e-12 );
 }
 
 fn lambdaGGX( cosTheta: f32, alpha: f32 ) -> f32 {
@@ -3110,6 +3227,18 @@ fn g1GGX( cosTheta: f32, alpha: f32 ) -> f32 {
 
 fn g2HeightCorrelated( NoV: f32, NoL: f32, alpha: f32 ) -> f32 {
 	return 1.0 / ( 1.0 + lambdaGGX( NoV, alpha ) + lambdaGGX( NoL, alpha ) );
+}
+
+// Turquin 2019 "Practical multiple scattering compensation for microfacet models": gives back the light
+// that rough surfaces lose, because G2 stops every ray that meets a second microfacet
+fn multiScatter( NoV: f32, roughness: f32, f0: vec3<f32> ) -> vec3<f32> {
+	let p = vec2<f32>( sqrt( clamp( NoV, 0.0, 1.0 ) ), clamp( roughness, 0.0, 1.0 ) ) * 15.0;
+	let cell = min( floor( p ), vec2<f32>( 14.0 ) );
+	let t = p - cell;
+	let i = u32( cell.y ) * 16u + u32( cell.x );
+	let low = mix( u.ggxEnergy[ i >> 2u ][ i & 3u ], u.ggxEnergy[ ( i + 1u ) >> 2u ][ ( i + 1u ) & 3u ], t.x );
+	let high = mix( u.ggxEnergy[ ( i + 16u ) >> 2u ][ i & 3u ], u.ggxEnergy[ ( i + 17u ) >> 2u ][ ( i + 1u ) & 3u ], t.x );
+	return vec3<f32>( 1.0 ) + f0 * ( 1.0 / max( mix( low, high, t.y ), 0.1 ) - 1.0 );
 }
 
 // Heitz 2018 "Sampling the GGX Distribution of Visible Normals"
@@ -3165,7 +3294,7 @@ fn evalOpaqueBSDF(
 	let G1 = g1GGX( NoV, alpha );
 	let F = fresnelSchlick( VoH, f0 );
 
-	let spec = ( D * G2 * F ) / max( 4.0 * NoV * NoL, 1e-5 );
+	let spec = ( D * G2 * F ) / max( 4.0 * NoV * NoL, 1e-5 ) * multiScatter( NoV, roughness, f0 );
 	let diff = albedo * INV_PI * ( 1.0 - metalness ) * ( vec3<f32>( 1.0 ) - fresnelSchlick( NoV, f0 ) );
 
 	var fTotal = diff + spec;
@@ -3198,6 +3327,50 @@ fn misPowerHeuristic( pdfA: f32, pdfB: f32 ) -> f32 {
 	return a2 / max( a2 + b2, 1e-12 );
 }
 
+// Weight of a light that a ray hit, so that together with the light samples of the last corner it counts once.
+// pdfBSDF is negative when that corner did not sample the lights, and 0 when its light samples also went this way
+// through glass.
+fn hitWeight( pdfBSDF: f32, pdfLight: f32 ) -> f32 {
+	if ( pdfBSDF < 0.0 ) {
+		return 1.0;
+	}
+	return misPowerHeuristic( pdfBSDF, pdfLight );
+}
+
+// About how much light a point gets from light i, to choose the light to sample. Never 0.
+fn lightPower( i: u32, pos: vec3<f32>, n: vec3<f32> ) -> f32 {
+	let l = lights[ i ];
+	let kind = u32( l.posKind.w + 0.5 );
+	let power = luminance( l.colorAux.xyz );
+	if ( kind == 1u ) {
+		return power * ( max( dot( n, l.uAxisRadius.xyz ), 0.0 ) + 0.05 );
+	}
+
+	let center = l.posKind.xyz + select( vec3<f32>( 0.0 ), ( l.uAxisRadius.xyz + l.vAxisArea.xyz ) / 3.0, kind == 3u );
+	let toL = center - pos;
+	let dist2 = max( dot( toL, toL ), 1e-6 );
+	let dir = toL * inverseSqrt( dist2 );
+	var strength = power;
+	var size = l.uAxisRadius.w * l.uAxisRadius.w;
+	var facing = 1.0;
+	if ( kind == 4u ) {
+		facing = smoothstep( l.vAxisArea.x, max( l.vAxisArea.y, l.vAxisArea.x + 1e-4 ), - dot( dir, l.uAxisRadius.xyz ) );
+	} else if ( kind != 2u ) {
+		size = max( l.vAxisArea.w, 1e-5 );
+		strength = power * size;
+		let cosL = - dot( dir, safeNormalize( cross( l.uAxisRadius.xyz, l.vAxisArea.xyz ) ) );
+		facing = select( max( cosL, 0.0 ), abs( cosL ), kind == 3u || l.colorAux.w > 0.5 );
+	}
+
+	// A wide light also reaches points that its center does not
+	let spread = min( size / dist2, 1.0 );
+	return strength * min( facing + spread + 0.02, 1.0 ) * min( max( dot( n, dir ), 0.0 ) + spread + 0.05, 1.0 ) / max( dist2, size );
+}
+
+fn sunSolidAngle( cosDisk: f32 ) -> f32 {
+	return TWO_PI * max( 1.0 - cosDisk, 1e-6 );
+}
+
 // ============================================================================
 // Main Compute Path Tracer Kernel
 // ============================================================================
@@ -3210,6 +3383,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 	let pixIdx = gid.y * u.width + gid.x;
 	var totalRad = vec3<f32>( 0.0 );
+	var firstHalf: f32 = 0.0; // luminance of the samples below u.halfEnd, see generateDenoiserWGSL()
 	var primaryAlbedo = vec3<f32>( 0.0 );
 	var primaryNormal = vec3<f32>( 0.0 );
 	var primaryDepth: f32 = 0.0;
@@ -3223,7 +3397,8 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 	for ( var s: u32 = 0u; s < u.samplesPerDispatch; s = s + 1u ) {
 		let sampIdx = u.sampleIndex + s;
-		var rng = pcgHash( pixIdx * 1973u + sampIdx * 9277u + u.frameSeed * 26699u + 911u );
+		pathSeed = pcgHash( pixIdx * 1973u + u.frameSeed * 26699u + 911u );
+		pathIndex = sampIdx;
 
 		// Stratified R2 + Cranley-Patterson sub-pixel anti-aliasing jitter
 		let jitter = fract( r2Sequence( sampIdx ) + baseShift );
@@ -3242,7 +3417,8 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 			if ( u.aperture > 1e-5 ) {
 				let tFocus = u.focusDistance / max( dot( rayDir, u.camForward ), 1e-4 );
 				let focusPoint = rayOrig + rayDir * tFocus;
-				let disk = sampleConcentricDisk( randFloat( &rng ), randFloat( &rng ) ) * u.aperture;
+				let lens = sample2D( 0u );
+				let disk = sampleConcentricDisk( lens.x, lens.y ) * u.aperture;
 				rayOrig = rayOrig + u.camRight * disk.x + u.camUp * disk.y;
 				rayDir = safeNormalize( focusPoint - rayOrig );
 			}
@@ -3250,23 +3426,22 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 		var throughput = vec3<f32>( 1.0 );
 		var radiance = vec3<f32>( 0.0 );
-		var prevSpecular = true;
-		var prevPdfBSDF: f32 = 1.0;
+		var prevPdfBSDF: f32 = - 1.0; // see hitWeight()
+		var prevNormal = vec3<f32>( 0.0 );
+		var prevLightPower = 1.0;
 		var heroChannel: i32 = - 1;
 
 		for ( var bounce: u32 = 0u; bounce <= u.maxBounces; bounce = bounce + 1u ) {
+			let dim = 1u + bounce * 7u;
+			// Light that is found right after the first corner is as direct as the light samples of that corner
+			let lightClamp = select( u.indirectClamp, 1e5, bounce == 0u || ( bounce == 1u && prevPdfBSDF > 0.0 ) );
 			let hit = traceBVHClosest( rayOrig, rayDir, 1e-4, 1e30, bounce == 0u );
 			let lightHit = intersectAreaLights( rayOrig, rayDir, select( 1e30, hit.t, hit.hit ) );
 
 			// Direct hit on analytic RectAreaLight softbox
 			if ( lightHit.hit ) {
-				var misW = 1.0;
-				if ( ! prevSpecular && u.lightCount > 0u ) {
-					let pdfLightPick = lightHit.pdfSolidAngle / f32( u.lightCount );
-					misW = misPowerHeuristic( prevPdfBSDF, pdfLightPick );
-				}
-				let contrib = throughput * lightHit.emission * misW;
-				radiance = radiance + select( sanitizeVec3( contrib, u.indirectClamp ), sanitizeVec3( contrib, 1e5 ), bounce == 0u );
+				let contrib = throughput * lightHit.emission * hitWeight( prevPdfBSDF, lightHit.pdfSolidAngle * lightPower( lightHit.index, rayOrig, prevNormal ) / prevLightPower );
+				radiance = radiance + sanitizeVec3( contrib, lightClamp );
 				break;
 			}
 
@@ -3277,25 +3452,30 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 					envCol = evalEnvMapDir( rayDir );
 					if ( bounce == 0u ) {
 						envCol = envCol * u.envBgIntensity;
-					} else if ( ! prevSpecular ) {
-						let pdfEnv = evalEnvMapPdf( rayDir );
-						envCol = envCol * misPowerHeuristic( prevPdfBSDF, pdfEnv );
+					} else {
+						envCol = envCol * hitWeight( prevPdfBSDF, evalEnvMapPdf( rayDir ) );
 					}
 				} else {
-					envCol = evalEnvironment( rayDir, prevSpecular );
-					if ( ! prevSpecular && u.hasSceneSun == 0u && dot( u.sunRadiance, u.sunRadiance ) > 1e-6 ) {
-						let sunD = safeNormalize( u.sunDir );
+					envCol = evalEnvironment( rayDir, prevPdfBSDF < 0.0 );
+					if ( prevPdfBSDF > 0.0 && u.hasSceneSun == 0u ) {
 						let cosDisk = cos( max( u.sunAngularRadius, 0.002 ) );
-						if ( dot( rayDir, sunD ) >= cosDisk ) {
-							let solidAngle = TWO_PI * max( 1.0 - cosDisk, 1e-6 );
-							let pdfSun = 1.0 / solidAngle;
-							let wMIS = misPowerHeuristic( prevPdfBSDF, pdfSun );
-							envCol = envCol + ( u.sunRadiance / max( solidAngle, 1e-4 ) ) * wMIS;
+						if ( dot( rayDir, safeNormalize( u.sunDir ) ) >= cosDisk ) {
+							let pdfSun = 1.0 / sunSolidAngle( cosDisk );
+							envCol = envCol + u.sunRadiance * pdfSun * hitWeight( prevPdfBSDF, pdfSun );
 						}
 					}
 				}
-				let contrib = throughput * envCol;
-				radiance = radiance + select( sanitizeVec3( contrib, u.indirectClamp ), sanitizeVec3( contrib, 1e5 ), bounce == 0u );
+				if ( prevPdfBSDF > 0.0 ) {
+					for ( var i: u32 = 0u; i < u.lightCount; i = i + 1u ) {
+						let l = lights[ i ];
+						let cosDisk = cos( max( l.uAxisRadius.w, 0.002 ) );
+						if ( u32( l.posKind.w + 0.5 ) == 1u && dot( rayDir, safeNormalize( l.uAxisRadius.xyz ) ) >= cosDisk ) {
+							let pdfSun = 1.0 / sunSolidAngle( cosDisk );
+							envCol = envCol + l.colorAux.xyz * pdfSun * hitWeight( prevPdfBSDF, pdfSun * lightPower( i, rayOrig, prevNormal ) / prevLightPower );
+						}
+					}
+				}
+				radiance = radiance + sanitizeVec3( throughput * envCol, lightClamp );
 				break;
 			}
 
@@ -3413,14 +3593,20 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 			// Emissive surface contribution
 			if ( dot( emissive, emissive ) > 1e-6 ) {
-				let emContrib = throughput * emissive;
-				radiance = radiance + select( sanitizeVec3( emContrib, u.indirectClamp ), sanitizeVec3( emContrib, 1e5 ), bounce == 0u );
+				if ( tp.e1Pad.w > 0.5 ) {
+					// One of the lights
+					let pdfPick = lightPower( u32( tp.e1Pad.w + 0.5 ) - 1u, rayOrig, prevNormal ) / prevLightPower;
+					let pdfLight = pdfPick * hit.t * hit.t / max( max( ts.uvExtra.w, 1e-5 ) * abs( dot( ngRaw, rayDir ) ), 1e-12 );
+					radiance = radiance + sanitizeVec3( throughput * emissive * hitWeight( prevPdfBSDF, pdfLight ), lightClamp );
+				} else {
+					radiance = radiance + sanitizeVec3( throughput * emissive, select( u.indirectClamp, 1e5, bounce == 0u ) );
+				}
 			}
 
 			// ----------------------------------------------------------------
 			// Dielectric Glass & Crystal Transmission (Beer-Lambert + Dispersion)
 			// ----------------------------------------------------------------
-			if ( transmission > 0.01 && randFloat( &rng ) < transmission * ( 1.0 - metalness ) ) {
+			if ( transmission > 0.01 && sample2D( dim ).x < transmission * ( 1.0 - metalness ) ) {
 				// Volume Beer-Lambert absorption when exiting glass interior
 				if ( ! frontFace ) {
 					let safeAtten = clamp( attenColor, vec3<f32>( 1e-4 ), vec3<f32>( 1.0 ) );
@@ -3431,7 +3617,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 				// Hero-wavelength chromatic dispersion on crystal prisms
 				if ( dispersion > 0.001 ) {
 					if ( heroChannel < 0 ) {
-						let pick = randFloat( &rng );
+						let pick = sample2D( dim ).y;
 						if ( pick < 0.3333333 ) {
 							heroChannel = 0;
 							throughput = throughput * vec3<f32>( 3.0, 0.0, 0.0 );
@@ -3456,7 +3642,8 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 					let basis = buildONB( ns );
 					let ve = toLocal( basis, V );
 					let alphaG = max( roughness * roughness, 0.002 );
-					let hLoc = sampleGGX_VNDF( ve, alphaG, randFloat( &rng ), randFloat( &rng ) );
+					let xi = sample2D( dim + 1u );
+					let hLoc = sampleGGX_VNDF( ve, alphaG, xi.x, xi.y );
 					microN = safeNormalize( toWorld( basis, hLoc ) );
 				}
 
@@ -3464,7 +3651,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 				let cosI = clamp( dot( V, microN ), 0.0, 1.0 );
 				let F = fresnelDielectric( cosI, eta );
 
-				if ( randFloat( &rng ) < F ) {
+				if ( sample2D( dim + 2u ).x < F ) {
 					// Fresnel reflection
 					let reflDir = safeNormalize( reflect( rayDir, microN ) );
 					if ( dot( reflDir, ng ) <= 0.0 ) {
@@ -3473,23 +3660,24 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 						rayDir = reflDir;
 					}
 					rayOrig = hitPos + ng * rayEps;
+					prevPdfBSDF = - 1.0;
 				} else {
 					// Snell refraction across glass boundary
 					let refrDir = refract( rayDir, microN, eta );
 					if ( dot( refrDir, refrDir ) < 1e-6 ) {
 						rayDir = safeNormalize( reflect( rayDir, ng ) );
 						rayOrig = hitPos + ng * rayEps;
+						prevPdfBSDF = - 1.0;
 					} else {
 						rayDir = safeNormalize( refrDir );
 						rayOrig = hitPos - ng * rayEps;
+						prevPdfBSDF = min( prevPdfBSDF, 0.0 );
 						if ( frontFace ) {
 							throughput = throughput * mix( vec3<f32>( 1.0 ), albedo, 0.35 );
 						}
 					}
 				}
 
-				prevSpecular = true;
-				prevPdfBSDF = 1e6;
 				continue;
 			}
 
@@ -3500,15 +3688,31 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 			// 1. Sample 1 scene light (RectAreaLight / DirectionalLight / PointLight / EmissiveTri)
 			if ( u.lightCount > 0u ) {
-				let pickIdx = min( u32( randFloat( &rng ) * f32( u.lightCount ) ), u.lightCount - 1u );
+				var pickIdx = 0u;
+				var pickPower = 1.0;
+				var roll = sample2D( dim + 2u ).x;
+				prevLightPower = 0.0;
+				for ( var i: u32 = 0u; i < u.lightCount; i = i + 1u ) {
+					let power = lightPower( i, shadowOrigin, ns );
+					prevLightPower = prevLightPower + power;
+					let p = power / prevLightPower;
+					if ( roll < p ) {
+						pickIdx = i;
+						pickPower = power;
+						roll = roll / p;
+					} else {
+						roll = ( roll - p ) / ( 1.0 - p );
+					}
+				}
+				let xi = sample2D( dim + 3u );
 				let l = lights[ pickIdx ];
 				let kind = u32( l.posKind.w + 0.5 );
-				let lightScale = f32( u.lightCount );
+				let lightScale = prevLightPower / pickPower;
 
 				if ( kind == 0u ) {
 					// RectAreaLight softbox
-					let su = randFloat( &rng ) * 2.0 - 1.0;
-					let sv = randFloat( &rng ) * 2.0 - 1.0;
+					let su = xi.x * 2.0 - 1.0;
+					let sv = xi.y * 2.0 - 1.0;
 					let lp = l.posKind.xyz + l.uAxisRadius.xyz * su + l.vAxisArea.xyz * sv;
 					let ln = safeNormalize( cross( l.uAxisRadius.xyz, l.vAxisArea.xyz ) );
 					let toL = lp - hitPos;
@@ -3535,13 +3739,14 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 					// DirectionalLight with physical angular sun disk radius
 					let lightDir = safeNormalize( l.uAxisRadius.xyz );
 					let cosMax = cos( max( l.uAxisRadius.w, 0.002 ) );
-					let L = sampleConeUniform( lightDir, cosMax, randFloat( &rng ), randFloat( &rng ) );
+					let L = sampleConeUniform( lightDir, cosMax, xi.x, xi.y );
 					let NoL = dot( ns, L );
 					if ( NoL > 1e-4 && dot( ng, L ) > 0.0 ) {
 						let bsdf = evalOpaqueBSDF( ns, V, L, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity );
 						let vis = traceShadowTransmittance( shadowOrigin, L, rayEps, 1e20 );
 						if ( dot( vis, vis ) > 1e-6 ) {
-							let direct = throughput * l.colorAux.xyz * bsdf.f * NoL * vis * lightScale;
+							let wMIS = misPowerHeuristic( 1.0 / ( sunSolidAngle( cosMax ) * lightScale ), bsdf.pdf );
+							let direct = throughput * l.colorAux.xyz * bsdf.f * NoL * vis * ( lightScale * wMIS );
 							radiance = radiance + select( sanitizeVec3( direct, u.indirectClamp ), sanitizeVec3( direct, 1e5 ), bounce == 0u );
 						}
 					}
@@ -3551,7 +3756,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 					let toCenter = l.posKind.xyz - hitPos;
 					let distC = length( toCenter );
 					let dirC = toCenter / max( distC, 1e-5 );
-					let disk = sampleConcentricDisk( randFloat( &rng ), randFloat( &rng ) ) * radius;
+					let disk = sampleConcentricDisk( xi.x, xi.y ) * radius;
 					let basisL = buildONB( dirC );
 					let lp = l.posKind.xyz + basisL.t * disk.x + basisL.b * disk.y;
 					let toL = lp - hitPos;
@@ -3577,7 +3782,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 					let toCenter = l.posKind.xyz - hitPos;
 					let distC = length( toCenter );
 					let dirC = toCenter / max( distC, 1e-5 );
-					let disk = sampleConcentricDisk( randFloat( &rng ), randFloat( &rng ) ) * radius;
+					let disk = sampleConcentricDisk( xi.x, xi.y ) * radius;
 					let basisL = buildONB( dirC );
 					let lp = l.posKind.xyz + basisL.t * disk.x + basisL.b * disk.y;
 					let toL = lp - hitPos;
@@ -3598,8 +3803,8 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 					}
 				} else {
 					// Emissive triangle mesh light
-					let r1 = sqrt( max( randFloat( &rng ), 0.0 ) );
-					let r2 = randFloat( &rng );
+					let r1 = sqrt( xi.x );
+					let r2 = xi.y;
 					let lp = l.posKind.xyz + l.uAxisRadius.xyz * ( 1.0 - r1 ) + l.vAxisArea.xyz * ( r2 * r1 );
 					let ln = safeNormalize( cross( l.uAxisRadius.xyz, l.vAxisArea.xyz ) );
 					let toL = lp - hitPos;
@@ -3626,7 +3831,8 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 			// 2. Real 360° HDRI 2D-CDF Importance-Sampled NEE (exact Cycles MIS!) OR procedural physical sun disk NEE
 			if ( u.hasEnvMap != 0u ) {
-				let envS = sampleEnvMapMIS( randFloat( &rng ), randFloat( &rng ) );
+				let xi = sample2D( dim + 4u );
+				let envS = sampleEnvMapMIS( xi.x, xi.y );
 				let NoL = dot( ns, envS.dir );
 				if ( NoL > 1e-4 && dot( ng, envS.dir ) > 0.0 && envS.pdf > 1e-6 ) {
 					let bsdf = evalOpaqueBSDF( ns, V, envS.dir, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity );
@@ -3642,15 +3848,14 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 			} else if ( u.hasSceneSun == 0u && dot( u.sunRadiance, u.sunRadiance ) > 1e-6 ) {
 				let sunD = safeNormalize( u.sunDir );
 				let cosMax = cos( max( u.sunAngularRadius, 0.002 ) );
-				let L = sampleConeUniform( sunD, cosMax, randFloat( &rng ), randFloat( &rng ) );
+				let xi = sample2D( dim + 4u );
+				let L = sampleConeUniform( sunD, cosMax, xi.x, xi.y );
 				let NoL = dot( ns, L );
 				if ( NoL > 1e-4 && dot( ng, L ) > 0.0 ) {
 					let bsdf = evalOpaqueBSDF( ns, V, L, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity );
 					let vis = traceShadowTransmittance( shadowOrigin, L, rayEps, 1e20 );
 					if ( dot( vis, vis ) > 1e-6 ) {
-						let solidAngle = TWO_PI * max( 1.0 - cosMax, 1e-6 );
-						let pdfSun = 1.0 / solidAngle;
-						let wMIS = misPowerHeuristic( pdfSun, bsdf.pdf );
+						let wMIS = misPowerHeuristic( 1.0 / sunSolidAngle( cosMax ), bsdf.pdf );
 						let direct = throughput * u.sunRadiance * bsdf.f * NoL * vis * wMIS;
 						radiance = radiance + select( sanitizeVec3( direct, u.indirectClamp ), sanitizeVec3( direct, 1e5 ), bounce == 0u );
 					}
@@ -3670,13 +3875,14 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 			let fView = fresnelSchlick( NoV, f0 );
 
 			let pCoat = select( 0.0, clamp( clearcoat * fresnelSchlick( NoV, vec3<f32>( 0.04 ) ).x, 0.0, 0.8 ), clearcoat > 0.01 );
-			let lobeRoll = randFloat( &rng );
+			let lobeRoll = sample2D( dim + 5u );
+			let xi = sample2D( dim + 6u );
 			var nextDir: vec3<f32>;
 
-			if ( pCoat > 0.0 && lobeRoll < pCoat ) {
+			if ( pCoat > 0.0 && lobeRoll.x < pCoat ) {
 				// Clearcoat GGX VNDF lobe
 				let alphaC = max( clearcoatRoughness * clearcoatRoughness, 0.002 );
-				let hLoc = sampleGGX_VNDF( ve, alphaC, randFloat( &rng ), randFloat( &rng ) );
+				let hLoc = sampleGGX_VNDF( ve, alphaC, xi.x, xi.y );
 				let lLoc = reflect( - ve, hLoc );
 				if ( lLoc.z <= 1e-4 ) {
 					break;
@@ -3686,8 +3892,6 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 				let Fc = fresnelSchlick( VoH, vec3<f32>( 0.04 ) ).x;
 				let G2overG1 = g2HeightCorrelated( NoV, lLoc.z, alphaC ) / max( g1GGX( NoV, alphaC ), 1e-5 );
 				throughput = throughput * vec3<f32>( ( clearcoat * Fc * G2overG1 ) / max( pCoat, 1e-4 ) );
-				prevSpecular = clearcoatRoughness < 0.08;
-				prevPdfBSDF = ( dGGX( max( hLoc.z, 1e-4 ), alphaC ) * g1GGX( NoV, alphaC ) / max( 4.0 * NoV, 1e-5 ) ) * pCoat;
 			} else {
 				if ( pCoat > 0.0 ) {
 					let coatAtten = 1.0 - clearcoat * fresnelSchlick( NoV, vec3<f32>( 0.04 ) ).x;
@@ -3695,12 +3899,11 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 				}
 
 				let pSpec = clamp( mix( luminance( fView ), 1.0, metalness ), 0.05, 0.95 );
-				let subRoll = randFloat( &rng );
 
-				if ( subRoll < pSpec ) {
+				if ( lobeRoll.y < pSpec ) {
 					// Metallic / Dielectric Specular GGX VNDF lobe
 					let alpha = max( roughness * roughness, 0.002 );
-					let hLoc = sampleGGX_VNDF( ve, alpha, randFloat( &rng ), randFloat( &rng ) );
+					let hLoc = sampleGGX_VNDF( ve, alpha, xi.x, xi.y );
 					let lLoc = reflect( - ve, hLoc );
 					if ( lLoc.z <= 1e-4 ) {
 						break;
@@ -3709,17 +3912,13 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 					let VoH = max( dot( ve, hLoc ), 1e-4 );
 					let F = fresnelSchlick( VoH, f0 );
 					let G2overG1 = g2HeightCorrelated( NoV, lLoc.z, alpha ) / max( g1GGX( NoV, alpha ), 1e-5 );
-					throughput = throughput * ( F * G2overG1 / max( pSpec, 1e-4 ) );
-					prevSpecular = roughness < 0.08;
-					prevPdfBSDF = ( dGGX( max( hLoc.z, 1e-4 ), alpha ) * g1GGX( NoV, alpha ) / max( 4.0 * NoV, 1e-5 ) ) * pSpec * ( 1.0 - pCoat );
+					throughput = throughput * ( F * G2overG1 / max( pSpec, 1e-4 ) ) * multiScatter( NoV, roughness, f0 );
 				} else {
 					// Diffuse Lambertian cosine-weighted hemisphere lobe
-					let lLoc = sampleCosineHemisphere( randFloat( &rng ), randFloat( &rng ) );
+					let lLoc = sampleCosineHemisphere( xi.x, xi.y );
 					nextDir = safeNormalize( toWorld( basis, lLoc ) );
 					let diffWeight = albedo * ( 1.0 - metalness ) * ( vec3<f32>( 1.0 ) - fView ) / max( 1.0 - pSpec, 1e-4 );
 					throughput = throughput * diffWeight;
-					prevSpecular = false;
-					prevPdfBSDF = ( lLoc.z * INV_PI ) * ( 1.0 - pSpec ) * ( 1.0 - pCoat );
 				}
 			}
 
@@ -3729,23 +3928,29 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 
 			rayOrig = shadowOrigin;
 			rayDir = nextDir;
+			prevNormal = ns;
+			prevPdfBSDF = evalOpaqueBSDF( ns, V, nextDir, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity ).pdf;
 
 			// Russian Roulette path termination after bounce 3
 			if ( bounce >= 3u ) {
 				let pSurvive = clamp( max( throughput.x, max( throughput.y, throughput.z ) ), 0.05, 0.95 );
-				if ( randFloat( &rng ) > pSurvive ) {
+				if ( sample2D( dim + 2u ).y > pSurvive ) {
 					break;
 				}
 				throughput = throughput / pSurvive;
 			}
 		}
 
-		totalRad = totalRad + sanitizeVec3( radiance, 1e5 );
+		let sampleRad = sanitizeVec3( radiance, 1e5 );
+		totalRad = totalRad + sampleRad;
+		if ( sampIdx < u.halfEnd ) {
+			firstHalf = firstHalf + luminance( sampleRad );
+		}
 	}
 
 	// Accumulate linear HDR radiance
 	if ( u.sampleIndex == 0u ) {
-		accumBuffer[ pixIdx ] = vec4<f32>( totalRad, f32( u.samplesPerDispatch ) );
+		accumBuffer[ pixIdx ] = vec4<f32>( totalRad, firstHalf );
 		if ( primaryHits > 0.0 ) {
 			let invH = 1.0 / primaryHits;
 			gbufAlbedo[ pixIdx ] = vec4<f32>( primaryAlbedo * invH, primaryRough * invH );
@@ -3756,13 +3961,13 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 		}
 	} else {
 		let prev = accumBuffer[ pixIdx ];
-		accumBuffer[ pixIdx ] = vec4<f32>( prev.xyz + totalRad, prev.w + f32( u.samplesPerDispatch ) );
-		// Blend primary G-buffer softly across first 8 samples for anti-aliased edge guides
-		if ( u.sampleIndex < 8u && primaryHits > 0.0 ) {
+		accumBuffer[ pixIdx ] = vec4<f32>( prev.xyz + totalRad, prev.w + firstHalf );
+		// The guides are averages over all samples, as the light is: the denoiser divides the light by the albedo
+		if ( primaryHits > 0.0 ) {
 			let prevND = gbufNormalDepth[ pixIdx ];
 			let prevAlb = gbufAlbedo[ pixIdx ];
 			let invH = 1.0 / primaryHits;
-			let w = 1.0 / f32( u.sampleIndex + u.samplesPerDispatch );
+			let w = f32( u.samplesPerDispatch ) / f32( u.sampleIndex + u.samplesPerDispatch );
 			if ( prevND.w > 0.0 ) {
 				gbufAlbedo[ pixIdx ] = mix( prevAlb, vec4<f32>( primaryAlbedo * invH, primaryRough * invH ), w );
 				gbufNormalDepth[ pixIdx ] = vec4<f32>(
@@ -3783,30 +3988,35 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 /**
  * Generates the edge-preserving À-Trous Wavelet Denoiser WGSL compute shader (`@workgroup_size(8, 8)`).
  *
- * Uses a 5×5 B3-spline wavelet kernel across dilated step sizes (`1, 2, 4, 8, ...`) guided by
- * primary hit world normals, linear depth, surface albedo, and luminance variance. Background sky
- * pixels (`depth <= 0.0`) bypass denoising untouched and never bleed across foreground silhouettes.
+ * How much it smooths depends on how far apart the two halves of the samples still are, so a picture with many
+ * samples stays as it is. The number of samples and their spread would not do: the sampler is several times better
+ * than random numbers, and how much depends on the scene.
+ *
+ * Stage 0 divides the light by the albedo and estimates its noise. Stage 1 is one pass of the filter, a 5×5
+ * B3-spline kernel with growing steps (`1, 2, 4, 8, ...`), guided by the normals, depth, albedo and light of the
+ * primary hits. Stage 2 puts the albedo back, and goes back towards the picture before the filter where the filter
+ * changed it by more than its noise.
  *
  * @return {string} Complete valid WGSL compute shader source.
  */
 function generateDenoiserWGSL() {
 
 	return /* wgsl */ `
-// Rusty3JS v0.11.0 Albedo-Demodulated Edge-Preserving À-Trous Wavelet Denoiser (Cycles / SVGF style)
+// Albedo-Demodulated Edge-Preserving À-Trous Wavelet Denoiser (Cycles / SVGF style)
 
 struct DenoiseUniforms {
 	width: u32,
 	height: u32,
 	stepSize: u32,
-	passIndex: u32,
-	totalPasses: u32,
+	stage: u32,
 	demodulateAlbedo: u32,
 	sigmaDepth: f32,
 	sigmaAlbedo: f32,
-	sigmaLuma: f32,
+	invSamples: f32,
+	invFirstHalf: f32,
+	invSecondHalf: f32,
+	noiseScale: f32,
 	_pad0: f32,
-	_pad1: f32,
-	_pad2: f32,
 };
 
 @group(0) @binding(0) var<uniform> du: DenoiseUniforms;
@@ -3814,6 +4024,7 @@ struct DenoiseUniforms {
 @group(0) @binding(2) var<storage, read_write> dstRadiance: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read> gbufAlbedo: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read> gbufNormalDepth: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> accumBuffer: array<vec4<f32>>;
 
 fn sanitizeHDR( c: vec3<f32> ) -> vec3<f32> {
 	let rx = select( 0.0, c.x, ( c.x >= 0.0 ) && ( c.x <= 1e6 ) );
@@ -3833,15 +4044,47 @@ fn demodFactor( albRough: vec4<f32> ) -> vec3<f32> {
 	return vec3<f32>( 1.0 );
 }
 
-fn readSignal( idx: u32 ) -> vec3<f32> {
-	let raw = srcRadiance[ idx ];
-	if ( du.passIndex == 0u ) {
-		let denom = max( raw.w, 1.0 );
-		let hdr = sanitizeHDR( raw.xyz / denom );
-		let df = demodFactor( gbufAlbedo[ idx ] );
-		return sanitizeHDR( hdr / df );
+fn accumulated( idx: u32 ) -> vec3<f32> {
+	return sanitizeHDR( accumBuffer[ idx ].xyz * du.invSamples );
+}
+
+// Expected squared error of the luminance
+fn sampleNoise( idx: u32 ) -> f32 {
+	let sum = accumBuffer[ idx ];
+	let d = sum.w * du.invFirstHalf - ( luma( sum.xyz ) - sum.w ) * du.invSecondHalf;
+	return min( d * d * du.noiseScale, 1e12 );
+}
+
+fn prepare( p: vec2<i32>, pixIdx: u32, size: vec2<i32> ) {
+	var noise = 0.0;
+	var sumW = 0.0;
+	for ( var y: i32 = max( p.y - 2i, 0i ); y <= min( p.y + 2i, size.y - 1i ); y = y + 1i ) {
+		for ( var x: i32 = max( p.x - 2i, 0i ); x <= min( p.x + 2i, size.x - 1i ); x = x + 1i ) {
+			let w = f32( ( 3i - abs( x - p.x ) ) * ( 3i - abs( y - p.y ) ) );
+			noise = noise + sampleNoise( u32( y * size.x + x ) ) * w;
+			sumW = sumW + w;
+		}
 	}
-	return sanitizeHDR( raw.xyz );
+	let df = demodFactor( gbufAlbedo[ pixIdx ] );
+	let scale = luma( df );
+	dstRadiance[ pixIdx ] = vec4<f32>( accumulated( pixIdx ) / df, noise / ( sumW * scale * scale ) );
+}
+
+fn finish( p: vec2<i32>, pixIdx: u32, size: vec2<i32> ) {
+	var noise = 0.0;
+	var change = 0.0;
+	for ( var y: i32 = max( p.y - 2i, 0i ); y <= min( p.y + 2i, size.y - 1i ); y = y + 1i ) {
+		for ( var x: i32 = max( p.x - 2i, 0i ); x <= min( p.x + 2i, size.x - 1i ); x = x + 1i ) {
+			let idx = u32( y * size.x + x );
+			let w = f32( ( 3i - abs( x - p.x ) ) * ( 3i - abs( y - p.y ) ) );
+			let d = luma( accumulated( idx ) ) - luma( srcRadiance[ idx ].xyz * demodFactor( gbufAlbedo[ idx ] ) );
+			noise = noise + sampleNoise( idx ) * w;
+			change = change + min( d * d, 1e12 ) * w;
+		}
+	}
+	let filtered = srcRadiance[ pixIdx ].xyz * demodFactor( gbufAlbedo[ pixIdx ] );
+	let keep = min( 1.0, 4.0 * noise / max( change, 1e-12 ) );
+	dstRadiance[ pixIdx ] = vec4<f32>( sanitizeHDR( mix( accumulated( pixIdx ), filtered, keep ) ), 1.0 );
 }
 
 @compute @workgroup_size( 8, 8, 1 )
@@ -3850,15 +4093,26 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 		return;
 	}
 
+	let p = vec2<i32>( gid.xy );
+	let size = vec2<i32>( i32( du.width ), i32( du.height ) );
 	let pixIdx = gid.y * du.width + gid.x;
-	let c0 = readSignal( pixIdx );
+	if ( du.stage == 0u ) {
+		prepare( p, pixIdx, size );
+		return;
+	}
+	if ( du.stage == 2u ) {
+		finish( p, pixIdx, size );
+		return;
+	}
+
+	let s0 = srcRadiance[ pixIdx ];
+	let c0 = s0.xyz;
 	let nd0 = gbufNormalDepth[ pixIdx ];
 	let d0 = nd0.w;
-	let isFinal = ( du.passIndex + 1u ) >= max( du.totalPasses, 1u );
 
 	// Preserve crisp background sky / non-geometry pixels untouched
 	if ( d0 <= 0.0 ) {
-		dstRadiance[ pixIdx ] = vec4<f32>( c0, 1.0 );
+		dstRadiance[ pixIdx ] = s0;
 		return;
 	}
 
@@ -3866,41 +4120,46 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 	let albRough0 = gbufAlbedo[ pixIdx ];
 	let a0 = albRough0.xyz;
 	let rough0 = albRough0.w;
-	let df0 = demodFactor( albRough0 );
 	let l0 = luma( c0 );
 
 	// Keep razor-sharp optical crystal glass, emissives, & mirror surfaces crisp across wide À-Trous passes
 	if ( rough0 < 0.055 && du.stepSize > 1u ) {
-		let passthrough = select( c0, c0 * df0, isFinal );
-		dstRadiance[ pixIdx ] = vec4<f32>( sanitizeHDR( passthrough ), 1.0 );
+		dstRadiance[ pixIdx ] = s0;
 		return;
 	}
 
 	let isDemod0 = ( du.demodulateAlbedo != 0u && rough0 >= 0.055 );
-	let roughScale = mix( 0.14, 1.0, smoothstep( 0.04, 0.24, rough0 ) );
-	let passScale = 1.0 / ( 1.0 + f32( du.passIndex ) * 0.42 );
-	let sigmaL = max( du.sigmaLuma * passScale * roughScale * ( 0.40 + l0 * 0.65 ), 0.025 );
 	let sigmaD = max( du.sigmaDepth * max( d0, 0.1 ) * f32( du.stepSize ), 1e-4 );
 	// When demodulating albedo, fine texture grain is already separated — allow smooth lighting filter across micro-grain!
 	let sigmaA = select( max( du.sigmaAlbedo, 0.02 ), max( du.sigmaAlbedo * 3.5, 0.35 ), isDemod0 );
 
 	var kernel = array<f32, 3>( 0.375, 0.25, 0.0625 );
 	let stepI = i32( du.stepSize );
-	let wMax = i32( du.width ) - 1;
-	let hMax = i32( du.height ) - 1;
+	let wMax = size.x - 1i;
+	let hMax = size.y - 1i;
 
-	var sumCol = c0 * ( kernel[ 0 ] * kernel[ 0 ] );
+	var noise = 0.0;
+	for ( var dy: i32 = - 1i; dy <= 1i; dy = dy + 1i ) {
+		for ( var dx: i32 = - 1i; dx <= 1i; dx = dx + 1i ) {
+			let nIdx = u32( clamp( p.y + dy, 0i, hMax ) * size.x + clamp( p.x + dx, 0i, wMax ) );
+			noise = noise + srcRadiance[ nIdx ].w * f32( ( 2i - abs( dx ) ) * ( 2i - abs( dy ) ) );
+		}
+	}
+	let sigmaL = 5.0 * sqrt( noise / 16.0 ) + 1e-4;
+
 	var sumW = kernel[ 0 ] * kernel[ 0 ];
+	var sumCol = c0 * sumW;
+	var sumNoise = s0.w * sumW * sumW;
 
 	for ( var dy: i32 = - 2i; dy <= 2i; dy = dy + 1i ) {
 		let ky = kernel[ abs( dy ) ];
-		let sy = clamp( i32( gid.y ) + dy * stepI, 0i, hMax );
+		let sy = clamp( p.y + dy * stepI, 0i, hMax );
 
 		for ( var dx: i32 = - 2i; dx <= 2i; dx = dx + 1i ) {
 			if ( dx == 0i && dy == 0i ) {
 				continue;
 			}
-			let sx = clamp( i32( gid.x ) + dx * stepI, 0i, wMax );
+			let sx = clamp( p.x + dx * stepI, 0i, wMax );
 			let nIdx = u32( sy ) * du.width + u32( sx );
 			let nd1 = gbufNormalDepth[ nIdx ];
 			let d1 = nd1.w;
@@ -3928,22 +4187,18 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 			let a1 = albRough1.xyz;
 			let wA = exp( - length( a0 - a1 ) / sigmaA );
 
-			let c1 = readSignal( nIdx );
-			let l1 = luma( c1 );
+			let s1 = srcRadiance[ nIdx ];
+			let l1 = luma( s1.xyz );
 			let wL = exp( - abs( l0 - l1 ) / sigmaL );
 
 			let w = kernel[ abs( dx ) ] * ky * wN * wD * wA * wL;
-			sumCol = sumCol + c1 * w;
+			sumCol = sumCol + s1.xyz * w;
+			sumNoise = sumNoise + s1.w * w * w;
 			sumW = sumW + w;
 		}
 	}
 
-	var outCol = sumCol / max( sumW, 1e-6 );
-	if ( isFinal ) {
-		// Re-modulate denoised illumination by the crisp unblurred primary albedo!
-		outCol = outCol * df0;
-	}
-	dstRadiance[ pixIdx ] = vec4<f32>( sanitizeHDR( outCol ), 1.0 );
+	dstRadiance[ pixIdx ] = vec4<f32>( sanitizeHDR( sumCol / sumW ), sumNoise / ( sumW * sumW ) );
 }
 `;
 
@@ -4083,7 +4338,7 @@ fn fsMain( input: VSOut ) -> @location( 0 ) vec4<f32> {
 	let raw = hdrBuffer[ idx ];
 	var hdr = raw.xyz;
 	if ( disp.isAlreadyNormalized == 0u ) {
-		hdr = hdr / max( raw.w, 1.0 );
+		hdr = hdr * disp.invSampleCount;
 	}
 
 	var displayCol = evaluateBlenderAgX(
@@ -4146,7 +4401,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 	let raw = hdrBuffer[ idx ];
 	var hdr = raw.xyz;
 	if ( disp.isAlreadyNormalized == 0u ) {
-		hdr = hdr / max( raw.w, 1.0 );
+		hdr = hdr * disp.invSampleCount;
 	}
 	var col = evaluateBlenderAgX(
 		hdr,
@@ -4610,7 +4865,7 @@ class WebGPUPathTracer {
 	 * @param {number} [options.samplesPerDispatch=2] - Monte Carlo samples accumulated per compute dispatch.
 	 * @param {number} [options.indirectClamp=10.0] - Indirect bounce radiance clamp for firefly suppression.
 	 * @param {boolean} [options.denoise=true] - Enable multi-pass Albedo/Normal À-Trous denoiser.
-	 * @param {number} [options.denoisePasses=4] - Number of À-Trous wavelet passes (`0..6`).
+	 * @param {number} [options.denoisePasses=3] - Number of À-Trous wavelet passes (`0..6`).
 	 * @param {string} [options.agxLook='MEDIUM_HIGH_CONTRAST'] - Blender 4.x AgX look preset.
 	 * @param {number} [options.exposure=1.0] - Linear pre-AgX exposure multiplier.
 	 * @param {number} [options.vignette=0.0] - Subtle optical vignette strength (`0..1`).
@@ -4638,7 +4893,7 @@ class WebGPUPathTracer {
 		this.samplesPerDispatch = _clamp( Math.floor( options.samplesPerDispatch ?? 2 ), 1, 16 );
 		this.indirectClamp = Math.max( 0.5, _finiteOr( options.indirectClamp, 10.0 ) );
 		this.denoise = options.denoise !== false;
-		this.denoisePasses = _clamp( Math.floor( options.denoisePasses ?? 4 ), 0, 6 );
+		this.denoisePasses = _clamp( Math.floor( options.denoisePasses ?? 3 ), 0, 6 );
 		this.demodulateAlbedo = options.demodulateAlbedo !== false;
 		this.textureSize = _clamp( Math.floor( options.textureSize || DEFAULT_PT_TEXTURE_SIZE ), 64, 1024 );
 		this.useSceneEnvironment = options.useSceneEnvironment !== false;
@@ -4671,6 +4926,12 @@ class WebGPUPathTracer {
 
 		this.sampleCount = 0;
 		this.frameSeed = 1;
+
+		// The denoiser compares two halves of the samples
+		this._halfEnd = 0;
+		this._halfCount = 0;
+		this._plannedCount = 0;
+
 		this.sceneData = null;
 
 		// GPU handles (lazily initialized on first WebGPU sync/render)
@@ -4721,9 +4982,10 @@ class WebGPUPathTracer {
 		this._displayUniformBuf = null;
 
 		// Cached uniform staging views
-		this._ptUniformData = new ArrayBuffer( 176 );
+		this._ptUniformData = new ArrayBuffer( 1200 );
 		this._ptUniformU32 = new Uint32Array( this._ptUniformData );
 		this._ptUniformF32 = new Float32Array( this._ptUniformData );
+		_writeGGXEnergy( this._ptUniformF32, 44 );
 
 		this._denoiseUniformData = new ArrayBuffer( 48 );
 		this._denoiseUniformU32 = new Uint32Array( this._denoiseUniformData );
@@ -4887,12 +5149,12 @@ class WebGPUPathTracer {
 
 		this._ptUniformBuf = device.createBuffer( {
 			label: 'Rusty3JS.PT.Uniforms',
-			size: 176,
+			size: 1200,
 			usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
 		} );
 
 		this._denoiseUniformBufs = [];
-		for ( let i = 0; i < 6; i ++ ) {
+		for ( let i = 0; i < 8; i ++ ) {
 
 			this._denoiseUniformBufs.push( device.createBuffer( {
 				label: `Rusty3JS.PT.DenoiseUniforms.${ i }`,
@@ -5242,10 +5504,7 @@ class WebGPUPathTracer {
 
 		}
 
-		this.sceneData = extractSceneForPathTracing( this.scene, {
-			maxLeafTris: this.maxLeafTris,
-			textureSize: this.textureSize
-		} );
+		this._updateScene();
 
 		// Auto-bind scene.environment equirectangular HDRI when user didn't pass an explicit envMap
 		if ( this.useSceneEnvironment && ! this.envMapData && this.scene.environment && this.scene.environment.image && this.scene.environment.image.data ) {
@@ -5266,14 +5525,25 @@ class WebGPUPathTracer {
 
 		this.resetAccumulation();
 
-		if ( this._resolveGPU() ) {
-
-			this._uploadSceneBuffers();
-			this._ensureEnvResources();
-
-		}
+		if ( this._resolveGPU() ) this._ensureEnvResources();
 
 		return this.sceneData;
+
+	}
+
+	/**
+	 * Reads the triangles, materials and lights of the scene and uploads them. The samples stay.
+	 *
+	 * @private
+	 */
+	_updateScene() {
+
+		this.sceneData = extractSceneForPathTracing( this.scene, {
+			maxLeafTris: this.maxLeafTris,
+			textureSize: this.textureSize
+		} );
+
+		this._uploadSceneBuffers();
 
 	}
 
@@ -5330,6 +5600,8 @@ class WebGPUPathTracer {
 	resetAccumulation() {
 
 		this.sampleCount = 0;
+		this._halfCount = 0;
+		this._plannedCount = 0;
 		this.frameSeed = ( this.frameSeed + 1 ) >>> 0;
 		if ( this.frameSeed === 0 ) this.frameSeed = 1;
 
@@ -5445,7 +5717,7 @@ class WebGPUPathTracer {
 
 		f32[ 40 ] = hasEnv ? this.envMapData.totalWeight : 1.0;
 		f32[ 41 ] = this.envBgIntensity;
-		f32[ 42 ] = 0.0;
+		u32[ 42 ] = this._halfEnd;
 		f32[ 43 ] = 0.0;
 
 		this.device.queue.writeBuffer( this._ptUniformBuf, 0, this._ptUniformData );
@@ -5508,6 +5780,8 @@ class WebGPUPathTracer {
 		this._ensureEnvResources();
 
 		const count = Math.max( 1, Math.floor( batchSamples ) );
+		if ( this.sampleCount >= this._plannedCount ) this._planHalves( count );
+		this._halfCount += _clamp( this._halfEnd - this.sampleCount, 0, count );
 		this._writePathTracerUniforms( this.sampleCount, count );
 
 		const device = this.device;
@@ -5554,6 +5828,20 @@ class WebGPUPathTracer {
 	}
 
 	/**
+	 * Decides which of the next samples belong to the first of the two halves that the denoiser compares.
+	 *
+	 * @private
+	 * @param {number} count - Number of samples that follow.
+	 */
+	_planHalves( count ) {
+
+		const half = this._halfCount * 2 <= this.sampleCount ? Math.ceil( count / 2 ) : Math.floor( count / 2 );
+		this._halfEnd = this.sampleCount + half;
+		this._plannedCount = this.sampleCount + count;
+
+	}
+
+	/**
 	 * Runs the multi-pass edge-preserving Albedo/Normal/Depth À-Trous Wavelet Denoiser
 	 * over the accumulated linear HDR buffer.
 	 *
@@ -5581,24 +5869,27 @@ class WebGPUPathTracer {
 		let srcBuf = this._accumBuf;
 		let dstBuf = this._denoisePingBuf;
 
-		for ( let p = 0; p < numPasses; p ++ ) {
+		const total = Math.max( this.sampleCount, 1 );
+		const first = this._halfCount;
+		const second = this.sampleCount - first;
 
-			const stepSize = 1 << p;
+		for ( let p = 0; p < numPasses + 2; p ++ ) {
+
 			const u32 = this._denoiseUniformU32;
 			const f32 = this._denoiseUniformF32;
 
 			u32[ 0 ] = this.width;
 			u32[ 1 ] = this.height;
-			u32[ 2 ] = stepSize;
-			u32[ 3 ] = p;
-			u32[ 4 ] = numPasses;
-			u32[ 5 ] = this.demodulateAlbedo ? 1 : 0;
-			f32[ 6 ] = 0.12;
-			f32[ 7 ] = 0.16;
-			f32[ 8 ] = 0.72;
-			f32[ 9 ] = 0.0;
-			f32[ 10 ] = 0.0;
-			f32[ 11 ] = 0.0;
+			u32[ 2 ] = 1 << Math.max( p - 1, 0 );
+			u32[ 3 ] = p === 0 ? 0 : ( p <= numPasses ? 1 : 2 );
+			u32[ 4 ] = this.demodulateAlbedo ? 1 : 0;
+			f32[ 5 ] = 0.12;
+			f32[ 6 ] = 0.16;
+			f32[ 7 ] = 1 / total;
+			f32[ 8 ] = 1 / Math.max( first, 1 );
+			f32[ 9 ] = 1 / Math.max( second, 1 );
+			f32[ 10 ] = second > 0 ? first * second / ( total * total ) : 1;
+			f32[ 11 ] = 0;
 
 			const uniBuf = this._denoiseUniformBufs[ p ];
 			device.queue.writeBuffer( uniBuf, 0, this._denoiseUniformData );
@@ -5610,7 +5901,8 @@ class WebGPUPathTracer {
 					{ binding: 1, resource: { buffer: srcBuf } },
 					{ binding: 2, resource: { buffer: dstBuf } },
 					{ binding: 3, resource: { buffer: this._gbufAlbedoBuf } },
-					{ binding: 4, resource: { buffer: this._gbufNormalDepthBuf } }
+					{ binding: 4, resource: { buffer: this._gbufNormalDepthBuf } },
+					{ binding: 5, resource: { buffer: this._accumBuf } }
 				]
 			} );
 
@@ -5701,6 +5993,11 @@ class WebGPUPathTracer {
 	 * @param {Object} [options={}] - Dispatch control options.
 	 * @param {boolean} [options.reset=true] - Reset sample accumulation before tracing.
 	 * @param {boolean} [options.present=true] - Blit final AgX frame to the canvas swapchain.
+	 * @param {Function} [options.shutter] - Motion blur: `( t ) => void` puts the scene and the camera where they are at the
+	 * time `t` of the exposure, from 0 (the shutter opens) to 1 (it closes). It returns `false` when only the camera has
+	 * moved, which saves the time for the triangles.
+	 * @param {number} [options.shutterSteps=32] - How often `shutter` is called, at most once per sample. Few steps show as
+	 * separate copies of fast objects.
 	 * @param {Function} [options.onProgress] - Optional progress callback `( { completed, total } ) => void`.
 	 * @return {Promise<{ samples: number, width: number, height: number, denoised: boolean }>} Render completion telemetry.
 	 */
@@ -5720,15 +6017,21 @@ class WebGPUPathTracer {
 		const shouldReset = options.reset !== false;
 		const shouldPresent = options.present !== false;
 		const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
+		const perStep = options.shutter ? Math.ceil( targetSamples / Math.max( 1, options.shutterSteps ?? 32 ) ) : targetSamples;
+		const times = options.shutter ? _shutterTimes( Math.ceil( targetSamples / perStep ) ) : null;
 
 		if ( shouldReset ) this.resetAccumulation();
+		this._planHalves( targetSamples );
 
 		let remaining = targetSamples;
 		let dispatchesSinceFlush = 0;
 
 		while ( remaining > 0 ) {
 
-			const batch = Math.min( remaining, this.samplesPerDispatch );
+			const step = ( targetSamples - remaining ) % perStep;
+			if ( times !== null && step === 0 && options.shutter( times.shift() ) !== false ) this._updateScene();
+
+			const batch = Math.min( remaining, this.samplesPerDispatch, perStep - step );
 			this.dispatchBatch( batch );
 			remaining -= batch;
 			dispatchesSinceFlush ++;

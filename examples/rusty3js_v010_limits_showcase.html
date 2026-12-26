@@ -104,6 +104,7 @@ const mode = params.get( 'mode' ) || 'stills';
 const spp = Math.max( 16, Math.floor( Number( params.get( 'spp' ) || 64 ) ) );
 const videoFps = Math.max( 12, Math.floor( Number( params.get( 'fps' ) || 30 ) ) );
 const videoFrames = Math.max( 2, Math.floor( Number( params.get( 'frames' ) || 120 ) ) );
+const samples = Math.max( 1, Math.floor( Number( params.get( 'samples' ) || 8 ) ) ); // sub-frames per video frame
 
 if ( hideHud ) document.getElementById( 'hud' ).style.display = 'none';
 
@@ -785,11 +786,12 @@ async function boot() {
 			cleanPhysical: true,
 			gi: { preset: 'studio', giIntensity: 0.30, ssrIntensity: 0.0, aoRadius: 0.50, aoIntensity: 0.85 },
 			contactShadows: { steps: 14, maxDistance: 0.45, opacity: 0.62 },
-			agx: { look: 'PUNCHY', exposure: 1.18 }
+			agx: { look: 'PUNCHY', exposure: 1.18 },
+			accumulator: samples > 1 ? { fps: videoFps, temporalSamples: samples, spatialSamples: 1 } : false
 		} );
 
 		evaluateAct1( 0.8 );
-		for ( let w = 0; w < 8; w ++ ) {
+		for ( let w = 0; w < 8; w += samples ) {
 
 			pipelineAct1.renderFrame( w );
 			await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
@@ -1013,10 +1015,11 @@ async function boot() {
 			cleanPhysical: true,
 			gi: { preset: 'studio', giIntensity: 0.34, ssrIntensity: 0.0, aoRadius: 0.45, aoIntensity: 0.82 },
 			contactShadows: { steps: 14, maxDistance: 0.40, opacity: 0.58 },
-			agx: { look: 'PUNCHY', exposure: 1.14 }
+			agx: { look: 'PUNCHY', exposure: 1.14 },
+			accumulator: samples > 1 ? { fps: videoFps, temporalSamples: samples, spatialSamples: 1 } : false
 		} );
 
-		for ( let w = 0; w < 8; w ++ ) {
+		for ( let w = 0; w < 8; w += samples ) {
 
 			pipelineAct2.renderFrame( w );
 			await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
@@ -1174,7 +1177,7 @@ async function boot() {
 
 			document.getElementById( 'meta' ).textContent =
 				`v0.10.0 LIMITS VIDEO ${ frameIndex + 1 }/${ videoFrames } | ${ scannedStatus } | PreFlight blocked=${ preflightAct1.blockedFrames } phasing=${ preflightAct1.phasingPairs }`;
-			pipelineAct1.renderFrame( 8 + frameIndex );
+			pipelineAct1.renderFrame( 8 + frameIndex, ( time ) => window.__evalAct1( time - 8 / videoFps ) );
 			return;
 
 		}

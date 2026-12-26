@@ -92,6 +92,7 @@ const spp = Math.max( 8, Math.floor( Number( params.get( 'spp' ) || 64 ) ) );
 const mode = params.get( 'mode' ) || 'stills';
 const videoFps = Math.max( 12, Math.floor( Number( params.get( 'fps' ) || ( mode === 'pathtrace-video' ? 24 : 30 ) ) ) );
 const videoFrames = Math.max( 2, Math.floor( Number( params.get( 'frames' ) || ( mode === 'pathtrace-video' ? 24 : 90 ) ) ) );
+const samples = Math.max( 1, Math.floor( Number( params.get( 'samples' ) || 8 ) ) ); // sub-frames per video frame
 
 if ( hideHud ) {
 
@@ -446,11 +447,12 @@ async function boot() {
 			agx: {
 				look: 'PUNCHY',
 				exposure: 1.04
-			}
+			},
+			accumulator: samples > 1 ? { fps: videoFps, temporalSamples: samples, spatialSamples: 1 } : false
 		} );
 
 		// Warm up 8 GI temporal convergence frames on Shot 2
-		for ( let w = 0; w < 8; w ++ ) {
+		for ( let w = 0; w < 8; w += samples ) {
 
 			pipelineVFX.renderFrame( w );
 			await renderer.backend.device?.queue?.onSubmittedWorkDone?.();
@@ -532,7 +534,7 @@ async function boot() {
 
 			document.getElementById( 'meta' ).textContent =
 				`FIRE VIDEO FRAME ${ frameIndex + 1 }/${ videoFrames } (${ videoFps } fps) — 3D Volumetric Fire + 4,000 WebGPU Compute Floor-Bounce Sparks`;
-			pipelineVFX.renderFrame( 8 + frameIndex );
+			pipelineVFX.renderFrame( 8 + frameIndex, ( time ) => updateFireCameraAndLights( time * videoFps - 8 ) );
 			return;
 
 		}
