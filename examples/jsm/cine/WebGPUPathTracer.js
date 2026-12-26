@@ -3281,6 +3281,14 @@ fn traceShadowTransmittance( orig: vec3<f32>, dir: vec3<f32>, tMin: f32, tMax: f
 }
 
 // Implicit ray intersection with analytic RectAreaLight softboxes for reflections & MIS
+// How much light comes from a point of a lamp. The direction starts where the ray does: a flat angle would else end behind
+// the lamp, and the lamp would shade itself.
+fn traceTo( orig: vec3<f32>, lamp: vec3<f32>, rayEps: f32 ) -> vec3<f32> {
+	let way = lamp - orig;
+	let dist = max( length( way ), 1e-6 );
+	return traceShadowTransmittance( orig, way / dist, rayEps, max( dist - rayEps * 2.0, rayEps ) );
+}
+
 struct LightHit {
 	hit: bool,
 	t: f32,
@@ -3878,7 +3886,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 						let pdfLight = dist2 / ( area * cosL * lightScale );
 						let bsdf = evalOpaqueBSDF( ns, V, L, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity );
 						if ( bsdf.pdf > 1e-6 ) {
-							let vis = traceShadowTransmittance( shadowOrigin, L, rayEps, max( dist - rayEps * 2.0, rayEps ) );
+							let vis = traceTo( shadowOrigin, lp, rayEps );
 							if ( dot( vis, vis ) > 1e-6 ) {
 								let wMIS = misPowerHeuristic( pdfLight, bsdf.pdf );
 								let direct = throughput * l.colorAux.xyz * bsdf.f * NoL * vis * ( wMIS / max( pdfLight, 1e-6 ) );
@@ -3969,7 +3977,7 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 						let pdfLight = dist2 / ( area * cosL * lightScale );
 						let bsdf = evalOpaqueBSDF( ns, V, L, albedo, roughness, metalness, ior, clearcoat, clearcoatRoughness, specIntensity );
 						if ( bsdf.pdf > 1e-6 ) {
-							let vis = traceShadowTransmittance( shadowOrigin, L, rayEps, max( dist - rayEps * 3.0, rayEps ) );
+							let vis = traceTo( shadowOrigin, lp, rayEps );
 							if ( dot( vis, vis ) > 1e-6 ) {
 								let wMIS = misPowerHeuristic( pdfLight, bsdf.pdf );
 								let direct = throughput * l.colorAux.xyz * bsdf.f * NoL * vis * ( wMIS / max( pdfLight, 1e-6 ) );
