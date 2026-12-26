@@ -301,16 +301,17 @@ function _finiteOr( v, fallback = 0.0 ) {
 /**
  * Measures how much light a GGX surface returns that reflects everything (F = 1) when light bounces
  * off its microfacets once, as in the shader. The rest is lost between the facets of rough surfaces:
- * 8 % at roughness 0.5, 69 % at roughness 1.
+ * 8 % at roughness 0.5, 69 % at roughness 1. And how much of it is the part that Schlick's formula adds at flat angles.
  *
- * 16 x 16 values, roughness 0 to 1 by the square root of the cosine of the view angle (0 to 1).
+ * 16 x 16 values of each, roughness 0 to 1 by the square root of the cosine of the view angle (0 to 1).
  * Linear interpolation is within 2 % of the exact value, 0.3 % on average.
  *
  * @private
- * @param {Float32Array} target - Array that receives the 256 values.
- * @param {number} offset - Index of the first value in `target`.
+ * @param {Float32Array} target - Array that receives the values.
+ * @param {number} offset - Index of the first value of the light in `target`.
+ * @param {number} offsetFlat - Index of the first value of the part for flat angles.
  */
-function _writeGGXEnergy( target, offset ) {
+function _writeGGXEnergy( target, offset, offsetFlat ) {
 
 	const steps = 16;
 
@@ -327,7 +328,7 @@ function _writeGGXEnergy( target, offset ) {
 		const vz = cosV / length;
 		const s = 0.5 * ( 1 + vz );
 		const lambdaV = lambda( cosV );
-		let sum = 0;
+		let sum = 0, flat = 0;
 
 		for ( let j = 0; j < steps * steps; j ++ ) {
 
@@ -339,13 +340,21 @@ function _writeGGXEnergy( target, offset ) {
 
 			const hx = alpha * ( p3 * vx - p2 * vz );
 			const hz = Math.max( 0, p2 * vx + p3 * vz );
-			const cosL = 2 * ( sinV * hx + cosV * hz ) * hz / ( hx * hx + alpha * alpha * p1 * p1 + hz * hz ) - cosV;
+			const size2 = hx * hx + alpha * alpha * p1 * p1 + hz * hz;
+			const cosL = 2 * ( sinV * hx + cosV * hz ) * hz / size2 - cosV;
 
-			if ( cosL > 1e-4 ) sum += ( 1 + lambdaV ) / ( 1 + lambdaV + lambda( cosL ) );
+			if ( cosL > 1e-4 ) {
+
+				const light = ( 1 + lambdaV ) / ( 1 + lambdaV + lambda( cosL ) );
+				sum += light;
+				flat += light * Math.max( 0, 1 - ( sinV * hx + cosV * hz ) / Math.sqrt( size2 ) ) ** 5;
+
+			}
 
 		}
 
 		target[ offset + i ] = sum / ( steps * steps );
+		target[ offsetFlat + i ] = flat / ( steps * steps );
 
 	}
 
@@ -1833,7 +1842,7 @@ function extractSceneForPathTracing( scene, options = {} ) {
 
 		const specularIntensity = mat && typeof mat.specularIntensity === 'number' && Number.isFinite( mat.specularIntensity )
 			? _clamp( mat.specularIntensity, 0.0, 2.0 )
-			: 1.0;
+			: ( mat && ( mat.isMeshLambertMaterial || mat.isMeshLambertNodeMaterial ) ? 0.0 : 1.0 );
 
 		materialList.push( {
 			index: idx,
@@ -2374,6 +2383,7 @@ struct PathTracerUniforms {
 	_pad0: f32,
 
 	ggxEnergy: array<vec4<f32>, 64>,
+	ggxFlat: array<vec4<f32>, 64>,
 };
 
 struct BVHNode {
@@ -3343,10 +3353,10 @@ fn intersectAreaLights( orig: vec3<f32>, dir: vec3<f32>, maxT: f32 ) -> LightHit
 // OpenPBR / Disney BSDF with Heitz 2018 GGX VNDF, Clearcoat & Dielectric Glass
 // ============================================================================
 
-fn fresnelSchlick( cosTheta: f32, f0: vec3<f32> ) -> vec3<f32> {
+fn fresnelSchlick( cosTheta: f32, f0: vec3<f32>, f90: f32 ) -> vec3<f32> {
 	let m = clamp( 1.0 - cosTheta, 0.0, 1.0 );
 	let m2 = m * m;
-	return f0 + ( vec3<f32>( 1.0 ) - f0 ) * ( m2 * m2 * m );
+	return f0 + ( vec3<f32>( f90 ) - f0 ) * ( m2 * m2 * m );
 }
 
 fn fresnelDielectric( cosThetaI: f32, eta: f32 ) -> f32 {
@@ -3384,14 +3394,26 @@ fn g2HeightCorrelated( NoV: f32, NoL: f32, alpha: f32 ) -> f32 {
 
 // Turquin 2019 "Practical multiple scattering compensation for microfacet models": gives back the light
 // that rough surfaces lose, because G2 stops every ray that meets a second microfacet
-fn multiScatter( NoV: f32, roughness: f32, f0: vec3<f32> ) -> vec3<f32> {
+fn multiScatter( energy: vec2<f32>, f0: vec3<f32> ) -> vec3<f32> {
+	return vec3<f32>( 1.0 ) + f0 * ( 1.0 / max( energy.x, 0.1 ) - 1.0 );
+}
+
+fn energyAt( i: u32 ) -> vec2<f32> {
+	return vec2<f32>( u.ggxEnergy[ i >> 2u ][ i & 3u ], u.ggxFlat[ i >> 2u ][ i & 3u ] );
+}
+
+// The light that microfacets reflect, and the part of it from flat angles, see _writeGGXEnergy()
+fn microfacetEnergy( NoV: f32, roughness: f32 ) -> vec2<f32> {
 	let p = vec2<f32>( sqrt( clamp( NoV, 0.0, 1.0 ) ), clamp( roughness, 0.0, 1.0 ) ) * 15.0;
 	let cell = min( floor( p ), vec2<f32>( 14.0 ) );
 	let t = p - cell;
 	let i = u32( cell.y ) * 16u + u32( cell.x );
-	let low = mix( u.ggxEnergy[ i >> 2u ][ i & 3u ], u.ggxEnergy[ ( i + 1u ) >> 2u ][ ( i + 1u ) & 3u ], t.x );
-	let high = mix( u.ggxEnergy[ ( i + 16u ) >> 2u ][ i & 3u ], u.ggxEnergy[ ( i + 17u ) >> 2u ][ ( i + 1u ) & 3u ], t.x );
-	return vec3<f32>( 1.0 ) + f0 * ( 1.0 / max( mix( low, high, t.y ), 0.1 ) - 1.0 );
+	return mix( mix( energyAt( i ), energyAt( i + 1u ), t.x ), mix( energyAt( i + 16u ), energyAt( i + 17u ), t.x ), t.y );
+}
+
+// How much of all light the surface reflects at once. Only the rest gets to the colour below it.
+fn reflectedPart( energy: vec2<f32>, f0: vec3<f32>, f90: f32 ) -> vec3<f32> {
+	return min( ( f0 * ( energy.x - energy.y ) + f90 * energy.y ) * multiScatter( energy, f0 ), vec3<f32>( 1.0 ) );
 }
 
 // Heitz 2018 "Sampling the GGX Distribution of Visible Normals"
@@ -3440,19 +3462,22 @@ fn evalOpaqueBSDF(
 	let r0 = ( ior - 1.0 ) / max( ior + 1.0, 1e-4 );
 	let f0Diel = r0 * r0 * specIntensity;
 	let f0 = mix( vec3<f32>( f0Diel ), albedo, metalness );
+	let f90 = mix( min( specIntensity, 1.0 ), 1.0, metalness );
 	let alpha = max( roughness * roughness, 0.002 );
 
 	let D = dGGX( NoH, alpha );
 	let G2 = g2HeightCorrelated( NoV, NoL, alpha );
 	let G1 = g1GGX( NoV, alpha );
-	let F = fresnelSchlick( VoH, f0 );
+	let F = fresnelSchlick( VoH, f0, f90 );
+	let energy = microfacetEnergy( NoV, roughness );
+	let reflected = reflectedPart( energy, f0, f90 );
 
-	let spec = ( D * G2 * F ) / max( 4.0 * NoV * NoL, 1e-5 ) * multiScatter( NoV, roughness, f0 );
-	let diff = albedo * INV_PI * ( 1.0 - metalness ) * ( vec3<f32>( 1.0 ) - fresnelSchlick( NoV, f0 ) );
+	let spec = ( D * G2 * F ) / max( 4.0 * NoV * NoL, 1e-5 ) * multiScatter( energy, f0 );
+	let diff = albedo * INV_PI * ( 1.0 - metalness ) * ( vec3<f32>( 1.0 ) - reflected );
 
 	var fTotal = diff + spec;
 
-	let pSpec = clamp( mix( luminance( fresnelSchlick( NoV, f0 ) ), 1.0, metalness ), 0.05, 0.95 );
+	let pSpec = clamp( mix( luminance( reflected ), 1.0, metalness ), 0.05, 0.95 );
 	let pdfSpec = ( D * G1 ) / max( 4.0 * NoV, 1e-5 );
 	let pdfDiff = NoL * INV_PI;
 	var pdfTotal = mix( pdfDiff, pdfSpec, pSpec );
@@ -3462,11 +3487,11 @@ fn evalOpaqueBSDF(
 		let Dc = dGGX( NoH, alphaC );
 		let G2c = g2HeightCorrelated( NoV, NoL, alphaC );
 		let G1c = g1GGX( NoV, alphaC );
-		let Fc = fresnelSchlick( VoH, vec3<f32>( 0.04 ) ).x;
+		let Fc = fresnelSchlick( VoH, vec3<f32>( 0.04 ), 1.0 ).x;
 		let coatF = vec3<f32>( clearcoat * Dc * G2c * Fc / max( 4.0 * NoV * NoL, 1e-5 ) );
-		let atten = 1.0 - clearcoat * fresnelSchlick( NoV, vec3<f32>( 0.04 ) ).x;
+		let atten = 1.0 - clearcoat * fresnelSchlick( NoV, vec3<f32>( 0.04 ), 1.0 ).x;
 		fTotal = fTotal * atten + coatF;
-		let pCoat = clamp( clearcoat * fresnelSchlick( NoV, vec3<f32>( 0.04 ) ).x, 0.0, 0.8 );
+		let pCoat = clamp( clearcoat * fresnelSchlick( NoV, vec3<f32>( 0.04 ), 1.0 ).x, 0.0, 0.8 );
 		let pdfCoat = ( Dc * G1c ) / max( 4.0 * NoV, 1e-5 );
 		pdfTotal = mix( pdfTotal, pdfCoat, pCoat );
 	}
@@ -4029,11 +4054,13 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 			let NoV = max( ve.z, 1e-4 );
 
 			let r0 = ( ior - 1.0 ) / max( ior + 1.0, 1e-4 );
-	let f0Diel = r0 * r0 * specIntensity;
+			let f0Diel = r0 * r0 * specIntensity;
 			let f0 = mix( vec3<f32>( f0Diel ), albedo, metalness );
-			let fView = fresnelSchlick( NoV, f0 );
+			let f90 = mix( min( specIntensity, 1.0 ), 1.0, metalness );
+			let energy = microfacetEnergy( NoV, roughness );
+			let reflected = reflectedPart( energy, f0, f90 );
 
-			let pCoat = select( 0.0, clamp( clearcoat * fresnelSchlick( NoV, vec3<f32>( 0.04 ) ).x, 0.0, 0.8 ), clearcoat > 0.01 );
+			let pCoat = select( 0.0, clamp( clearcoat * fresnelSchlick( NoV, vec3<f32>( 0.04 ), 1.0 ).x, 0.0, 0.8 ), clearcoat > 0.01 );
 			let lobeRoll = sample2D( dim + 5u );
 			let xi = sample2D( dim + 6u );
 			var nextDir: vec3<f32>;
@@ -4048,16 +4075,16 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 				}
 				nextDir = safeNormalize( toWorld( basis, lLoc ) );
 				let VoH = max( dot( ve, hLoc ), 1e-4 );
-				let Fc = fresnelSchlick( VoH, vec3<f32>( 0.04 ) ).x;
+				let Fc = fresnelSchlick( VoH, vec3<f32>( 0.04 ), 1.0 ).x;
 				let G2overG1 = g2HeightCorrelated( NoV, lLoc.z, alphaC ) / max( g1GGX( NoV, alphaC ), 1e-5 );
 				throughput = throughput * vec3<f32>( ( clearcoat * Fc * G2overG1 ) / max( pCoat, 1e-4 ) );
 			} else {
 				if ( pCoat > 0.0 ) {
-					let coatAtten = 1.0 - clearcoat * fresnelSchlick( NoV, vec3<f32>( 0.04 ) ).x;
+					let coatAtten = 1.0 - clearcoat * fresnelSchlick( NoV, vec3<f32>( 0.04 ), 1.0 ).x;
 					throughput = throughput * ( coatAtten / max( 1.0 - pCoat, 1e-4 ) );
 				}
 
-				let pSpec = clamp( mix( luminance( fView ), 1.0, metalness ), 0.05, 0.95 );
+				let pSpec = clamp( mix( luminance( reflected ), 1.0, metalness ), 0.05, 0.95 );
 
 				if ( lobeRoll.y < pSpec ) {
 					// Metallic / Dielectric Specular GGX VNDF lobe
@@ -4069,14 +4096,14 @@ fn main( @builtin( global_invocation_id ) gid: vec3<u32> ) {
 					}
 					nextDir = safeNormalize( toWorld( basis, lLoc ) );
 					let VoH = max( dot( ve, hLoc ), 1e-4 );
-					let F = fresnelSchlick( VoH, f0 );
+					let F = fresnelSchlick( VoH, f0, f90 );
 					let G2overG1 = g2HeightCorrelated( NoV, lLoc.z, alpha ) / max( g1GGX( NoV, alpha ), 1e-5 );
-					throughput = throughput * ( F * G2overG1 / max( pSpec, 1e-4 ) ) * multiScatter( NoV, roughness, f0 );
+					throughput = throughput * ( F * G2overG1 / max( pSpec, 1e-4 ) ) * multiScatter( energy, f0 );
 				} else {
 					// Diffuse Lambertian cosine-weighted hemisphere lobe
 					let lLoc = sampleCosineHemisphere( xi.x, xi.y );
 					nextDir = safeNormalize( toWorld( basis, lLoc ) );
-					let diffWeight = albedo * ( 1.0 - metalness ) * ( vec3<f32>( 1.0 ) - fView ) / max( 1.0 - pSpec, 1e-4 );
+					let diffWeight = albedo * ( 1.0 - metalness ) * ( vec3<f32>( 1.0 ) - reflected ) / max( 1.0 - pSpec, 1e-4 );
 					throughput = throughput * diffWeight;
 				}
 			}
@@ -5151,10 +5178,10 @@ class WebGPUPathTracer {
 		this._displayUniformBuf = null;
 
 		// Cached uniform staging views
-		this._ptUniformData = new ArrayBuffer( 1200 );
+		this._ptUniformData = new ArrayBuffer( 2224 );
 		this._ptUniformU32 = new Uint32Array( this._ptUniformData );
 		this._ptUniformF32 = new Float32Array( this._ptUniformData );
-		_writeGGXEnergy( this._ptUniformF32, 44 );
+		_writeGGXEnergy( this._ptUniformF32, 44, 300 );
 
 		this._denoiseUniformData = new ArrayBuffer( 48 );
 		this._denoiseUniformU32 = new Uint32Array( this._denoiseUniformData );
@@ -5318,7 +5345,7 @@ class WebGPUPathTracer {
 
 		this._ptUniformBuf = device.createBuffer( {
 			label: 'Rusty3JS.PT.Uniforms',
-			size: 1200,
+			size: this._ptUniformData.byteLength,
 			usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
 		} );
 

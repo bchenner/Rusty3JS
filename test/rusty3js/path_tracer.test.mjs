@@ -911,10 +911,15 @@ describe( 'WebGPUPathTracer — Pure-JS CPU Reference Path Tracer & Lifecycle', 
 			} );
 
 			// Light that rough metals return in one bounce: roughness by row, view angle by column
-			const energy = pt._ptUniformF32.subarray( 44 );
-			assert.equal( energy.length, 256 );
+			const energy = pt._ptUniformF32.subarray( 44, 300 );
+			assert.equal( pt._ptUniformF32.length, 556 );
 			assert.ok( Math.abs( energy[ 255 ] - ( 1 - Math.log( 2 ) ) ) < 1e-3, 'roughness 1, straight view' );
 			assert.ok( energy[ 15 ] > 0.999 && energy.every( ( e ) => e > 0.3 && e <= 1 ) );
+
+			// The part of it from flat angles: nearly all for a mirror, little for a rough surface, whose facets are not seen flat
+			const flat = pt._ptUniformF32.subarray( 300 );
+			assert.ok( flat[ 0 ] > 0.8 && flat[ 240 ] < 0.1 && flat[ 15 ] < 1e-6 );
+			assert.ok( flat.every( ( e, i ) => e >= 0 && e <= energy[ i ] ) );
 
 			const synced = pt.syncScene( scene );
 			assert.equal( synced.triCount, 12 );
