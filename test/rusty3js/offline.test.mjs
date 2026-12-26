@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { closeSync, existsSync, ftruncateSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -25,7 +25,7 @@ import {
 	restoreCameraJitter
 } from '../../examples/jsm/offline/OfflineAccumulator.js';
 import { CaptureServer } from '../../examples/jsm/offline/CaptureServer.js';
-import { removeFolder } from '../../examples/jsm/offline/HeadlessRunner.js';
+import { removeFolder, startRenderServer } from '../../examples/jsm/offline/HeadlessRunner.js';
 
 describe( 'Rusty3JS Offline Sampling', () => {
 
@@ -398,6 +398,92 @@ describe( 'Rusty3JS HeadlessRunner', () => {
 		assert.equal( existsSync( folder ), false );
 		assert.equal( removeFolder( folder ), true, 'a missing folder is fine' );
 		await exited;
+
+	} );
+
+	it( 'sends parts of a file, also of one that does not fit in a buffer', async () => {
+
+		const folder = mkdtempSync( path.join( os.tmpdir(), 'rusty3js-range-' ) );
+		const bytes = Uint8Array.from( { length: 3000 }, ( _, i ) => i * 7 );
+		const size = 5 * 2 ** 30;
+
+		writeFileSync( path.join( folder, 'small.bin' ), bytes );
+		writeFileSync( path.join( folder, 'empty.bin' ), '' );
+
+		// Five gigabytes, but only the last bytes are written: the rest takes no room on most disks.
+		const big = openSync( path.join( folder, 'big.bin' ), 'w' );
+		let sparse = true;
+
+		if ( process.platform === 'win32' ) sparse = spawnSync( 'fsutil', [ 'sparse', 'setflag', path.join( folder, 'big.bin' ) ] ).status === 0;
+
+		if ( sparse ) {
+
+			ftruncateSync( big, size );
+			writeSync( big, bytes, 0, 10, size - 10 );
+
+		}
+
+		closeSync( big );
+
+		const server = await startRenderServer( { rootDir: folder } );
+
+		const get = async ( file, range, method = 'GET' ) => {
+
+			const answer = await fetch( `${ server.baseUrl }/${ file }`, { method, headers: range ? { range } : {} } );
+			const { status, headers } = answer;
+
+			return { status, range: headers.get( 'content-range' ), length: Number( headers.get( 'content-length' ) ), body: new Uint8Array( await answer.arrayBuffer() ) };
+
+		};
+
+		try {
+
+			const whole = await get( 'small.bin' );
+			assert.equal( whole.status, 200 );
+			assert.equal( whole.range, null );
+			assert.deepEqual( whole.body, bytes );
+
+			for ( const [ range, from, to ] of [[ 'bytes=0-0', 0, 0 ], [ 'bytes=100-1999', 100, 1999 ], [ 'bytes=2900-', 2900, 2999 ], [ 'bytes=2900-9999', 2900, 2999 ], [ 'bytes=-12', 2988, 2999 ], [ 'bytes=-9999', 0, 2999 ]] ) {
+
+				const part = await get( 'small.bin', range );
+				assert.equal( part.status, 206, range );
+				assert.equal( part.range, `bytes ${ from }-${ to }/3000`, range );
+				assert.deepEqual( part.body, bytes.slice( from, to + 1 ), range );
+
+			}
+
+			for ( const range of [ 'bytes=3000-', 'bytes=-0' ] ) {
+
+				const none = await get( 'small.bin', range );
+				assert.equal( none.status, 416, range );
+				assert.equal( none.range, 'bytes */3000', range );
+
+			}
+
+			// Anything else is allowed to be answered with the whole file.
+			for ( const range of [ 'bytes=-', 'bytes=0-1,5-6', 'lines=1-2' ] ) assert.equal( ( await get( 'small.bin', range ) ).status, 200, range );
+
+			const head = await get( 'small.bin', undefined, 'HEAD' );
+			assert.equal( head.length, 3000 );
+			assert.equal( head.body.length, 0 );
+
+			assert.equal( ( await get( 'empty.bin' ) ).status, 200 );
+			assert.equal( ( await get( 'nothing.bin' ) ).status, 404 );
+
+			if ( sparse ) {
+
+				const end = await get( 'big.bin', 'bytes=-10' );
+				assert.equal( end.range, `bytes ${ size - 10 }-${ size - 1 }/${ size }` );
+				assert.deepEqual( end.body, bytes.slice( 0, 10 ) );
+
+			}
+
+		} finally {
+
+			await server.close();
+			rmSync( folder, { recursive: true, force: true } );
+
+		}
 
 	} );
 
