@@ -9,6 +9,7 @@ import { MeshStandardNodeMaterial } from 'three/webgpu';
 import { cameraPosition, color, float, Fn, If, mix, mx_noise_float, normalView, normalWorld, positionView, positionWorld, saturation, smoothstep, uniform } from 'three/tsl';
 
 import { ImprovedNoise } from '../math/ImprovedNoise.js';
+import { wasmMountainField, wasmSlideDown } from '../wasm/RustyWasmCore.js';
 
 /**
  * Bakes a procedural mountain range into a single mesh, returned in a `THREE.Group`.
@@ -54,18 +55,7 @@ class TerrainGenerator {
 
 		// bake the height grid; kept around so the surface can be sampled ( bilinearly )
 		// afterwards — e.g. to sit a scattered forest on it
-		const height = heightField( p );
-		const heights = new Float32Array( N * N );
-
-		for ( let iz = 0; iz < N; iz ++ ) {
-
-			for ( let ix = 0; ix < N; ix ++ ) {
-
-				heights[ iz * N + ix ] = height( coord[ ix ], coord[ iz ] );
-
-			}
-
-		}
+		const heights = bakeHeights( p, coord );
 
 		// relax slopes past the angle of repose, shedding the fractal's needle-spikes
 		if ( p.talusPasses > 0 ) thermalErode( heights, N, p.size / p.segments, p.talus, p.talusPasses );
@@ -234,19 +224,58 @@ function createRandom( seed ) {
 
 }
 
+// ImprovedNoise's permutation is fixed, so a seed can only shift the sample window:
+// a translation and a per-octave z-slice, drawn from the PRNG to decorrelate seeds
+function sampleWindow( seed ) {
+
+	const random = createRandom( seed );
+	return [ random() * 256, random() * 256, random() * 256 ];
+
+}
+
+// the height at each crossing of the grid lines `coord`
+function bakeHeights( p, coord ) {
+
+	const N = coord.length;
+	const heights = new Float32Array( N * N );
+	const field = wasmMountainField( Float64Array.from( coord ), p.octaves, [ ...sampleWindow( p.seed ), p.frequency, p.lacunarity, p.gain, p.erosion, p.warp ] );
+
+	if ( field !== null ) {
+
+		for ( let i = 0; i < heights.length; i ++ ) heights[ i ] = toHeight( p, field[ i ] );
+		return heights;
+
+	}
+
+	const height = heightField( p );
+
+	for ( let iz = 0; iz < N; iz ++ ) {
+
+		for ( let ix = 0; ix < N; ix ++ ) {
+
+			heights[ iz * N + ix ] = height( coord[ ix ], coord[ iz ] );
+
+		}
+
+	}
+
+	return heights;
+
+}
+
+// power curve that settles the low ground into a flat mist bed
+function toHeight( p, noise ) {
+
+	return ( Math.pow( Math.min( noise * 1.1, 1 ), p.valleyBias ) - p.seaLevel ) * p.heightScale;
+
+}
+
 // builds the height( worldX, worldZ ) function for one seed
 function heightField( p ) {
 
 	const perlin = new ImprovedNoise();
-	const random = createRandom( p.seed );
-
-	// ImprovedNoise's permutation is fixed, so a seed can only shift the sample window:
-	// a translation and a per-octave z-slice, drawn from the PRNG to decorrelate seeds
-	const offsetX = random() * 256;
-	const offsetZ = random() * 256;
-	const slice = random() * 256;
-
-	const { frequency, octaves, lacunarity, gain, erosion, warp, valleyBias, seaLevel, heightScale } = p;
+	const [ offsetX, offsetZ, slice ] = sampleWindow( p.seed );
+	const { frequency, octaves, lacunarity, gain, erosion, warp } = p;
 
 	// low-frequency fractal sum that warps the sample position
 	function warpField( x, z, zr ) {
@@ -307,10 +336,7 @@ function heightField( p ) {
 		const wx = x + warp * warpField( x + 1.3, z + 7.2, slice + 40 );
 		const wz = z + warp * warpField( x + 5.2, z + 1.3, slice + 70 );
 
-		// power curve that settles the low ground into a flat mist bed
-		const h = Math.pow( Math.min( eroded( wx, wz ) * 1.1, 1 ), valleyBias );
-
-		return ( h - seaLevel ) * heightScale;
+		return toHeight( p, eroded( wx, wz ) );
 
 	};
 
@@ -324,6 +350,8 @@ function heightField( p ) {
 function thermalErode( h, N, cellSize, talus, passes ) {
 
 	const drop = talus * cellSize; // max height step a slope can hold between two cells
+	if ( wasmSlideDown( h, N, passes, drop ) ) return;
+
 	const carry = 0.5; // fraction of the steepest overhang moved per pass ( <= 0.5 = stable )
 	const delta = new Float32Array( N * N );
 	const ex = [ 0, 0, 0, 0 ];

@@ -205,6 +205,27 @@ export declare function wasmGenerateTerrainHeightfield(
 	params: WasmTerrainParams
 ): WasmTerrainResult | null;
 
+export declare function wasmMountainField(
+	places: Float64Array,
+	octaves: number,
+	settings: number[]
+): Float64Array | null;
+
+export declare function wasmSlideDown(
+	heights: Float32Array,
+	width: number,
+	passes: number,
+	drop: number
+): boolean;
+
+export declare function wasmPlantTrees(
+	heights: Float32Array,
+	segments: number,
+	count: number,
+	seed: number,
+	settings: number[]
+): { count: number; places: Float64Array; drifts: Float32Array; states: Uint32Array } | null;
+
 export declare function wasmSubdivideMesh(
 	positions: Float32Array,
 	indices: Uint32Array,

@@ -35,6 +35,9 @@ const KERNEL_NAMES = Object.freeze( [
 	'add_room',
 	'spread_points',
 	'terrain',
+	'mountains',
+	'slide_down',
+	'plant_trees',
 	'subdivide',
 	'smooth_taubin',
 	'displace_fbm',
@@ -713,6 +716,65 @@ function wasmGenerateTerrainHeightfield( params ) {
 	);
 
 	return ran === 1 ? { heights, positions, normals, uvs, altitudes, slopes, colors, minHeight: range[ 0 ], maxHeight: range[ 1 ], radius: range[ 2 ] } : null;
+
+}
+
+/**
+ * The noise of a mountain range at every point of a square grid (Schrimp, `smp/mountains.smp`), for
+ * `generators/TerrainGenerator.js`.
+ *
+ * @param {Float64Array} places - The coordinates of the grid lines, the same in x and z.
+ * @param {number} octaves - How many layers of noise.
+ * @param {Array<number>} settings - Offset in x and in z, plane, frequency, lacunarity, gain, erosion and warp.
+ * @return {?Float64Array} The noise before its power curve, row by row, or `null`.
+ */
+function wasmMountainField( places, octaves, settings ) {
+
+	const count = Math.ceil( octaves );
+
+	// The kernel has 32 bits for the cells of the noise
+	const farthest = Math.max( Math.abs( places[ 0 ] ), Math.abs( places[ places.length - 1 ] ) ) * Math.abs( settings[ 3 ] ) * Math.max( 1, settings[ 4 ] ) ** count;
+	if ( ! ( count > 0 && farthest < 1e8 ) ) return null;
+
+	const field = new Float64Array( places.length ** 2 );
+	return _runInto( _getExports(), 'mountains', [ Float64Array.from( settings ), places ], [ field ], count ) === 1 ? field : null;
+
+}
+
+/**
+ * Lets material slide down steep slopes (Schrimp, `smp/mountains.smp`), for `generators/TerrainGenerator.js`.
+ *
+ * @param {Float32Array} heights - The heights of a square grid. They change.
+ * @param {number} width - Points per side.
+ * @param {number} passes - How often to go over the grid.
+ * @param {number} drop - How much higher than its neighbor a point can be.
+ * @return {boolean} Whether the kernel ran.
+ */
+function wasmSlideDown( heights, width, passes, drop ) {
+
+	return _runOnArrays( _getExports(), 'slide_down', [ heights ], [ heights ], width, Math.ceil( passes ), drop ) === 1;
+
+}
+
+/**
+ * Finds places for trees on a terrain (Schrimp, `smp/mountains.smp`), for `generators/ForestGenerator.js`.
+ *
+ * @param {Float32Array} heights - The heights of the square grid.
+ * @param {number} segments - Cells per side.
+ * @param {number} count - How many trees.
+ * @param {number} seed - Unsigned 32-bit seed.
+ * @param {Array<number>} settings - Size of the ground, its lowest point and its span; lowest altitude, highest altitude
+ * and lowest flatness of a tree; the frequency of the clearings; and the three offsets of the color drift.
+ * @return {?{ count: number, places: Float64Array, drifts: Float32Array, states: Uint32Array }} x, y and z of each tree,
+ * its color drift and the state of the random numbers after it, or `null`.
+ */
+function wasmPlantTrees( heights, segments, count, seed, settings ) {
+
+	if ( ! ( count > 0 && count <= 8000000 ) ) return null;
+
+	const places = new Float64Array( count * 3 ), drifts = new Float32Array( count ), states = new Uint32Array( count );
+	const planted = _runInto( _getExports(), 'plant_trees', [ heights, Float64Array.from( settings ) ], [ places, drifts, states ], segments, seed );
+	return planted > 0 ? { count: planted - 1, places, drifts, states } : null;
 
 }
 
@@ -3247,6 +3309,9 @@ export {
 	wasmMixSources,
 	wasmPoissonDiskSample2D,
 	wasmGenerateTerrainHeightfield,
+	wasmMountainField,
+	wasmSlideDown,
+	wasmPlantTrees,
 	wasmSubdivideMesh,
 	wasmSmoothTaubinMesh,
 	wasmDisplaceMeshFbm,

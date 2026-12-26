@@ -13,6 +13,8 @@ import { attribute, color, float, Fn, If, mix, mx_noise_float, normalView, posit
 
 import { ImprovedNoise } from '../math/ImprovedNoise.js';
 import { mergeVertices } from '../utils/BufferGeometryUtils.js';
+import { wasmPlantTrees } from '../wasm/RustyWasmCore.js';
+import { TerrainGenerator } from './TerrainGenerator.js';
 
 /**
  * Carpets a {@link TerrainGenerator} with trees in a single instanced draw call.
@@ -55,17 +57,6 @@ class ForestGenerator {
 		const p = this.parameters;
 		const geometry = blobGeometry( p );
 
-		const size = terrain.parameters.size;
-		const minY = terrain.minY;
-		const span = terrain.maxY - terrain.minY;
-
-		const random = createRandom( p.seed );
-
-		// a low-frequency field that breaks the forest into patches and clearings
-		const perlin = new ImprovedNoise();
-		const dOffX = random() * 256, dOffZ = random() * 256, dSlice = random() * 256;
-		const densityAt = ( x, z ) => smoothBlend( - 0.12, 0.22, perlin.noise( x * p.densityFrequency + dOffX, z * p.densityFrequency + dOffZ, dSlice ) );
-
 		const mesh = new InstancedMesh( geometry, this.material, p.count );
 		mesh.castShadow = mesh.receiveShadow = p.castShadow; // honoured on every rebuild
 
@@ -76,31 +67,16 @@ class ForestGenerator {
 
 		// per-instance regional colour drift, baked here so the vertex-bound shader taps no
 		// noise. offsets come from the cull PRNG, so placement is untouched.
-		const regionData = new Float32Array( p.count );
-		const rOffX = cullRandom() * 256, rOffZ = cullRandom() * 256, rSlice = cullRandom() * 256;
+		const regionOffsets = [ cullRandom() * 256, cullRandom() * 256, cullRandom() * 256 ];
 
+		const { count, places, drifts, states } = findPlaces( terrain, p, regionOffsets );
 		const dummy = new Object3D();
-		let placed = 0;
-		let attempts = 0;
-		const maxAttempts = p.count * 14; // give up rather than hang if the band is too small
+		const random = createRandom( p.seed );
 
-		while ( placed < p.count && attempts < maxAttempts ) {
+		for ( let placed = 0; placed < count; placed ++ ) {
 
-			attempts ++;
-
-			const x = ( random() - 0.5 ) * size;
-			const z = ( random() - 0.5 ) * size;
-
-			const y = terrain.sampleHeight( x, z );
-			const altitude = ( y - minY ) / span;
-			if ( altitude < p.altitudeMin || altitude > p.altitudeMax ) continue;
-
-			if ( terrain.sampleSlope( x, z ) < p.minSlope ) continue;
-
-			// density mask, feathered out at the top so the treeline scatters, not a clean line
-			let density = densityAt( x, z );
-			density *= smoothBlend( p.altitudeMax, p.altitudeMax - 0.14, altitude );
-			if ( random() >= density ) continue;
+			const x = places[ placed * 3 ], y = places[ placed * 3 + 1 ], z = places[ placed * 3 + 2 ];
+			random.state = states[ placed ];
 
 			dummy.position.set( x, y - p.sink, z ); // sink the base point into the ground
 			dummy.rotation.set( ( random() - 0.5 ) * 0.12, random() * Math.PI * 2, ( random() - 0.5 ) * 0.12 ); // small lean + free yaw, trunk ~vertical
@@ -117,16 +93,12 @@ class ForestGenerator {
 			cullData[ c + 2 ] = z;
 			cullData[ c + 3 ] = cullRandom();
 
-			regionData[ placed ] = Math.min( 1, Math.max( 0, perlin.noise( x * 0.02 + rOffX, z * 0.02 + rOffZ, rSlice ) * 0.6 + 0.5 ) );
-
-			placed ++;
-
 		}
 
-		mesh.count = placed; // only what got planted
+		mesh.count = count; // only what got planted
 		mesh.instanceMatrix.needsUpdate = true;
 		geometry.setAttribute( 'cull', new InstancedBufferAttribute( cullData, 4 ) );
-		geometry.setAttribute( 'region', new InstancedBufferAttribute( regionData, 1 ) );
+		geometry.setAttribute( 'region', new InstancedBufferAttribute( drifts, 1 ) );
 
 		const group = new Group();
 		group.name = 'Forest';
@@ -181,19 +153,83 @@ ForestGenerator.defaults = {
 	castShadow: false // whether the canopy casts + receives shadows ( 500k casters is a real cost — opt in )
 };
 
-// deterministic PRNG ( mulberry32 ), matching the other generators
+// picks a place for every tree: x, y and z, its regional colour drift, and the state of the
+// random numbers after it, from which its lean, yaw and scale follow
+function findPlaces( terrain, p, regionOffsets ) {
+
+	const size = terrain.parameters.size;
+	const minY = terrain.minY;
+	const span = terrain.maxY - terrain.minY;
+
+	if ( terrain.sampleHeight === TerrainGenerator.prototype.sampleHeight && terrain.sampleSlope === TerrainGenerator.prototype.sampleSlope ) {
+
+		const settings = [ size, minY, span, p.altitudeMin, p.altitudeMax, p.minSlope, p.densityFrequency, ...regionOffsets ];
+		const found = wasmPlantTrees( terrain.heights, terrain.parameters.segments, p.count, ( p.seed >>> 0 ) || 1, settings );
+		if ( found !== null ) return found;
+
+	}
+
+	const places = new Float64Array( p.count * 3 );
+	const drifts = new Float32Array( p.count );
+	const states = new Uint32Array( p.count );
+	const random = createRandom( p.seed );
+
+	// a low-frequency field that breaks the forest into patches and clearings
+	const perlin = new ImprovedNoise();
+	const dOffX = random() * 256, dOffZ = random() * 256, dSlice = random() * 256;
+	const densityAt = ( x, z ) => smoothBlend( - 0.12, 0.22, perlin.noise( x * p.densityFrequency + dOffX, z * p.densityFrequency + dOffZ, dSlice ) );
+	const [ rOffX, rOffZ, rSlice ] = regionOffsets;
+
+	let count = 0;
+	let attempts = 0;
+	const maxAttempts = p.count * 14; // give up rather than hang if the band is too small
+
+	while ( count < p.count && attempts < maxAttempts ) {
+
+		attempts ++;
+
+		const x = ( random() - 0.5 ) * size;
+		const z = ( random() - 0.5 ) * size;
+
+		const y = terrain.sampleHeight( x, z );
+		const altitude = ( y - minY ) / span;
+		if ( altitude < p.altitudeMin || altitude > p.altitudeMax ) continue;
+
+		if ( terrain.sampleSlope( x, z ) < p.minSlope ) continue;
+
+		// density mask, feathered out at the top so the treeline scatters, not a clean line
+		let density = densityAt( x, z );
+		density *= smoothBlend( p.altitudeMax, p.altitudeMax - 0.14, altitude );
+		if ( random() >= density ) continue;
+
+		places[ count * 3 ] = x;
+		places[ count * 3 + 1 ] = y;
+		places[ count * 3 + 2 ] = z;
+		drifts[ count ] = Math.min( 1, Math.max( 0, perlin.noise( x * 0.02 + rOffX, z * 0.02 + rOffZ, rSlice ) * 0.6 + 0.5 ) );
+		states[ count ] = random.state;
+		for ( let i = 0; i < 7; i ++ ) random(); // what lean, yaw and scale take
+		count ++;
+
+	}
+
+	return { count, places, drifts, states };
+
+}
+
+// deterministic PRNG ( mulberry32 ), matching the other generators. `state` can be read and set
 function createRandom( seed ) {
 
-	let s = ( seed >>> 0 ) || 1;
+	const random = function () {
 
-	return function () {
-
-		s = ( s + 0x6D2B79F5 ) | 0;
+		const s = random.state = ( random.state + 0x6D2B79F5 ) | 0;
 		let t = Math.imul( s ^ ( s >>> 15 ), 1 | s );
 		t = ( t + Math.imul( t ^ ( t >>> 7 ), 61 | t ) ) ^ t;
 		return ( ( t ^ ( t >>> 14 ) ) >>> 0 ) / 4294967296;
 
 	};
+
+	random.state = ( seed >>> 0 ) || 1;
+	return random;
 
 }
 
